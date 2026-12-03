@@ -205,6 +205,24 @@ fn close_other_picker(cx: &mut App) {
     }
 }
 
+/// The target's pixels per point: X11 capture bounds are physical pixels,
+/// at the scale the pickers read from the main window. 1 elsewhere.
+fn target_scale(cx: &mut App) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let main = cx.global::<app_windows::AppWindows>().main;
+        main.update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        1.
+    }
+}
+
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
     begin_in(target, Phase::Capturing, cx);
 }
@@ -213,7 +231,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     disarm_picker();
     let region = match &target {
         ScreenCaptureTarget::Area { screen, bounds } if supported() => {
-            Region::resolve(screen, bounds)
+            Region::resolve(screen, bounds, target_scale(cx))
         }
         _ => None,
     };
@@ -569,6 +587,9 @@ struct Region {
     display: DisplayId,
     display_bounds: Rect,
     local: Rect,
+    /// The target's pixels per point: X11 targets are in physical pixels
+    /// (its capture scale), everywhere else 1.
+    scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -602,25 +623,33 @@ impl Rect {
 }
 
 impl Region {
-    fn resolve(display: &DisplayId, bounds: &scap_targets::bounds::LogicalBounds) -> Option<Self> {
+    /// `scale` is the target's pixels per point (see [`Region::scale`]);
+    /// the region itself is kept in points, where the panels are placed.
+    fn resolve(
+        display: &DisplayId,
+        bounds: &scap_targets::bounds::LogicalBounds,
+        scale: f64,
+    ) -> Option<Self> {
         let found = scap_targets::Display::from_id(display)?;
         let logical = found.raw_handle().logical_bounds()?;
+        let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         let display_bounds = Rect {
-            x: logical.position().x(),
-            y: logical.position().y(),
-            width: logical.size().width(),
-            height: logical.size().height(),
+            x: logical.position().x() / scale,
+            y: logical.position().y() / scale,
+            width: logical.size().width() / scale,
+            height: logical.size().height() / scale,
         };
         let local = Rect {
-            x: bounds.position().x().round(),
-            y: bounds.position().y().round(),
-            width: bounds.size().width().round(),
-            height: bounds.size().height().round(),
+            x: (bounds.position().x() / scale).round(),
+            y: (bounds.position().y() / scale).round(),
+            width: (bounds.size().width() / scale).round(),
+            height: (bounds.size().height() / scale).round(),
         };
         (local.width >= MIN_SIDE && local.height >= MIN_SIDE).then(|| Self {
             display: display.clone(),
             display_bounds,
             local,
+            scale,
         })
     }
 
@@ -986,7 +1015,9 @@ fn run_capture(
         let mut cursor_outside = false;
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
-            cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
+            cursor_outside = cursor_position()
+                .map(|(x, y)| (x / region.scale, y / region.scale))
+                .is_some_and(|(x, y)| !global.contains(x, y));
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
@@ -1036,7 +1067,8 @@ fn run_capture(
             report.auto_ended |= auto_ended;
             report.grab_failed = false;
             if step == Step::Lost {
-                report.pointer = cursor_position();
+                report.pointer =
+                    cursor_position().map(|(x, y)| (x / region.scale, y / region.scale));
             }
         }
 
@@ -1875,7 +1907,10 @@ fn keep_controls_out(
             screen,
             bounds: scap_targets::bounds::LogicalBounds::new(
                 bounds.position(),
-                scap_targets::bounds::LogicalSize::new(bounds.size().width(), height),
+                scap_targets::bounds::LogicalSize::new(
+                    bounds.size().width(),
+                    height * region.scale,
+                ),
             ),
         },
         other => other,
@@ -3306,6 +3341,37 @@ mod tests {
         let roomy = rect(300., 100., 600., 500.);
         let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
         assert_eq!(trimmed_height(roomy, below), None);
+    }
+
+    #[test]
+    fn a_trimmed_region_trims_its_target_in_the_target_pixels() {
+        // X11 at 2x: the region is in points, the target in physical pixels.
+        let full = rect(0., 0., 1440., 900.);
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: full,
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(0., 0.),
+                scap_targets::bounds::LogicalSize::new(2880., 1800.),
+            ),
+        };
+        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let (region, target) = keep_controls_out(region, target, controls);
+        let ScreenCaptureTarget::Area { bounds, .. } = target else {
+            panic!("an area stays an area");
+        };
+        if IN_REGION_PANELS {
+            assert_eq!(bounds.size().height(), 1800.);
+        } else {
+            assert!(region.local.height < 900.);
+            assert_eq!(bounds.size().height(), region.local.height * 2.);
+            assert_eq!(bounds.size().width(), 2880.);
+        }
     }
 
     #[test]
