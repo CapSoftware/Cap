@@ -3059,6 +3059,7 @@ fn open_overlay(
                         // Restart the macOS 26 display link now that the
                         // window is visible (the unit-3 finding).
                         platform::kick_display_link(window);
+                        crate::scrolling_capture::picker_placed();
                         if focus {
                             // Escape is a key handler on the overlay here
                             // rather than the Tauri app's global shortcut, so
