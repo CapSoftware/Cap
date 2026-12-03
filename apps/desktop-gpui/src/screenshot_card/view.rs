@@ -393,9 +393,9 @@ impl CardView {
 
         let offset = match card.leaving {
             Some((since, from)) => {
-                let p = anim::progress(since, now, anim::LEAVE);
+                let p = anim::progress(since, now, card.exit.length());
                 animating |= p < 1.;
-                from + (leave_distance - from) * anim::EASE_IN.at(p)
+                from + (leave_distance - from) * card.exit.curve().at(p)
             }
             None => layout::swipe_offset(card.swipe_dx, side),
         };
@@ -932,6 +932,7 @@ struct Motion {
 struct CardSnapshot {
     hover: anim::Toggle,
     leaving: Option<(std::time::Instant, f32)>,
+    exit: anim::Exit,
     slot_bottom: Option<f32>,
     drop: Option<(std::time::Instant, f32)>,
     check: Option<(Job, std::time::Instant)>,
@@ -950,6 +951,7 @@ impl From<&Card> for CardSnapshot {
         Self {
             hover: card.hover,
             leaving: card.leaving,
+            exit: card.exit,
             slot_bottom: card.slot_bottom,
             drop: card.drop,
             check: card.check,

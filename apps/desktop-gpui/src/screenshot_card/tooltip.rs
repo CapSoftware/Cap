@@ -141,6 +141,7 @@ pub fn open(
     if let Some(native) = &native {
         // The pointer passes through, so it never leaves the card for it.
         platform::set_window_click_through(native, true);
+        platform::set_window_unanimated(native);
     }
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)

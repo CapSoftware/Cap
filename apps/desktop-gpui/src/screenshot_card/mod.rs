@@ -124,6 +124,8 @@ pub(crate) struct Card {
     /// Sliding out after a close: when it started and the x offset it
     /// started from.
     pub leaving: Option<(Instant, f32)>,
+    /// Which slide it leaves with.
+    pub exit: anim::Exit,
     /// Out of the stack's flow while it leaves: how far its bottom sits above
     /// the stack's, so the cards above can drop into its place at once.
     pub slot_bottom: Option<f32>,
@@ -160,6 +162,20 @@ impl Card {
     fn content(&self) -> &Path {
         self.edited.as_deref().unwrap_or(&self.png)
     }
+}
+
+/// A control's tooltip with its shortcut in brackets, as the reference
+/// writes it: "Copy to clipboard (⌘C)", or "(Ctrl+C)" off macOS.
+fn tooltip_text(label: &str, chips: &[&str]) -> String {
+    if chips.is_empty() {
+        return label.to_string();
+    }
+    let joiner = if cfg!(target_os = "macos") { "" } else { "+" };
+    let keys: Vec<String> = chips
+        .iter()
+        .map(|chip| crate::ui::kbd_symbol(chip).to_string())
+        .collect();
+    format!("{label} ({})", keys.join(joiner))
 }
 
 /// How far above its place a dropping card is drawn at `now`.
@@ -221,6 +237,8 @@ pub(crate) struct Stack {
     /// While the preview is up: Esc, held as a global key, and a watch for
     /// clicks in other apps, both of which close it.
     preview_esc: Vec<global_hotkey::hotkey::HotKey>,
+    /// Space was pressed for this card and its preview is about to open.
+    preview_opening: Option<u64>,
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
 }
 
@@ -1027,7 +1045,10 @@ impl Stack {
             return;
         };
         let bounds = tooltip::bounds_for(pointer, placed.work_area);
-        let tip = crate::ui::Tooltip::new(&theme, label).keys(chips.iter().copied());
+        // Light on a light system and dark on a dark one, like a system
+        // tooltip.
+        let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips))
+            .style(crate::ui::TooltipStyle::Light);
         self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
     }
 
@@ -1178,6 +1199,7 @@ impl Stack {
                 swiping: false,
                 hover: anim::Toggle::default(),
                 leaving: None,
+                exit: anim::Exit::Close,
                 slot_bottom: None,
                 drop: None,
                 edited: None,
@@ -1306,7 +1328,7 @@ impl Stack {
 
     fn leave_from(&mut self, id: u64, offset: f32, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let visible = {
+        let (visible, exit) = {
             let Some(card) = self.card_mut(id) else {
                 return;
             };
@@ -1316,7 +1338,7 @@ impl Stack {
             card.leaving = Some((now, offset));
             card.hover.set(false, now);
             card.auto_close = None;
-            card.visible
+            (card.visible, card.exit)
         };
         if self.hovered == Some(id) {
             self.release_keys(cx);
@@ -1329,7 +1351,7 @@ impl Stack {
         }
         self.take_out_of_flow(id, now);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(anim::LEAVE).await;
+            cx.background_executor().timer(exit.length()).await;
             this.update(cx, |stack, cx| stack.remove_now(id, cx)).ok();
         })
         .detach();
@@ -1577,6 +1599,12 @@ impl Stack {
                         card.settle = None;
                     }
                     if then == Then::Close {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.exit = match job {
+                                Job::Save => anim::Exit::Saved,
+                                _ => anim::Exit::Copied,
+                            };
+                        }
                         stack.close(id, cx);
                     } else if let Some(card) = stack.card_mut(id)
                         && card.check.is_some_and(|(_, at)| at == now)
@@ -1639,7 +1667,7 @@ impl Stack {
     }
 
     pub fn save_to_export_location(&mut self, id: u64, then: Then, cx: &mut Context<Self>) {
-        let dir = settings::export_dir(&self.prefs);
+        let dir = settings::export_dir();
         self.save_into(id, SaveTarget::Folder(dir), then, cx);
     }
 
@@ -1663,7 +1691,7 @@ impl Stack {
         else {
             return;
         };
-        let dir = settings::export_dir(&self.prefs);
+        let dir = settings::export_dir();
         if let Some(card) = self.card_mut(id) {
             card.saving = true;
         }
@@ -1904,6 +1932,7 @@ impl Stack {
     }
 
     fn drop_preview_watch(&mut self, cx: &mut App) {
+        self.preview_opening = None;
         self.preview_watch = None;
         if !self.preview_esc.is_empty() {
             crate::hotkeys::release(&std::mem::take(&mut self.preview_esc), cx);
@@ -1911,7 +1940,7 @@ impl Stack {
     }
 
     pub fn toggle_preview(&mut self, id: u64, cx: &mut Context<Self>) {
-        let was_open = self.preview.map(|(open, _)| open);
+        let was_open = self.preview.map(|(open, _)| open).or(self.preview_opening);
         self.close_preview(cx);
         if was_open == Some(id) {
             return;
@@ -1929,8 +1958,21 @@ impl Stack {
         let bounds = preview::bounds_for(card, side, placed.work_area);
         let center = card.origin.y + card.size.height / 2.;
         let weak = cx.weak_entity();
+        self.preview_opening = Some(id);
         cx.spawn(async move |_, cx| {
+            // The reference's popover shows about 100 ms after Space.
+            cx.background_executor().timer(preview::OPEN_DELAY).await;
             cx.update(|cx| {
+                let still_wanted = weak.upgrade().is_some_and(|model| {
+                    model.update(cx, |stack, _| {
+                        let wanted = stack.preview_opening == Some(id);
+                        stack.preview_opening = None;
+                        wanted
+                    })
+                });
+                if !still_wanted {
+                    return;
+                }
                 let on_close = {
                     let weak = weak.clone();
                     move |cx: &mut App| {
@@ -2187,4 +2229,20 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod tooltip_text_tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_carry_their_shortcut_in_brackets() {
+        let copy = tooltip_text("Copy to clipboard", Key::Copy.chips());
+        if cfg!(target_os = "macos") {
+            assert_eq!(copy, "Copy to clipboard (⌘C)");
+        } else {
+            assert_eq!(copy, "Copy to clipboard (Ctrl+C)");
+        }
+        assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
+    }
 }
