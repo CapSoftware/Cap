@@ -574,8 +574,7 @@ pub fn size_of(annotation: &Annotation) -> Option<f64> {
     }
 }
 
-/// Snaps a pen leg keeping its length: to a diagonal within 15° of one,
-/// otherwise to the nearest axis (a −27° leg goes flat).
+// The reference flattens a −27° leg, so only legs near a diagonal stay diagonal.
 pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
     let raw = dy.atan2(dx);
@@ -1906,9 +1905,7 @@ pub fn pen_samples(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
     kept
 }
 
-/// The pen's path. Live, it also reaches the newest sample so the stroke keeps
-/// up with the pointer; once drawn it ends on the last kept sample. A ⇧ leg is
-/// straight from where ⇧ was pressed.
+// The live tail covers Cap's input-to-frame latency; the reference's stroke trails by less.
 pub fn pen_points(samples: &[[f64; 2]], leg_from: Option<usize>, live: bool) -> Vec<[f64; 2]> {
     if let Some(from) = leg_from.filter(|from| *from < samples.len()) {
         let mut points = pen_curve(&pen_samples(&samples[..=from]));
