@@ -114,6 +114,8 @@ pub struct CardView {
     /// the pointer as it goes, so the rest of the gesture is followed from
     /// the window, not the card.
     swiping: Option<u64>,
+    /// Redraws while anything moves (see `anim::tick_while`).
+    ticker: Option<gpui::Task<()>>,
     _observe: Subscription,
 }
 
@@ -129,6 +131,7 @@ impl CardView {
             control_pressed: Default::default(),
             held: None,
             swiping: None,
+            ticker: None,
             _observe: observe,
         }
     }
@@ -151,21 +154,18 @@ impl CardView {
     }
 
     fn save_as(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let extension = crate::screenshot_output::OutputSettings::load()
-            .file_format
-            .extension();
-        let Some((name, bundle)) = self
+        let Some((name, png)) = self
             .model
             .read(cx)
             .card(id)
-            .map(|card| (format!("{}.{extension}", card.stem), card.bundle.clone()))
+            .map(|card| (format!("{}.png", card.stem), card.content().to_path_buf()))
         else {
             return;
         };
         self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
         let model = self.model.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let chosen = crate::recordings_overlay::choose_save_path(&name, extension, cx).await;
+            let chosen = crate::recordings_overlay::choose_save_path(&name, "png", cx).await;
             let card_open = model.update(cx, |stack, cx| {
                 stack.set_choosing(id, false, cx);
                 stack.card(id).is_some()
@@ -176,12 +176,11 @@ impl CardView {
                 }
                 // Closed while the panel was up: the save was still asked for.
                 Ok(Some(file)) => {
-                    let Ok(saved) = cx.update(|_, cx| {
-                        crate::screenshot_output::save_bundle_to(bundle, file, cx)
-                    }) else {
-                        return;
-                    };
-                    match saved.await {
+                    let copied = cx
+                        .background_executor()
+                        .spawn(async move { std::fs::copy(&png, &file).map(|_| file) })
+                        .await;
+                    match copied {
                         Ok(file) => tracing::info!(path = %file.display(), "screenshot saved"),
                         Err(error) => tracing::error!("saving the screenshot failed: {error}"),
                     }
@@ -817,9 +816,11 @@ impl Render for CardView {
             )
         };
         if emptied {
+            self.ticker = None;
             return div().size_full().into_any_element();
         }
         if folded {
+            self.ticker = None;
             return self.render_tab(cx);
         }
         let now = std::time::Instant::now();
@@ -877,6 +878,7 @@ impl Render for CardView {
         if animating {
             window.request_animation_frame();
         }
+        anim::tick_while(animating, &mut self.ticker, cx);
         let (inset_left, inset_right) = match card_layout.2 {
             settings::Side::Left => (layout::EDGE, layout::PADDING),
             settings::Side::Right => (layout::PADDING, layout::EDGE),

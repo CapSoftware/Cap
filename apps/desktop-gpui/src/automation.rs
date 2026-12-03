@@ -19,7 +19,6 @@ pub(crate) const EDITOR_LOADING: &str = "The editor is still opening this record
 enum UiRequest {
     CopyImage(PathBuf),
     CopyText(String),
-    CopyRecognized(crate::text_capture::Clip),
     OpenUrl(String),
     Reveal(PathBuf),
     Open(PathBuf),
@@ -80,9 +79,6 @@ fn handle_ui_request(request: UiRequest, cx: &mut App) -> UiOutcome {
         UiRequest::CopyText(text) => {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             UiOutcome::Done(Ok(()))
-        }
-        UiRequest::CopyRecognized(clip) => {
-            UiOutcome::Done(crate::text_capture::write_clip(&clip, cx))
         }
         UiRequest::OpenUrl(url) => {
             cx.open_url(&url);
@@ -836,7 +832,7 @@ impl GpuiAutomationHost {
 
 impl AutomationHost for GpuiAutomationHost {
     fn capabilities(&self) -> &[Capability] {
-        const ALWAYS: [Capability; 12] = [
+        &[
             Capability::CopyToClipboard,
             Capability::SaveToLocation,
             Capability::Export,
@@ -849,27 +845,7 @@ impl AutomationHost for GpuiAutomationHost {
             Capability::OpenEditor,
             Capability::ApplyPreset,
             Capability::DeleteLocalFiles,
-        ];
-        const WITH_TEXT: [Capability; 13] = [
-            Capability::CopyToClipboard,
-            Capability::SaveToLocation,
-            Capability::Export,
-            Capability::Upload,
-            Capability::RevealInFileManager,
-            Capability::OpenFile,
-            Capability::RunCommand,
-            Capability::Webhook,
-            Capability::Notify,
-            Capability::OpenEditor,
-            Capability::ApplyPreset,
-            Capability::DeleteLocalFiles,
-            Capability::RecognizeText,
-        ];
-        if crate::text_capture::SUPPORTED {
-            &WITH_TEXT
-        } else {
-            &ALWAYS
-        }
+        ]
     }
 
     async fn copy_to_clipboard(
@@ -1074,14 +1050,8 @@ impl AutomationHost for GpuiAutomationHost {
         Ok(())
     }
 
-    async fn recognize_text_to_clipboard(&self, ctx: &TriggerContext) -> Result<(), String> {
-        match recognize_text(ctx).await? {
-            Some(clip) => ui(UiRequest::CopyRecognized(clip)).await,
-            None => {
-                tracing::info!("automation: no text found in the image");
-                Ok(())
-            }
-        }
+    async fn recognize_text_to_clipboard(&self, _ctx: &TriggerContext) -> Result<(), String> {
+        Err("Recognizing text is not available in Cap yet".to_string())
     }
 
     async fn notify(
@@ -1510,34 +1480,6 @@ async fn upload_screenshot(
         }
     }
     Ok((project, uploaded))
-}
-
-async fn recognize_text(ctx: &TriggerContext) -> Result<Option<crate::text_capture::Clip>, String> {
-    if !crate::text_capture::SUPPORTED {
-        return Err("Recognizing text is not available on this platform".to_string());
-    }
-    let path = text_image(ctx)?;
-    tokio::task::spawn_blocking(move || crate::text_capture::clip_from_file(&path))
-        .await
-        .map_err(|error| format!("Text recognition stopped: {error}"))?
-}
-
-fn text_image(ctx: &TriggerContext) -> Result<PathBuf, String> {
-    let is_image = |path: &&PathBuf| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(
-                    extension.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "webp" | "heic" | "tif" | "tiff" | "bmp" | "gif"
-                )
-            })
-    };
-    ctx.image_path
-        .as_ref()
-        .or_else(|| ctx.output_path.as_ref().filter(is_image))
-        .cloned()
-        .ok_or_else(|| "No image to recognize text in".to_string())
 }
 
 fn clipboard_image(ctx: &TriggerContext, source: ClipboardSource) -> Result<PathBuf, String> {

@@ -501,15 +501,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::shortcuts::label::screenshot_area(),
-            "Capture Area",
+            "Screenshot an area",
         ),
         (
             tr::settings::shortcuts::label::screenshot_window(),
-            "Capture Window",
+            "Screenshot a window",
         ),
         (
             tr::settings::shortcuts::label::screenshot_display(),
-            "Capture Fullscreen",
+            "Screenshot the display",
         ),
         (
             tr::settings::shortcuts::label::start_studio(),

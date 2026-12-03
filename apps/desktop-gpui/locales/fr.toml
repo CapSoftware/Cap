@@ -496,7 +496,7 @@ record_display = "Enregistrer un écran"
 record_window = "Enregistrer une fenêtre"
 restart = "Recommencer l'enregistrement"
 screenshot_area = "Capturer une zone"
-screenshot_display = "Capturer le plein écran"
+screenshot_display = "Capturer l'écran"
 screenshot_window = "Capturer une fenêtre"
 start_instant = "Démarrer un enregistrement Instant"
 start_selected = "Démarrer dans le mode sélectionné"
@@ -1837,6 +1837,7 @@ zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
 
 [screenshot_editor.annotation]
+default_text = "Texte"
 done = "Terminé"
 fill = "Remplissage"
 intensity = "Intensité"
@@ -1844,6 +1845,14 @@ mask_style = "Style"
 pixelate = "Pixeliser"
 stroke = "Contour"
 transparent = "Transparent"
+
+[screenshot_editor.aspect]
+auto = "Auto"
+classic = "Classique ⋅4:3"
+square = "Carré ⋅1:1"
+tall = "Portrait ⋅3:4"
+vertical = "Vertical ⋅9:16"
+wide = "Large ⋅16:9"
 
 [screenshot_editor.background]
 animated_gradient = "Le dégradé animé est rendu comme une image fixe dans les captures d'écran. Choisissez un autre arrière-plan pour le remplacer."
@@ -1883,13 +1892,24 @@ too_large = "Les dimensions de l'image dépassent le maximum : {width}x{height}"
 upgrade_required = "Cette fonctionnalité nécessite une offre supérieure"
 upload_task = "La tâche d'envoi a échoué : {error}"
 
+[screenshot_editor.header]
+aspect_ratio = "Format d'image"
+copy = "Copier dans le presse-papiers"
+crop_image = "Recadrer l'image"
+more_actions = "Plus d'actions"
+
 [screenshot_editor.layers]
 empty = "Aucun calque pour l'instant"
 empty_hint = "Utilisez les outils ci-dessus pour ajouter des annotations"
 reorder_hint = "Glissez pour réorganiser • Haut = premier plan"
 title = "Calques"
 
+[screenshot_editor.menu]
+delete = "Supprimer"
+open_folder = "Ouvrir le dossier"
+
 [screenshot_editor.share]
+create_link = "Créer un lien de partage"
 preparing = "Préparation de l'envoi"
 rendering = "Rendu de la capture d'écran"
 uploading = "Envoi de la capture d'écran"
@@ -1919,6 +1939,7 @@ circle = "Cercle"
 draw = "Dessin"
 mask = "Masque"
 rectangle = "Rectangle"
+select = "Sélection"
 text_label = "Texte"
 
 [transcription.download]
@@ -4637,237 +4658,20 @@ heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
 
-[shot_entry.menu]
-all_in_one = "Tout-en-un"
-capture_area = "Capturer une zone"
-capture_fullscreen = "Capturer le plein écran"
-capture_history = "Historique des captures…"
-capture_previous_area = "Capturer la zone précédente"
-capture_text = "Capturer du texte (OCR)"
-capture_window = "Capturer une fenêtre"
-hide_desktop_icons = "Masquer les icônes du bureau"
-open = "Ouvrir…"
-pin_to_screen = "Épingler à l’écran…"
-scrolling_capture = "Capture défilante"
-self_timer = "Retardateur"
-show_desktop_icons = "Afficher les icônes du bureau"
-
-[shot_entry.label]
-all_in_one = "Tout-en-un"
-area_annotate = "Capturer une zone et annoter"
-area_copy = "Capturer une zone et copier dans le presse-papiers"
-area_pin = "Capturer une zone et épingler à l’écran"
-area_save = "Capturer une zone et enregistrer"
-copy_text = "Capturer du texte"
-desktop_icons = "Afficher ou masquer les icônes du bureau"
-history = "Ouvrir l’historique des captures"
-open_file = "Ouvrir un fichier"
-pin_image = "Choisir et épingler une image"
-previous_area = "Capturer la zone précédente"
-restore_last = "Restaurer la dernière capture"
-scrolling = "Capture défilante"
-self_timer = "Retardateur"
-
-[shot_entry.effect]
-all_in_one = "choisir une zone, une fenêtre ou un écran et ce qu’il faut en faire"
-area_annotate = "sélectionner une zone et l’ouvrir dans l’éditeur"
-area_copy = "sélectionner une zone et la copier dans le presse-papiers"
-area_pin = "sélectionner une zone et l’épingler au-dessus de vos fenêtres"
-area_save = "sélectionner une zone et l’enregistrer dans votre bibliothèque sans rien ouvrir"
-copy_text = "sélectionner une zone et copier le texte qu’elle contient"
-desktop_icons = "masquer les icônes du bureau ou les afficher à nouveau"
-history = "voir vos captures récentes"
-open_file = "choisir une image et l’ouvrir dans l’éditeur"
-pin_image = "choisir une image et l’épingler au-dessus de vos fenêtres"
-previous_area = "capturer la zone sélectionnée la dernière fois"
-restore_last = "rouvrir la dernière capture fermée"
-scrolling = "capturer une page plus longue que votre écran"
-self_timer = "capturer votre écran après un court compte à rebours"
-
-[shot_entry.sentence]
-all_in_one = "Choisir une zone, une fenêtre ou un écran et ce qu’il faut en faire."
-area_annotate = "Sélectionner une zone et l’ouvrir dans l’éditeur."
-area_copy = "Sélectionner une zone et la copier dans le presse-papiers."
-area_pin = "Sélectionner une zone et l’épingler au-dessus de vos fenêtres."
-area_save = "Sélectionner une zone et l’enregistrer dans votre bibliothèque sans rien ouvrir."
-copy_text = "Sélectionner une zone et copier le texte qu’elle contient."
-desktop_icons = "Masquer les icônes du bureau ou les afficher à nouveau."
-history = "Voir vos captures récentes."
-open_file = "Choisir une image et l’ouvrir dans l’éditeur."
-pin_image = "Choisir une image et l’épingler au-dessus de vos fenêtres."
-previous_area = "Capturer la zone sélectionnée la dernière fois."
-restore_last = "Rouvrir la dernière capture fermée."
-scrolling = "Capturer une page plus longue que votre écran."
-self_timer = "Capturer votre écran après un court compte à rebours."
-
-[shot_entry.sections]
-annotate = "Annoter"
-general = "Général"
-ocr = "OCR"
-pin = "Épingler"
-scrolling = "Capture défilante"
-
-[shot_entry.shortcuts]
-no_results = "Aucun raccourci ne correspond."
-not_disabled = "Il semble que vous n’ayez pas désactivé les raccourcis de Captures d’écran."
-options_title = "Options"
-reserved = "Raccourci réservé à macOS"
-restore_cancel = "Annuler"
-restore_confirm = "Rétablir"
-restore_defaults = "Rétablir les valeurs par défaut"
-restore_message = "Tous les raccourcis de cette page reviennent à ceux de Cap. Ceux que vous avez définis sont supprimés."
-restore_title = "Rétablir les raccourcis par défaut ?"
-search = "Rechercher un raccourci"
-show_how = "Voir comment"
-use_system_defaults = "Utiliser les raccourcis du système…"
-
-[shot_entry.defaults]
-all_in_one_accept = "Utiliser ⇧⌘5"
-all_in_one_cancel = "Pas maintenant"
-all_in_one_message = "Voulez-vous attribuer le raccourci du système à Tout-en-un ?"
-all_in_one_title = "Utiliser le même raccourci que macOS ?"
-done = "Terminé"
-intro_accept = "Oui !"
-intro_cancel = "Non merci"
-intro_message = "Voulez-vous attribuer des raccourcis à Cap ?"
-intro_title = "Définir comme outil de capture par défaut ?"
-later = "Plus tard"
-not_disabled_title = "Raccourcis non désactivés"
-ok = "OK"
-
-[shot_entry.steps]
-four = "4.  Désactivez tous les raccourcis."
-one_after = "."
-one_before = "1.  Ouvrez "
-one_link = "Réglages Système"
-three = "3.  Choisissez **Captures d’écran** dans la liste de gauche."
-two = "2.  Ouvrez le panneau **Clavier** et cliquez sur **Raccourcis clavier…**"
-
-[shot_entry.onboarding]
-description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."
-set_up = "Configurer"
-title = "Faire de Cap votre outil de capture ?"
-
-[screenshot_output.output]
-background = "Fond prédéfini"
-background_description = "Ajoute un fond à chaque nouvelle capture. Maintenez Maj pendant la capture pour l'ignorer."
-border = "Ajouter une bordure de 1 px à toutes les captures"
-format = "Format de fichier"
-none = "Aucun"
-quality = "Qualité"
-quality_value = "{value} %"
-scale = "Ramener les captures Retina à 1x"
-srgb = "Convertir au profil sRGB"
-title = "Sortie"
-
-[screenshot_output.export]
-choose = "Choisir…"
-description = "Le dossier qu'utilise Enregistrer pour les captures : depuis la carte de capture, Après la capture et l'éditeur."
-desktop = "Bureau"
-location = "Emplacement d'exportation"
-title = "Exportation"
-
-[screenshot_output.file_name]
-ask = "Demander un nom après chaque capture"
-customize = "Personnaliser…"
-format = "Format du nom de fichier"
-hint = "Saisissez du texte et faites glisser des éléments dans le champ pour créer un format personnalisé."
-preview_label = "Aperçu :"
-remove_illegal = "Supprimer les caractères interdits"
-restore = "Rétablir les valeurs par défaut"
-retina_suffix = "Ajouter le suffixe @2x aux captures Retina"
-retina_suffix_description = "Aide les autres apps à afficher les captures Retina à la bonne taille."
-start_number = "Le numéro automatique commence à"
-title = "Nom de fichier"
-use_utc = "Utiliser le fuseau horaire UTC"
-
-[screenshot_output.token]
-am_pm = "AM/PM"
-app_name = "Nom de l'app"
-day = "Jour"
-hour = "Heure"
-increment = "Numéro automatique"
-minutes = "Minutes"
-month = "Mois (numérique)"
-month_name = "Mois (nom)"
-random = "Caractères aléatoires"
-seconds = "Secondes"
-weekday = "Jour de la semaine"
-window_title = "Titre de la fenêtre"
-with_colon = "{label} :"
-year = "Année"
-
-[screenshot_output.clipboard]
-description = "Ce que Copier place dans le presse-papiers. Changez-le si le collage ne fonctionne pas dans une app ou un gestionnaire de presse-papiers."
-file = "Fichier seul"
-file_and_image = "Fichier et image (par défaut)"
-image = "Image seule"
-label = "Copier dans le presse-papiers"
-title = "Presse-papiers"
-
-[screenshot_output.sounds]
-classic = "Classique"
-eight_bit = "8 bits"
-play = "Jouer les sons"
-pop = "Pop"
-shutter = "Son de l'obturateur"
-subtle = "Discret"
-system_default = "Par défaut du système"
-title = "Sons"
-
-[screenshot_output.preset]
-black = "Noir"
-gradient = "Dégradé {number}"
-white = "Blanc"
-
-[screenshot_output.name_prompt]
-discard = "Supprimer"
-label = "Nom du fichier :"
-title = "Nommer la capture"
-
-[capture_overlay.action]
-previous_area = "Capturer la zone précédente"
-self_timer = "Retardateur"
-
-[capture_overlay.crosshair]
-disabled = "Désactivé"
-always = "Toujours"
-hold_command = "Quand ⌘ est enfoncée"
-hold_windows = "Quand Win est enfoncée"
-hold_super = "Quand Super est enfoncée"
-
-[capture_overlay.timer]
-hint_title = "Retardateur"
-hint_body = "Attendre quelques secondes après la sélection avant la capture."
-
-[capture_overlay.settings]
-capture_title = "Capture"
-crosshair_title = "Réticule"
-timer_label = "Délai du retardateur"
-timer_description = "Durée d’attente du retardateur avant la capture."
-timer_value = "{seconds} s"
-cursor_label = "Afficher le curseur sur les captures"
-cursor_description = "Seules les captures plein écran et avec retardateur l’incluent."
-freeze_label = "Figer l’écran pendant une capture"
-freeze_description = "Sélectionnez sur une image figée pour saisir les survols, les menus ou le mouvement."
-coordinates_label = "Afficher les coordonnées"
-coordinates_description = "Affiche la position du pointeur avant de commencer la sélection."
-crosshair_label = "Réticule"
-crosshair_description = "Des lignes passant par le pointeur pendant la sélection d’une zone."
-magnifier_label = "Afficher la loupe"
-magnifier_description = "Un gros plan des pixels sous le pointeur. Activez d’abord le réticule."
-
 [screenshot_card]
 annotate_tooltip = "Ouvrir dans l’éditeur"
 close_tooltip = "Fermer"
 copy = "Copier"
 copy_tooltip = "Copier dans le presse-papiers"
 pin_tooltip = "Épingler à l’écran"
+restore_last = "Restaurer la dernière capture"
 save = "Enregistrer"
 save_tooltip = "Enregistrer à l'emplacement d'exportation"
 show_tooltip = "Afficher les captures"
 upload_tooltip = "Envoyer et copier le lien"
 uploading = "Envoi en cours"
+restore_last_effect = "rouvrir la dernière carte de capture fermée"
+restore_last_sentence = "Rouvrir la dernière carte de capture fermée."
 nothing_to_restore = "Rien à restaurer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
 
@@ -4921,392 +4725,3 @@ save_to_export_location = "Enregistrer à l'emplacement d'exportation"
 seconds = { one = "{count} seconde", many = "{count} de secondes", other = "{count} secondes" }
 card_size = "Taille de la carte"
 title = "Carte de capture"
-
-[capture_output]
-background = "Arrière-plan"
-choose_image = "Choisir…"
-color = "Couleur unie"
-desktop = "Fond d'écran du bureau"
-follow_spaces = "Mettre à jour le fond d'écran en changeant de Space"
-hide_now = "Masquer les icônes du bureau"
-hide_now_description_mac = "Double-cliquez sur le bureau pour les afficher à nouveau. Vous pouvez toujours y déposer des fichiers."
-hide_while_capturing = "Masquer les icônes du bureau pendant la capture"
-hide_while_capturing_description = "Vous pouvez définir un fond d'écran personnalisé pour masquer les icônes du bureau dans les réglages du fond d'écran ci-dessus."
-icons_title = "Icônes du bureau"
-image = "Fond d'écran personnalisé"
-no_image = "Aucune image choisie pour l'instant, le fond d'écran du bureau est donc utilisé."
-padding = "Marge"
-reset = "Réinitialiser"
-shadow = "Capturer l'ombre de la fenêtre"
-transparent = "Transparent"
-wallpaper = "Fond d'écran"
-wallpaper_description = "Définissez un fond d'écran personnalisé pour masquer les icônes du bureau et l'afficher derrière les captures de fenêtres."
-wallpaper_title = "Fond d'écran"
-window_description = "Maintenez Maj pendant la capture pour obtenir un arrière-plan transparent. Vous pouvez personnaliser le fond d'écran ci-dessous."
-window_description_mac = "Maintenez ⇧ Maj pendant la capture pour obtenir un arrière-plan transparent. Vous pouvez personnaliser le fond d'écran ci-dessous."
-window_title = "Captures de fenêtres"
-with_wallpaper = "Avec fond d'écran"
-
-[text_capture]
-overlay_pill = "OCR"
-
-[text_capture.link]
-copy = "Copier dans le presse-papiers"
-never = "Ne jamais ouvrir les liens"
-open = "Ouvrir le lien dans le navigateur"
-title = "Voulez-vous ouvrir ce lien ?"
-
-[text_capture.settings]
-automatic_language = "Détecter la langue automatiquement"
-description = "Comment « Capturer le texte » lit une sélection. La reconnaissance se fait sur cet appareil."
-detect_links = "Détecter les liens"
-detect_links_description = "Si le texte est un seul lien, il est copié comme lien."
-keep_line_breaks = "Conserver les retours à la ligne"
-keep_line_breaks_description = "Copie chaque ligne telle qu'elle apparaît. Désactivé, les lignes sont réunies en paragraphes."
-language = "Langue"
-title = "Reconnaissance de texte"
-
-[text_capture.shortcuts]
-with_line_breaks = "Capturer le texte avec les retours à la ligne"
-with_line_breaks_effect = "copier le texte d'une zone en gardant ses retours à la ligne"
-with_line_breaks_sentence = "Copier le texte d'une zone en gardant ses retours à la ligne."
-without_line_breaks = "Capturer le texte sans les retours à la ligne"
-without_line_breaks_effect = "copier le texte d'une zone en paragraphes continus"
-without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes continus."
-
-[text_capture.toast]
-failed = "Impossible de lire le texte"
-initializing = "Préparation de la reconnaissance de texte. Cela peut prendre jusqu'à une minute…"
-
-[pinned_screenshots]
-drag_me = "Faites-moi glisser"
-error_no_screenshot = "Faites d'abord une capture, puis épinglez-la."
-error_save = "Cap n'a pas pu enregistrer cette capture."
-error_title = "Impossible d'épingler la capture"
-error_unreadable = "Cap n'a pas pu ouvrir cette image."
-zoom_badge = "{percent} %"
-tooltip_lock = "Verrouiller : s'estompe et laisse passer les clics sous le pointeur"
-tooltip_unlock = "Déverrouiller"
-
-[pinned_screenshots.menu]
-close = "Fermer"
-copy = "Copier dans le presse-papiers"
-extract_text = "Extraire le texte"
-lock = "Verrouiller"
-open_in_editor = "Ouvrir dans l'éditeur"
-save = "Enregistrer sous..."
-border = "Bordure"
-opacity = "Opacité"
-rounded_corners = "Coins arrondis"
-shadow = "Ombre"
-zoom = "Zoom"
-
-[pinned_screenshots.settings]
-border = "Bordure"
-description = "L'apparence des captures que vous épinglez à l'écran."
-rounded_corners = "Coins arrondis"
-shadow = "Ombre"
-title = "Captures épinglées"
-
-[pinned_screenshots.shortcuts]
-close_all = "Fermer toutes les épingles"
-close_all_effect = "fermer toutes les captures épinglées"
-close_all_sentence = "Fermer toutes les captures épinglées."
-pin_last = "Épingler la dernière capture"
-pin_last_effect = "épingler votre dernière capture à l'écran"
-pin_last_sentence = "Épingler votre dernière capture à l'écran."
-toggle = "Afficher ou masquer les épingles"
-toggle_effect = "afficher ou masquer vos captures épinglées"
-toggle_sentence = "Afficher ou masquer vos captures épinglées."
-
-[pinned_screenshots.tray]
-close_all = "Fermer toutes les épingles"
-hide_pins = "Masquer les épingles"
-pin_last = "Épingler la dernière capture"
-show_pins = "Afficher les épingles"
-unlock_pins = "Déverrouiller les épingles"
-
-[capture_history]
-all = "Tout"
-clear_all = "Tout effacer"
-clear_body = "Vos captures et enregistrements restent dans votre bibliothèque."
-clear_history = "Effacer l'historique..."
-clear_title = "Effacer l'historique des captures ?"
-copy = "Copier"
-days_ago = { one = "il y a {count} jour", many = "il y a {count} de jours", other = "il y a {count} jours" }
-dont_ask = "Ne plus demander"
-hours_ago = { one = "il y a {count} heure", many = "il y a {count} d'heures", other = "il y a {count} heures" }
-just_now = "À l'instant"
-keep_history = "Conserver l'historique"
-minutes_ago = { one = "il y a {count} minute", many = "il y a {count} de minutes", other = "il y a {count} minutes" }
-nothing_to_restore = "Aucun fichier à restaurer..."
-open_editor = "Ouvrir dans l'éditeur..."
-pin = "Épingler à l'écran"
-preview = "Aperçu"
-recordings = "Enregistrements"
-remove = "Retirer de l'historique"
-remove_body = "Il reste dans votre bibliothèque."
-remove_confirm = "Retirer"
-remove_title = "Voulez-vous vraiment retirer « {name} » de l'historique ?"
-restore = "Restaurer"
-screenshots = "Captures"
-shortcut_effect = "ouvrir vos captures et enregistrements récents"
-shortcut_label = "Ouvrir l'historique des captures"
-shortcut_sentence = "Ouvrir vos captures et enregistrements récents."
-space_key = "Espace"
-tray_item = "Historique des captures..."
-yesterday = "Hier"
-
-[settings.capture_history]
-title = "Historique des captures"
-description = "Captures et enregistrements récents à retrouver depuis la barre des menus."
-keep_label = "Conserver l'historique"
-keep_description = "Jusqu'où remonte l'historique. Votre bibliothèque n'est jamais supprimée."
-keep_never = "Jamais"
-keep_one_day = "1 jour"
-keep_three_days = "3 jours"
-keep_one_week = "1 semaine"
-keep_one_month = "1 mois"
-
-[scrolling_capture]
-menu = "Capture défilante"
-scroll_slowly = "Faites défiler lentement le contenu vers le bas"
-move_cursor_here = "Placez le pointeur ici pour commencer à défiler"
-slow_down = "Plus lentement, s'il vous plaît..."
-very_large = "La capture est très grande"
-full = "Taille maximale atteinte. Cliquez sur Terminé pour l'enregistrer."
-needs_permission = "Autorisez Cap dans les réglages d'accessibilité pour utiliser le défilement automatique, puis cliquez de nouveau."
-cancel = "Annuler"
-done = "Terminé"
-auto_scroll = "Défilement auto"
-auto_scroll_stop = "Arrêter le défilement"
-start_capture = "Démarrer la capture"
-guide_select_title = "Comment sélectionner une zone ?"
-guide_select_body = "Sélectionnez uniquement le contenu défilant. Les parties fixes et la barre de défilement ne doivent pas figurer dans la sélection."
-guide_direction_title = "Défilement vertical ou horizontal"
-guide_direction_body = "Vous pouvez capturer du contenu à la verticale comme à l'horizontale, mais pas changer de sens pendant la capture."
-guide_preview_body = "Un aperçu de votre capture se met à jour en temps réel. Faire défiler trop vite peut interrompre la capture."
-guide_trouble_title = "Dépannage"
-guide_trouble_body = "Pour l'instant, les situations suivantes peuvent interrompre la capture défilante :"
-guide_trouble_animation = "Lorsque la zone sélectionnée contient des animations ou des vidéos."
-guide_trouble_straight = "Lorsque vous ne faites pas défiler parfaitement à la verticale ou à l'horizontale."
-guide_trouble_fast = "Lorsque vous faites défiler trop vite."
-next = "Suivant"
-start_capturing = "Commencer la capture"
-grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur Terminé pour garder ce qui a été capturé."
-
-[all_in_one.mode]
-area = "Zone"
-fullscreen = "Plein écran"
-record = "Enregistrer"
-scrolling = "Défilement"
-text_capture = "Texte"
-timer = "Minuteur"
-window = "Fenêtre"
-
-[all_in_one.hint]
-area = "Capturer une zone"
-fullscreen = "Capturer le plein écran"
-toggle_fullscreen = "Basculer en plein écran"
-with_key = "{action} ({key})"
-not_available = "Pas encore disponible"
-record = "Enregistrer l'écran"
-scrolling = "Capture avec défilement"
-text_capture = "Capturer du texte"
-timer = "Retardateur"
-window = "Capturer une fenêtre"
-
-[all_in_one.ratio]
-freeform = "Libre"
-square = "Carré"
-title = "Format"
-
-[all_in_one.settings]
-description = "Un raccourci ouvre une sélection de zone avec tous les modes de capture à côté."
-remember = "Mémoriser la dernière sélection"
-remember_description = "Ouvrir avec la zone de la dernière fois déjà sélectionnée."
-title = "All-In-One"
-
-[screenshot_tools.arrow]
-curved = "Courbe"
-double = "Double"
-fancy = "Élégante"
-standard = "Standard"
-
-[screenshot_tools.color]
-custom = "Personnalisée…"
-black = "Noir"
-blue = "Bleu"
-eyedropper = "Prélever une couleur à l'écran"
-favorites_full = "Vous avez atteint la limite de couleurs enregistrées. Retirez-en une pour en ajouter une autre."
-green = "Vert"
-orange = "Orange"
-pink = "Rose"
-purple = "Violet"
-red = "Rouge"
-remove_hint = "Option-clic pour retirer"
-save_color = "Enregistrer la couleur"
-teal = "Turquoise"
-white = "Blanc"
-yellow = "Jaune"
-
-[screenshot_tools.control]
-arrow_style = "Style de flèche"
-color = "Couleur"
-counter_style = "Style du compteur"
-lock_canvas = "Verrouiller le canevas"
-points = "{size} pt"
-redact_style = "Style de masquage"
-size_label = "Taille"
-spotlight_shape = "Forme du projecteur"
-text_style = "Style de texte"
-thickness = "Épaisseur"
-
-[screenshot_tools.counter]
-size_label = "Taille :"
-starting_number = "Numéro de départ :"
-
-[screenshot_tools.redact]
-black_out = "Noircir"
-pixelate = "Pixeliser"
-secure_blur = "Flou (sûr)"
-smooth_blur = "Flou (doux)"
-
-[screenshot_tools.settings]
-description = "Comment dessinent les outils de l'éditeur de captures."
-draw_shadow = "Ombre sous les objets"
-inverse_arrow = "Inverser le sens des flèches"
-inverse_arrow_description = "Maintenez Option en dessinant pour inverser le comportement."
-show_color_names = "Afficher le nom des couleurs"
-smooth_drawing = "Dessin lissé"
-title = "Annoter"
-
-[screenshot_tools.spotlight]
-ellipse = "Ellipse"
-rectangle = "Rectangle"
-rounded_rectangle = "Rectangle arrondi"
-
-[screenshot_tools.text_styles]
-boxed = "Encadré"
-mono = "Mono"
-mono_box = "Encadré mono"
-outlined = "Contour"
-rounded = "Arrondi"
-rounded_box = "Encadré arrondi"
-sample = "Texte"
-standard = "Standard"
-
-[screenshot_tools.tool]
-arrow = "Flèche"
-counter = "Compteur"
-draw = "Dessin"
-ellipse = "Ellipse"
-filled_rectangle = "Rectangle plein"
-highlighter = "Surligneur"
-line = "Ligne"
-move_tool = "Déplacer"
-rectangle = "Rectangle"
-redact = "Masquer"
-spotlight = "Projecteur"
-text_tool = "Texte"
-with_key = "{action} ({key})"
-
-
-[screenshot_canvas.add]
-choose_file = "Choisir un fichier…"
-move_bottom = "Déplacer en dessous"
-move_image = "Déplacer l'image ajoutée"
-move_left = "Déplacer à gauche"
-move_right = "Déplacer à droite"
-move_top = "Déplacer au-dessus"
-take_screenshot = "Prendre une capture"
-
-[screenshot_canvas.background]
-add_preset = "Ajouter un préréglage…"
-alignment = "Alignement"
-auto_balance = "Équilibrage auto"
-blurred = "Flou"
-corners = "Coins"
-default_preset = "Préréglage par défaut"
-gradients = "Dégradés"
-inset = "Marge intérieure"
-none = "Aucun"
-plain_color = "Couleur unie"
-preset_base = "Préréglage"
-preset_name_prompt = "Saisissez le nom du préréglage :"
-presets = "Préréglages…"
-ratio = "Format"
-remove_presets = "Supprimer tous les préréglages"
-show_less = "Afficher moins"
-show_more = "Afficher plus"
-wallpapers = "Fonds d'écran"
-
-[screenshot_canvas.bottom]
-copy = "Copier dans le presse-papiers"
-drag_me = "Glissez-moi"
-pin = "Épingler à l'écran"
-share = "Partager"
-upload = "Envoyer vers le cloud"
-
-[screenshot_canvas.close]
-detail = "Vos modifications restent dans votre bibliothèque Cap dans tous les cas."
-title = "Enregistrer la capture avant de fermer ?"
-
-[screenshot_canvas.crop]
-crop = "Rogner"
-custom_ratio = "Format personnalisé"
-fill = "Couleur de remplissage"
-flatten = "Aplatir les annotations"
-flatten_hint = "(elles font partie de l’image)"
-flip_horizontal = "Retourner horizontalement"
-freeform = "Libre"
-height = "Hauteur :"
-image_size = "{width} × {height} px"
-image_size_label = "Taille de l'image :"
-keeps_ratio = "La largeur et la hauteur gardent les proportions de l'image."
-original_ratio = "Format d'origine"
-percent = "pourcentage"
-pixels = "pixels"
-resize = "Redimensionner"
-revert = "Revenir à l'original"
-rotate = "Pivoter"
-snap_hint = "Maintenez Commande ⌘ pour désactiver le magnétisme."
-snap_to_edges = "Aimanter aux bords"
-square = "Carré"
-width = "Largeur :"
-
-[screenshot_canvas.fill]
-auto = "Auto"
-black = "Noir"
-custom = "Couleur personnalisée…"
-gray = "Gris"
-transparent = "Transparent"
-white = "Blanc"
-
-[screenshot_canvas.header]
-add_screenshot = "Ajouter une capture"
-background = "Ajouter un fond (B)"
-crop_resize = "Rogner et redimensionner (K)"
-
-[screenshot_canvas.save]
-done_tooltip = "Enregistrer et quitter (⌘S)"
-failed = "Un problème est survenu lors de l'enregistrement de votre fichier."
-format_help = "Choisissez « Projet Cap » pour modifier la capture plus tard, sinon un autre format."
-format_image = "Image {format}"
-format_label = "Format :"
-project = "Projet Cap"
-redactions_detail = "Pour partager une capture en masquant des données sensibles, enregistrez-la plutôt comme image."
-redactions_title = "Les masquages resteront modifiables"
-save_as = "Enregistrer sous…"
-save_as_tooltip = "Choisir l'emplacement d'export (⇧⌘S)"
-
-[screenshot_canvas.settings]
-always_on_top = "Toujours au premier plan"
-auto_expand = "Agrandir le canevas automatiquement"
-auto_expand_help = "Redimensionne le canevas pour que toutes les annotations tiennent."
-dock_icon = "Afficher l'icône dans le Dock"
-remember_background = "Se souvenir si l'outil Fond était ouvert"
-title = "Éditeur de captures"
-
-[screenshot_canvas.zoom]
-fit = "Ajuster au canevas"

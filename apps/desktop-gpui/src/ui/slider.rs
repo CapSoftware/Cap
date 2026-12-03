@@ -92,8 +92,6 @@ pub struct Slider {
 #[derive(Debug, Clone)]
 struct ThumbStyle {
     size: Pixels,
-    /// A pill knob wider than it is tall; round (`size` across) when unset.
-    width: Option<Pixels>,
     fill: Hsla,
     border: Option<Hsla>,
     shadow: Vec<gpui::BoxShadow>,
@@ -156,7 +154,6 @@ impl Slider {
         let top = px(-(f32::from(size) - f32::from(self.track_height)) / 2.);
         self.thumb = Some(ThumbStyle {
             size,
-            width: None,
             fill,
             border,
             shadow: Vec::new(),
@@ -202,13 +199,6 @@ impl Slider {
     pub fn thumb_shadow(mut self) -> Self {
         if let Some(thumb) = self.thumb.as_mut() {
             thumb.shadow = crate::theme::thumb_shadow();
-        }
-        self
-    }
-
-    pub fn thumb_width(mut self, width: Pixels) -> Self {
-        if let Some(thumb) = self.thumb.as_mut() {
-            thumb.width = Some(width);
         }
         self
     }
@@ -322,9 +312,8 @@ impl RenderOnce for Slider {
                             .absolute()
                             .top(thumb.top)
                             .left(gpui::relative(fraction))
-                            .ml(px(-f32::from(thumb.width.unwrap_or(thumb.size)) / 2.))
-                            .w(thumb.width.unwrap_or(thumb.size))
-                            .h(thumb.size)
+                            .ml(px(-f32::from(thumb.size) / 2.))
+                            .size(thumb.size)
                             .rounded_full()
                             .bg(thumb.fill)
                             .shadow(thumb.shadow.clone())

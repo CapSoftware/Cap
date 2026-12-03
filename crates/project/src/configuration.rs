@@ -31,35 +31,6 @@ pub enum AspectRatio {
     Square,
     Classic,
     Tall,
-    /// 5 : 4
-    FiveByFour,
-    /// 3 : 2
-    ThreeByTwo,
-    /// 4 : 5
-    FourByFive,
-}
-
-/// Where a project file keeps a ratio an older Cap does not know: `aspectRatio`
-/// holds the nearest one it does, so that version still opens the project.
-const EXACT_ASPECT_RATIO_KEY: &str = "aspectRatioExact";
-
-impl AspectRatio {
-    /// One of the five ratios every Cap version can read.
-    pub fn is_legacy(&self) -> bool {
-        matches!(
-            self,
-            Self::Wide | Self::Vertical | Self::Square | Self::Classic | Self::Tall
-        )
-    }
-
-    /// The nearest ratio an older Cap can read.
-    pub fn legacy(&self) -> Self {
-        match self {
-            Self::FiveByFour | Self::ThreeByTwo => Self::Classic,
-            Self::FourByFive => Self::Tall,
-            other => other.clone(),
-        }
-    }
 }
 
 pub type Color = [u16; 3];
@@ -3381,140 +3352,6 @@ pub struct Annotation {
     pub mask_level: Option<f64>,
     #[serde(default)]
     pub points: Option<Vec<[f64; 2]>>,
-    // Older builds reject a whole project when an annotation `type` is
-    // unknown, so new tools keep one of the six original types and carry the
-    // rest here, where older builds ignore it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub style: Option<AnnotationStyle>,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum AnnotationKind {
-    Line,
-    FilledRectangle,
-    Highlighter,
-    Spotlight,
-    Counter,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum ArrowStyle {
-    Standard,
-    Fancy,
-    Curved,
-    Double,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum TextStyle {
-    Standard,
-    Rounded,
-    Outlined,
-    Mono,
-    Box,
-    MonoBox,
-    RoundedBox,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum RedactStyle {
-    Pixelate,
-    SecureBlur,
-    SmoothBlur,
-    BlackOut,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum SpotlightShape {
-    Rectangle,
-    RoundedRectangle,
-    Ellipse,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum CounterStyle {
-    Numbers,
-    UpperLetters,
-    Roman,
-    LowerLetters,
-}
-
-#[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AnnotationStyle {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub kind: Option<AnnotationKind>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub arrow_style: Option<ArrowStyle>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub bend: Option<f64>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub text_style: Option<TextStyle>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub redact_style: Option<RedactStyle>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub spotlight_shape: Option<SpotlightShape>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub counter_style: Option<CounterStyle>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub counter_start: Option<i64>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_option"
-    )]
-    pub shadow: Option<bool>,
-}
-
-fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 impl Annotation {
@@ -3696,8 +3533,6 @@ struct MigrationKeys {
     screen_motion_blur: bool,
     #[serde(default)]
     camera: Option<LegacyCameraKeys>,
-    #[serde(rename = "aspectRatioExact", default)]
-    aspect_ratio_exact: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -4119,13 +3954,6 @@ impl ProjectConfiguration {
             keep_unreadable_config(&config_path, config_str.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
-        if let Some(exact) = migration_keys
-            .as_ref()
-            .and_then(|keys| keys.aspect_ratio_exact.clone())
-            .and_then(|value| serde_json::from_value::<AspectRatio>(value).ok())
-        {
-            config.aspect_ratio = Some(exact);
-        }
         let cursor_motion_blur = config.cursor.motion_blur.clamp(0.0, 1.0);
         let screen_motion_blur = config.screen_motion_blur.clamp(0.0, 1.0);
         let needs_motion_blur_clamp = (config.cursor.motion_blur - cursor_motion_blur).abs()
@@ -4208,22 +4036,6 @@ impl ProjectConfiguration {
         Ok(config)
     }
 
-    /// The project file's JSON. A ratio older versions do not know goes in
-    /// `aspectRatioExact`, with its nearest known ratio in `aspectRatio`.
-    pub fn to_file_json(&self) -> Result<String, serde_json::Error> {
-        match &self.aspect_ratio {
-            Some(ratio) if !ratio.is_legacy() => {
-                let mut value = serde_json::to_value(self)?;
-                if let Some(object) = value.as_object_mut() {
-                    object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
-                    object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
-                }
-                serde_json::to_string_pretty(&value)
-            }
-            _ => serde_json::to_string_pretty(self),
-        }
-    }
-
     pub fn write(&self, project_path: impl AsRef<Path>) -> Result<(), std::io::Error> {
         self.validate()
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -4233,7 +4045,7 @@ impl ProjectConfiguration {
         let temp_path = tempfile::TempPath::from_path(
             project_path.join(format!(".project-config-{}.json.tmp", uuid::Uuid::new_v4())),
         );
-        let config = self.to_file_json()?;
+        let config = serde_json::to_string_pretty(self)?;
         let mut file = std::fs::File::create(&temp_path)?;
         file.write_all(config.as_bytes())?;
         file.sync_all()?;
@@ -4417,79 +4229,6 @@ fn keep_unreadable_config(config_path: &Path, contents: &[u8]) {
 mod tests {
     use super::*;
     use serde_json::Value;
-
-    #[test]
-    fn new_ratios_degrade_for_older_versions_and_come_back_for_new_ones() {
-        // The ratio enum as every earlier Cap version has it.
-        #[derive(Deserialize, Debug, PartialEq)]
-        #[serde(rename_all = "camelCase")]
-        enum OldAspectRatio {
-            Wide,
-            Vertical,
-            Square,
-            Classic,
-            Tall,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", default)]
-        #[derive(Default)]
-        struct OldConfig {
-            aspect_ratio: Option<OldAspectRatio>,
-        }
-
-        for (ratio, old) in [
-            (AspectRatio::FiveByFour, OldAspectRatio::Classic),
-            (AspectRatio::ThreeByTwo, OldAspectRatio::Classic),
-            (AspectRatio::FourByFive, OldAspectRatio::Tall),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut config = ProjectConfiguration::default();
-            config.aspect_ratio = Some(ratio.clone());
-            config.write(dir.path()).unwrap();
-            let file = std::fs::read_to_string(dir.path().join("project-config.json")).unwrap();
-            let older: OldConfig = serde_json::from_str(&file).unwrap();
-            assert_eq!(older.aspect_ratio, Some(old), "{ratio:?}");
-            let reloaded = ProjectConfiguration::load(dir.path()).unwrap();
-            assert_eq!(
-                serde_json::to_value(&reloaded.aspect_ratio).unwrap(),
-                serde_json::to_value(Some(&ratio)).unwrap()
-            );
-        }
-
-        let mut classic = ProjectConfiguration::default();
-        classic.aspect_ratio = Some(AspectRatio::Classic);
-        assert_eq!(
-            classic.to_file_json().unwrap(),
-            serde_json::to_string_pretty(&classic).unwrap(),
-            "known ratios write exactly as before"
-        );
-        assert!(!classic.to_file_json().unwrap().contains("aspectRatioExact"));
-    }
-
-    #[test]
-    fn aspect_ratios_keep_their_names_and_add_three() {
-        let names = [
-            (AspectRatio::Wide, "wide"),
-            (AspectRatio::Vertical, "vertical"),
-            (AspectRatio::Square, "square"),
-            (AspectRatio::Classic, "classic"),
-            (AspectRatio::Tall, "tall"),
-            (AspectRatio::FiveByFour, "fiveByFour"),
-            (AspectRatio::ThreeByTwo, "threeByTwo"),
-            (AspectRatio::FourByFive, "fourByFive"),
-        ];
-        for (ratio, name) in names {
-            assert_eq!(
-                serde_json::to_value(&ratio).unwrap(),
-                Value::String(name.into())
-            );
-            let back: AspectRatio = serde_json::from_value(Value::String(name.into())).unwrap();
-            assert_eq!(
-                serde_json::to_value(&back).unwrap(),
-                Value::String(name.into())
-            );
-        }
-    }
 
     #[test]
     fn new_projects_use_the_newer_screen_motion_and_saved_ones_keep_theirs() {

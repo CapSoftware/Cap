@@ -2550,7 +2550,6 @@ impl MainWindow {
     /// Called when the overlays are dismissed (Escape, their close button) so
     /// the armed tile stops looking armed.
     pub fn clear_target(&mut self, cx: &mut Context<Self>) {
-        crate::screenshot_entry::picker_closed();
         self.end_capture_mode(cx);
         if self.target.take().is_some() {
             cx.notify();
@@ -2935,9 +2934,6 @@ impl MainWindow {
         capture_mode: Option<Mode>,
         cx: &mut Context<Self>,
     ) {
-        // Re-armed for something else: a text capture waiting on the picker
-        // is over. `text_capture::start` sets its own after arming.
-        crate::text_capture::cancel_pending();
         self.capture_mode = capture_mode;
         if kind == TargetType::Window {
             self.selected_window = match auto_window_title() {
@@ -6329,9 +6325,9 @@ impl MainWindow {
                 "icons/copy.svg",
                 tr::settings::screenshots::copy(),
                 {
-                    let bundle = bundle.clone();
+                    let png = png.clone();
                     move |_, _, cx| {
-                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
+                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
                         cx.spawn(async move |_| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");

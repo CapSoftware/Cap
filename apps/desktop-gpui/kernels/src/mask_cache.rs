@@ -1,4 +1,4 @@
-use crate::screenshot::{Redaction, mask_filter, redact_filter};
+use crate::screenshot::mask_filter;
 use std::{collections::HashSet, hash::Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,23 +17,10 @@ pub struct MaskRequest {
     pub region: (u32, u32, u32, u32),
     pub pixelate: bool,
     pub level: u64,
-    pub redaction: Redaction,
-    pub seed: u64,
 }
 
 impl MaskRequest {
     pub fn filter(&self, rgba: &[u8]) -> Option<image::RgbaImage> {
-        if self.redaction != Redaction::Legacy {
-            return redact_filter(
-                rgba,
-                self.frame.size.0,
-                self.frame.size.1,
-                self.region,
-                self.redaction,
-                f64::from_bits(self.level),
-                self.seed,
-            );
-        }
         mask_filter(
             rgba,
             self.frame.size.0,
@@ -228,8 +215,6 @@ mod tests {
                 region: (index as u32 * 4, 4, 32, 24),
                 pixelate: false,
                 level: 16_f64.to_bits(),
-                redaction: Redaction::Legacy,
-                seed: 0,
             })
             .collect()
     }

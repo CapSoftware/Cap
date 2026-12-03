@@ -89,11 +89,7 @@ pub enum TrayItem {
     MeetingOpenNotes,
     MeetingNewNote,
     MeetingEvent(String),
-    Shot(crate::screenshot_entry::ShotAction),
-    PinLastScreenshot,
-    TogglePins,
-    UnlockPins,
-    CloseAllPins,
+    RestoreLastCapture,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -159,14 +155,6 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/window.svg") as &[u8],
     ),
     ("area", include_bytes!("../assets/icons/area.svg") as &[u8]),
-    (
-        "text",
-        include_bytes!("../assets/icons/scan-text.svg") as &[u8],
-    ),
-    (
-        "all_in_one",
-        include_bytes!("../assets/icons/corners.svg") as &[u8],
-    ),
     (
         "screenshot",
         include_bytes!("../assets/icons/screenshot.svg") as &[u8],
@@ -258,11 +246,6 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
-        TrayItem::Shot(action) => Some(screenshots::symbol(
-            *action,
-            screenshots::desktop_icons_hidden(),
-        )),
-        TrayItem::PinLastScreenshot => Some("pin"),
         _ => None,
     }
 }
@@ -644,6 +627,10 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         tr::tray::view_all_screenshots(),
         TrayItem::ViewAllScreenshots,
     ));
+    entries.push(Entry::item(
+        tr::screenshot_card::restore_last(),
+        TrayItem::RestoreLastCapture,
+    ));
 
     entries.push(Entry::Separator);
     entries.push(Entry::icon_item(
@@ -702,10 +689,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
-        TrayItem::Shot(action) => Some(HotkeyAction::for_shot(*action)),
-        TrayItem::PinLastScreenshot => Some(HotkeyAction::PinLastScreenshot),
-        TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
-        TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
+        TrayItem::RestoreLastCapture => Some(HotkeyAction::RestoreLastCapture),
         _ => None,
     }
 }
@@ -736,19 +720,11 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
-    screenshots::insert(&mut entries, screenshots::entries(&screenshots::state(cx)));
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
-    pins::insert(&mut entries, pins::entries(&pins::state(cx)));
     decorate_accelerators(&mut entries, cx);
     entries
-}
-
-
-
-pub fn refresh_desktop_icons(cx: &mut App) {
-    refresh_menu(cx);
 }
 
 static LOGS_UPLOADING: AtomicBool = AtomicBool::new(false);
@@ -841,6 +817,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             app_windows::open_settings(Page::Screenshots, cx);
             cx.activate(true);
         }
+        TrayItem::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
@@ -880,25 +857,14 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::MeetingEvent(id) => {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
-        // The menu row, not the shortcut: the click's held keys count.
-        TrayItem::Shot(crate::screenshot_entry::ShotAction::Fullscreen) => {
-            take_display_screenshot(cx)
-        }
-        TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
-        TrayItem::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
-        TrayItem::TogglePins => crate::pinned_screenshots::toggle_visibility(cx),
-        TrayItem::UnlockPins => crate::pinned_screenshots::unlock_all(cx),
-        TrayItem::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
-/// A menu row's fullscreen capture, with the keys held with the click.
 fn take_display_screenshot(cx: &mut App) {
     let display = scap_targets::Display::get_containing_cursor()
         .unwrap_or_else(scap_targets::Display::primary);
-    crate::screenshot::take_screenshot_with(
+    crate::screenshot::take_screenshot(
         cap_recording::sources::screen_capture::ScreenCaptureTarget::Display { id: display.id() },
-        crate::screenshot_wiring::held_capture_options(),
         cx,
     );
 }
@@ -1027,15 +993,6 @@ pub fn describe_menu(entries: &[Entry]) -> String {
 /// that.
 ///
 /// `CAP_GPUI_TRAY_DUMP=<path>` writes [`describe_menu`] of the live menu.
-/// The demo hook's way to show the menu; see `mac::demo_open_menu`.
-#[cfg(debug_assertions)]
-pub fn demo_open_menu(hold: f64, cx: &App) {
-    #[cfg(target_os = "macos")]
-    mac::demo_open_menu(hold, cx);
-    #[cfg(not(target_os = "macos"))]
-    let _ = (hold, cx);
-}
-
 pub fn drive_from_env(cx: &mut App) {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     timeline_from_env(cx);
@@ -1069,14 +1026,6 @@ pub fn drive_from_env(cx: &mut App) {
             }
             let Some(spec) = spec else { return };
             for spec in spec.split(';').filter(|spec| !spec.is_empty()) {
-                #[cfg(all(debug_assertions, target_os = "macos"))]
-                if let Some(hold) = spec
-                    .strip_prefix("open_menu:")
-                    .and_then(|hold| hold.parse::<f64>().ok())
-                {
-                    mac::demo_open_menu(hold, cx);
-                    continue;
-                }
                 match harness_item(spec, cx) {
                     Some(item) => handle_item(item, cx),
                     None if spec == "stop" => stop_recording(cx),
@@ -1158,9 +1107,6 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
             .and_then(|next| next.event_id)
             .map(TrayItem::MeetingEvent);
     }
-    if let Some(key) = spec.strip_prefix("shot:") {
-        return crate::screenshot_entry::ShotAction::from_store_key(key).map(TrayItem::Shot);
-    }
     if let Some(index) = spec.strip_prefix("previous:") {
         let index: usize = index.parse().ok()?;
         let item = previous_items(cx).into_iter().nth(index)?;
@@ -1171,19 +1117,13 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "record_display" => TrayItem::RecordDisplay,
         "record_window" => TrayItem::RecordWindow,
         "record_area" => TrayItem::RecordArea,
-        "screenshot_previous_area" => TrayItem::Shot(crate::screenshot_entry::ShotAction::PreviousArea),
-        "screenshot_self_timer" => TrayItem::Shot(crate::screenshot_entry::ShotAction::SelfTimer),
-        "capture_text" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Text),
-        "all_in_one" => TrayItem::Shot(crate::screenshot_entry::ShotAction::AllInOne),
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
-        "restore_last_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::RestoreLastCapture),
-        "capture_history" => TrayItem::Shot(crate::screenshot_entry::ShotAction::CaptureHistory),
+        "restore_last_capture" => TrayItem::RestoreLastCapture,
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
-        "desktop_icons" => TrayItem::Shot(crate::screenshot_entry::ShotAction::ToggleDesktopIcons),
         "quit" => TrayItem::Quit,
         "mode_studio" => TrayItem::ModeStudio,
         "mode_instant" => TrayItem::ModeInstant,
@@ -1191,12 +1131,6 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "meeting_toggle" => TrayItem::MeetingToggle,
         "meeting_open" => TrayItem::MeetingOpenNotes,
         "meeting_new_note" => TrayItem::MeetingNewNote,
-        "pin_image" => TrayItem::Shot(crate::screenshot_entry::ShotAction::PinImage),
-        "pin_last" => TrayItem::PinLastScreenshot,
-        "toggle_pins" => TrayItem::TogglePins,
-        "unlock_pins" => TrayItem::UnlockPins,
-        "close_pins" => TrayItem::CloseAllPins,
-        "scrolling_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Scrolling),
         _ => return None,
     })
 }
@@ -1206,8 +1140,6 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
 // ---------------------------------------------------------------------------
 
 pub mod meetings;
-pub mod screenshots;
-mod pins;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
@@ -1295,7 +1227,6 @@ mod mac {
             /// the tag.
             #[unsafe(method(capTrayItem:))]
             fn tray_item(&self, sender: &NSMenuItem) {
-                crate::screenshot_wiring::note_click_keys();
                 post(sender.tag());
             }
 
@@ -1787,42 +1718,6 @@ mod mac {
         image.setTemplate(true);
         item.setImage(Some(&image));
         crate::platform::set_nsmenu_item_prefers_visible_image(item);
-    }
-
-    /// `CAP_GPUI_AUTO_TRAY=open_menu:<seconds>`: open the menu as a click on the
-    /// status item would, and close it after `hold` seconds, for recording
-    /// the menu on a machine where synthetic clicks are dropped.
-    #[cfg(debug_assertions)]
-    pub(super) fn demo_open_menu(hold: f64, cx: &App) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let Some(tray) = cx.try_global::<Tray>() else {
-            return;
-        };
-        let Some(button) = tray.status_item.button(mtm) else {
-            return;
-        };
-        if let Some(menu) = tray.menu.clone() {
-            let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
-                menu.cancelTracking();
-            });
-            let timer =
-                unsafe { NSTimer::timerWithTimeInterval_repeats_block(hold, false, &block) };
-            unsafe {
-                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSEventTrackingRunLoopMode);
-            }
-        }
-        // After this update returns: the click runs the menu's own tracking
-        // loop, which must not run under a gpui borrow.
-        unsafe {
-            let _: () = msg_send![
-                &*button,
-                performSelector: sel!(performClick:),
-                withObject: None::<&objc2::runtime::AnyObject>,
-                afterDelay: 0.0f64
-            ];
-        }
     }
 
     pub(super) fn start_option_tracking() {
@@ -2326,7 +2221,6 @@ fn _global_bound<T: Global>() {}
 mod tests {
     use super::*;
 
-
     #[test]
     fn titles_truncate_at_thirty_characters() {
         assert_eq!(truncate_title("short"), "short");
@@ -2606,6 +2500,7 @@ mod tests {
             "Previous",
             "View all recordings",
             "View all screenshots",
+            "Restore Last Capture",
             "-",
             "Import Media...",
             "Settings",
@@ -2844,7 +2739,6 @@ mod tests {
             ]
         );
     }
-
 
     #[test]
     fn screenshot_mode_drops_take_a_screenshot_and_recording_mode_keeps_it() {

@@ -497,9 +497,9 @@ record_area = "Record an area"
 record_display = "Record a display"
 record_window = "Record a window"
 restart = "Restart recording"
-screenshot_area = "Capture Area"
-screenshot_display = "Capture Fullscreen"
-screenshot_window = "Capture Window"
+screenshot_area = "Screenshot an area"
+screenshot_display = "Screenshot the display"
+screenshot_window = "Screenshot a window"
 start_instant = "Start Instant recording"
 start_selected = "Start in selected mode"
 start_studio = "Start Studio recording"
@@ -1839,6 +1839,7 @@ zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
 
 [screenshot_editor.annotation]
+default_text = { text = "Text", context = "Initial content of a new text annotation drawn on a screenshot." }
 done = "Done"
 fill = "Fill"
 intensity = "Intensity"
@@ -1846,6 +1847,14 @@ mask_style = { text = "Style", context = "Picks how a mask hides content: blur o
 pixelate = "Pixelate"
 stroke = { text = "Stroke", context = "Outline colour of a shape annotation." }
 transparent = "Transparent"
+
+[screenshot_editor.aspect]
+auto = { text = "Auto", context = "Aspect ratio follows the image. Shown in an 80px button." }
+classic = "Classic ⋅4:3"
+square = "Square ⋅1:1"
+tall = "Tall ⋅3:4"
+vertical = "Vertical ⋅9:16"
+wide = "Wide ⋅16:9"
 
 [screenshot_editor.background]
 animated_gradient = "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it."
@@ -1885,13 +1894,24 @@ too_large = { text = "Image dimensions exceed maximum: {width}x{height}", contex
 upgrade_required = "This feature requires an upgraded plan"
 upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
+[screenshot_editor.header]
+aspect_ratio = "Aspect Ratio"
+copy = "Copy to Clipboard"
+crop_image = "Crop Image"
+more_actions = "More Actions"
+
 [screenshot_editor.layers]
 empty = "No layers yet"
 empty_hint = "Use the tools above to add annotations"
 reorder_hint = "Drag to reorder • Top = front"
 title = "Layers"
 
+[screenshot_editor.menu]
+delete = "Delete"
+open_folder = "Open Folder"
+
 [screenshot_editor.share]
+create_link = "Create shareable link"
 preparing = "Preparing upload"
 rendering = "Rendering screenshot"
 uploading = "Uploading screenshot"
@@ -1921,6 +1941,7 @@ circle = "Circle"
 draw = "Draw"
 mask = "Mask"
 rectangle = "Rectangle"
+select = "Select"
 text_label = "Text"
 
 [transcription.download]
@@ -4639,237 +4660,20 @@ heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
-[shot_entry.menu]
-all_in_one = { text = "All-In-One", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
-capture_area = "Capture Area"
-capture_fullscreen = "Capture Fullscreen"
-capture_history = "Capture History..."
-capture_previous_area = "Capture Previous Area"
-capture_text = "Capture Text (OCR)"
-capture_window = "Capture Window"
-hide_desktop_icons = "Hide Desktop Icons"
-open = { text = "Open...", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
-pin_to_screen = { text = "Pin to the Screen...", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
-scrolling_capture = "Scrolling Capture"
-self_timer = "Self-Timer"
-show_desktop_icons = "Show Desktop Icons"
-
-[shot_entry.label]
-all_in_one = "All-In-One"
-area_annotate = "Capture Area & Annotate"
-area_copy = "Capture Area & Copy to Clipboard"
-area_pin = "Capture Area & Pin to the Screen"
-area_save = "Capture Area & Save"
-copy_text = "Capture Text"
-desktop_icons = "Toggle Desktop Icons"
-history = "Open Capture History"
-open_file = "Open File"
-pin_image = "Choose and Pin an Image"
-previous_area = "Capture Previous Area"
-restore_last = "Restore Last Capture"
-scrolling = "Scrolling Capture"
-self_timer = "Self-Timer"
-
-[shot_entry.effect]
-all_in_one = { text = "choose an area, window or display and what to do with it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
-area_annotate = "select an area and open it in the editor"
-area_copy = "select an area and copy it to your clipboard"
-area_pin = "select an area and pin it above your windows"
-area_save = "select an area and save it to your library without opening anything"
-copy_text = "select an area and copy the text in it"
-desktop_icons = "hide your desktop icons, or show them again"
-history = "see your recent captures"
-open_file = "choose an image and open it in the editor"
-pin_image = "choose an image and pin it above your windows"
-previous_area = "capture the area you selected last time"
-restore_last = "bring back the last capture you closed"
-scrolling = "capture a page longer than your screen"
-self_timer = "capture your screen after a short countdown"
-
-[shot_entry.sentence]
-all_in_one = "Choose an area, window or display and what to do with it."
-area_annotate = "Select an area and open it in the editor."
-area_copy = "Select an area and copy it to your clipboard."
-area_pin = "Select an area and pin it above your windows."
-area_save = "Select an area and save it to your library without opening anything."
-copy_text = "Select an area and copy the text in it."
-desktop_icons = "Hide your desktop icons, or show them again."
-history = "See your recent captures."
-open_file = "Choose an image and open it in the editor."
-pin_image = "Choose an image and pin it above your windows."
-previous_area = "Capture the area you selected last time."
-restore_last = "Bring back the last capture you closed."
-scrolling = "Capture a page longer than your screen."
-self_timer = "Capture your screen after a short countdown."
-
-[shot_entry.sections]
-annotate = "Annotate"
-general = "General"
-ocr = "OCR"
-pin = "Pin"
-scrolling = "Scrolling Capture"
-
-[shot_entry.shortcuts]
-no_results = "No shortcuts match."
-not_disabled = "It looks like you haven't disabled Screenshots shortcuts."
-options_title = "Options"
-reserved = "Shortcut is reserved for macOS"
-restore_cancel = "Cancel"
-restore_confirm = "Restore"
-restore_defaults = "Restore Defaults"
-restore_message = "Every shortcut on this page goes back to how Cap ships. Shortcuts you set are removed."
-restore_title = "Restore default shortcuts?"
-search = "Search shortcuts"
-show_how = "Show Me How"
-use_system_defaults = "Use System Default Shortcuts..."
-
-[shot_entry.defaults]
-all_in_one_accept = "Use ⇧⌘5"
-all_in_one_cancel = "Not Now"
-all_in_one_message = "Do you want to assign the system default shortcut to All-In-One?"
-all_in_one_title = "Use the same shortcut as macOS?"
-done = "Done"
-intro_accept = "Yes!"
-intro_cancel = "No, thanks"
-intro_message = "Do you want to assign shortcuts to Cap?"
-intro_title = "Set as default screenshot tool?"
-later = "I'll do it later"
-not_disabled_title = "Shortcuts not disabled"
-ok = "OK"
-
-[shot_entry.steps]
-four = "4.  Turn off all shortcuts."
-one_after = "."
-one_before = "1.  Open "
-one_link = "System Settings"
-three = "3.  Choose **Screenshots** from the list on the left."
-two = "2.  Open **Keyboard** panel and click on **Keyboard Shortcuts...** button."
-
-[shot_entry.onboarding]
-description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
-set_up = { text = "Set Up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
-title = "Set Cap as your screenshot tool?"
-
-[screenshot_output.output]
-background = "Background preset"
-background_description = "Adds a background to every new screenshot. Hold Shift while capturing to skip it."
-border = "Add 1px border to all screenshots"
-format = "File format"
-none = "None"
-quality = "Quality"
-quality_value = "{value}%"
-scale = "Scale Retina screenshots to 1x"
-srgb = "Convert to sRGB profile"
-title = "Output"
-
-[screenshot_output.export]
-choose = "Choose…"
-description = "The folder Save uses for screenshots: from the capture card, After Capture and the editor."
-desktop = "Desktop"
-location = "Export location"
-title = "Export"
-
-[screenshot_output.file_name]
-ask = "Ask for name after every capture"
-customize = "Customize…"
-format = "File name format"
-hint = "Type text and drag items into the field to create a custom format."
-preview_label = "Preview:"
-remove_illegal = "Remove illegal characters"
-restore = "Restore defaults"
-retina_suffix = "Add \"@2x\" suffix to Retina screenshots"
-retina_suffix_description = "Helps other apps show Retina screenshots at the right size."
-start_number = "Auto-increment starts at"
-title = "File name"
-use_utc = "Use UTC time zone"
-
-[screenshot_output.token]
-am_pm = "AM/PM"
-app_name = "App name"
-day = "Day"
-hour = "Hour"
-increment = "Auto-increment"
-minutes = "Minutes"
-month = "Month (numeric)"
-month_name = "Month (name)"
-random = "Random characters"
-seconds = "Seconds"
-weekday = "Day of week"
-window_title = "Window title"
-with_colon = "{label}:"
-year = "Year"
-
-[screenshot_output.clipboard]
-description = "What Copy puts on the clipboard. Change it if pasting doesn't work in an app or clipboard manager."
-file = "File only"
-file_and_image = "File & Image (default)"
-image = "Image only"
-label = "Copy to clipboard"
-title = "Clipboard"
-
-[screenshot_output.sounds]
-classic = "Classic"
-eight_bit = "8-Bit"
-play = "Play sounds"
-pop = "Pop"
-shutter = "Shutter sound"
-subtle = "Subtle"
-system_default = "System default"
-title = "Sounds"
-
-[screenshot_output.preset]
-black = "Black"
-gradient = "Gradient {number}"
-white = "White"
-
-[screenshot_output.name_prompt]
-discard = "Discard"
-label = "File name:"
-title = "Name screenshot"
-
-[capture_overlay.action]
-previous_area = "Capture Previous Area"
-self_timer = "Self-Timer"
-
-[capture_overlay.crosshair]
-disabled = "Disabled"
-always = "Always"
-hold_command = "When ⌘ is pressed"
-hold_windows = "When Win is pressed"
-hold_super = "When Super is pressed"
-
-[capture_overlay.timer]
-hint_title = "Self-timer"
-hint_body = "Wait a few seconds after you select before the screenshot is taken."
-
-[capture_overlay.settings]
-capture_title = "Capture"
-crosshair_title = "Crosshair"
-timer_label = "Self-timer interval"
-timer_description = "How long the self-timer waits before it takes the screenshot."
-timer_value = { text = "{seconds} s", context = "{seconds} is a whole number of seconds, 1 to 99." }
-cursor_label = "Show cursor on screenshots"
-cursor_description = "Only full-screen and self-timer screenshots include it."
-freeze_label = "Freeze screen when taking a screenshot"
-freeze_description = "Select over a still of the screen to catch hover states, menus or moving content."
-coordinates_label = "Show coordinates"
-coordinates_description = "Show where the pointer is before you start selecting."
-crosshair_label = "Crosshair"
-crosshair_description = "Lines through the pointer while you select an area."
-magnifier_label = "Show magnifier"
-magnifier_description = "A close-up of the pixels under the pointer. Turn on the crosshair first."
-
 [screenshot_card]
 annotate_tooltip = "Open in editor"
 close_tooltip = "Close"
 copy = "Copy"
 copy_tooltip = "Copy to clipboard"
 pin_tooltip = "Pin to screen"
+restore_last = "Restore Last Capture"
 save = "Save"
 save_tooltip = "Save to export location"
 show_tooltip = "Show screenshots"
 upload_tooltip = "Upload and copy link"
 uploading = "Uploading"
+restore_last_effect = { text = "bring back the last closed screenshot card", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
+restore_last_sentence = "Bring back the last closed screenshot card."
 nothing_to_restore = "Nothing to restore"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 
@@ -4923,392 +4727,3 @@ save_to_export_location = "Save to export location"
 seconds = { one = "{count} second", other = "{count} seconds" }
 card_size = "Card size"
 title = "Screenshot card"
-
-[capture_output]
-background = "Background"
-choose_image = "Choose…"
-color = "Plain color"
-desktop = "Desktop wallpaper"
-follow_spaces = "Update wallpaper when switching Spaces"
-hide_now = "Hide desktop icons"
-hide_now_description_mac = "Double-click the desktop to show them again. You can still drop files on it."
-hide_while_capturing = "Hide desktop icons while capturing"
-hide_while_capturing_description = "You can set a custom wallpaper to hide desktop icons in the wallpaper settings above."
-icons_title = "Desktop icons"
-image = "Custom wallpaper"
-no_image = "No image chosen yet, so the desktop wallpaper is used."
-padding = "Padding"
-reset = "Reset Defaults"
-shadow = "Capture window shadow"
-transparent = "Transparent"
-wallpaper = "Wallpaper"
-wallpaper_description = "Set a custom wallpaper used to hide desktop icons and as the background behind window screenshots."
-wallpaper_title = "Wallpaper"
-window_description = "Hold Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below."
-window_description_mac = "Hold ⇧ Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below."
-window_title = "Window screenshots"
-with_wallpaper = "With wallpaper"
-
-[text_capture]
-overlay_pill = "OCR"
-
-[text_capture.link]
-copy = "Copy to Clipboard"
-never = "Never open links"
-open = "Open Link in Browser"
-title = "Do you want to open this link?"
-
-[text_capture.settings]
-automatic_language = "Automatically detect language"
-description = "How Capture Text reads a selection. Recognition runs on this device."
-detect_links = "Detect links"
-detect_links_description = "When the text is a single link, copy it as a link."
-keep_line_breaks = "Keep line breaks"
-keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
-language = "Language"
-title = "Text recognition"
-
-[text_capture.shortcuts]
-with_line_breaks = "Capture text with line breaks"
-with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
-with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
-without_line_breaks = "Capture text without line breaks"
-without_line_breaks_effect = "copy the text in an area as joined paragraphs"
-without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
-
-[text_capture.toast]
-failed = "Couldn't read the text"
-initializing = "Initializing text recognition. This may take up to a minute…"
-
-[pinned_screenshots]
-drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
-error_no_screenshot = "Take a screenshot first, then pin it."
-error_save = "Cap couldn't save this screenshot."
-error_title = "Couldn't pin the screenshot"
-error_unreadable = "Cap couldn't open this image."
-zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
-tooltip_lock = "Lock: fades and lets clicks through when the pointer is over it"
-tooltip_unlock = "Unlock"
-
-[pinned_screenshots.menu]
-close = "Close"
-copy = "Copy to Clipboard"
-extract_text = "Extract text"
-lock = "Lock"
-open_in_editor = "Open in Editor"
-save = "Save As..."
-border = "Border"
-opacity = "Opacity"
-rounded_corners = "Rounded Corners"
-shadow = "Shadow"
-zoom = "Zoom"
-
-[pinned_screenshots.settings]
-border = "Border"
-description = "How screenshots you pin to the screen look."
-rounded_corners = "Rounded corners"
-shadow = "Shadow"
-title = "Pinned screenshots"
-
-[pinned_screenshots.shortcuts]
-close_all = "Close all pins"
-close_all_effect = "close every pinned screenshot"
-close_all_sentence = "Close every pinned screenshot."
-pin_last = "Pin last screenshot"
-pin_last_effect = "pin your last screenshot to the screen"
-pin_last_sentence = "Pin your last screenshot to the screen."
-toggle = "Show or hide pins"
-toggle_effect = "show or hide your pinned screenshots"
-toggle_sentence = "Show or hide your pinned screenshots."
-
-[pinned_screenshots.tray]
-close_all = "Close All Pins"
-hide_pins = "Hide Pins"
-pin_last = "Pin Last Screenshot"
-show_pins = "Show Pins"
-unlock_pins = "Unlock Pins"
-
-[capture_history]
-all = "All"
-clear_all = "Clear All"
-clear_body = "Your screenshots and recordings stay in your library."
-clear_history = "Clear History..."
-clear_title = "Clear capture history?"
-copy = "Copy"
-days_ago = { one = "{count} day ago", other = "{count} days ago" }
-dont_ask = "Don't ask for confirmation"
-hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
-just_now = "Just now"
-keep_history = "Keep History"
-minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
-nothing_to_restore = "No files to restore..."
-open_editor = "Open in Editor..."
-pin = "Pin to the Screen"
-preview = "Preview"
-recordings = "Recordings"
-remove = "Remove from History"
-remove_body = "It stays in your library."
-remove_confirm = "Remove"
-remove_title = { text = "Are you sure you want to remove \"{name}\" from history?", context = "Confirm before hiding one capture from history. {name} is the capture name, for example Cap 2026-12-02 at 23.40.35." }
-restore = "Restore"
-screenshots = "Screenshots"
-shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
-shortcut_label = "Open capture history"
-shortcut_sentence = "Open your recent screenshots and recordings."
-space_key = "Space"
-tray_item = "Capture History..."
-yesterday = "Yesterday"
-
-[settings.capture_history]
-title = "Capture history"
-description = "Recent screenshots and recordings you can bring back from the menu bar."
-keep_label = "Keep history"
-keep_description = "How far back history looks. Your library is never deleted."
-keep_never = "Never"
-keep_one_day = "1 day"
-keep_three_days = "3 days"
-keep_one_week = "1 week"
-keep_one_month = "1 month"
-
-[scrolling_capture]
-menu = "Scrolling Capture"
-scroll_slowly = "Slowly scroll down the content"
-move_cursor_here = "Move cursor here to start scrolling"
-slow_down = "Please slow down..."
-very_large = "Screenshot is very large"
-full = "Maximum size reached. Click Done to save it."
-needs_permission = "Allow Cap in Accessibility settings to use Auto-Scroll, then click it again."
-cancel = "Cancel"
-done = "Done"
-auto_scroll = "Auto-Scroll"
-auto_scroll_stop = "Stop Auto-Scroll"
-start_capture = "Start Capture"
-guide_select_title = "How to select an area?"
-guide_select_body = "Only scrollable content should be selected. Any non-moving parts or scroll bar should not be present in your selection."
-guide_direction_title = "Scroll Vertically or Horizontally"
-guide_direction_body = "You can capture content in both vertical and horizontal orientations, but you can't switch directions during capture."
-guide_preview_body = "You'll see a preview of your screenshot updated in real time. Scrolling too fast might result in breaking the capture process."
-guide_trouble_title = "Troubleshooting"
-guide_trouble_body = "Currently, the following conditions may break the scrolling capture:"
-guide_trouble_animation = "When selected area contains animations or videos."
-guide_trouble_straight = "When you are not scrolling entirely vertically or horizontally."
-guide_trouble_fast = "When you are scrolling too fast."
-next = "Next"
-start_capturing = "Start capturing"
-grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
-
-[all_in_one.mode]
-area = "Area"
-fullscreen = "Fullscreen"
-record = "Record"
-scrolling = "Scrolling"
-text_capture = "Text"
-timer = "Timer"
-window = "Window"
-
-[all_in_one.hint]
-area = "Capture Area"
-fullscreen = "Capture Fullscreen"
-toggle_fullscreen = "Toggle fullscreen"
-with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Capture Area (A) or Capture Window (Space/W)." }
-not_available = "Not available yet"
-record = "Record Screen"
-scrolling = "Scrolling Capture"
-text_capture = "Capture Text"
-timer = "Self-Timer"
-window = "Capture Window"
-
-[all_in_one.ratio]
-freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
-square = "Square"
-title = "Aspect ratio"
-
-[all_in_one.settings]
-description = "One shortcut opens an area selection with every capture mode next to it."
-remember = "Remember last selection"
-remember_description = "Open with last time's area already selected."
-title = "All-In-One"
-
-[screenshot_tools.arrow]
-curved = "Curved"
-double = "Double"
-fancy = "Fancy"
-standard = "Standard"
-
-[screenshot_tools.color]
-custom = "Custom…"
-black = "Black"
-blue = "Blue"
-eyedropper = "Pick a color from the screen"
-favorites_full = "You've reached the limit of saved colors. Remove one to add another."
-green = "Green"
-orange = "Orange"
-pink = "Pink"
-purple = "Purple"
-red = "Red"
-remove_hint = "Option-click to remove"
-save_color = "Save color"
-teal = "Teal"
-white = "White"
-yellow = "Yellow"
-
-[screenshot_tools.control]
-arrow_style = "Arrow style"
-color = "Color"
-counter_style = "Counter style"
-lock_canvas = "Lock canvas"
-points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
-redact_style = "Redaction style"
-size_label = "Size"
-spotlight_shape = "Spotlight shape"
-text_style = "Text style"
-thickness = "Thickness"
-
-[screenshot_tools.counter]
-size_label = "Size:"
-starting_number = "Starting number:"
-
-[screenshot_tools.redact]
-black_out = "Black Out"
-pixelate = "Pixelate"
-secure_blur = "Blur (secure)"
-smooth_blur = "Blur (smooth)"
-
-[screenshot_tools.settings]
-description = "How the screenshot editor's tools draw."
-draw_shadow = "Draw shadow on objects"
-inverse_arrow = "Inverse arrow direction"
-inverse_arrow_description = "Press Option while drawing to invert the behavior."
-show_color_names = "Show color names"
-smooth_drawing = "Smooth drawing"
-title = "Annotate"
-
-[screenshot_tools.spotlight]
-ellipse = "Ellipse"
-rectangle = "Rectangle"
-rounded_rectangle = "Rounded Rectangle"
-
-[screenshot_tools.text_styles]
-boxed = "Box"
-mono = "Mono"
-mono_box = "Mono Box"
-outlined = "Outlined"
-rounded = "Rounded"
-rounded_box = "Rounded Box"
-sample = "Text"
-standard = "Standard"
-
-[screenshot_tools.tool]
-arrow = "Arrow"
-counter = "Counter"
-draw = "Draw"
-ellipse = "Ellipse"
-filled_rectangle = "Filled Rectangle"
-highlighter = "Highlighter"
-line = "Line"
-move_tool = "Move"
-rectangle = "Rectangle"
-redact = "Redact"
-spotlight = "Spotlight"
-text_tool = "Text"
-with_key = { text = "{action} ({key})", context = "Tooltip on a screenshot editor tool: the tool name, then its key, for example Rectangle (R)." }
-
-
-[screenshot_canvas.add]
-choose_file = "Choose From File…"
-move_bottom = "Move Below"
-move_image = "Move Added Image"
-move_left = "Move to the Left"
-move_right = "Move to the Right"
-move_top = "Move Above"
-take_screenshot = "Take Screenshot"
-
-[screenshot_canvas.background]
-add_preset = "Add New Preset…"
-alignment = "Alignment"
-auto_balance = "Auto-balance"
-blurred = "Blurred"
-corners = "Corners"
-default_preset = "Default Preset"
-gradients = "Gradients"
-inset = "Inset"
-none = "None"
-plain_color = "Plain color"
-preset_base = "Preset"
-preset_name_prompt = "Enter preset name:"
-presets = "Presets…"
-ratio = "Ratio"
-remove_presets = "Remove All Presets"
-show_less = "Show less"
-show_more = "Show more"
-wallpapers = "Wallpapers"
-
-[screenshot_canvas.bottom]
-copy = "Copy to clipboard"
-drag_me = "Drag Me"
-pin = "Pin to the screen"
-share = "Share"
-upload = "Upload to Cloud"
-
-[screenshot_canvas.close]
-detail = "Your edits stay in your Cap library either way."
-title = "Save the screenshot before closing?"
-
-[screenshot_canvas.crop]
-crop = "Crop"
-custom_ratio = "Custom Ratio"
-fill = "Fill color"
-flatten = "Flatten Annotations"
-flatten_hint = "(they become part of the image)"
-flip_horizontal = "Flip Horizontal"
-freeform = "Freeform"
-height = "Height:"
-image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
-image_size_label = "Image size:"
-keeps_ratio = "Width and height keep the image's proportions."
-original_ratio = "Original Ratio"
-percent = "percent"
-pixels = "pixels"
-resize = "Resize"
-revert = "Revert to Original"
-rotate = "Rotate"
-snap_hint = "Hold Command ⌘ to disable snapping."
-snap_to_edges = "Snap to edges"
-square = "Square"
-width = "Width:"
-
-[screenshot_canvas.fill]
-auto = "Auto"
-black = "Black"
-custom = "Custom Color…"
-gray = "Gray"
-transparent = "Transparent"
-white = "White"
-
-[screenshot_canvas.header]
-add_screenshot = "Add screenshot"
-background = "Add background (B)"
-crop_resize = "Crop & Resize (K)"
-
-[screenshot_canvas.save]
-done_tooltip = "Save and exit (⌘S)"
-failed = "Something went wrong saving your file."
-format_help = "Select \"Cap Project\" if you want to edit the screenshot later, otherwise select other format."
-format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
-format_label = "Format:"
-project = "Cap Project"
-redactions_detail = "To share a screenshot with sensitive data hidden, save it as an image instead."
-redactions_title = "Redactions will stay editable"
-save_as = "Save as…"
-save_as_tooltip = "Choose export location (⇧⌘S)"
-
-[screenshot_canvas.settings]
-always_on_top = "Always on top"
-auto_expand = "Automatically expand canvas"
-auto_expand_help = "Ensures all annotations fit by dynamically resizing canvas."
-dock_icon = "Show Dock icon"
-remember_background = "Remember if background tool was opened"
-title = "Screenshot editor"
-
-[screenshot_canvas.zoom]
-fit = "Fit Canvas"

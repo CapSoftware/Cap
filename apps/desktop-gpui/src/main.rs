@@ -3,7 +3,6 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod all_in_one;
 mod app_sounds;
 mod app_windows;
 mod assets;
@@ -21,13 +20,9 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
-mod capture_overlay;
-mod capture_history;
-mod capture_wallpaper;
 mod controls_window;
 mod crash_capture;
 mod deeplink;
-mod desktop_icons;
 mod dev_restore;
 mod devices;
 mod diagnostics;
@@ -88,8 +83,6 @@ mod meetings;
 mod meetings_ui;
 mod menus;
 mod mode_select_window;
-#[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
-mod motion;
 mod notifications;
 mod onboarding_audio;
 mod onboarding_doodles;
@@ -105,7 +98,6 @@ mod picker_benchmark;
 mod picker_probe;
 #[cfg(debug_assertions)]
 mod picker_ui_benchmark;
-mod pinned_screenshots;
 mod platform;
 mod power;
 mod presets;
@@ -113,23 +105,13 @@ mod project_save;
 mod recording;
 mod recordings_overlay;
 mod screenshot;
-mod screenshot_annotations;
 mod screenshot_card;
-mod screenshot_canvas;
+mod screenshot_annotations;
 mod screenshot_crop;
 mod screenshot_editor;
-mod screenshot_entry;
 mod screenshot_export;
-mod screenshot_output;
-mod screenshot_shortcuts;
-mod screenshot_tool_window;
-mod screenshot_tools;
-mod screenshot_wiring;
 mod script_text;
-mod scroll_stitch;
-mod scrolling_capture;
 mod session;
-mod settings_capture_output;
 mod settings_pages;
 mod settings_window;
 mod sign_in;
@@ -143,7 +125,6 @@ mod style_presets;
 mod target_overlay;
 mod target_thumbnails;
 mod teleprompter_window;
-mod text_capture;
 mod theme;
 mod transcript;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -155,7 +136,6 @@ mod unused_media;
 mod updates;
 mod upload;
 mod window_arrange;
-mod window_shot;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -477,7 +457,6 @@ fn main() {
         cap_notes_ui::bind_keys(cx);
         crate::meetings_ui::documents::bind_keys(cx);
         crate::screenshot_card::settings::migrate();
-        crate::capture_overlay::seed_defaults();
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
         crate::streaming_mode::init(general_settings.streaming_mode);
@@ -606,16 +585,7 @@ fn main() {
             tray::init(cx);
         }
         // The store's global shortcuts, after the registry they dispatch into.
-        screenshot_entry::migrate_stored_shortcuts();
         hotkeys::init(cx);
-        screenshot_output::migrate_settings();
-        window_shot::seed_existing_users();
-        desktop_icons::init(cx);
-        screenshot_wiring::init(cx);
-        screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
-        screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
-        // The editor's Done: an open card or pin of the capture shows the edit.
-        crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
@@ -642,16 +612,6 @@ fn main() {
         }
         // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
         tray::drive_from_env(cx);
-        window_shot::drive_from_env(cx);
-        #[cfg(target_os = "macos")]
-        text_capture::warm_up_after_launch(cx);
-        #[cfg(debug_assertions)]
-        text_capture::demo::drive_from_env(cx);
-        // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
-        pinned_screenshots::drive_from_env(cx);
-        #[cfg(debug_assertions)]
-        capture_history::drive_from_env(cx);
-        scrolling_capture::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
@@ -813,8 +773,6 @@ fn main() {
             app_windows::open_settings(page, cx);
         }
 
-        #[cfg(debug_assertions)]
-        screenshot_shortcuts::demo_from_env(cx); // `CAP_GPUI_DEMO_SHORTCUTS=1`: the entry-points demo.
         permissions_ui::auto_open_from_env(cx); // `CAP_GPUI_AUTO_PERMISSIONS=1`: the permissions surface.
         library_window::auto_open_from_env(cx); // `CAP_GPUI_AUTO_LIBRARY=home`: the library window.
         library_window::bench::run_from_env(cx); // `CAP_GPUI_LIBRARY_BENCH=window|panel`: perf gate.
@@ -932,9 +890,6 @@ fn main() {
             && !target.is_empty()
         {
             match resolve_auto_screenshot_editor(&target) {
-                Some(path) if std::env::var_os("CAP_GPUI_AUTO_SCREENSHOT_EDITOR_NO_DONE").is_some() => {
-                    app_windows::open_screenshot_editor_without_done(path, cx)
-                }
                 Some(path) => app_windows::open_screenshot_editor(path, cx),
                 None => tracing::error!(
                     target,
@@ -957,8 +912,6 @@ fn main() {
         picker_ui_benchmark::run(window_handle, cx);
         #[cfg(debug_assertions)]
         picker_probe::run(window_handle, cx);
-        #[cfg(debug_assertions)]
-        capture_overlay::demo::run(cx);
         #[cfg(debug_assertions)]
         glass_probe::run(cx);
         if let Ok(auto) = std::env::var("CAP_GPUI_AUTO_RECORD")
