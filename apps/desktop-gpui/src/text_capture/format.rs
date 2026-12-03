@@ -20,10 +20,6 @@ impl TextLine {
         }
     }
 
-    fn bottom(&self) -> f32 {
-        self.y + self.height
-    }
-
     fn center_y(&self) -> f32 {
         self.y + self.height / 2.
     }
@@ -105,11 +101,11 @@ pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
-    let line_gap = median_gap(&rows);
+    let line_pitch = line_pitch(&rows);
     let mut paragraphs: Vec<Vec<&Row>> = vec![vec![&rows[0]]];
     for pair in rows.windows(2) {
         let (previous, next) = (&pair[0], &pair[1]);
-        if starts_paragraph(previous, next, line_gap) {
+        if starts_paragraph(previous, next, line_pitch) {
             paragraphs.push(Vec::new());
         }
         if let Some(paragraph) = paragraphs.last_mut() {
@@ -135,14 +131,36 @@ pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
         .join("\n\n")
 }
 
+/// Text size is judged from width per character, not box height: the
+/// recogniser's box heights for one font swing by a third from line to line
+/// (18 vs 24 px for the same 16 px text), while width per character holds.
 #[derive(Debug)]
 struct Row {
     text: String,
     left: f32,
-    top: f32,
-    bottom: f32,
+    center: f32,
     height: f32,
+    /// The text size: row width over its weighted character count.
+    em: f32,
+    /// Weighted character count; too few characters make `em` unreliable.
+    weight: f32,
 }
+
+/// Roughly how many ems a character takes: half for Latin-like letters, a
+/// whole one for CJK, a little for spaces.
+fn char_weight(c: char) -> f32 {
+    if c.is_whitespace() {
+        0.3
+    } else if is_cjk(c) {
+        1.
+    } else {
+        0.5
+    }
+}
+
+/// Below this many weighted characters (about five Latin letters) a row's
+/// width says too little about its text size.
+const MIN_WEIGHT: f32 = 2.5;
 
 fn rows(lines: &[TextLine]) -> Vec<Row> {
     let mut pieces: Vec<&TextLine> = lines
@@ -174,38 +192,63 @@ fn rows(lines: &[TextLine]) -> Vec<Row> {
                 .map(|line| line.text.trim())
                 .collect::<Vec<_>>()
                 .join(" ");
+            let weight: f32 = row
+                .iter()
+                .map(|line| line.text.trim().chars().map(char_weight).sum::<f32>())
+                .sum();
+            let width: f32 = row.iter().map(|line| line.width.max(0.)).sum();
+            let height = row.iter().map(|line| line.height).fold(f32::MIN, f32::max);
             Row {
                 text,
                 left: row.iter().map(|line| line.x).fold(f32::MAX, f32::min),
-                top: row.iter().map(|line| line.y).fold(f32::MAX, f32::min),
-                bottom: row.iter().map(|line| line.bottom()).fold(f32::MIN, f32::max),
-                height: row.iter().map(|line| line.height).fold(f32::MIN, f32::max),
+                center: row.iter().map(|line| line.center_y()).sum::<f32>() / row.len() as f32,
+                height,
+                em: if weight > 0. { width / weight } else { height },
+                weight,
             }
         })
         .collect()
 }
 
-fn median_gap(rows: &[Row]) -> f32 {
-    let mut gaps: Vec<f32> = rows
-        .windows(2)
-        .map(|pair| pair[1].top - pair[0].bottom)
-        .collect();
-    if gaps.is_empty() {
-        return 0.;
-    }
-    gaps.sort_by(f32::total_cmp);
-    gaps[gaps.len() / 2]
+fn measurable(row: &Row) -> bool {
+    row.weight >= MIN_WEIGHT && row.em > 0.
 }
 
-fn starts_paragraph(previous: &Row, next: &Row, line_gap: f32) -> bool {
-    let height = previous.height.min(next.height).max(f32::EPSILON);
-    let gap = next.top - previous.bottom;
-    let size_change = previous.height.max(next.height) / height;
+fn size_ratio(a: &Row, b: &Row) -> f32 {
+    a.em.max(b.em) / a.em.min(b.em).max(f32::EPSILON)
+}
+
+fn same_size(a: &Row, b: &Row) -> bool {
+    !(measurable(a) && measurable(b)) || size_ratio(a, b) <= 1.3
+}
+
+/// The text's own line spacing: the tightest centre-to-centre step between
+/// neighbouring rows of the same size.
+fn line_pitch(rows: &[Row]) -> Option<f32> {
+    rows.windows(2)
+        .filter(|pair| same_size(&pair[0], &pair[1]))
+        .map(|pair| pair[1].center - pair[0].center)
+        .filter(|pitch| *pitch > 0.)
+        .min_by(f32::total_cmp)
+}
+
+/// A paragraph starts at a change of text size (a heading), at a step clearly
+/// wider than the text's line spacing or wider than 2.2 ems outright, or at a
+/// line that starts more than 2 ems right of the one above (an indent).
+fn starts_paragraph(previous: &Row, next: &Row, line_pitch: Option<f32>) -> bool {
+    if !same_size(previous, next) {
+        return true;
+    }
+    let em = match (measurable(previous), measurable(next)) {
+        (true, true) => previous.em.min(next.em),
+        (true, false) => previous.em,
+        (false, true) => next.em,
+        (false, false) => previous.height.max(next.height) * 0.8,
+    }
+    .max(f32::EPSILON);
+    let pitch = next.center - previous.center;
     let indent = next.left - previous.left;
-    gap > height * 1.25
-        || (gap > height * 0.75 && gap > line_gap * 1.5)
-        || size_change > 1.35
-        || indent > height * 1.5
+    pitch > em * 2.2 || line_pitch.is_some_and(|line| pitch > line * 1.35) || indent > em * 2.
 }
 
 fn join_line(mut joined: String, line: &str) -> String {

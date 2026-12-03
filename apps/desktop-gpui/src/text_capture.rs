@@ -41,6 +41,7 @@ pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
 pub const DETECT_LINKS_KEY: &str = "detectLinks";
 pub const LANGUAGE_KEY: &str = "language";
 pub const NEVER_OPEN_LINKS_KEY: &str = "neverOpenLinks";
+pub const WARMED_FOR_KEY: &str = "warmedForOs";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -82,6 +83,14 @@ impl Settings {
 
     pub fn load() -> Self {
         Self::from_map(&store::store_section(STORE_SECTION))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn warmed_for() -> Option<String> {
+        store::store_section(STORE_SECTION)
+            .get(WARMED_FOR_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
 
@@ -135,6 +144,98 @@ pub fn cancel_pending() {
     }
 }
 
+/// Vision compiles its accurate text model for the Neural Engine on its first
+/// use by an app, once per macOS build, and caches it per app: measured 24 s on
+/// an M4 mini (a system compiler busy on one core), then under 0.1 s. Doing that
+/// once in the background after launch keeps the first capture near a second.
+/// A launch that finds the marker for this macOS build does nothing.
+#[cfg(target_os = "macos")]
+pub fn warm_up_after_launch(cx: &mut App) {
+    let Some(os) = os_build() else {
+        return;
+    };
+    if Settings::warmed_for().as_deref() == Some(os.as_str()) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_secs(3))
+            .await;
+        let spawned = std::thread::Builder::new()
+            .name("text-capture-warm-up".into())
+            .spawn(move || {
+                // SAFETY: sets this thread's own QoS class.
+                unsafe {
+                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+                }
+                let started = std::time::Instant::now();
+                match warm_up() {
+                    Ok(()) => {
+                        mark_warm();
+                        tracing::info!(
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            os,
+                            "text recognition warmed up"
+                        );
+                    }
+                    Err(error) => tracing::warn!("text recognition warm-up failed: {error}"),
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!("could not start the text recognition warm-up: {error}");
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+fn warm_up() -> Result<(), String> {
+    const IMAGE: &[u8] = include_bytes!("text_capture/warmup.png");
+    let file = tempfile::Builder::new()
+        .prefix("cap-text-warm-up-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|error| format!("Could not stage the warm-up image: {error}"))?;
+    std::fs::write(file.path(), IMAGE)
+        .map_err(|error| format!("Could not stage the warm-up image: {error}"))?;
+    engine::recognize_file(file.path(), None).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn mark_warm() {
+    if let Some(os) = os_build()
+        && Settings::warmed_for().as_deref() != Some(os.as_str())
+    {
+        save(WARMED_FOR_KEY, Value::String(os));
+    }
+}
+
+/// `kern.osversion`, the macOS build (`26A434`), which Vision's compiled
+/// models are keyed on.
+#[cfg(target_os = "macos")]
+fn os_build() -> Option<String> {
+    let mut buffer = [0u8; 64];
+    let mut size = buffer.len();
+    // SAFETY: the name is NUL-terminated and the buffer and its size match.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.osversion".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 || size == 0 {
+        return None;
+    }
+    let end = buffer[..size].iter().position(|b| *b == 0).unwrap_or(size);
+    std::str::from_utf8(&buffer[..end])
+        .ok()
+        .map(str::to_string)
+        .filter(|build| !build.is_empty())
+}
+
 pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }
@@ -161,8 +262,10 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
             .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
         let started = std::time::Instant::now();
         let found = tokio::task::spawn_blocking(move || {
-            recognize_image(image, settings.language.as_deref())
-                .map(|found| clip_for(&found, keep_line_breaks, settings.detect_links))
+            let found = recognize_image(image, settings.language.as_deref())?;
+            #[cfg(target_os = "macos")]
+            mark_warm();
+            Ok::<_, String>(clip_for(&found, keep_line_breaks, settings.detect_links))
         })
         .await
         .map_err(|error| anyhow::anyhow!("text recognition stopped: {error}"))?
@@ -316,6 +419,7 @@ fn recognize_image(
     image: image::DynamicImage,
     language: Option<&str>,
 ) -> Result<Recognized, String> {
+    let started = std::time::Instant::now();
     let file = tempfile::Builder::new()
         .prefix("cap-text-")
         .suffix(".png")
@@ -324,6 +428,12 @@ fn recognize_image(
     image
         .save_with_format(file.path(), image::ImageFormat::Png)
         .map_err(|error| format!("Could not stage the selection: {error}"))?;
+    tracing::info!(
+        stage_ms = started.elapsed().as_millis() as u64,
+        width = image.width(),
+        height = image.height(),
+        "text capture staged the selection"
+    );
     engine::recognize_file(file.path(), language)
 }
 

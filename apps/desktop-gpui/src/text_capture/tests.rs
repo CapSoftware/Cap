@@ -3,9 +3,22 @@ use serde_json::json;
 use super::format::{Code, Recognized, TextLine, format_lines, single_link};
 use super::*;
 
-/// A line at row `row` of a page set in 20 px type with 30 px leading.
+/// A line at row `row` of a page set in 16 px type (20 px boxes) with 30 px
+/// leading, as wide as its text at that size.
 fn line(text: &str, x: f32, row: f32) -> TextLine {
-    TextLine::new(text, x, row * 30., 500., 20.)
+    let ems: f32 = text
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() {
+                0.3
+            } else if c.len_utf8() > 2 {
+                1.
+            } else {
+                0.5
+            }
+        })
+        .sum();
+    TextLine::new(text, x, row * 30., ems * 16., 20.)
 }
 
 fn paragraphs() -> Vec<TextLine> {
@@ -73,6 +86,60 @@ fn an_indent_is_measured_against_the_text_size() {
             "shift {shift}"
         );
     }
+}
+
+/// Vision's boxes for the parity page's "Sample text" card on an M4 mini,
+/// macOS 27 (`proof/E`): the two body lines are the same 16 px font, but their
+/// boxes are 24.4 and 18 px tall.
+#[test]
+fn a_heading_and_a_wrapped_paragraph_from_real_vision_boxes() {
+    let selection_into_the_next_card = vec![
+        TextLine::new("Sample text", 17.8, 37.0, 140.3, 26.0),
+        TextLine::new(
+            "The quick brown fox jumps over the lazy dog. Pack my box with five",
+            20.6,
+            81.2,
+            483.3,
+            24.4,
+        ),
+        TextLine::new(
+            "dozen liquor jugs. Sphinx of black quartz, judge my vow.",
+            18.0,
+            110.0,
+            402.0,
+            18.0,
+        ),
+        TextLine::new("S", 600.0, 38.0, 18.0, 20.0),
+    ];
+    assert_eq!(
+        format_lines(&selection_into_the_next_card, false),
+        "Sample text S\n\nThe quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. Sphinx of black quartz, judge my vow."
+    );
+    let card_only = vec![
+        TextLine::new("Sample text", 17.8, 44.3, 140.4, 26.6),
+        TextLine::new(
+            "The quick brown fox jumps over the lazy dog. Pack my box with five",
+            20.0,
+            92.0,
+            480.0,
+            18.0,
+        ),
+        TextLine::new(
+            "dozen liquor jugs. Sphinx of black quartz, judge my vow.",
+            18.0,
+            116.0,
+            402.0,
+            20.0,
+        ),
+    ];
+    assert_eq!(
+        format_lines(&card_only, false),
+        "Sample text\n\nThe quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. Sphinx of black quartz, judge my vow."
+    );
+    assert_eq!(
+        format_lines(&card_only, true),
+        "Sample text\n\nThe quick brown fox jumps over the lazy dog. Pack my box with five\ndozen liquor jugs. Sphinx of black quartz, judge my vow."
+    );
 }
 
 #[test]
@@ -432,4 +499,29 @@ fn english_strings_read_as_written() {
     ] {
         assert_eq!(actual, expected);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macos_build_is_read_for_the_warm_up_marker() {
+    let build = os_build().unwrap();
+    assert!(!build.is_empty() && build.len() < 16, "{build:?}");
+}
+
+/// The bundled warm-up image has real text: a blank image warms only Vision's
+/// text detector and leaves the recogniser to compile on the first capture.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_warm_up_image_runs_the_text_recogniser() {
+    warm_up().unwrap();
+    let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    std::fs::write(file.path(), include_bytes!("warmup.png")).unwrap();
+    let found = engine::recognize_file(file.path(), None).unwrap();
+    assert!(
+        found
+            .lines
+            .iter()
+            .any(|line| line.text.to_lowercase().contains("quick brown fox")),
+        "{found:?}"
+    );
 }
