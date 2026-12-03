@@ -20,6 +20,7 @@ import { Storage } from "@cap/web-backend/src/Storage";
 import { StorageRepo } from "@cap/web-backend/src/Storage/StorageRepo";
 
 async function createPutTarget(input: {
+	cacheControl?: string;
 	contentType: string;
 	unsignedContentType?: boolean;
 }) {
@@ -74,8 +75,25 @@ describe("PUT upload targets", () => {
 		expect(signedHeaders).toContain("content-type");
 	});
 
-	it("leaves Content-Type unsigned when a route opts out", async () => {
+	it("signs Cache-Control when an upload target provides one", async () => {
 		const upload = await createPutTarget({
+			cacheControl: "public, max-age=31536000, immutable",
+			contentType: "video/mp4",
+		});
+
+		expect(upload.headers).toEqual({
+			"Cache-Control": "public, max-age=31536000, immutable",
+			"Content-Type": "video/mp4",
+		});
+		const signedHeaders = new URL(upload.url).searchParams
+			.get("X-Amz-SignedHeaders")
+			?.split(";");
+		expect(signedHeaders).toContain("cache-control");
+	});
+
+	it("leaves Content-Type and Cache-Control unsigned when a route opts out", async () => {
+		const upload = await createPutTarget({
+			cacheControl: "public, max-age=31536000, immutable",
 			contentType: "video/mp4",
 			unsignedContentType: true,
 		});
@@ -84,6 +102,10 @@ describe("PUT upload targets", () => {
 			.get("X-Amz-SignedHeaders")
 			?.split(";");
 		expect(signedHeaders).not.toContain("content-type");
-		expect(upload.headers).toEqual({ "Content-Type": "video/mp4" });
+		expect(signedHeaders).not.toContain("cache-control");
+		expect(upload.headers).toEqual({
+			"Cache-Control": "public, max-age=31536000, immutable",
+			"Content-Type": "video/mp4",
+		});
 	});
 });
