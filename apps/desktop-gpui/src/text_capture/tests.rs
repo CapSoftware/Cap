@@ -366,16 +366,28 @@ fn a_language_the_locale_database_names_keeps_that_name() {
     );
 }
 
+/// Every code Vision's accurate recognizer has listed, on macOS 15 and 27.
+const KNOWN_VISION_LANGUAGES: &[&str] = &[
+    "en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR", "zh-Hans", "zh-Hant", "yue-Hans",
+    "yue-Hant", "ko-KR", "ja-JP", "ru-RU", "uk-UA", "th-TH", "vi-VT", "ar-SA", "ars-SA", "tr-TR",
+    "id-ID", "cs-CZ", "da-DK", "nl-NL", "no-NO", "nn-NO", "nb-NO", "ms-MY", "pl-PL", "ro-RO",
+    "sv-SE", "mr-IN",
+];
+
+#[test]
+fn every_known_recognition_language_has_a_name_without_the_locale_database() {
+    for code in KNOWN_VISION_LANGUAGES {
+        let name = resolve_language_name(code, |_| None);
+        assert!(names_the_code(code, &name), "{code} falls back to {name:?}");
+    }
+}
+
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn every_recognition_language_shows_a_name_in_alphabetical_order() {
     let options = language_options();
     for (code, name) in &options {
         assert!(names_the_code(code, name), "{code} is listed as {name:?}");
-        assert!(
-            fixed_language_name(primary_subtag(code)).is_some(),
-            "{code} has no fixed name to fall back to"
-        );
     }
     for pair in options.windows(2) {
         assert_ne!(
