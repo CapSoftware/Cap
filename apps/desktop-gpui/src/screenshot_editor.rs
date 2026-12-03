@@ -1456,6 +1456,23 @@ impl ScreenshotEditorWindow {
         self.edit_project(move |project| slider.apply(project, value), window, cx);
     }
 
+    pub(crate) fn style_slider_value(&self, slider: StyleSlider) -> f32 {
+        slider.value(&self.project)
+    }
+
+    /// Set a style slider outright (a typed value), clamped to its range.
+    pub(crate) fn set_style_value(
+        &mut self,
+        slider: StyleSlider,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (min, max, _) = slider.range();
+        let value = value.clamp(min, max);
+        self.edit_project(move |project| slider.apply(project, value), window, cx);
+    }
+
     pub(crate) fn begin_slider(
         &mut self,
         slider: StyleSlider,

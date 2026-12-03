@@ -280,6 +280,7 @@ impl Presets {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn next_name(&self, base: &str) -> String {
         (1..)
             .map(|n| format!("{base} {n}"))
