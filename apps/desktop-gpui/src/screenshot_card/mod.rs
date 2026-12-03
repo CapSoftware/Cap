@@ -1174,6 +1174,11 @@ impl Stack {
                 existing.hover = anim::Toggle::default();
                 existing.check = None;
                 existing.settle = None;
+                // A finished or failed job's message would otherwise stay
+                // with no timer left to clear it; a running job keeps going.
+                if !existing.state.is_busy() {
+                    existing.state = CardState::Idle;
+                }
                 existing.added = Instant::now();
             }
             let id = existing.id;
