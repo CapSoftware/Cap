@@ -315,10 +315,28 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 
 fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
+    let offer_link = deliver(result, cx);
+
+    // Put the main window back only if it was on screen before the picker
+    // hid it, so a shortcut pressed from another app leaves that app in front.
+    let windows = cx.global_mut::<AppWindows>();
+    let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+    let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
+    if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        app_windows::show_main_window(cx);
+    }
+
+    if let Some(link) = offer_link {
+        offer_to_open(link, cx);
+    }
+}
+
+/// What every recognition ends in: the text on the clipboard and the sound,
+/// or the failure bubble. Nothing shows on screen for a success or for an
+/// image with no text (the clipboard is left as it was). Returns a link to
+/// offer to open.
+fn deliver(result: anyhow::Result<Option<Clip>>, cx: &mut App) -> Option<String> {
     let mut offer_link = None;
-    // Nothing shows on screen for a success (the sound plays, the result lands
-    // on the clipboard) or for an area with no text (the clipboard is left as
-    // it was). Only a real failure gets the bubble.
     let failed = match result {
         Ok(Some(clip)) => match write_clip(&clip, cx) {
             Ok(()) => {
@@ -345,19 +363,37 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     if failed {
         toast::show(toast::Kind::Failed, cx);
     }
+    offer_link
+}
 
-    // Put the main window back only if it was on screen before the picker
-    // hid it, so a shortcut pressed from another app leaves that app in front.
-    let windows = cx.global_mut::<AppWindows>();
-    let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
-    let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
-    if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
-        app_windows::show_main_window(cx);
+/// Text recognition on an image file, such as a pinned screenshot's, with
+/// Capture Text's result: the clipboard, the sound, the failure bubble and
+/// the link offer.
+pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
+    if !SUPPORTED {
+        return;
     }
-
-    if let Some(link) = offer_link {
-        offer_to_open(link, cx);
+    #[cfg(target_os = "macos")]
+    if !is_warm() {
+        toast::show(toast::Kind::Initializing, cx);
     }
+    let task = cx.background_executor().spawn(async move {
+        let found = clip_from_file(&path);
+        #[cfg(target_os = "macos")]
+        if found.is_ok() {
+            mark_warm();
+        }
+        found
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await.map_err(anyhow::Error::msg);
+        cx.update(|cx| {
+            if let Some(link) = deliver(result, cx) {
+                offer_to_open(link, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 pub fn never_open_links() -> bool {
