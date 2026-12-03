@@ -3122,7 +3122,16 @@ impl OverlayWindow {
     }
 
     fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.window_stack.is_none() {
+        // Listed as the picker was asked for, when that has landed.
+        if !self.window_stack_loaded
+            && let Some(stack) =
+                crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
+        {
+            self.window_stack = Some(stack);
+            self.window_stack_loaded = true;
+            self.update_window_hover();
+        }
+        if self.window_stack.is_none() && !crate::capture_overlay::window_stacks_pending(cx) {
             self.window_stack = Some(Vec::new());
             let display = self.display_id.clone();
             cx.spawn(async move |this, cx| {
@@ -3134,6 +3143,7 @@ impl OverlayWindow {
                     this.window_stack = Some(stack);
                     this.window_stack_loaded = true;
                     this.update_window_hover();
+                    crate::capture_overlay::entry_mark("window list ready", cx);
                     cx.notify();
                 })
                 .ok();
@@ -3165,6 +3175,7 @@ impl OverlayWindow {
         // Only what is visible of the window gets the tint: the windows in
         // front of it keep their own look, as the reference draws it.
         let stack = self.window_stack.clone().unwrap_or_default();
+        crate::capture_overlay::entry_mark("first window picker frame", cx);
         let tint: Vec<(f32, f32, f32, f32)> = match &hovered {
             Some(active) => {
                 let front: Vec<_> = stack
@@ -3184,6 +3195,9 @@ impl OverlayWindow {
             }
             None => Vec::new(),
         };
+        if !tint.is_empty() {
+            crate::capture_overlay::entry_mark("tint drawn", cx);
+        }
         div()
             .id("window-variant")
             .size_full()

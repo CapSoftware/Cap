@@ -394,6 +394,16 @@ struct CaptureState {
     /// frozen still when the window picker freezes: a desktop click takes
     /// the desktop as it was frozen.
     frozen_desktop: HashMap<String, Arc<RenderImage>>,
+    /// When the screenshot picker was asked for, and which entry steps were
+    /// logged since: one timing line per step, per picker.
+    entry_started: Option<Instant>,
+    entry_marks: Vec<&'static str>,
+    /// Display id -> the window picker's windows, front to back, listed as
+    /// the picker was asked for rather than once it has drawn.
+    window_stacks: HashMap<String, Vec<crate::target_overlay::HoveredWindow>>,
+    window_stacks_pending: bool,
+    /// Bumped when a picker closes: work started for it is dropped.
+    generation: u64,
     freezing: bool,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
@@ -479,9 +489,103 @@ pub fn picker_closed(cx: &mut App) {
     current.frozen.clear();
     current.backdrop.clear();
     current.frozen_desktop.clear();
+    current.entry_started = None;
+    current.entry_marks.clear();
+    current.window_stacks.clear();
+    current.window_stacks_pending = false;
+    current.generation = current.generation.wrapping_add(1);
     current.freeze_tried = false;
     current.timer = None;
     current.countdown = None;
+}
+
+/// A screenshot picker was asked for: entry steps are timed from here.
+pub fn entry_begin(recording_mode: Mode, cx: &mut App) {
+    if recording_mode != Mode::Screenshot {
+        return;
+    }
+    let current = state(cx);
+    if current.entry_started.is_none() {
+        current.entry_started = Some(Instant::now());
+        current.entry_marks.clear();
+    }
+}
+
+/// Log one step of the screenshot picker's entry, once, with the time since
+/// it was asked for.
+pub fn entry_mark(step: &'static str, cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let current = state(cx);
+    let Some(started) = current.entry_started else {
+        return;
+    };
+    if current.entry_marks.contains(&step) {
+        return;
+    }
+    current.entry_marks.push(step);
+    tracing::info!(
+        step,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.,
+        "screenshot picker entry"
+    );
+}
+
+/// List the window picker's windows as soon as it is asked for, alongside
+/// the freeze, so its first frame can carry the tint.
+pub fn prefetch_window_stacks(mode: TargetType, recording_mode: Mode, cx: &mut App) {
+    if !cfg!(target_os = "macos") || mode != TargetType::Window || recording_mode != Mode::Screenshot
+    {
+        return;
+    }
+    let current = state(cx);
+    if current.window_stacks_pending || !current.window_stacks.is_empty() {
+        return;
+    }
+    current.window_stacks_pending = true;
+    let generation = current.generation;
+    let displays: Vec<DisplayId> = scap_targets::Display::list()
+        .into_iter()
+        .map(|display| display.id())
+        .collect();
+    cx.spawn(async move |cx| {
+        let stacks = cx
+            .background_executor()
+            .spawn(async move {
+                displays
+                    .into_iter()
+                    .map(|display| (display.to_string(), window_stack(&display)))
+                    .collect::<HashMap<_, _>>()
+            })
+            .await;
+        cx.update(|cx| {
+            let current = state(cx);
+            if current.generation != generation {
+                return;
+            }
+            current.window_stacks = stacks;
+            current.window_stacks_pending = false;
+            entry_mark("window list ready", cx);
+            crate::app_windows::refresh_target_overlays(cx);
+        });
+    })
+    .detach();
+}
+
+pub fn prefetched_window_stack(
+    display: &DisplayId,
+    cx: &App,
+) -> Option<Vec<crate::target_overlay::HoveredWindow>> {
+    cx.try_global::<CaptureState>()?
+        .window_stacks
+        .get(&display.to_string())
+        .cloned()
+}
+
+pub fn window_stacks_pending(cx: &App) -> bool {
+    cx.try_global::<CaptureState>()
+        .is_some_and(|state| state.window_stacks_pending)
 }
 
 /// What a Screenshot picker grabs of the screen before it opens.
@@ -537,6 +641,7 @@ pub fn freeze_first(
     // What clears the screen first, and a signal for anything that paints
     // over it (the desktop icon covers) before the grab.
     let (settle, covered) = clear_screen(cx);
+    entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.
     if settle && grab == OpeningGrab::Backdrop {
@@ -561,30 +666,35 @@ pub fn freeze_first(
                 .timer(Duration::from_millis(150))
                 .await;
         }
+        // The desktop alone, grabbed alongside the still for a desktop click.
+        // The picker does not wait for it: a click before it lands grabs the
+        // desktop then.
+        #[cfg(target_os = "macos")]
+        let desktops: Vec<_> = if grab == OpeningGrab::Freeze && mode == TargetType::Window {
+            displays
+                .iter()
+                .map(|display| {
+                    let id = display.id();
+                    let task = cx.background_executor().spawn({
+                        let id = id.clone();
+                        async move { crate::overlay_backdrop::desktop_bgra(&id) }
+                    });
+                    (id.to_string(), task)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut frozen = HashMap::new();
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut frozen_desktop = HashMap::new();
         for display in displays {
             let id = display.id();
-            // The desktop alone, alongside the still, for a desktop click.
-            #[cfg(target_os = "macos")]
-            let desktop = (grab == OpeningGrab::Freeze && mode == TargetType::Window).then(|| {
-                let id = id.clone();
-                cx.background_executor()
-                    .spawn(async move { crate::overlay_backdrop::desktop_bgra(&id) })
-            });
             if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
             {
                 frozen.insert(id.to_string(), still_image(image));
             }
-            #[cfg(target_os = "macos")]
-            if let Some(desktop) = desktop
-                && let Some(image) = desktop.await
-            {
-                frozen_desktop.insert(id.to_string(), still_image(image));
-            }
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        cx.update(|cx| entry_mark("still ready", cx));
         match grab {
             OpeningGrab::Freeze => tracing::info!(
                 displays = frozen.len(),
@@ -597,18 +707,33 @@ pub fn freeze_first(
                 "screen grabbed for the screenshot picker's glass"
             ),
         }
+        #[cfg(target_os = "macos")]
+        let shown = frozen.clone();
         cx.update(|cx| {
             let current = state(cx);
             current.freezing = false;
             match grab {
                 OpeningGrab::Freeze => {
                     current.frozen = frozen;
-                    current.frozen_desktop = frozen_desktop;
+                    current.frozen_desktop.clear();
                 }
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
             reopen(cx);
         });
+        // It lands only on the picker that froze it.
+        #[cfg(target_os = "macos")]
+        for (id, task) in desktops {
+            let Some(image) = task.await else {
+                continue;
+            };
+            cx.update(|cx| {
+                let current = state(cx);
+                if same_frozen_picker(current.frozen.get(&id), shown.get(&id)) {
+                    current.frozen_desktop.insert(id, still_image(image));
+                }
+            });
+        }
     })
     .detach();
     true
@@ -1126,6 +1251,14 @@ pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWi
 /// and the menu bar at or above it.
 pub fn is_desktop_layer(layer: i64) -> bool {
     layer < 0
+}
+
+/// Whether the picker showing `now` is the one that froze `then`: the same
+/// still, not merely an equal one, so a later picker never takes an earlier
+/// one's grab.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn same_frozen_picker(now: Option<&Arc<RenderImage>>, then: Option<&Arc<RenderImage>>) -> bool {
+    now.zip(then).is_some_and(|(now, then)| Arc::ptr_eq(now, then))
 }
 
 fn still_image(image: image::RgbaImage) -> Arc<RenderImage> {

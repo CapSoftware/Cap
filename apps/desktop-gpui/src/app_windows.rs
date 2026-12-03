@@ -2256,6 +2256,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    crate::capture_overlay::entry_begin(request.recording_mode, cx);
+    crate::capture_overlay::prefetch_window_stacks(request.mode, request.recording_mode, cx);
     let reopen = request.clone();
     let screenshot = request.recording_mode == Mode::Screenshot;
     let prepared = if screenshot {
@@ -2277,6 +2279,7 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     ) {
         return;
     }
+    crate::capture_overlay::entry_mark("overlays opening", cx);
     let opened = open_overlays_core(request, cx);
     if screenshot {
         if opened {
@@ -2291,6 +2294,7 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         reject_unavailable_window(cx);
         return;
     }
+    crate::capture_overlay::entry_mark("overlays opened", cx);
     hide_main_for_picker(cx);
 }
 
