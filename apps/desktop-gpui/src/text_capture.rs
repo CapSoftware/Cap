@@ -722,6 +722,7 @@ fn fixed_language_name(language: &str) -> Option<&'static str> {
         "it" => "Italian",
         "ja" => "Japanese",
         "ko" => "Korean",
+        "mr" => "Marathi",
         "ms" => "Malay",
         "nb" => "Norwegian Bokmål",
         "nl" => "Dutch",
