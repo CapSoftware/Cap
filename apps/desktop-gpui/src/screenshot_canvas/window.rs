@@ -156,6 +156,11 @@ const CANVAS_MARGIN: f32 = 50.;
 /// a 399 pt canvas between its 52 pt header and 52 pt bottom bar (503 pt).
 const CANVAS_MARGIN_HEIGHT: f32 = 99.;
 const CHROME_HEIGHT: f32 = 104.;
+/// The largest window a capture opens in: what a full-screen shot gets on a
+/// 1920 x 1080 display, so very wide or tall displays do not spread the
+/// toolbar across the screen. A bigger image opens fitted inside it.
+const MAX_OPENING_WIDTH: f32 = 1920.;
+const MAX_OPENING_HEIGHT: f32 = 1200.;
 
 /// The AppKit frame the window grows to for the panel, when it is shorter:
 /// downward, keeping the title bar where it is (AppKit's own resize keeps the
@@ -201,9 +206,12 @@ pub fn panel_frame(y: f64, height: f64, target: f64, visible: Option<(f64, f64, 
 
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
     (
-        (image_points.0 + CANVAS_MARGIN * 2.).max(MIN_WINDOW_WIDTH),
+        (image_points.0 + CANVAS_MARGIN * 2.)
+            .max(MIN_WINDOW_WIDTH)
+            .min(MAX_OPENING_WIDTH),
         (image_points.1 + CANVAS_MARGIN_HEIGHT + CHROME_HEIGHT)
-            .max(crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT),
+            .max(crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT)
+            .min(MAX_OPENING_HEIGHT),
     )
 }
 
@@ -244,6 +252,21 @@ mod tests {
         assert_eq!(super::opening_size((600., 300.)), (990., 503.));
         assert_eq!(super::opening_size((1400., 700.)), (1500., 903.));
         assert_eq!(super::opening_size((200., 40.)), (990., 420.));
+    }
+
+    #[test]
+    fn very_wide_or_tall_shots_open_no_bigger_than_a_1080p_full_screen() {
+        // A 5120 x 1440 ultrawide full-screen shot.
+        assert_eq!(super::opening_size((5120., 1440.)), (1920., 1200.));
+        // A portrait display, and a long scrolling capture.
+        assert_eq!(super::opening_size((1440., 2560.)), (1540., 1200.));
+        assert_eq!(super::opening_size((800., 6000.)), (990., 1200.));
+        // A 1080p full-screen shot is capped to the same size the 1080p
+        // work area already limits it to, so that layout is unchanged.
+        assert_eq!(super::opening_size((1920., 1080.)), (1920., 1200.));
+        // Small and medium shots keep their size.
+        assert_eq!(super::opening_size((1400., 700.)), (1500., 903.));
+        assert_eq!(super::opening_size((1800., 990.)), (1900., 1193.));
     }
 }
 
