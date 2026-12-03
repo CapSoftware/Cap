@@ -18,6 +18,7 @@ mod layout;
 mod native;
 mod preview;
 pub mod settings;
+mod tips;
 mod tooltip;
 pub(crate) mod settings_ui;
 mod view;
@@ -225,6 +226,12 @@ pub(crate) struct Stack {
     /// A card arrived while the stack was still sliding into the tab: bring
     /// it back up as soon as the slide ends.
     unfold_when_folded: bool,
+    /// The first-use tip to show above the stack, its window, and where that
+    /// window last went.
+    note: Option<tips::Tip>,
+    note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
+    /// Every card window is left out of screen captures (while recording).
+    capture_excluded: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
     /// The control the pointer rests on, waiting for its tooltip.
@@ -311,7 +318,9 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
             stack.display = active_display();
         }
         let id = if after.show_card {
-            stack.bring_back(png.to_path_buf(), cx)
+            let id = stack.bring_back(png.to_path_buf(), cx);
+            stack.offer_capture_tip(cx);
+            id
         } else {
             stack.add(png.to_path_buf(), false, cx)
         };
@@ -444,47 +453,286 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     .detach();
 }
 
+/// The three Quick Access Overlay shortcut slots, for the shortcut list to
+/// register: everything a slot needs, unbound by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayAction {
+    /// Hide/Show Overlays.
+    Toggle,
+    SaveAll,
+    CloseAll,
+}
+
+impl OverlayAction {
+    pub const ALL: [Self; 3] = [Self::Toggle, Self::SaveAll, Self::CloseAll];
+
+    pub fn run(self) -> fn(&mut App) {
+        match self {
+            Self::Toggle => toggle_overlays,
+            Self::SaveAll => save_all,
+            Self::CloseAll => close_all,
+        }
+    }
+
+    /// Stable store keys for the shortcut bindings.
+    pub fn store_key(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggleOverlays",
+            Self::SaveAll => "saveAllOverlays",
+            Self::CloseAll => "closeAllOverlays",
+        }
+    }
+
+    pub fn menu_title(self, hidden: bool) -> &'static str {
+        match self {
+            Self::Toggle if hidden => tr::screenshot_card::actions::show_overlays(),
+            Self::Toggle => tr::screenshot_card::actions::hide_overlays(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all(),
+        }
+    }
+
+    pub fn settings_label(self) -> &'static str {
+        match self {
+            Self::Toggle => tr::screenshot_card::actions::toggle_label(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all(),
+        }
+    }
+
+    /// `(phrase, sentence)` for the shortcut list.
+    pub fn effect(self) -> (fn() -> &'static str, fn() -> &'static str) {
+        match self {
+            Self::Toggle => (
+                tr::screenshot_card::actions::toggle_effect,
+                tr::screenshot_card::actions::toggle_sentence,
+            ),
+            Self::SaveAll => (
+                tr::screenshot_card::actions::save_all_effect,
+                tr::screenshot_card::actions::save_all_sentence,
+            ),
+            Self::CloseAll => (
+                tr::screenshot_card::actions::close_all_effect,
+                tr::screenshot_card::actions::close_all_sentence,
+            ),
+        }
+    }
+
+    /// The settings group these slots sit in.
+    pub fn group_title() -> &'static str {
+        tr::screenshot_card::actions::group()
+    }
+}
+
+/// Hide/Show Overlays: folds the stack into its tab, or brings it back.
+pub fn toggle_overlays(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        if stack.folded || stack.fold_anim.is_some_and(|(_, hiding)| hiding) {
+            stack.set_folded(false, cx);
+        } else if stack.visible_cards().next().is_some() {
+            stack.set_folded(true, cx);
+        }
+    });
+}
+
+/// Whether the stack is folded into its tab: the menu row reads Show.
+pub fn overlays_hidden(cx: &App) -> bool {
+    existing_model(cx).is_some_and(|model| model.read(cx).folded)
+}
+
+/// Whether there are cards for the bulk actions to act on.
+pub fn has_overlays(cx: &App) -> bool {
+    existing_model(cx).is_some_and(|model| model.read(cx).visible_cards().next().is_some())
+}
+
+/// Save All Overlays: every card's capture to the export location. The
+/// cards stay.
+pub fn save_all(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        let ids: Vec<u64> = stack
+            .visible_cards()
+            .filter(|card| card.leaving.is_none() && !card.saving)
+            .filter(|card| !card.saved_to.as_ref().is_some_and(|saved| saved.exists()))
+            .map(|card| card.id)
+            .collect();
+        for id in ids {
+            stack.save_quietly(id, cx);
+        }
+    });
+}
+
+/// Close All Overlays: asks first ("Don't ask for confirmation" remembers),
+/// then every card closes. Nothing is saved.
+pub fn close_all(cx: &mut App) {
+    if !has_overlays(cx) {
+        return;
+    }
+    if settings::skip_close_all_confirm() {
+        close_all_now(cx);
+        return;
+    }
+    // The alert runs its own event loop, so it waits for a clean borrow.
+    cx.spawn(async move |cx| {
+        let Some(dont_ask) = native::confirm_close_all() else {
+            return;
+        };
+        if dont_ask {
+            settings::set_skip_close_all_confirm(true);
+        }
+        cx.update(close_all_now);
+    })
+    .detach();
+}
+
+fn close_all_now(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
+        for id in ids {
+            stack.close(id, cx);
+        }
+    });
+}
+
+/// Leaves every card window (stack, tooltip, preview, tip) out of screen
+/// captures, or puts them back: cards stay usable during a recording without
+/// appearing in it.
+pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
+    let model = model(cx);
+    let windows = model.update(cx, |stack, _| {
+        stack.capture_excluded = excluded;
+        (
+            stack.window,
+            stack.tip_window,
+            stack.preview.map(|(_, handle)| handle),
+            stack.note_window.map(|(handle, _)| handle),
+        )
+    });
+    let (stack, tip, preview, note) = windows;
+    if let Some(handle) = stack {
+        exclude_window(handle, excluded, cx);
+    }
+    if let Some(handle) = tip {
+        exclude_window(handle, excluded, cx);
+    }
+    if let Some(handle) = preview {
+        exclude_window(handle, excluded, cx);
+    }
+    if let Some(handle) = note {
+        exclude_window(handle, excluded, cx);
+    }
+}
+
 /// Brings back the most recently closed card. Tray, shortcut and the card's
 /// own menu all end here.
 pub fn restore_last(cx: &mut App) {
-    if hooks(cx).history_enabled.is_some_and(|enabled| !enabled()) {
-        cx.spawn(async move |_| {
-            platform::alert_dialog(tr::screenshot_card::history_disabled(), "");
-        })
-        .detach();
+    let hooks = hooks(cx);
+    if let Some(message) = hooks.history_off.and_then(|off| off()) {
+        show_alert(message, "", cx);
         return;
     }
     let model = model(cx);
-    model.update(cx, |stack, cx| {
+    let plan = model.update(cx, |stack, _| {
         // A card kept only while its save finishes is closed, not on screen.
         let on_screen: Vec<PathBuf> = stack
             .visible_cards()
             .map(|card| card.png.clone())
             .collect();
-        // Closed this session first; after a relaunch, the newest capture in
-        // the library that is not already showing.
-        let png = stack
-            .closed
-            .pop(&on_screen, |path| path.exists())
-            .or_else(|| latest_capture(&on_screen));
-        let Some(png) = png else {
-            tracing::info!("no closed screenshot card to restore");
-            // A modal runs its own event loop, so it waits for a clean borrow.
-            cx.spawn(async move |_, _| {
-                platform::alert_dialog(
-                    tr::screenshot_card::nothing_to_restore(),
-                    tr::screenshot_card::nothing_to_restore_body(),
-                );
+        let session = stack.closed.pop(&on_screen, |path| path.exists());
+        plan_restore(session, hooks.latest_capture.is_some(), || latest_capture(&on_screen))
+    });
+    match plan {
+        RestorePlan::Card(png) => bring_back_card(&model, png, cx),
+        RestorePlan::AskHistory => {
+            let Some(latest) = hooks.latest_capture else {
+                return;
+            };
+            let found = cx.background_executor().spawn(async move { latest() });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match restore_outcome(found) {
+                    RestoreOutcome::Run(restore) => restore(cx),
+                    RestoreOutcome::Alert(title, body) => show_alert(title, body, cx),
+                });
             })
             .detach();
-            return;
-        };
+        }
+        RestorePlan::Nothing => {
+            tracing::info!("no closed screenshot card to restore");
+            show_alert(
+                tr::screenshot_card::nothing_to_restore(),
+                tr::screenshot_card::nothing_to_restore_body(),
+                cx,
+            );
+        }
+    }
+}
+
+/// What Restore Last Capture does, before anything blocking runs.
+#[derive(Debug, PartialEq)]
+enum RestorePlan {
+    /// A card for this capture comes back.
+    Card(PathBuf),
+    /// History decides, off the main thread.
+    AskHistory,
+    Nothing,
+}
+
+/// A card closed this session comes back first. After that History decides
+/// when it is there; only without it does the newest library capture come
+/// back.
+fn plan_restore(
+    session: Option<PathBuf>,
+    history: bool,
+    library: impl FnOnce() -> Option<PathBuf>,
+) -> RestorePlan {
+    if let Some(png) = session {
+        return RestorePlan::Card(png);
+    }
+    if history {
+        return RestorePlan::AskHistory;
+    }
+    library().map_or(RestorePlan::Nothing, RestorePlan::Card)
+}
+
+enum RestoreOutcome {
+    Run(Box<dyn FnOnce(&mut App) + Send>),
+    Alert(&'static str, &'static str),
+}
+
+fn restore_outcome(found: LatestCapture) -> RestoreOutcome {
+    match found {
+        LatestCapture::Item(restore) => RestoreOutcome::Run(restore),
+        LatestCapture::Disabled(message) => RestoreOutcome::Alert(message, ""),
+        LatestCapture::Empty => RestoreOutcome::Alert(
+            tr::screenshot_card::nothing_to_restore(),
+            tr::screenshot_card::nothing_to_restore_body(),
+        ),
+    }
+}
+
+fn bring_back_card(model: &Entity<Stack>, png: PathBuf, cx: &mut App) {
+    model.update(cx, |stack, cx| {
         stack.prefs = Settings::load().card;
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
         stack.bring_back(png, cx);
     });
+}
+
+/// A modal runs its own event loop, so it waits for a clean borrow.
+fn show_alert(title: &'static str, body: &'static str, cx: &mut App) {
+    cx.spawn(async move |_| platform::alert_dialog(title, body))
+        .detach();
 }
 
 /// A failure in the card's own words: the shared sign-in message talks
@@ -497,14 +745,36 @@ fn card_message(message: String) -> String {
     }
 }
 
-/// The newest screenshot in the library that is not on screen.
+/// The newest screenshot in the library that is not on screen: Restore Last
+/// Capture after a relaunch when History is not there to decide.
 fn latest_capture(on_screen: &[PathBuf]) -> Option<PathBuf> {
-    let mut shots = crate::library::list_screenshots_limited(8);
-    shots.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
+    let shots = crate::library::list_screenshots_limited(8)
+        .into_iter()
+        .map(|shot| Shot {
+            png: shot.path,
+            taken_ms: shot.sort_time_millis,
+        })
+        .collect();
+    pick_latest(shots, on_screen, |shot| shot.png.exists())
+}
+
+/// A capture in the library, as Restore Last Capture weighs it.
+struct Shot {
+    png: PathBuf,
+    taken_ms: f64,
+}
+
+/// The newest of `shots` that is not on screen and that `allowed` accepts.
+fn pick_latest(
+    mut shots: Vec<Shot>,
+    on_screen: &[PathBuf],
+    allowed: impl Fn(&Shot) -> bool,
+) -> Option<PathBuf> {
+    shots.sort_by(|a, b| b.taken_ms.total_cmp(&a.taken_ms));
     shots
         .into_iter()
-        .map(|shot| shot.path)
-        .find(|path| path.exists() && !on_screen.contains(path))
+        .find(|shot| !on_screen.contains(&shot.png) && allowed(shot))
+        .map(|shot| shot.png)
 }
 
 /// History's Restore for a screenshot: the capture comes back as a new card
@@ -538,9 +808,26 @@ pub struct Hooks {
     /// Where Save As starts and the file name it suggests, for a capture's
     /// bundle: the export folder and the file-name template.
     pub save_as: Option<fn(&Path) -> (PathBuf, String)>,
-    /// Whether Capture History keeps captures. When it keeps none, Restore
-    /// Last Capture says History is off instead of restoring.
-    pub history_enabled: Option<fn() -> bool>,
+    /// History's message when it keeps nothing (Keep History: Never).
+    /// Restore Last Capture shows it instead of restoring anything, even a
+    /// card closed this session.
+    pub history_off: Option<fn() -> Option<&'static str>>,
+    /// The newest capture History can bring back, with retention, Clear and
+    /// removed items applied, so it survives a relaunch. Restore Last
+    /// Capture asks when nothing was closed this session. Blocking: it runs
+    /// off the main thread. Without it, the newest screenshot in the library
+    /// comes back.
+    pub latest_capture: Option<fn() -> LatestCapture>,
+}
+
+/// What History has for Restore Last Capture.
+pub enum LatestCapture {
+    /// History keeps nothing; the message to show.
+    Disabled(&'static str),
+    /// Nothing left to bring back.
+    Empty,
+    /// Brings the item back (a screenshot comes back as a card).
+    Item(Box<dyn FnOnce(&mut App) + Send>),
 }
 
 struct HooksGlobal(Hooks);
@@ -620,6 +907,9 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
         stack.release_keys(cx);
         stack.shape = None;
         stack.drop_preview_watch(cx);
+        if let Some((note, _)) = stack.note_window.take() {
+            cx.defer(move |cx| tips::close(note, cx));
+        }
         (stack.window.take(), stack.preview.take())
     });
     if let Some(handle) = handle {
@@ -763,6 +1053,89 @@ fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
 }
 
 fn sync_window(model: &Entity<Stack>, cx: &mut App) {
+    sync_stack_window(model, cx);
+    sync_note(model, cx);
+}
+
+/// The tip note sits just above the top card, moving with it, and goes when
+/// the stack folds, hides or empties. Each tip shows once, so one that loses
+/// its place is not shown again.
+fn sync_note(model: &Entity<Stack>, cx: &mut App) {
+    let (wanted, shown, excluded) = {
+        let stack = model.read(cx);
+        let place = stack.note.and_then(|tip| {
+            let top = stack.visible_cards().next()?.id;
+            if stack.folded || stack.hidden() || stack.window.is_none() {
+                return None;
+            }
+            let placed = stack.placed?;
+            let card = stack.card_rect(top, placed.bounds)?;
+            Some((tip, tips::bounds_above(card), placed.display_id))
+        });
+        (place, stack.note_window, stack.capture_excluded)
+    };
+    match (wanted, shown) {
+        (None, None) => {}
+        (None, Some((handle, _))) => {
+            model.update(cx, |stack, _| {
+                stack.note = None;
+                stack.note_window = None;
+            });
+            tips::close(handle, cx);
+        }
+        (Some((tip, bounds, display_id)), None) => {
+            let weak = model.downgrade();
+            let handle = tips::open(tip, bounds, display_id, excluded, move |cx| {
+                if let Some(model) = weak.upgrade() {
+                    model.update(cx, |stack, cx| {
+                        stack.note = None;
+                        cx.notify();
+                    });
+                }
+            }, cx);
+            model.update(cx, |stack, _| {
+                stack.note_window = handle.map(|handle| (handle, bounds));
+            });
+        }
+        (Some((_, bounds, _)), Some((handle, at))) if bounds != at => {
+            model.update(cx, |stack, _| stack.note_window = Some((handle, bounds)));
+            move_window(handle, bounds, cx);
+        }
+        _ => {}
+    }
+}
+
+/// Puts a small window at `bounds` (screen points) without reopening it.
+fn move_window<V: 'static>(handle: WindowHandle<V>, bounds: gpui::Bounds<gpui::Pixels>, cx: &mut App) {
+    let native = handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten();
+    let Some(native) = native else {
+        return;
+    };
+    // The frame change runs outside any update: AppKit calls back into gpui.
+    cx.spawn(async move |_| {
+        platform::place_overlay_panel(
+            &native,
+            f64::from(bounds.origin.x),
+            f64::from(bounds.origin.y),
+            f64::from(bounds.size.width),
+            f64::from(bounds.size.height),
+            overlay_level(),
+        );
+    })
+    .detach();
+}
+
+/// Leaves `handle`'s window out of screen captures, or puts it back.
+fn exclude_window<V: 'static>(handle: WindowHandle<V>, excluded: bool, cx: &mut App) {
+    if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
+        platform::set_window_capture_hidden(&native, excluded);
+    }
+}
+
+fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
     // A preview outlives neither its card nor the stack being on screen.
     let stale_preview = {
         let stack = model.read(cx);
@@ -837,6 +1210,16 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
                     stack.release_keys(cx);
                 });
                 open_window(model, shape, cx);
+                // Gone once the new window has drawn (two frames, so the
+                // first has reached the screen); the timer is a fallback.
+                if let Some(new) = model.read(cx).window {
+                    new.update(cx, |_, window, _| {
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |_, cx| close_window(handle, cx));
+                        });
+                    })
+                    .ok();
+                }
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(SWAP_OVERLAP).await;
                     cx.update(|cx| close_window(handle, cx));
@@ -976,6 +1359,11 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         })
         .ok()
         .flatten();
+    if let Some(native) = &native
+        && model.read(cx).capture_excluded
+    {
+        platform::set_window_capture_hidden(native, true);
+    }
     crate::app_windows::remove_popup_window_chrome(native, cx);
 }
 
@@ -1166,6 +1554,11 @@ impl Stack {
         let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips))
             .style(crate::ui::TooltipStyle::Light);
         self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
+        if let Some(handle) = self.tip_window
+            && self.capture_excluded
+        {
+            exclude_window(handle, true, cx);
+        }
     }
 
     /// Fades the shown tooltip out, then closes it.
@@ -2089,6 +2482,9 @@ impl Stack {
     }
 
     fn watch_preview(&mut self, cx: &mut Context<Self>) {
+        if settings::PIN_AVAILABLE {
+            self.offer_tip(tips::Tip::Pin, cx);
+        }
         self.drop_preview_watch(cx);
         self.preview_esc = crate::hotkeys::hold(
             &[global_hotkey::hotkey::HotKey::new(None, global_hotkey::hotkey::Code::Escape)],
@@ -2164,6 +2560,9 @@ impl Stack {
                     tracing::info!(id, "screenshot preview shown");
                     model.update(cx, |stack, cx| {
                         stack.preview = Some((id, handle));
+                        if stack.capture_excluded {
+                            exclude_window(handle, true, cx);
+                        }
                         stack.watch_preview(cx);
                     });
                 }
@@ -2288,6 +2687,7 @@ impl Stack {
                     card.swipe_dy = 0.;
                     card.exit = anim::Exit::Swiped;
                     self.leave_from(id, offset, cx);
+                    self.offer_history_tip(cx);
                     return;
                 }
                 if layout::hides_early(card.swipe_dx, card.swipe_dy) {
@@ -2326,7 +2726,10 @@ impl Stack {
                     card.exit = anim::Exit::Swiped;
                 }
                 match outcome {
-                    Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
+                    Some(layout::Swipe::Close) => {
+                        self.leave_from(id, offset, cx);
+                        self.offer_history_tip(cx);
+                    }
                     Some(layout::Swipe::Hide) => self.set_folded(true, cx),
                     None => cx.notify(),
                 }
@@ -2336,6 +2739,35 @@ impl Stack {
 
     pub fn save_button(&self) -> SaveButton {
         self.prefs.save_button
+    }
+
+    /// Shows `tip` above the stack unless it has been shown before or
+    /// another tip is up. It counts as shown from now on.
+    fn offer_tip(&mut self, tip: tips::Tip, cx: &mut Context<Self>) {
+        if self.note.is_some() || settings::tips_shown().iter().any(|key| key == tip.key()) {
+            return;
+        }
+        settings::mark_tip_shown(tip.key());
+        self.note = Some(tip);
+        cx.notify();
+    }
+
+    fn offer_capture_tip(&mut self, cx: &mut Context<Self>) {
+        if self.note.is_some() {
+            return;
+        }
+        let shown = settings::tips_shown();
+        if let Some(tip) = tips::for_capture(&shown, self.visible_cards().count()) {
+            self.offer_tip(tip, cx);
+        }
+    }
+
+    /// After a swipe close: History can bring the card back, when there is
+    /// one to point at.
+    fn offer_history_tip(&mut self, cx: &mut Context<Self>) {
+        if hooks(cx).latest_capture.is_some() {
+            self.offer_tip(tips::Tip::History, cx);
+        }
     }
 }
 
@@ -2418,6 +2850,91 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod restore_last_tests {
+    use super::*;
+
+    fn shot(name: &str, taken_ms: f64) -> Shot {
+        Shot {
+            png: png(name),
+            taken_ms,
+        }
+    }
+
+    fn png(name: &str) -> PathBuf {
+        PathBuf::from(format!("/shots/{name}.cap/original.png"))
+    }
+
+    #[test]
+    fn a_card_closed_this_session_comes_back_first() {
+        for history in [true, false] {
+            assert_eq!(
+                plan_restore(Some(png("closed")), history, || panic!("not asked")),
+                RestorePlan::Card(png("closed"))
+            );
+        }
+    }
+
+    #[test]
+    fn with_history_it_decides_and_the_library_is_never_read() {
+        assert_eq!(
+            plan_restore(None, true, || panic!("the library must not be read")),
+            RestorePlan::AskHistory
+        );
+    }
+
+    #[test]
+    fn without_history_the_library_fallback_decides() {
+        assert_eq!(
+            plan_restore(None, false, || Some(png("newest"))),
+            RestorePlan::Card(png("newest"))
+        );
+        assert_eq!(plan_restore(None, false, || None), RestorePlan::Nothing);
+    }
+
+    #[test]
+    fn what_history_finds_becomes_a_restore_or_a_message() {
+        assert!(matches!(
+            restore_outcome(LatestCapture::Item(Box::new(|_| {}))),
+            RestoreOutcome::Run(_)
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Disabled("History is off.")),
+            RestoreOutcome::Alert("History is off.", "")
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Empty),
+            RestoreOutcome::Alert(title, _) if title == tr::screenshot_card::nothing_to_restore()
+        ));
+    }
+
+    fn shots() -> Vec<Shot> {
+        vec![shot("older", 1_000.), shot("newest", 3_000.), shot("middle", 2_000.)]
+    }
+
+    #[test]
+    fn without_history_the_newest_capture_off_screen_comes_back() {
+        assert_eq!(
+            pick_latest(shots(), &[], |_| true),
+            Some(PathBuf::from("/shots/newest.cap/original.png"))
+        );
+        let showing = [PathBuf::from("/shots/newest.cap/original.png")];
+        assert_eq!(
+            pick_latest(shots(), &showing, |_| true),
+            Some(PathBuf::from("/shots/middle.cap/original.png"))
+        );
+    }
+
+    #[test]
+    fn the_library_fallback_skips_captures_that_are_gone() {
+        assert_eq!(
+            pick_latest(shots(), &[], |shot| shot.png != png("newest")),
+            Some(png("middle"))
+        );
+        assert_eq!(pick_latest(shots(), &[], |_| false), None);
+    }
 }
 
 #[cfg(test)]

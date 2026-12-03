@@ -4675,7 +4675,6 @@ restore_last_sentence = "Rouvrir la dernière carte de capture fermée."
 nothing_to_restore = "Rien à restaurer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
 sign_in_to_upload = "Connectez-vous pour envoyer des captures d’écran"
-history_disabled = "L’historique des captures est désactivé."
 
 [screenshot_card.menu]
 close = "Fermer"
@@ -4728,3 +4727,38 @@ save_to_export_location = "Enregistrer à l'emplacement d'exportation"
 seconds = { one = "{count} seconde", many = "{count} de secondes", other = "{count} secondes" }
 card_size = "Taille de la carte"
 title = "Carte de capture"
+
+[screenshot_card.close_all]
+title = "Voulez-vous fermer toutes les superpositions ?"
+body = "Vos médias seront perdus si vous ne les avez pas enregistrés."
+accept = "Tout fermer"
+cancel = "Annuler"
+dont_ask = "Ne plus demander"
+
+
+[screenshot_card.actions]
+group = "Superposition d’accès rapide"
+hide_overlays = "Masquer les superpositions"
+show_overlays = "Afficher les superpositions"
+toggle_label = "Masquer/Afficher les superpositions"
+save_all = "Enregistrer toutes les superpositions"
+close_all = "Fermer toutes les superpositions"
+toggle_effect = { text = "masquer ou afficher les vignettes de capture", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_sentence = "Masque ou affiche les vignettes de capture."
+save_all_effect = { text = "enregistrer chaque vignette de capture à votre emplacement d’exportation", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_sentence = "Enregistre chaque vignette de capture à votre emplacement d’exportation."
+close_all_effect = { text = "fermer chaque vignette de capture", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_sentence = "Ferme chaque vignette de capture."
+
+
+[screenshot_card.tips]
+first_title = "Youpi, votre première capture d’écran ! 🙌"
+first_body = "Survolez ces miniatures pour en découvrir plus, ou faites-les simplement **glisser-déposer** dans n’importe quelle app !"
+quick_tip = "Astuce ⚡"
+swipe_down = "Si les superpositions gênent, vous pouvez **balayer vers le bas ↓** pour les masquer un moment."
+right_click = "Faites-en plus avec vos captures ! Faites un **clic droit** sur la superposition pour ouvrir le menu contextuel."
+space = "Appuyez sur **Espace** pour prévisualiser la capture."
+double_click = "**Double-cliquez** sur la superposition pour ouvrir l’outil d’annotation."
+pin = "Cliquez sur l’**icône d’épingle** pour la garder à l’écran."
+history = "Choisissez **Historique des captures...** dans le menu de Cap pour rouvrir les fichiers fermés."
+got_it = "Compris"

@@ -4675,7 +4675,6 @@ restore_last_sentence = "最後に閉じたスクリーンショットカード�
 nothing_to_restore = "復元できるものはありません"
 nothing_to_restore_body = "最近閉じたキャプチャが見つかりませんでした。"
 sign_in_to_upload = "スクリーンショットをアップロードするにはサインインしてください"
-history_disabled = "キャプチャ履歴はオフになっています。"
 
 [screenshot_card.menu]
 close = "閉じる"
@@ -4728,3 +4727,38 @@ save_to_export_location = "書き出し先に保存"
 seconds = { other = "{count}秒" }
 card_size = "カードのサイズ"
 title = "スクリーンショットカード"
+
+[screenshot_card.close_all]
+title = "すべてのオーバーレイを閉じますか？"
+body = "保存していないメディアは失われます。"
+accept = "すべて閉じる"
+cancel = "キャンセル"
+dont_ask = "今後確認しない"
+
+
+[screenshot_card.actions]
+group = "クイックアクセスオーバーレイ"
+hide_overlays = "オーバーレイを隠す"
+show_overlays = "オーバーレイを表示"
+toggle_label = "オーバーレイを隠す/表示"
+save_all = "すべてのオーバーレイを保存"
+close_all = "すべてのオーバーレイを閉じる"
+toggle_effect = { text = "スクリーンショットカードを隠すか表示する", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_sentence = "スクリーンショットカードを隠すか表示します。"
+save_all_effect = { text = "すべてのスクリーンショットカードを書き出し先に保存する", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_sentence = "すべてのスクリーンショットカードを書き出し先に保存します。"
+close_all_effect = { text = "すべてのスクリーンショットカードを閉じる", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_sentence = "すべてのスクリーンショットカードを閉じます。"
+
+
+[screenshot_card.tips]
+first_title = "やった、初めてのスクリーンショットです！🙌"
+first_body = "サムネイルにポインタを合わせると機能が見つかります。そのまま好きなアプリに**ドラッグ＆ドロップ**することもできます！"
+quick_tip = "ヒント ⚡"
+swipe_down = "オーバーレイが画面のじゃまなときは、**下にスワイプ ↓** すると一時的に隠せます。"
+right_click = "キャプチャをもっと活用しましょう！オーバーレイを**右クリック**するとコンテキストメニューが開きます。"
+space = "**スペース**キーで撮ったスクリーンショットをプレビューできます。"
+double_click = "オーバーレイを**ダブルクリック**すると注釈ツールが開きます。"
+pin = "**ピンのアイコン**を押すと画面上に表示したままにできます。"
+history = "閉じたファイルを戻すには、Cap メニューから**キャプチャ履歴...**を選びます。"
+got_it = "了解"

@@ -4675,7 +4675,6 @@ restore_last_sentence = "पिछला बंद स्क्रीनशॉ�
 nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
 nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
 sign_in_to_upload = "स्क्रीनशॉट अपलोड करने के लिए साइन इन करें"
-history_disabled = "कैप्चर इतिहास बंद है।"
 
 [screenshot_card.menu]
 close = "बंद करें"
@@ -4728,3 +4727,38 @@ save_to_export_location = "एक्सपोर्ट लोकेशन पर
 seconds = { one = "{count} सेकंड", other = "{count} सेकंड" }
 card_size = "कार्ड का आकार"
 title = "स्क्रीनशॉट कार्ड"
+
+[screenshot_card.close_all]
+title = "क्या आप सभी ओवरले बंद करना चाहते हैं?"
+body = "अगर आपने सेव नहीं किया है तो आपकी मीडिया खो जाएगी।"
+accept = "सभी बंद करें"
+cancel = "रद्द करें"
+dont_ask = "फिर से न पूछें"
+
+
+[screenshot_card.actions]
+group = "क्विक ऐक्सेस ओवरले"
+hide_overlays = "ओवरले छिपाएँ"
+show_overlays = "ओवरले दिखाएँ"
+toggle_label = "ओवरले छिपाएँ/दिखाएँ"
+save_all = "सभी ओवरले सेव करें"
+close_all = "सभी ओवरले बंद करें"
+toggle_effect = { text = "स्क्रीनशॉट कार्ड छिपाएँ या दिखाएँ", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_sentence = "स्क्रीनशॉट कार्ड छिपाता या दिखाता है।"
+save_all_effect = { text = "हर स्क्रीनशॉट कार्ड को एक्सपोर्ट लोकेशन पर सेव करें", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_sentence = "हर स्क्रीनशॉट कार्ड को एक्सपोर्ट लोकेशन पर सेव करता है।"
+close_all_effect = { text = "हर स्क्रीनशॉट कार्ड बंद करें", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_sentence = "हर स्क्रीनशॉट कार्ड बंद करता है।"
+
+
+[screenshot_card.tips]
+first_title = "वाह, यह आपका पहला स्क्रीनशॉट है! 🙌"
+first_body = "और जानने के लिए इन थंबनेल पर पॉइंटर ले जाएँ, या इन्हें किसी भी ऐप में बस **ड्रैग और ड्रॉप** करें!"
+quick_tip = "छोटी सी टिप ⚡"
+swipe_down = "अगर ओवरले स्क्रीन को ढक रहे हैं, तो उन्हें कुछ देर के लिए छिपाने के लिए **नीचे स्वाइप ↓** करें।"
+right_click = "अपने कैप्चर के साथ और भी करें! कॉन्टेक्स्ट मेनू खोलने के लिए ओवरले पर **राइट-क्लिक** करें।"
+space = "लिए गए स्क्रीनशॉट का प्रीव्यू देखने के लिए **स्पेस** दबाएँ।"
+double_click = "एनोटेशन टूल खोलने के लिए ओवरले पर **डबल-क्लिक** करें।"
+pin = "इसे स्क्रीन पर बनाए रखने के लिए **पिन आइकन** दबाएँ।"
+history = "बंद की गई फ़ाइलें वापस लाने के लिए Cap मेनू से **कैप्चर इतिहास...** चुनें।"
+got_it = "समझ गया"

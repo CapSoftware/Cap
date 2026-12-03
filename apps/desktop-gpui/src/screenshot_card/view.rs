@@ -668,16 +668,17 @@ impl CardView {
             .child(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
-            // The edge is drawn over the image, so it reads as 20% black on
-            // whatever the capture shows there (white -> 204), never over
-            // the card's own dark backing.
+            // The edge is drawn over the image, never over the card's own
+            // dark backing, so it reads as ~20% black on what the capture
+            // shows there: white -> 204, as measured on the reference. The
+            // image's own edge pixels already darken it a little, hence 17%.
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(px(RADIUS))
                     .border_1()
-                    .border_color(gpui::black().opacity(0.2)),
+                    .border_color(gpui::black().opacity(0.17)),
             )
             .when(outline > 0., |this| {
                 this.child(
