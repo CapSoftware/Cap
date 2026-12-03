@@ -35,6 +35,11 @@ class SegmentWriterException(val reason: Reason, val keptSeconds: Double = 0.0) 
     }
 }
 
+enum class VideoEndOfInput {
+    SIGNAL,
+    WITHHOLD,
+}
+
 class SegmentWriter(
     private val directory: File,
     video: VideoFormat,
@@ -42,6 +47,7 @@ class SegmentWriter(
     segmentInterval: Double = 2.0,
     private val onSegment: (Segment) -> Unit,
     private val onFailure: (SegmentWriterException) -> Unit,
+    videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
 ) {
     private val thread = HandlerThread("so.cap.media.SegmentWriter").apply { start() }
     private val handler = Handler(thread.looper)
@@ -93,6 +99,7 @@ class SegmentWriter(
                     onSample = ::videoSample,
                     onEnd = ::videoEnded,
                     onError = { fail(SegmentWriterException.Reason.CANT_ENCODE) },
+                    endOfInput = videoEndOfInput,
                 )
         } catch (_: Exception) {
             thread.quitSafely()
