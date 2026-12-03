@@ -496,26 +496,6 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
     .detach();
 }
 
-/// Shows a card for this capture again: Capture History's Restore.
-pub fn restore(png: PathBuf, cx: &mut App) {
-    if !png.exists() {
-        return;
-    }
-    let model = model(cx);
-    model.update(cx, |stack, cx| {
-        if stack.cards.iter().any(|card| card.png == png && card.visible) {
-            return;
-        }
-        stack.prefs = Settings::load().card;
-        if stack.prefs.follow_active_screen {
-            stack.display = active_display();
-        }
-        stack.folded = false;
-        stack.fold_anim = None;
-        stack.add(png, true, cx);
-    });
-}
-
 /// Brings back the most recently closed card. Tray, shortcut and the card's
 /// own menu all end here.
 pub fn restore_last(cx: &mut App) {
