@@ -92,7 +92,6 @@ pub struct Slider {
 #[derive(Debug, Clone)]
 struct ThumbStyle {
     size: Pixels,
-    /// A pill knob wider than it is tall; round (`size` across) when unset.
     width: Option<Pixels>,
     fill: Hsla,
     border: Option<Hsla>,

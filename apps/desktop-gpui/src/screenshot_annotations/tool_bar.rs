@@ -891,6 +891,13 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.favorites_full = false;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
+                if popover == ToolPopover::Color
+                    && let Some(input) = self.annotation_state.hex_input.clone()
+                {
+                    let color = self.current_color();
+                    input.update(cx, |input, cx| input.set_text(color, cx));
+                    self.annotation_state.hex_edited = false;
+                }
                 let focus = self.focus.clone();
                 window.focus(&focus, cx);
                 Some(popover)
@@ -1323,7 +1330,6 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    /// For the window's Esc: closes a tool popover at once, no fade.
     pub(crate) fn dismiss_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
         self.annotation_state.popover_fade = None;
@@ -1332,7 +1338,6 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// The canvas colour pick is armed; Esc cancels it instead of closing.
     pub(crate) fn tool_picking(&self) -> bool {
         self.annotation_state.picking
     }
@@ -1620,11 +1625,14 @@ impl ScreenshotEditorWindow {
         };
         match event {
             ui::TextInputEvent::Confirmed | ui::TextInputEvent::Blurred => {
-                if let Some(color) = tools::normalize_hex(&text) {
+                if std::mem::take(&mut self.annotation_state.hex_edited)
+                    && let Some(color) = tools::normalize_hex(&text)
+                {
                     self.set_tool_color(color, window, cx);
                 }
             }
-            ui::TextInputEvent::Changed | ui::TextInputEvent::Cancelled => {}
+            ui::TextInputEvent::Changed => self.annotation_state.hex_edited = true,
+            ui::TextInputEvent::Cancelled => self.annotation_state.hex_edited = false,
         }
     }
 

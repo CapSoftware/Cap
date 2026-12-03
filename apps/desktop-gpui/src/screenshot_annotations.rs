@@ -1338,6 +1338,7 @@ pub struct AnnotationState {
     custom_open: bool,
     counter_size_open: bool,
     counter_size_row: BoundsCell,
+    hex_edited: bool,
     custom_cursor: bool,
     caret_task: Option<gpui::Task<()>>,
 }
