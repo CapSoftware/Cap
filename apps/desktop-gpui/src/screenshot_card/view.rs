@@ -397,9 +397,9 @@ impl CardView {
 
         let offset = match card.leaving {
             Some((since, from)) => {
-                let p = anim::progress(since, now, anim::LEAVE);
+                let p = anim::progress(since, now, card.exit.length());
                 animating |= p < 1.;
-                from + (leave_distance - from) * anim::EASE_IN.at(p)
+                from + (leave_distance - from) * card.exit.curve().at(p)
             }
             None => layout::swipe_offset(card.swipe_dx, side),
         };
@@ -720,8 +720,16 @@ impl CardView {
                     return;
                 }
                 this.swiping = Some(id);
+                // The first event already carries movement: count it, so a
+                // swipe down hides on the gesture's first frame.
+                let ScrollDelta::Pixels(delta) = event.delta else {
+                    return;
+                };
+                let sign = if native::scroll_inverted() { -1. } else { 1. };
+                let (dx, dy) = (f32::from(delta.x) * sign, f32::from(delta.y) * sign);
                 this.update_stack(cx, |stack, cx| {
-                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx)
+                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx);
+                    stack.swipe(id, gpui::TouchPhase::Moved, dx, dy, cx);
                 });
             }));
 
@@ -936,6 +944,7 @@ struct Motion {
 struct CardSnapshot {
     hover: anim::Toggle,
     leaving: Option<(std::time::Instant, f32)>,
+    exit: anim::Exit,
     slot_bottom: Option<f32>,
     drop: Option<(std::time::Instant, f32)>,
     check: Option<(Job, std::time::Instant)>,
@@ -954,6 +963,7 @@ impl From<&Card> for CardSnapshot {
         Self {
             hover: card.hover,
             leaving: card.leaving,
+            exit: card.exit,
             slot_bottom: card.slot_bottom,
             drop: card.drop,
             check: card.check,

@@ -67,6 +67,7 @@ impl Bezier {
 
 /// CSS `ease`.
 pub const EASE: Bezier = Bezier::new(0.25, 0.1, 0.25, 1.);
+#[cfg(test)]
 pub const EASE_IN: Bezier = Bezier::new(0.42, 0., 1., 1.);
 pub const EASE_OUT: Bezier = Bezier::new(0., 0., 0.58, 1.);
 pub const EASE_IN_OUT: Bezier = Bezier::new(0.42, 0., 0.58, 1.);
@@ -82,6 +83,38 @@ pub const HOVER_OUT: Duration = Duration::from_millis(190);
 /// How long Copy and Save show ✓ before the card leaves.
 pub const CHECK: Duration = Duration::from_millis(200);
 pub const LEAVE: Duration = Duration::from_millis(285);
+
+/// How a card slides out, by what sent it: the reference's fitted curves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Exit {
+    /// ✕, a swipe, auto-close, the stack limit: ~285 ms.
+    #[default]
+    Close,
+    /// After Copy's ✓: ~300 ms.
+    Copied,
+    /// After Save's ✓: ~390 ms on Copy's curve.
+    Saved,
+}
+
+const CLOSE_CURVE: Bezier = Bezier::new(0.76, 0.46, 1.0, 0.53);
+const DONE_CURVE: Bezier = Bezier::new(0.93, 0.38, 1.0, 0.73);
+
+impl Exit {
+    pub fn length(self) -> Duration {
+        match self {
+            Self::Close => LEAVE,
+            Self::Copied => Duration::from_millis(300),
+            Self::Saved => Duration::from_millis(390),
+        }
+    }
+
+    pub fn curve(self) -> Bezier {
+        match self {
+            Self::Close => CLOSE_CURVE,
+            Self::Copied | Self::Saved => DONE_CURVE,
+        }
+    }
+}
 pub const HIDE: Duration = Duration::from_millis(300);
 pub const RESTORE_TIME: Duration = Duration::from_millis(250);
 pub const DRAG_DIM: Duration = Duration::from_millis(180);
@@ -92,7 +125,7 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(2080);
 /// Auto-close waits this long past its interval before the card slides
 /// out: a 5 s interval has the card gone about 6.4 s after the capture, and
 /// the same after the pointer leaves.
-pub const AUTO_CLOSE_EXTRA: Duration = Duration::from_millis(1100);
+pub const AUTO_CLOSE_EXTRA: Duration = Duration::from_millis(650);
 /// CSS ease over 130 ms: 86 ms from 5 % to 95 %, as measured.
 pub const TOOLTIP_IN: Duration = Duration::from_millis(130);
 /// A tooltip's window opens this much before it starts to show, so the
@@ -209,6 +242,17 @@ mod tests {
         let lowest = (0..600).map(at).fold(f32::MAX, f32::min);
         assert!((-0.03..=-0.02).contains(&lowest), "{lowest}");
         assert!(at(DROP_SETTLE.as_millis() as u64).abs() < 0.005);
+    }
+
+    #[test]
+    fn exits_start_slow_and_save_takes_longest() {
+        for exit in [Exit::Close, Exit::Copied, Exit::Saved] {
+            let curve = exit.curve();
+            assert!(curve.at(0.3) < 0.3, "{exit:?}");
+            assert_eq!(curve.at(1.), 1.);
+        }
+        assert!(Exit::Close.length() < Exit::Copied.length());
+        assert!(Exit::Copied.length() < Exit::Saved.length());
     }
 
     #[test]
