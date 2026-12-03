@@ -261,6 +261,16 @@ impl Search<'_> {
         same as f32 / detailed as f32
     }
 
+    fn line_close(&self, i: usize, j: usize) -> bool {
+        let worst = self.cur.profiles[i]
+            .iter()
+            .zip(&self.prev.profiles[j])
+            .map(|(a, b)| a.abs_diff(*b) as u32)
+            .max()
+            .unwrap_or(0);
+        worst <= LINE_TOLERANCE
+    }
+
     fn line_share(&self, shift: i32) -> f32 {
         let mut detailed = 0usize;
         let mut close = 0usize;
@@ -269,14 +279,7 @@ impl Search<'_> {
                 continue;
             }
             detailed += 1;
-            let j = (i as i64 + shift as i64) as usize;
-            let worst = self.cur.profiles[i]
-                .iter()
-                .zip(&self.prev.profiles[j])
-                .map(|(a, b)| a.abs_diff(*b) as u32)
-                .max()
-                .unwrap_or(0);
-            if worst <= LINE_TOLERANCE {
+            if self.line_close(i, (i as i64 + shift as i64) as usize) {
                 close += 1;
             }
         }
@@ -284,6 +287,23 @@ impl Search<'_> {
             return 0.;
         }
         close as f32 / detailed as f32
+    }
+
+    /// Whether every line with detail in both frames matches at `shift`.
+    /// Tiles a browser has not painted yet are blank and left out.
+    fn painted_lines_agree(&self, shift: i32) -> bool {
+        let mut both = 0usize;
+        for i in self.overlap(shift) {
+            let j = (i as i64 + shift as i64) as usize;
+            if !self.cur.detailed[i] || !self.prev.detailed[j] {
+                continue;
+            }
+            if !self.line_close(i, j) {
+                return false;
+            }
+            both += 1;
+        }
+        both >= MIN_DETAILED_LINES
     }
 
     fn detailed_lines(&self, shift: i32) -> usize {
@@ -307,7 +327,8 @@ impl Search<'_> {
         total as f32 / (lines as f32 * PROFILE_BINS as f32)
     }
 
-    fn votes(&self, max_shift: usize) -> Vec<(i32, u32)> {
+    /// How far each line found exactly once in both frames moved.
+    fn unique_shifts(&self) -> Vec<i64> {
         let unique = |signature: &Signature| {
             let mut lines: Vec<(u64, usize)> = (self.start..self.end)
                 .map(|i| (signature.hashes[i], i))
@@ -329,21 +350,27 @@ impl Search<'_> {
         };
         let prev = unique(self.prev);
         let cur = unique(self.cur);
-
-        let mut tally = vec![0u32; max_shift * 2 + 1];
+        let mut shifts = Vec::new();
         let (mut a, mut b) = (0, 0);
         while a < prev.len() && b < cur.len() {
             match prev[a].0.cmp(&cur[b].0) {
                 Ordering::Less => a += 1,
                 Ordering::Greater => b += 1,
                 Ordering::Equal => {
-                    let shift = prev[a].1 as i64 - cur[b].1 as i64;
-                    if shift.unsigned_abs() as usize <= max_shift {
-                        tally[(shift + max_shift as i64) as usize] += 1;
-                    }
+                    shifts.push(prev[a].1 as i64 - cur[b].1 as i64);
                     a += 1;
                     b += 1;
                 }
+            }
+        }
+        shifts
+    }
+
+    fn votes(shifts: &[i64], max_shift: usize) -> Vec<(i32, u32)> {
+        let mut tally = vec![0u32; max_shift * 2 + 1];
+        for &shift in shifts {
+            if shift.unsigned_abs() as usize <= max_shift {
+                tally[(shift + max_shift as i64) as usize] += 1;
             }
         }
         let mut votes: Vec<(i32, u32)> = tally
@@ -358,10 +385,18 @@ impl Search<'_> {
 
     fn find(&self, hint: i32) -> Option<i32> {
         let max_shift = self.max_shift()?;
-        let votes = self.votes(max_shift);
-
+        let shifts = self.unique_shifts();
+        let votes = Self::votes(&shifts, max_shift);
         let mut candidates: Vec<i32> = votes.iter().take(4).map(|(shift, _)| *shift).collect();
-        if hint.unsigned_abs() as usize <= max_shift && !candidates.contains(&hint) {
+        // The last scroll is a candidate no line unique to both frames backs.
+        // Repeated cards line up on other cards there after a jump past the
+        // search range, so it needs no such line moved elsewhere, and every
+        // line painted in both frames to agree.
+        if hint.unsigned_abs() as usize <= max_shift
+            && !candidates.contains(&hint)
+            && shifts.is_empty()
+            && self.painted_lines_agree(hint)
+        {
             candidates.push(hint);
         }
         let best = candidates
@@ -1411,6 +1446,57 @@ mod tests {
             assert!(stitcher.take_repaired());
         }
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at));
+    }
+
+    /// Cards that differ only in a two-line number: a jump past the search
+    /// range lines every card up with another at the last small scroll,
+    /// which must read as lost, not as that scroll.
+    #[test]
+    fn a_jump_past_the_range_over_cards_is_lost() {
+        let width = 120;
+        let lines: Vec<Vec<u8>> = (0..24 * 300)
+            .map(|y| {
+                let (card, within) = (y / 24, y % 24);
+                let mut line = vec![255u8; width * 4];
+                for x in 0..width {
+                    let ink = match within {
+                        10 | 11 => {
+                            let bit = ((card + 1) >> (x / 8)) & 1 == 1;
+                            x < 96 && bit == (within == 10)
+                        }
+                        4..20 => noise((within * 131 + x / 3) as u64) % 3 == 0,
+                        _ => false,
+                    };
+                    if ink {
+                        line[x * 4..x * 4 + 3].copy_from_slice(&[30, 30, 60]);
+                    }
+                }
+                line
+            })
+            .collect();
+        let page = Page { width, lines };
+        let viewport = Viewport {
+            page: &page,
+            height: 600,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        let mut at = 0;
+        for _ in 0..6 {
+            stitcher.push(viewport.frame(at));
+            at += 30;
+        }
+        let placed = at - 30;
+        // 22 cards and the last scroll: past the range, cards on cards at 30.
+        assert_eq!(
+            stitcher.push(viewport.frame(placed + 30 + 24 * 21)),
+            Step::Lost
+        );
+        assert!(matches!(
+            stitcher.push(viewport.frame(placed + 60)),
+            Step::Moved { shift: 60, .. }
+        ));
     }
 
     /// Identical rows told apart only by a narrow number strip, like the
