@@ -899,7 +899,6 @@ pub struct SettingsWindow {
     has_cap_pro: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
-    /// The Annotate tools row waiting for its new key.
     tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
     instant_quality_notice: Option<InstantQualityNotice>,
     studio_quality_save_failed: bool,

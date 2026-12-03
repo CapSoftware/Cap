@@ -45,7 +45,6 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
-/// An editor key the user can re-record in Settings › Shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySlot {
     SizeUp,
@@ -118,7 +117,6 @@ pub fn bindable_key(key: &str) -> bool {
     !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '1'..='6' | 'b' | 'k')
 }
 
-/// The user's re-recorded editor keys; only changed slots are stored.
 pub fn stored_tool_keys() -> Map<String, Value> {
     if cfg!(test) {
         return Map::new();

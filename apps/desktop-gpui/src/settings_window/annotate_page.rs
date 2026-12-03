@@ -88,8 +88,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Settings › Shortcuts › Annotate tools: the editor's own keys, each
-    /// re-recorded with one key press.
     pub(crate) fn render_tool_keys_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let stored = tools::stored_tool_keys();
         let rows = KeySlot::ALL
@@ -165,8 +163,6 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// The window keydown listener while an Annotate tools row is recording.
-    /// Esc cancels; a key the editor keeps for itself is ignored.
     pub(super) fn tool_key_capture(
         &mut self,
         keystroke: &gpui::Keystroke,
