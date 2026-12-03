@@ -337,12 +337,10 @@ impl ScreenshotEditorWindow {
                         return false;
                     }
                     entry.arrow_style = Some(style);
-                    if entry.bend.is_none() {
-                        match style {
-                            ArrowStyle::Curved => entry.bend = Some(0.),
-                            ArrowStyle::Double => entry.bend = Some(tools::DEFAULT_BEND),
-                            ArrowStyle::Standard | ArrowStyle::Fancy => {}
-                        }
+                    if matches!(style, ArrowStyle::Curved | ArrowStyle::Double)
+                        && entry.bend.is_none()
+                    {
+                        entry.bend = Some(0.);
                     }
                     true
                 },

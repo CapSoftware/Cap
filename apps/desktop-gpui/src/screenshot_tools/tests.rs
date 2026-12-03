@@ -803,3 +803,25 @@ fn the_live_pen_reaches_the_pointer_and_the_drawn_one_ends_short() {
     let leg = pen_points(&samples, Some(4), false);
     assert_eq!(leg.last(), Some(&[100., 0.]));
 }
+
+#[test]
+fn boxed_text_keeps_its_colour_on_a_tint_or_white() {
+    let red = ([249, 52, 66], 1.);
+    let boxed = text_look(TextStyle::Box, red, 30., 1.);
+    assert_eq!(boxed.color, red);
+    assert_eq!(boxed.boxed.unwrap().0, ([255, 239, 240], 1.));
+    assert_eq!(text_look(TextStyle::MonoBox, red, 30., 1.).boxed.unwrap().0, ([255, 255, 255], 1.));
+    let pill = text_look(TextStyle::RoundedBox, red, 30., 1.);
+    let rect = text_box(0., 100., 58., 30., pill.box_pad);
+    assert!((rect.height - 48.6).abs() < 1e-9 && (rect.width - 94.).abs() < 1e-9);
+}
+
+#[test]
+fn curved_and_double_arrows_start_straight() {
+    for style in [ArrowStyle::Curved, ArrowStyle::Double] {
+        let mut settings = settings();
+        settings.arrow_style = style;
+        let arrow = new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
+        assert_eq!(bend_of(&arrow), 0., "{style:?}");
+    }
+}

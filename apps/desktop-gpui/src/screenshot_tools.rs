@@ -635,10 +635,9 @@ pub fn new_annotation(
         }
         Tool::Arrow => {
             style.arrow_style = Some(settings.arrow_style);
-            match settings.arrow_style {
-                ArrowStyle::Curved => style.bend = Some(0.),
-                ArrowStyle::Double => style.bend = Some(DEFAULT_BEND),
-                ArrowStyle::Standard | ArrowStyle::Fancy => {}
+            // Curved and Double start straight; the mid grip bends them.
+            if matches!(settings.arrow_style, ArrowStyle::Curved | ArrowStyle::Double) {
+                style.bend = Some(0.);
             }
         }
         Tool::Text => {
@@ -1521,7 +1520,14 @@ pub struct TextLook {
     pub color: Rgba,
     pub outline: Option<(Rgba, f64)>,
     pub boxed: Option<(Rgba, f64)>,
+    /// The box's padding around the text, as fractions of the size.
+    pub box_pad: (f64, f64),
 }
+
+/// A light tint of the text colour, opaque over white, for the Box styles.
+const BOX_TINT: f32 = 0.08;
+const BOX_PAD: (f64, f64) = (0.32, 0.14);
+const PILL_PAD: (f64, f64) = (0.6, 0.3);
 
 pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLook {
     let (rgb, alpha) = color;
@@ -1539,6 +1545,7 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLoo
             color,
             outline: None,
             boxed: None,
+            box_pad: BOX_PAD,
         },
         TextStyle::Outlined => TextLook {
             family,
@@ -1546,27 +1553,44 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLoo
             color,
             outline: Some((inverse, (size * 0.08).clamp(1.5 * unit, 12. * unit))),
             boxed: None,
+            box_pad: BOX_PAD,
         },
-        TextStyle::Box | TextStyle::MonoBox | TextStyle::RoundedBox => TextLook {
-            family,
-            bold,
-            color: inverse,
-            outline: None,
-            boxed: Some((
+        // The text keeps its colour: on a light tint of it, or on white for Mono Box.
+        TextStyle::Box | TextStyle::MonoBox | TextStyle::RoundedBox => {
+            let fill = if style == TextStyle::MonoBox {
+                ([255, 255, 255], alpha)
+            } else {
+                let tint = |channel: u8| {
+                    (255. - (255. - f32::from(channel)) * BOX_TINT).round() as u8
+                };
+                ([tint(rgb[0]), tint(rgb[1]), tint(rgb[2])], alpha)
+            };
+            TextLook {
+                family,
+                bold,
                 color,
-                match style {
-                    TextStyle::Box => size * 0.2,
-                    TextStyle::MonoBox => size * 0.06,
-                    _ => size,
+                outline: None,
+                boxed: Some((
+                    fill,
+                    match style {
+                        TextStyle::Box => size * 0.2,
+                        TextStyle::MonoBox => size * 0.06,
+                        _ => size,
+                    },
+                )),
+                box_pad: if style == TextStyle::RoundedBox {
+                    PILL_PAD
+                } else {
+                    BOX_PAD
                 },
-            )),
-        },
+            }
+        }
     }
 }
 
-pub fn text_box(x: f64, baseline: f64, width: f64, size: f64) -> Rect {
-    let pad_x = size * 0.32;
-    let pad_y = size * 0.14;
+pub fn text_box(x: f64, baseline: f64, width: f64, size: f64, pad: (f64, f64)) -> Rect {
+    let pad_x = size * pad.0;
+    let pad_y = size * pad.1;
     let (ascent, descent) = (size * 0.8, size * 0.22);
     Rect {
         x: x - pad_x,

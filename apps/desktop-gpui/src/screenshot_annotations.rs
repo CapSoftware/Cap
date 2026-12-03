@@ -4713,7 +4713,13 @@ fn paint_styled_text(
     };
     if let Some((fill, radius)) = look.boxed {
         let width = measured.max(annotation.height * 0.5);
-        let rect = tools::text_box(annotation.x, baseline_frame, width, annotation.height);
+        let rect = tools::text_box(
+            annotation.x,
+            baseline_frame,
+            width,
+            annotation.height,
+            look.box_pad,
+        );
         let path = tools::rounded_rect_path(rect, radius);
         let fill_op = tools::Op::Fill { path, color: fill };
         if shadow {
