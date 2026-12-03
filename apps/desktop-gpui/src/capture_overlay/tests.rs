@@ -337,6 +337,25 @@ fn a_five_point_drag_takes_five_by_five_and_four_takes_nothing() {
 }
 
 #[test]
+fn a_late_desktop_grab_lands_only_on_the_picker_that_froze_it() {
+    let still = |byte: u8| {
+        Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([byte, byte, byte, 255]))
+        )]))
+    };
+    let then = still(10);
+    // The same picker, still showing its freeze.
+    assert!(same_frozen_picker(Some(&then.clone()), Some(&then)));
+    // Closed since: nothing frozen.
+    assert!(!same_frozen_picker(None, Some(&then)));
+    // A new picker froze again, even an identical screen.
+    let again = still(10);
+    assert!(!same_frozen_picker(Some(&again), Some(&then)));
+    // This display was never grabbed by that freeze.
+    assert!(!same_frozen_picker(Some(&then), None));
+}
+
+#[test]
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));

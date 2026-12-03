@@ -693,28 +693,32 @@ pub fn freeze_first(
                 "screen grabbed for the screenshot picker's glass"
             ),
         }
+        #[cfg(target_os = "macos")]
+        let shown = frozen.clone();
         cx.update(|cx| {
             let current = state(cx);
             current.freezing = false;
             match grab {
-                OpeningGrab::Freeze => current.frozen = frozen,
+                OpeningGrab::Freeze => {
+                    current.frozen = frozen;
+                    current.frozen_desktop.clear();
+                }
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
             reopen(cx);
         });
+        // It lands only on the picker that froze it.
         #[cfg(target_os = "macos")]
-        if !desktops.is_empty() {
-            let generation = cx.update(|cx| state(cx).generation);
-            for (id, task) in desktops {
-                if let Some(image) = task.await {
-                    cx.update(|cx| {
-                        let current = state(cx);
-                        if current.generation == generation {
-                            current.frozen_desktop.insert(id, still_image(image));
-                        }
-                    });
+        for (id, task) in desktops {
+            let Some(image) = task.await else {
+                continue;
+            };
+            cx.update(|cx| {
+                let current = state(cx);
+                if same_frozen_picker(current.frozen.get(&id), shown.get(&id)) {
+                    current.frozen_desktop.insert(id, still_image(image));
                 }
-            }
+            });
         }
     })
     .detach();
@@ -1233,6 +1237,14 @@ pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWi
 /// and the menu bar at or above it.
 pub fn is_desktop_layer(layer: i64) -> bool {
     layer < 0
+}
+
+/// Whether the picker showing `now` is the one that froze `then`: the same
+/// still, not merely an equal one, so a later picker never takes an earlier
+/// one's grab.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn same_frozen_picker(now: Option<&Arc<RenderImage>>, then: Option<&Arc<RenderImage>>) -> bool {
+    now.zip(then).is_some_and(|(now, then)| Arc::ptr_eq(now, then))
 }
 
 fn still_image(image: image::RgbaImage) -> Arc<RenderImage> {
