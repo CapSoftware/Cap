@@ -975,6 +975,12 @@ const TEXT_CAPTURE_SHORTCUTS: [&str; 2] = [
     crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
 ];
 
+const PIN_CARD_ORDER: [&str; 3] = [
+    crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+    crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+    crate::pinned_screenshots::PIN_LAST_HOTKEY,
+];
+
 /// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
 const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
     &crate::pinned_screenshots::HOTKEYS
@@ -1021,6 +1027,14 @@ fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static 
     // The line-break variants sit under Capture Text, in the one OCR card.
     if crate::text_capture::SUPPORTED && card.contains(&crate::screenshot_entry::ShotAction::Text) {
         keys.extend(TEXT_CAPTURE_SHORTCUTS);
+    }
+    if card.contains(&crate::screenshot_entry::ShotAction::PinImage) {
+        keys.extend(
+            PIN_CARD_ORDER
+                .iter()
+                .copied()
+                .filter(|key| PIN_SHORTCUTS.contains(key)),
+        );
     }
     keys
 }
@@ -2129,18 +2143,6 @@ impl SettingsWindow {
                     None,
                     None,
                     vec![card("shortcuts-meetings", meeting, cx)],
-                )
-                .into_any_element(),
-            );
-        }
-        if !PIN_SHORTCUTS.is_empty() {
-            let pins = rows_for(PIN_SHORTCUTS, cx);
-            sections.push(
-                self.section(
-                    tr::pinned_screenshots::settings::title(),
-                    None,
-                    None,
-                    vec![card("shortcuts-pins", pins, cx)],
                 )
                 .into_any_element(),
             );
