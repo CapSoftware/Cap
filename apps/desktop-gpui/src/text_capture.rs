@@ -133,6 +133,8 @@ pub fn start(line_breaks: LineBreaks, cx: &mut App) {
         return;
     }
     tracing::info!(?line_breaks, "capture text");
+    #[cfg(target_os = "macos")]
+    warm_up_if_cold();
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     // After arming: arming drops whatever was pending before.
     set_pending(Some(line_breaks));
@@ -144,48 +146,64 @@ pub fn cancel_pending() {
     }
 }
 
-/// Vision compiles its accurate text model for the Neural Engine on its first
-/// use by an app, once per macOS build, and caches it per app: measured 24 s on
-/// an M4 mini (a system compiler busy on one core), then under 0.1 s. Doing that
-/// once in the background after launch keeps the first capture near a second.
-/// A launch that finds the marker for this macOS build does nothing.
+/// Vision compiles its accurate text model on its first use by an app, once
+/// per macOS build, and caches it per app: measured 24 s on an M4 mini (a
+/// system compiler busy on one core, out of Cap's process), then under 0.1 s.
+/// The older engine (21 s) and CPU-only (24 s) compile too, and the fast level
+/// misreads words, so the compile is done once in the background instead, from
+/// launch and from the picker if it has not run yet. A launch that finds the
+/// marker for this macOS build does nothing.
 #[cfg(target_os = "macos")]
 pub fn warm_up_after_launch(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_secs(1))
+            .await;
+        warm_up_if_cold();
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn warm_up_if_cold() {
+    use std::sync::atomic::Ordering;
+
     let Some(os) = os_build() else {
         return;
     };
-    if Settings::warmed_for().as_deref() == Some(os.as_str()) {
+    if Settings::warmed_for().as_deref() == Some(os.as_str())
+        || WARMING.swap(true, Ordering::AcqRel)
+    {
         return;
     }
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_secs(3))
-            .await;
-        let spawned = std::thread::Builder::new()
-            .name("text-capture-warm-up".into())
-            .spawn(move || {
-                // SAFETY: sets this thread's own QoS class.
-                unsafe {
-                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    let spawned = std::thread::Builder::new()
+        .name("text-capture-warm-up".into())
+        .spawn(move || {
+            // SAFETY: sets this thread's own QoS class.
+            unsafe {
+                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+            }
+            let started = std::time::Instant::now();
+            match warm_up() {
+                Ok(()) => {
+                    mark_warm();
+                    tracing::info!(
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        os,
+                        "text recognition warmed up"
+                    );
                 }
-                let started = std::time::Instant::now();
-                match warm_up() {
-                    Ok(()) => {
-                        mark_warm();
-                        tracing::info!(
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            os,
-                            "text recognition warmed up"
-                        );
-                    }
-                    Err(error) => tracing::warn!("text recognition warm-up failed: {error}"),
-                }
-            });
-        if let Err(error) = spawned {
-            tracing::warn!("could not start the text recognition warm-up: {error}");
-        }
-    })
-    .detach();
+                Err(error) => tracing::warn!("text recognition warm-up failed: {error}"),
+            }
+            WARMING.store(false, Ordering::Release);
+        });
+    if let Err(error) = spawned {
+        WARMING.store(false, Ordering::Release);
+        tracing::warn!("could not start the text recognition warm-up: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
