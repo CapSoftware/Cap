@@ -16,6 +16,7 @@ import android.hardware.display.DisplayManager
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
@@ -869,7 +870,12 @@ class OverlayTest {
             MediaFormat.KEY_COLOR_FORMAT,
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
         )
-        val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        val mime = format.getString(MediaFormat.KEY_MIME)!!
+        val decoder =
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first {
+                !it.isEncoder && it.isSoftwareOnly && mime in it.supportedTypes
+            }
+        val codec = MediaCodec.createByCodecName(decoder.name)
         codec.configure(format, null, null, 0)
         codec.start()
         val info = MediaCodec.BufferInfo()
