@@ -73,6 +73,14 @@ const AREA_MIN_SIZE: f32 = 150.;
 /// pixel, not the 150px a recording needs.
 const SCREENSHOT_MIN_SIZE: f32 = 1.;
 
+/// A screenshot selection snaps only once it is this many points each
+/// way: below, a snap would change most of it.
+const SCREENSHOT_SNAP_FROM: f32 = (crate::editor_canvas::SNAP_PX * 2.) as f32;
+
+fn screenshot_selection_snaps(width: f32, height: f32) -> bool {
+    width >= SCREENSHOT_SNAP_FROM && height >= SCREENSHOT_SNAP_FROM
+}
+
 fn area_min_size(mode: Mode) -> f32 {
     match mode {
         Mode::Screenshot => SCREENSHOT_MIN_SIZE,
@@ -5999,6 +6007,12 @@ impl OverlayWindow {
             }
             _ => (x, y),
         };
+        // A snap moves the corner up to `SNAP_PX`: on a tiny screenshot
+        // selection that is most of it, so it draws exactly as dragged.
+        let free = free
+            || matches!(drag, AreaDrag::Draw { anchor, .. }
+                if self.screenshot_aids(cx)
+                    && !screenshot_selection_snaps((x - anchor.0).abs(), (y - anchor.1).abs()));
 
         if self.pointer_modifiers.alt
             && self.area_ratio.is_none()
@@ -6448,6 +6462,15 @@ fn request_media_access(permission: crate::permissions::OSPermission, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_screenshot_selections_draw_exactly_as_dragged() {
+        // 5 x 5 is the smallest that is taken; it must stay 5 x 5.
+        assert!(!screenshot_selection_snaps(5., 5.));
+        assert!(!screenshot_selection_snaps(13., 400.));
+        assert!(screenshot_selection_snaps(14., 14.));
+        assert!(SCREENSHOT_SNAP_FROM >= 2. * crate::editor_canvas::SNAP_PX as f32);
+    }
 
     #[test]
     fn windows_display_and_window_pickers_take_no_backdrop() {
