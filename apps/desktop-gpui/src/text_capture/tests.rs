@@ -371,7 +371,7 @@ const KNOWN_VISION_LANGUAGES: &[&str] = &[
     "en-US", "fr-FR", "it-IT", "de-DE", "es-ES", "pt-BR", "zh-Hans", "zh-Hant", "yue-Hans",
     "yue-Hant", "ko-KR", "ja-JP", "ru-RU", "uk-UA", "th-TH", "vi-VT", "ar-SA", "ars-SA", "tr-TR",
     "id-ID", "cs-CZ", "da-DK", "nl-NL", "no-NO", "nn-NO", "nb-NO", "ms-MY", "pl-PL", "ro-RO",
-    "sv-SE", "mr-IN",
+    "sv-SE", "fi-FI", "hi-IN", "mr-IN",
 ];
 
 #[test]
