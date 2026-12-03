@@ -716,8 +716,16 @@ impl CardView {
                     return;
                 }
                 this.swiping = Some(id);
+                // The first event already carries movement: count it, so a
+                // swipe down hides on the gesture's first frame.
+                let ScrollDelta::Pixels(delta) = event.delta else {
+                    return;
+                };
+                let sign = if native::scroll_inverted() { -1. } else { 1. };
+                let (dx, dy) = (f32::from(delta.x) * sign, f32::from(delta.y) * sign);
                 this.update_stack(cx, |stack, cx| {
-                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx)
+                    stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx);
+                    stack.swipe(id, gpui::TouchPhase::Moved, dx, dy, cx);
                 });
             }));
 
