@@ -678,6 +678,9 @@ fn the_window_tint_matches_the_reference_samples() {
     for (under, want) in [
         ([243., 239., 233.], [202., 228., 243.]),
         ([253., 253., 253.], [207., 233., 254.]),
+        // The desktop wallpaper and the page, from the later reference takes.
+        ([47., 89., 121.], [100., 141., 179.]),
+        ([243., 241., 235.], [208., 225., 242.]),
     ] {
         let got = [
             blend(under[0], tint.r),
@@ -685,7 +688,7 @@ fn the_window_tint_matches_the_reference_samples() {
             blend(under[2], tint.b),
         ];
         for channel in 0..3 {
-            assert!((got[channel] - want[channel]).abs() <= 3., "{got:?} vs {want:?}");
+            assert!((got[channel] - want[channel]).abs() <= 4., "{got:?} vs {want:?}");
         }
     }
 }

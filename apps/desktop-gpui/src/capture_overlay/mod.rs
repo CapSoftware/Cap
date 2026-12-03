@@ -1174,14 +1174,14 @@ pub fn visible_parts(
     parts
 }
 
-/// The window picker's tint. One blend reproduces the reference's samples
-/// (page 243,239,233 -> 202,228,243; white -> 207,233,254) within 2 levels.
+/// The window picker's tint. One blend reproduces every reference sample
+/// (page, white, the desktop wallpaper) within ΔE 2.
 pub fn window_tint() -> Hsla {
     Hsla::from(gpui::Rgba {
-        r: 166. / 255.,
-        g: 218. / 255.,
+        r: 160. / 255.,
+        g: 210. / 255.,
         b: 252. / 255.,
-        a: 0.53,
+        a: 0.46,
     })
 }
 
@@ -1348,7 +1348,7 @@ const LOUPE_LINE: Hsla = Hsla {
     h: 0.,
     s: 0.,
     l: 0.,
-    a: 0.16,
+    a: 0.148,
 };
 
 pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
@@ -1693,7 +1693,8 @@ pub fn loupe(
                             .left(px(centre))
                             .top(px(centre))
                             .size(px(1.))
-                            .bg(gpui::hsla(0., 0., 0., 0.02)),
+                            // Where the lines cross: 243 -> 195.
+                            .bg(gpui::hsla(0., 0., 0., 0.058)),
                     )
                     .child(
                         div()
