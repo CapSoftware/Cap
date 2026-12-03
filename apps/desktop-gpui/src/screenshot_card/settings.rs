@@ -495,13 +495,7 @@ fn migrate_export_location() {
 /// The folder Save writes to: the output settings' export folder, or the
 /// Desktop.
 pub fn export_dir() -> std::path::PathBuf {
-    store::store_section(OUTPUT_SECTION)
-        .get(OUTPUT_EXPORT_PATH)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate::screenshot_output::OutputSettings::load().export_dir())
+    crate::screenshot_output::OutputSettings::load().export_dir()
 }
 
 #[cfg(test)]
