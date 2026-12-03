@@ -466,7 +466,7 @@ pub fn restore_last(cx: &mut App) {
         let png = stack
             .closed
             .pop(&on_screen, |path| path.exists())
-            .or_else(|| latest_capture(&on_screen));
+            .or_else(|| latest_capture(&on_screen, hooks(cx).restorable));
         let Some(png) = png else {
             tracing::info!("no closed screenshot card to restore");
             // A modal runs its own event loop, so it waits for a clean borrow.
@@ -497,14 +497,40 @@ fn card_message(message: String) -> String {
     }
 }
 
-/// The newest screenshot in the library that is not on screen.
-fn latest_capture(on_screen: &[PathBuf]) -> Option<PathBuf> {
-    let mut shots = crate::library::list_screenshots_limited(8);
-    shots.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
+/// The newest screenshot in the library that is not on screen and that
+/// History lets come back.
+fn latest_capture(on_screen: &[PathBuf], restorable: Option<fn(&Path, f64) -> bool>) -> Option<PathBuf> {
+    let shots = crate::library::list_screenshots_limited(8)
+        .into_iter()
+        .map(|shot| Shot {
+            png: shot.path,
+            bundle: shot.bundle,
+            taken_ms: shot.sort_time_millis,
+        })
+        .collect();
+    pick_latest(shots, on_screen, |shot| {
+        shot.png.exists() && restorable.is_none_or(|allowed| allowed(&shot.bundle, shot.taken_ms))
+    })
+}
+
+/// A capture in the library, as Restore Last Capture weighs it.
+struct Shot {
+    png: PathBuf,
+    bundle: PathBuf,
+    taken_ms: f64,
+}
+
+/// The newest of `shots` that is not on screen and that `allowed` accepts.
+fn pick_latest(
+    mut shots: Vec<Shot>,
+    on_screen: &[PathBuf],
+    allowed: impl Fn(&Shot) -> bool,
+) -> Option<PathBuf> {
+    shots.sort_by(|a, b| b.taken_ms.total_cmp(&a.taken_ms));
     shots
         .into_iter()
-        .map(|shot| shot.path)
-        .find(|path| path.exists() && !on_screen.contains(path))
+        .find(|shot| !on_screen.contains(&shot.png) && allowed(shot))
+        .map(|shot| shot.png)
 }
 
 /// History's Restore for a screenshot: the capture comes back as a new card
@@ -541,6 +567,11 @@ pub struct Hooks {
     /// Whether Capture History keeps captures. When it keeps none, Restore
     /// Last Capture says History is off instead of restoring.
     pub history_enabled: Option<fn() -> bool>,
+    /// Whether a capture may come back through Restore Last Capture after a
+    /// relaunch, given its bundle (the `.cap` folder) and when it was taken
+    /// (ms since the epoch). History says no for an item the person removed
+    /// or cleared, so it never returns.
+    pub restorable: Option<fn(&Path, f64) -> bool>,
 }
 
 struct HooksGlobal(Hooks);
@@ -2418,6 +2449,56 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod restore_last_tests {
+    use super::*;
+
+    fn shot(name: &str, taken_ms: f64) -> Shot {
+        Shot {
+            png: PathBuf::from(format!("/shots/{name}.cap/original.png")),
+            bundle: PathBuf::from(format!("/shots/{name}.cap")),
+            taken_ms,
+        }
+    }
+
+    fn shots() -> Vec<Shot> {
+        vec![shot("older", 1_000.), shot("newest", 3_000.), shot("middle", 2_000.)]
+    }
+
+    #[test]
+    fn without_history_the_newest_capture_off_screen_comes_back() {
+        assert_eq!(
+            pick_latest(shots(), &[], |_| true),
+            Some(PathBuf::from("/shots/newest.cap/original.png"))
+        );
+        let showing = [PathBuf::from("/shots/newest.cap/original.png")];
+        assert_eq!(
+            pick_latest(shots(), &showing, |_| true),
+            Some(PathBuf::from("/shots/middle.cap/original.png"))
+        );
+    }
+
+    #[test]
+    fn an_item_removed_from_history_never_comes_back() {
+        let removed = PathBuf::from("/shots/newest.cap");
+        assert_eq!(
+            pick_latest(shots(), &[], |shot| shot.bundle != removed),
+            Some(PathBuf::from("/shots/middle.cap/original.png"))
+        );
+    }
+
+    #[test]
+    fn nothing_from_before_a_clear_comes_back() {
+        let cleared_at = 2_500.;
+        assert_eq!(
+            pick_latest(shots(), &[], |shot| shot.taken_ms >= cleared_at),
+            Some(PathBuf::from("/shots/newest.cap/original.png"))
+        );
+        let after_everything = 4_000.;
+        assert_eq!(pick_latest(shots(), &[], |shot| shot.taken_ms >= after_everything), None);
+    }
 }
 
 #[cfg(test)]
