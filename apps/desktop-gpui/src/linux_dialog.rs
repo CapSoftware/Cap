@@ -29,6 +29,8 @@ pub struct Request {
     pub accept: String,
     /// `None` for an alert with a single button.
     pub cancel: Option<String>,
+    #[serde(default)]
+    pub cancel_filled: bool,
 }
 
 pub fn zenity_available() -> bool {
@@ -138,6 +140,16 @@ fn open(request: Request, cx: &mut App) {
     let _ = handle.update(cx, move |_, window, cx| {
         let answer: std::pin::Pin<Box<dyn std::future::Future<Output = bool>>> =
             match &request.cancel {
+                Some(cancel) if request.cancel_filled => {
+                    Box::pin(crate::editor_modal::confirm_action_cancel_filled(
+                        &request.title,
+                        &request.message,
+                        &request.accept,
+                        cancel,
+                        window,
+                        cx,
+                    ))
+                }
                 Some(cancel) => Box::pin(crate::editor_modal::confirm_action(
                     &request.title,
                     &request.message,
@@ -173,6 +185,7 @@ mod tests {
             message: "Cap will \"take over\" your screen\nfor a while.".into(),
             accept: "Run Diagnostic".into(),
             cancel: Some("Cancel".into()),
+            cancel_filled: true,
         };
         let payload = serde_json::to_string(&request).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&payload).unwrap(), request);
