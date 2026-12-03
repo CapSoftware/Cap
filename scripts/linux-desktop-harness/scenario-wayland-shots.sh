@@ -180,13 +180,13 @@ captured_png() {
   grep -a "screenshot captured" "$log" | tail -1 | sed -n 's/.*screenshot captured path=\(.*\.png\).*/\1/p'
 }
 # What may change between a reference and Cap's capture without Cap having
-# anything to do with it: Cap's own windows and the desktop's panels (clock,
-# the focused app).
+# anything to do with it: Cap's own windows and the desktop's panels and docks
+# (clock, the focused or running app).
 cap_windows() {
   if [[ $kde == yes ]]; then
     kwin_json "workspace.windowList().filter(w => (/cap/i.test(w.resourceClass) && !w.minimized) || w.dock).map(w => [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])"
   else
-    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; }).concat([[Main.layoutManager.panelBox.x, Main.layoutManager.panelBox.y, Main.layoutManager.panelBox.width, Main.layoutManager.panelBox.height]])"
+    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; }).concat(Main.layoutManager._trackedActors.filter(t => t.affectsStruts && t.actor.visible).map(t => { const [x, y] = t.actor.get_transformed_position(); const [w, h] = t.actor.get_transformed_size(); return [Math.round(x), Math.round(y), Math.round(w), Math.round(h)]; }))"
   fi
 }
 # GNOME opens its overview on its own at times (an app starting with no
