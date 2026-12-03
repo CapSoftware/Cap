@@ -12,6 +12,9 @@ pub struct CursorShot {
     pub hotspot: (f64, f64),
     /// The hotspot's position, in global points.
     pub location: (f64, f64),
+    /// The hotspot in physical screen pixels, where global points are not
+    /// one space (Windows with displays at different scales).
+    pub physical: Option<(i32, i32)>,
 }
 
 /// Draw `shot` onto `image`, a capture whose top-left sits at `origin`
@@ -93,9 +96,54 @@ pub fn snapshot() -> Option<CursorShot> {
     mac::snapshot()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn snapshot() -> Option<CursorShot> {
+    windows::snapshot()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn snapshot() -> Option<CursorShot> {
     None
+}
+
+#[cfg(windows)]
+#[path = "cursor_windows.rs"]
+mod windows;
+
+/// Whether the pointer in `shot` is on the display `target` captures. Each
+/// Windows display's points are its own pixels over its own scale, so points
+/// from two displays at different scales can coincide; a pointer on another
+/// display is left out rather than drawn where its points happen to land.
+pub fn on_target(
+    shot: &CursorShot,
+    target: &cap_recording::sources::screen_capture::ScreenCaptureTarget,
+) -> bool {
+    use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    let Some((x, y)) = shot.physical else {
+        return true;
+    };
+    let screen = match target {
+        ScreenCaptureTarget::Display { id } => id,
+        ScreenCaptureTarget::Area { screen, .. } => screen,
+        _ => return true,
+    };
+    #[cfg(windows)]
+    {
+        let Some(bounds) = scap_targets::Display::from_id(screen)
+            .and_then(|display| display.raw_handle().physical_bounds())
+        else {
+            return true;
+        };
+        let (left, top) = (bounds.position().x(), bounds.position().y());
+        let (width, height) = (bounds.size().width(), bounds.size().height());
+        let (x, y) = (f64::from(x), f64::from(y));
+        x >= left && y >= top && x < left + width && y < top + height
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (screen, x, y);
+        true
+    }
 }
 
 /// Where a capture of `target` sits on screen, in global points, and its
@@ -241,6 +289,7 @@ mod mac {
                 size: (size.width, size.height),
                 hotspot: (hotspot.x, hotspot.y),
                 location,
+                physical: None,
             })
         }
     }

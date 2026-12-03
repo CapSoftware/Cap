@@ -55,8 +55,8 @@ pub const TIMER_CHOICES: [u32; 4] = [2, 5, 10, 15];
 pub const FREEZE_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
 
 /// The cursor is drawn into the image from the system's own cursor, which
-/// only macOS hands over here.
-pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
+/// macOS and Windows hand over.
+pub const CURSOR_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 /// The magnifier reads the same still of the desktop as the picker's glass,
 /// or the frozen frame.

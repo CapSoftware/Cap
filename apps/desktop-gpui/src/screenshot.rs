@@ -156,6 +156,7 @@ fn capture_without_overlays(
         .draws_cursor(&target, &settings)
         .then(crate::capture_overlay::cursor::snapshot)
         .flatten()
+        .filter(|shot| crate::capture_overlay::cursor::on_target(shot, &target))
         .zip(crate::capture_overlay::cursor::target_frame(&target));
     let frozen = options.frozen.clone();
     let finish = options.clone();

@@ -691,6 +691,7 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
         size: (1., 1.),
         hotspot: (0., 0.),
         location: (103., 52.),
+        physical: None,
     };
     let capture = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
         20,
@@ -710,6 +711,7 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
         size: (2., 2.),
         hotspot: (0., 0.),
         location: (119., 119.),
+        physical: None,
     };
     let capture = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
         20,
