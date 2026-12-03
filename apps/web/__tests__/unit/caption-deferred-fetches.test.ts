@@ -52,7 +52,7 @@ async function renderProvider() {
 					{
 						videoId: "video-id" as Video.VideoId,
 						transcriptionStatus: "COMPLETE",
-					},
+					} as Parameters<typeof CaptionProvider>[0],
 					createElement(Consumer),
 				),
 			),
