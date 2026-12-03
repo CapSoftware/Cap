@@ -125,7 +125,7 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(2080);
 /// Auto-close waits this long past its interval before the card slides
 /// out: a 5 s interval has the card gone about 6.4 s after the capture, and
 /// the same after the pointer leaves.
-pub const AUTO_CLOSE_EXTRA: Duration = Duration::from_millis(1100);
+pub const AUTO_CLOSE_EXTRA: Duration = Duration::from_millis(650);
 /// CSS ease over 130 ms: 86 ms from 5 % to 95 %, as measured.
 pub const TOOLTIP_IN: Duration = Duration::from_millis(130);
 /// A tooltip's window opens this much before it starts to show, so the
