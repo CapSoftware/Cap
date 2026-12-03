@@ -79,6 +79,23 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
         return slot
     }
 
+    fun repeatMissed(nowNs: () -> Long, encode: (Long) -> Boolean) {
+        val wokeNs = nowNs()
+        val interval = intervalNs
+        if (
+            lateNs != null &&
+                lastNs != null &&
+                interval != null &&
+                wokeNs - nextNs > REPEAT_WINDOW_NS
+        ) {
+            nextNs += (wokeNs - nextNs - REPEAT_WINDOW_NS) / interval * interval
+        }
+        while (true) {
+            val slot = held(wokeNs) ?: return
+            if (!encode(slot)) return
+        }
+    }
+
     fun holdDelayMillis(nowNs: Long): Long {
         val late = lateNs
         if (late != null && lastNs != null)
@@ -89,6 +106,7 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
     companion object {
         const val IDLE_MILLIS = 500L
         private const val IDLE_NS = IDLE_MILLIS * 1_000_000
+        private const val REPEAT_WINDOW_NS = IDLE_NS
         private const val TOLERANCE_NS = 8_000_000L
     }
 }

@@ -30,12 +30,13 @@ class FramePacerTest {
         }
 
         private fun repeatMissed(nowNs: Long) {
-            while (true) encode(pacer.held(nowNs) ?: return)
+            pacer.repeatMissed({ nowNs }, ::encode)
         }
 
-        private fun encode(timeNs: Long) {
+        private fun encode(timeNs: Long): Boolean {
             encoded += timeNs
             pacer.encoded(timeNs)
+            return true
         }
     }
 
@@ -140,6 +141,50 @@ class FramePacerTest {
         screen.hold({ nowNs() }, 2_000 * MS)
         val gaps = screen.encoded.zipWithNext { a, b -> b - a }
         assertTrue("${gaps.max()}", gaps.all { it in 1..48 * MS })
+    }
+
+    @Test
+    fun repeatsThatEncodeSlowerThanTheFrameRateStopAtTheSlotsMissedBeforeTheWake() {
+        val pacer = FramePacer(30, repeatsStillFrames = true)
+        pacer.admit(0)
+        pacer.encoded(0)
+        var nowNs = 400 * MS
+        val repeated = ArrayList<Long>()
+        pacer.repeatMissed({ nowNs }) { slot ->
+            check(repeated.size < 60) { "still repeating at $nowNs" }
+            repeated += slot
+            pacer.encoded(slot)
+            nowNs += 50 * MS
+            true
+        }
+        assertEquals(
+            List(12) { (it + 1) * 33_333_333L }.filter { it + 16_666_666L <= 400 * MS },
+            repeated,
+        )
+    }
+
+    @Test
+    fun aRenderThreadThatCannotKeepUpSkipsSlotsInsteadOfFallingFurtherBehind() {
+        val pacer = FramePacer(30, repeatsStillFrames = true)
+        pacer.admit(0)
+        pacer.encoded(0)
+        var nowNs = 400 * MS
+        var last = 0L
+        val perWake =
+            List(20) {
+                var count = 0
+                pacer.repeatMissed({ nowNs }) { slot ->
+                    check(count < 200) { "still repeating at $nowNs" }
+                    count += 1
+                    last = slot
+                    pacer.encoded(slot)
+                    nowNs += 110 * MS
+                    true
+                }
+                count
+            }
+        assertTrue("$perWake", perWake.all { it <= 16 })
+        assertTrue("${(nowNs - last) / MS} ms behind", nowNs - last < 2_000 * MS)
     }
 
     @Test
