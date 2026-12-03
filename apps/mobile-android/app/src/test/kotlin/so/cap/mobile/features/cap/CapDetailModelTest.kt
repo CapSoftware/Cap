@@ -267,6 +267,39 @@ class CapDetailModelTest {
     }
 
     @Test
+    fun failedPollFetchesAlsoBackOff() = runBlocking {
+        val fetches = AtomicInteger()
+        val delays = DelayLog(clock)
+        val model =
+            model(scope = CoroutineScope(delays)) { request ->
+                when {
+                    request.path.endsWith("/playback") -> json("{}", status = 403)
+                    else ->
+                        when (val fetch = fetches.getAndIncrement()) {
+                            in 1..2 -> json("{}", status = 500)
+                            3 -> json(detail(Samples.cap("cap_a", title = "Ready")))
+                            else ->
+                                json(detail(Samples.cap("cap_a", upload = Samples.processing(40))))
+                        }
+                }
+            }
+        model.load().join()
+        val poll = checkNotNull(model.poll)
+
+        assertEquals(6_000L, delays.next())
+        clock.advance(6.seconds)
+        assertEquals(12_000L, delays.next())
+        clock.advance(12.seconds)
+        assertEquals(24_000L, delays.next())
+        clock.advance(24.seconds)
+        poll.join()
+
+        assertEquals("Ready", model.detail?.cap?.title)
+        assertNull(model.poll)
+        assertEquals(4, requests("GET", "/api/mobile/caps/cap_a"))
+    }
+
+    @Test
     fun aCapWhoseTranscriptIsBeingWrittenIsPolledAndThenCaptioned() = runBlocking {
         val fetches = AtomicInteger()
         val model =
