@@ -893,7 +893,9 @@ async function AuthorizedContent({
 			);
 	}).pipe(EffectRuntime.runPromise);
 
-	const viewsPromise = getVideoViewCount(videoId).then((v) => v.count);
+	const viewsPromise = getVideoViewCount(videoId, {
+		orgId: video.orgId,
+	}).then((v) => v.count);
 
 	const videoOrganizationRolePromise = (async () => {
 		if (!userId) return null;

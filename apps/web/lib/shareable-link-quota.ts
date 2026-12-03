@@ -4,17 +4,7 @@ import { db } from "@cap/database";
 import { importedVideos, users, videos } from "@cap/database/schema";
 import { userIsPro } from "@cap/utils";
 import { type User, Video } from "@cap/web-domain";
-import {
-	and,
-	count,
-	eq,
-	exists,
-	gte,
-	lt,
-	notExists,
-	or,
-	type SQL,
-} from "drizzle-orm";
+import { and, count, eq, gte, lt, notExists, or, type SQL } from "drizzle-orm";
 
 const monthStartUtc = (reference: Date) =>
 	new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), 1));
@@ -51,51 +41,87 @@ export async function isVideoOverShareableLinkLimit(video: {
 	if (video.isScreenshot) return false;
 	if (video.createdAt < Video.SHAREABLE_LINK_LIMIT_ENFORCED_FROM) return false;
 
-	const [row] = await db()
-		.select({
-			earlier: count(),
-			imported: exists(isImported(video.id)).mapWith(
-				(value) => Number(value) > 0,
-			),
-		})
-		.from(videos)
-		.where(
-			and(
-				eq(videos.ownerId, video.ownerId),
-				eq(videos.isScreenshot, false),
-				notExists(isImported(videos.id)),
-				gte(videos.createdAt, quotaWindowStart(video.createdAt)),
-				or(
-					lt(videos.createdAt, video.createdAt),
-					and(eq(videos.createdAt, video.createdAt), lt(videos.id, video.id)),
+	const [earlierVideos, imported] = await Promise.all([
+		db()
+			.select({ id: videos.id })
+			.from(videos)
+			.where(
+				and(
+					eq(videos.ownerId, video.ownerId),
+					eq(videos.isScreenshot, false),
+					notExists(isImported(videos.id)),
+					gte(videos.createdAt, quotaWindowStart(video.createdAt)),
+					or(
+						lt(videos.createdAt, video.createdAt),
+						and(eq(videos.createdAt, video.createdAt), lt(videos.id, video.id)),
+					),
 				),
-			),
-		);
+			)
+			.limit(Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH),
+		isImported(video.id).limit(1),
+	]);
 
-	if (!row || row.imported) return false;
+	if (imported.length > 0) return false;
 
-	return row.earlier >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
+	return earlierVideos.length >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
 }
 
+type LoadedShareableLinkVideo = {
+	id: Video.VideoId;
+	ownerId: User.UserId;
+	createdAt: Date;
+	isScreenshot: boolean;
+	stripeSubscriptionStatus?: string | null;
+	thirdPartyStripeSubscriptionId?: string | null;
+};
+
 export async function isVideoLockedByShareableLinkLimit(
-	videoId: Video.VideoId,
+	video: Video.VideoId | LoadedShareableLinkVideo,
 ): Promise<boolean> {
-	const [video] = await db()
-		.select({
-			ownerId: videos.ownerId,
-			createdAt: videos.createdAt,
-			isScreenshot: videos.isScreenshot,
-			stripeSubscriptionStatus: users.stripeSubscriptionStatus,
-			thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
-		})
-		.from(videos)
-		.leftJoin(users, eq(users.id, videos.ownerId))
-		.where(eq(videos.id, videoId))
-		.limit(1);
+	const loaded =
+		typeof video === "string"
+			? await db()
+					.select({
+						id: videos.id,
+						ownerId: videos.ownerId,
+						createdAt: videos.createdAt,
+						isScreenshot: videos.isScreenshot,
+						stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+						thirdPartyStripeSubscriptionId:
+							users.thirdPartyStripeSubscriptionId,
+					})
+					.from(videos)
+					.leftJoin(users, eq(users.id, videos.ownerId))
+					.where(eq(videos.id, video))
+					.limit(1)
+					.then(([row]) => row)
+			: video;
 
-	if (!video || userIsPro(video)) return false;
+	if (!loaded) return false;
 
-	return isVideoOverShareableLinkLimit({ id: videoId, ...video });
+	const billing =
+		loaded.stripeSubscriptionStatus !== undefined ||
+		loaded.thirdPartyStripeSubscriptionId !== undefined
+			? loaded
+			: await db()
+					.select({
+						stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+						thirdPartyStripeSubscriptionId:
+							users.thirdPartyStripeSubscriptionId,
+					})
+					.from(users)
+					.where(eq(users.id, loaded.ownerId))
+					.limit(1)
+					.then(([row]) => row);
+
+	if (userIsPro(billing)) return false;
+
+	return isVideoOverShareableLinkLimit({
+		id: loaded.id,
+		ownerId: loaded.ownerId,
+		createdAt: loaded.createdAt,
+		isScreenshot: loaded.isScreenshot,
+	});
 }
 
 export async function getShareableLinkUsage(userId: User.UserId): Promise<{
