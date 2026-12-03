@@ -32,6 +32,7 @@ pub struct TipView {
     hidden: Option<(Instant, f32)>,
     /// Drawn empty for a Wayland screenshot, before the window closes.
     pub empty: bool,
+    ticker: Option<gpui::Task<()>>,
 }
 
 impl TipView {
@@ -51,7 +52,7 @@ impl TipView {
 }
 
 impl Render for TipView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.empty {
             return div().size_full();
         }
@@ -64,6 +65,7 @@ impl Render for TipView {
         if moving {
             window.request_animation_frame();
         }
+        anim::tick_while(moving, &mut self.ticker, cx);
         div()
             .size_full()
             .flex()
@@ -118,6 +120,7 @@ pub fn open(
                     shown_at: show_at,
                     hidden: None,
                     empty: false,
+                    ticker: None,
                 })
             },
         )

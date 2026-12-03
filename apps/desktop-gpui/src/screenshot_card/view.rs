@@ -114,6 +114,8 @@ pub struct CardView {
     /// the pointer as it goes, so the rest of the gesture is followed from
     /// the window, not the card.
     swiping: Option<u64>,
+    /// Redraws while anything moves (see `anim::tick_while`).
+    ticker: Option<gpui::Task<()>>,
     _observe: Subscription,
 }
 
@@ -129,6 +131,7 @@ impl CardView {
             control_pressed: Default::default(),
             held: None,
             swiping: None,
+            ticker: None,
             _observe: observe,
         }
     }
@@ -817,9 +820,11 @@ impl Render for CardView {
             )
         };
         if emptied {
+            self.ticker = None;
             return div().size_full().into_any_element();
         }
         if folded {
+            self.ticker = None;
             return self.render_tab(cx);
         }
         let now = std::time::Instant::now();
@@ -877,6 +882,7 @@ impl Render for CardView {
         if animating {
             window.request_animation_frame();
         }
+        anim::tick_while(animating, &mut self.ticker, cx);
         let (inset_left, inset_right) = match card_layout.2 {
             settings::Side::Left => (layout::EDGE, layout::PADDING),
             settings::Side::Right => (layout::PADDING, layout::EDGE),

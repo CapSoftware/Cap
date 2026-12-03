@@ -132,6 +132,33 @@ pub const TOOLTIP_IN: Duration = Duration::from_millis(130);
 /// window's own opening never delays the fade.
 pub const TOOLTIP_OPEN_EARLY: Duration = Duration::from_millis(500);
 
+/// Keeps a view that is animating drawing at the display's rate. gpui draws
+/// a window that is not key (the card, tooltip and preview windows never
+/// are) at about 30 fps when its next frame comes only from
+/// `request_animation_frame`; marking the view for redraw from outside the
+/// frame lets the window draw every refresh. Stops once `moving` is false.
+pub fn tick_while<V: 'static>(
+    moving: bool,
+    ticker: &mut Option<gpui::Task<()>>,
+    cx: &mut gpui::Context<V>,
+) {
+    if !moving {
+        *ticker = None;
+        return;
+    }
+    if ticker.is_some() {
+        return;
+    }
+    *ticker = Some(cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(4)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+    }));
+}
+
 /// How far through `length` the time since `since` is, 0..=1.
 pub fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
     if length.is_zero() {
