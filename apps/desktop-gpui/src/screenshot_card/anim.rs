@@ -123,6 +123,9 @@ impl Exit {
     }
 }
 pub const HIDE: Duration = Duration::from_millis(300);
+/// How long the cards take to frost over as they start sliding into the tab
+/// (the reference is fully frosted ~80 ms in).
+pub const HIDE_VEIL: Duration = Duration::from_millis(90);
 pub const RESTORE_TIME: Duration = Duration::from_millis(250);
 pub const DRAG_DIM: Duration = Duration::from_millis(180);
 pub const DRAG_UNDIM: Duration = Duration::from_millis(400);
