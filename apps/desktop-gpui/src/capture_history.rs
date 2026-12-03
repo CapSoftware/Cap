@@ -429,6 +429,12 @@ pub const HIDE: Motion = Motion {
     curve: (0.584, 0.806, 1.0, 0.754),
 };
 
+/// The hide starts this far into its curve. Its first step reaches the
+/// screen a display frame after Esc is handled, so starting one frame in
+/// keeps the band where the reference's is, measured from the key.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const HIDE_LEAD_MS: f64 = 1000. / 60.;
+
 pub fn cubic_bezier((x1, y1, x2, y2): (f64, f64, f64, f64), u: f64) -> f64 {
     let u = u.clamp(0., 1.);
     let sample = |a: f64, b: f64, t: f64| {
@@ -2628,7 +2634,7 @@ mod mac {
     };
     use objc2_foundation::{MainThreadMarker, NSRect};
 
-    use super::{Motion, band_pose};
+    use super::{HIDE_LEAD_MS, Motion, band_pose};
 
     /// `NSVisualEffectMaterial::Popover`: of every material, the closest to
     /// the reference over the same page (within a few levels at both
@@ -2727,7 +2733,8 @@ mod mac {
         } else {
             REST.with(Cell::get).unwrap_or_else(|| ns_window.frame())
         };
-        let started = Instant::now();
+        let lead = if showing { 0. } else { HIDE_LEAD_MS };
+        let started = Instant::now() - std::time::Duration::from_secs_f64(lead / 1000.);
         loop {
             if RUN.with(Cell::get) != run {
                 return;
@@ -3070,6 +3077,13 @@ mod tests {
         for u in [0., 0.25, 0.5, 0.75, 1.] {
             assert!((cubic_bezier((0., 0., 1., 1.), u) - u).abs() < 1e-5);
         }
+        // The hide's lead is one 60 Hz frame: the band has barely moved.
+        let (up, alpha) = band_pose(HIDE, false, HIDE_LEAD_MS);
+        assert!((HIDE_LEAD_MS - 16.67).abs() < 0.01);
+        assert!(
+            up > 0. && up < 0.15 * HIDE.distance && alpha > 0.85,
+            "{up} {alpha}"
+        );
     }
 
     #[test]
