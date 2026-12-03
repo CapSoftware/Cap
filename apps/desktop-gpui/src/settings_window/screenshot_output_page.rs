@@ -1028,18 +1028,20 @@ impl SettingsWindow {
 
         let panel = div()
             .id("output-name-sheet")
+            // 574 pt of fill edge to edge with a highlight on the top edge only,
+            // as the reference sheet draws it (SET-FN-002).
             .w(px(574.))
             .flex()
             .flex_col()
             .px(px(20.))
             .pt(px(15.))
-            .pb(px(17.))
+            .pb(px(18.))
             .rounded(px(12.))
             .relative()
             .top(px(-sheet_lift(self.output.sheet_elapsed())))
             .opacity(sheet_opacity(self.output.sheet_elapsed()))
             .bg(Hsla::from(theme.gray_2))
-            .border_1()
+            .border_t_1()
             .border_color(theme.settings_border())
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
