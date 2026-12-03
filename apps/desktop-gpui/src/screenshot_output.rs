@@ -337,6 +337,42 @@ pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>
     save(Source::Bundle(bundle), cx)
 }
 
+/// Save to a path the user chose, such as Save As: the same format, scale,
+/// sRGB and border settings as the export location, with the extension
+/// fixed to the format.
+pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Result<PathBuf, String>> {
+    let settings = OutputSettings::load();
+    let info = CaptureInfo::load(&bundle);
+    let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
+        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+    });
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        let dest = cx
+            .background_executor()
+            .spawn(async move { write_to(path, image, &settings, &info) })
+            .await?;
+        tracing::info!(path = %dest.display(), "screenshot saved to a chosen path");
+        Ok(dest)
+    })
+}
+
+/// Finishes and encodes `image` per the settings and writes it to `path`,
+/// with the extension the format needs.
+pub fn write_to(
+    path: PathBuf,
+    image: RgbaImage,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+) -> Result<PathBuf, String> {
+    let path = with_extension(path, settings.file_format);
+    let image = finish_pixels(image, settings, info);
+    let bytes = encode_file(&image, settings)?;
+    std::fs::write(&path, &bytes)
+        .map(|()| path.clone())
+        .map_err(|error| format!("Could not write {}: {error}", path.display()))
+}
+
 pub fn save_image(
     image: RgbaImage,
     bundle: Option<PathBuf>,
@@ -533,6 +569,37 @@ pub fn migrate_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Save As goes through the output settings: format and extension,
+    /// the 1 px border, Retina scaling.
+    #[test]
+    fn a_chosen_path_gets_the_output_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = RgbaImage::from_pixel(40, 20, image::Rgba([200, 40, 40, 255]));
+        let settings = OutputSettings {
+            file_format: FileFormat::Jpeg,
+            add_border: true,
+            scale_retina_to_1x: true,
+            convert_to_srgb: false,
+            ..OutputSettings::default()
+        };
+        let written = write_to(dir.path().join("Shot"), image, &settings, &info()).unwrap();
+        assert_eq!(written, dir.path().join("Shot.jpg"));
+        let bytes = std::fs::read(&written).unwrap();
+        assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Jpeg);
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        // 40 x 20 at 2x is 20 x 10 points, plus a 1 px border each side.
+        assert_eq!((decoded.width(), decoded.height()), (22, 12));
+
+        let plain = write_to(
+            dir.path().join("Plain"),
+            RgbaImage::new(8, 8),
+            &OutputSettings::default(),
+            &info(),
+        )
+        .unwrap();
+        assert_eq!(plain, dir.path().join("Plain.png"));
+    }
 
     fn info() -> CaptureInfo {
         CaptureInfo {

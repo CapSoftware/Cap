@@ -1638,20 +1638,17 @@ impl Stack {
         if !self.begin(id, Job::Save, cx) {
             return;
         }
-        let Some((png, bundle)) = self
-            .card(id)
-            .map(|card| (card.png.clone(), card.bundle.clone()))
-        else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
+        // Both through the output settings (format, scale, sRGB, border):
+        // a chosen file keeps its place, the folder gets the export location
+        // and file name.
         let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
-            SaveTarget::File(file) => cx.background_executor().spawn(async move {
-                std::fs::copy(&png, &file)
-                    .map(|_| Some(file))
-                    .map_err(|error| error.to_string())
-            }),
-            // Through the output settings: export location, file name and
-            // format.
+            SaveTarget::File(file) => {
+                let saved = crate::screenshot_output::save_bundle_to(bundle, file, cx);
+                cx.spawn(async move |_, _| saved.await.map(Some))
+            }
             SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
         };
         let task = cx.spawn(async move |this, cx| {
