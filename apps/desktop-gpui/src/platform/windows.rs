@@ -226,6 +226,9 @@ pub fn set_window_click_through(native: &NativeWindow, click_through: bool) -> b
     }
 }
 
+/// Windows shows and closes these popups without a system fade already.
+pub fn set_window_unanimated(_native: &NativeWindow) {}
+
 pub fn set_draw_cursor() {}
 
 pub fn reset_cursor() {}
