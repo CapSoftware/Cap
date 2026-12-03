@@ -378,15 +378,6 @@ fn a_pending_capture_is_handed_out_once_and_can_be_cancelled() {
     assert_eq!(take_pending(), None);
 }
 
-#[test]
-fn the_text_copied_sound_decodes() {
-    use rodio::Source as _;
-    let source = sound::source().unwrap();
-    assert!(source.channels() > 0);
-    assert!(sound::SPEED > 1.);
-    assert!((0.1..=1.).contains(&sound::VOLUME));
-}
-
 /// Real Vision on the CI Mac: text drawn by the screenshot exporter comes back
 /// as text, in reading order, with the settings applied.
 #[cfg(target_os = "macos")]

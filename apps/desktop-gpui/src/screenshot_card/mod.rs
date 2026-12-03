@@ -1701,7 +1701,9 @@ impl Stack {
         // Copy and Save answer in their own pill: ✓ for a moment, then the
         // card leaves (or the label comes back).
         if result.is_ok() && visible && matches!(job, Job::Copy | Job::Save) {
-            crate::app_sounds::play_notification();
+            crate::screenshot_output::play_screenshot_sound(
+                crate::screenshot_output::ScreenshotSound::Action,
+            );
             let now = Instant::now();
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(anim::CHECK).await;
@@ -1737,7 +1739,13 @@ impl Stack {
         }
         let state = match result {
             Ok(()) => {
-                crate::app_sounds::play_notification();
+                if matches!(job, Job::Copy | Job::Save) {
+                    crate::screenshot_output::play_screenshot_sound(
+                        crate::screenshot_output::ScreenshotSound::Action,
+                    );
+                } else {
+                    crate::app_sounds::play_notification();
+                }
                 CardState::Done(job)
             }
             Err(error) => {
