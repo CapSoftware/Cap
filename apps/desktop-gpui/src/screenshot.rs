@@ -190,7 +190,9 @@ fn capture_without_overlays(
 pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
     let automation_target = crate::automation::screenshot_target(&target);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
-        crate::screenshot_output::play_capture_sound();
+        crate::screenshot_output::play_screenshot_sound(
+            crate::screenshot_output::ScreenshotSound::Shutter,
+        );
         let capture_info = crate::screenshot_output::capture_info(&target);
         write_bundle(&target, image, capture_info, None).await
     });

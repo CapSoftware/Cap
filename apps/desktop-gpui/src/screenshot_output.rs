@@ -397,6 +397,22 @@ pub fn write_to(
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
 }
 
+/// `path` with the format's extension, kept when it is already there.
+fn with_extension(path: PathBuf, format: FileFormat) -> PathBuf {
+    let wanted = format.extension();
+    let matches = path.extension().is_some_and(|ext| {
+        let ext = ext.to_string_lossy().to_ascii_lowercase();
+        ext == wanted || (format == FileFormat::Jpeg && ext == "jpeg")
+    });
+    if matches {
+        return path;
+    }
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".");
+    name.push(wanted);
+    path.with_file_name(name)
+}
+
 pub fn save_image(
     image: RgbaImage,
     bundle: Option<PathBuf>,
