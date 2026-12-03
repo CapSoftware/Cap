@@ -1876,6 +1876,42 @@ mod mac {
         ns_window.orderFrontRegardless();
     }
 
+    /// Shows a panel with `show`, fading it in from transparent through the
+    /// window server on an ease-in-out curve. The compositor runs the fade
+    /// from the moment the panel is ordered in; one drawn frame by frame
+    /// starts late, as a newly shown window presents its first frames late.
+    pub fn fade_in_native(
+        native: &NativeWindow,
+        duration: std::time::Duration,
+        show: impl FnOnce(),
+    ) {
+        use objc2::{class, msg_send};
+        let ns_window = &native.0;
+        ns_window.setAlphaValue(0.);
+        show();
+        unsafe {
+            let context_class = class!(NSAnimationContext);
+            let _: () = msg_send![context_class, beginGrouping];
+            let context: *mut AnyObject = msg_send![context_class, currentContext];
+            if !context.is_null() {
+                let _: () = msg_send![context, setDuration: duration.as_secs_f64()];
+                let name = NSString::from_str("easeInEaseOut");
+                let timing: *mut AnyObject =
+                    msg_send![class!(CAMediaTimingFunction), functionWithName: &*name];
+                if !timing.is_null() {
+                    let _: () = msg_send![context, setTimingFunction: timing];
+                }
+            }
+            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
+            if animator.is_null() {
+                ns_window.setAlphaValue(1.);
+            } else {
+                let _: () = msg_send![animator, setAlphaValue: 1.0f64];
+            }
+            let _: () = msg_send![context_class, endGrouping];
+        }
+    }
+
     /// The window's raw AppKit frame (bottom-left origin). The dev-restore
     /// snapshot stores frames in AppKit coordinates and hands them straight
     /// back to [`set_window_frame`], so the roundtrip needs no flip math and

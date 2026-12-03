@@ -57,7 +57,7 @@ const INDICATOR_INSET: f32 = 15.;
 /// lower-left, as measured in the reference.
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
-const OVERLAY_FADE: Duration = Duration::from_millis(155);
+pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
 /// The longest the picker stays up after Start Capture when the session's
 /// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
@@ -139,7 +139,6 @@ fn choose_area(cx: &mut App) {
     }
 }
 
-/// A picker window was placed on screen.
 pub(crate) fn picker_placed() {
     if let Ok(mut clock) = FADE_CLOCK.lock()
         && matches!(*clock, Some(FadeClock::Waiting(_)))
@@ -237,9 +236,9 @@ fn end_handoff(cx: &mut App) {
 
 /// The picker's dim for a scrolling capture fades in from its first frame,
 /// where a plain area capture's appears at once. `None` once the fade is
-/// over.
+/// over. macOS fades the whole window in through the window server instead.
 pub(crate) fn picker_dim_progress() -> Option<f32> {
-    if HANDING_OFF.load(Ordering::Acquire) {
+    if cfg!(target_os = "macos") || HANDING_OFF.load(Ordering::Acquire) {
         return None;
     }
     let since = {
@@ -629,14 +628,20 @@ fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
 fn status_top(display: Rect, selection: Rect, controls: Rect) -> Option<f64> {
     let gap = STATUS_GAP as f64;
     let height = STATUS_HEIGHT as f64;
-    let above = selection.y - gap - height;
-    if above >= 4. && controls.y > selection.y {
-        Some(above)
-    } else if controls.bottom() + gap + height <= display.height - 4. {
-        Some(controls.bottom() + gap)
-    } else {
-        IN_REGION_PANELS.then_some(4.)
-    }
+    let clear_of = |top: f64, other: Rect| top + height <= other.y || top >= other.bottom();
+    [
+        selection.y - gap - height,
+        controls.bottom() + gap,
+        controls.y - gap - height,
+    ]
+    .into_iter()
+    .find(|&top| {
+        top >= 4.
+            && top + height <= display.height - 4.
+            && clear_of(top, selection)
+            && clear_of(top, controls)
+    })
+    .or_else(|| IN_REGION_PANELS.then_some(4.))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2314,7 +2319,6 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
                     true
                 });
                 cx.new(|cx| {
-                    // The guide follows a switch of the system appearance.
                     cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                         .detach();
                     Guide { page: 0, then }
@@ -3033,6 +3037,20 @@ mod tests {
             status_top(DISPLAY, roomy, controls),
             Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
         );
+        // Tall regions low on the display put the controls above them.
+        for selection in [rect(300., 60., 600., 840.), rect(300., 100., 600., 796.)] {
+            let controls = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let height = STATUS_HEIGHT as f64;
+            match status_top(DISPLAY, selection, controls) {
+                // Over the region only where frames leave the pill out.
+                Some(top) if IN_REGION_PANELS && top == 4. => {}
+                Some(top) => {
+                    assert!(top + height <= selection.y || top >= selection.bottom());
+                    assert!(top + height <= controls.y || top >= controls.bottom());
+                }
+                None => assert!(!IN_REGION_PANELS),
+            }
+        }
     }
 
     #[test]
@@ -3067,20 +3085,23 @@ mod tests {
         assert_eq!(picker_dim_progress(), None);
         disarm_picker();
         assert!(!picker_armed());
-        // The fade holds at nothing until the picker is on screen.
-        *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
-        assert_eq!(picker_dim_progress(), Some(0.));
-        picker_placed();
-        assert!(matches!(
-            *FADE_CLOCK.lock().unwrap(),
-            Some(FadeClock::Placed)
-        ));
-        assert!(picker_dim_progress().is_some_and(|progress| progress < 0.05));
-        assert!(matches!(
-            *FADE_CLOCK.lock().unwrap(),
-            Some(FadeClock::Since(_))
-        ));
-        *FADE_CLOCK.lock().unwrap() = None;
+        // Elsewhere the fade holds at nothing until the picker is on screen;
+        // macOS fades the window itself.
+        if !cfg!(target_os = "macos") {
+            *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
+            assert_eq!(picker_dim_progress(), Some(0.));
+            picker_placed();
+            assert!(matches!(
+                *FADE_CLOCK.lock().unwrap(),
+                Some(FadeClock::Placed)
+            ));
+            assert!(picker_dim_progress().is_some_and(|progress| progress < 0.05));
+            assert!(matches!(
+                *FADE_CLOCK.lock().unwrap(),
+                Some(FadeClock::Since(_))
+            ));
+            *FADE_CLOCK.lock().unwrap() = None;
+        }
     }
 
     #[test]
