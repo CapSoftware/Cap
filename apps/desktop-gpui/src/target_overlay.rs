@@ -6331,14 +6331,17 @@ impl OverlayWindow {
     }
 
     /// The crosshair while picking, unless the pointer is on a selection
-    /// it can move or resize, where Cap's own cursors stay.
+    /// it can move or resize, where Cap's own cursors stay. The scrolling
+    /// picker keeps the arrow.
     fn show_picker_cursor(&self, cx: &App) {
         let on_selection = self.area_hover.is_some()
             || matches!(
                 self.drag,
                 Some(AreaDrag::Move { .. } | AreaDrag::Resize { .. })
             );
-        if self.screenshot_aids(cx) && !on_selection {
+        if crate::scrolling_capture::picker_armed() {
+            crate::capture_overlay::cursors::release();
+        } else if self.screenshot_aids(cx) && !on_selection {
             if self
                 .pointer
                 .is_some_and(|pointer| self.over_all_in_one_hud(pointer, cx))
