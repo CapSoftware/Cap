@@ -392,3 +392,127 @@ pub fn upscale(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recognized(text: &str, x0: f32, char_w: f32, confidence: f32) -> Recognized {
+        Recognized {
+            text: text.into(),
+            spans: (0..text.chars().count())
+                .map(|i| (x0 + i as f32 * char_w, x0 + (i + 1) as f32 * char_w))
+                .collect(),
+            confidence,
+            alternatives: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_flat_crop_upscales_to_the_same_colour() {
+        let pixels = [40u8, 44, 52].repeat(30 * 12);
+        let out = upscale(&pixels, 30, 12);
+        assert_eq!(out.len(), 60 * 24 * 3);
+        assert!(out.chunks_exact(3).all(|p| p == [40, 44, 52]));
+    }
+
+    #[test]
+    fn an_upscaled_edge_stays_within_its_source_range() {
+        let pixels = (0..24 * 10)
+            .flat_map(|i| {
+                if i % 24 < 12 {
+                    [20u8, 20, 20]
+                } else {
+                    [230, 230, 230]
+                }
+            })
+            .collect::<Vec<_>>();
+        let out = upscale(&pixels, 24, 10);
+        assert!(
+            out.chunks_exact(3)
+                .all(|p| p.iter().all(|&v| (20..=230).contains(&v)))
+        );
+        assert!(out.chunks_exact(3).any(|p| p[0] == 20));
+        assert!(out.chunks_exact(3).any(|p| p[0] == 230));
+    }
+
+    #[test]
+    fn a_sure_reread_drops_a_weak_finding_but_never_a_clean_one() {
+        // A clean phone number read sure, plus a weak IP finding on another
+        // span that the re-read does not see: the IP goes, the phone stays
+        // even though the re-read misreads it.
+        let read = recognized("call 415-555-0132 at 10.1", 0.0, 10.0, 0.95);
+        let own = vec![
+            Finding {
+                category: RedactCategory::Phone,
+                start: 5,
+                end: 17,
+            },
+            Finding {
+                category: RedactCategory::Ip,
+                start: 21,
+                end: 25,
+            },
+        ];
+        let again = recognized("call me back at home today", 0.0, 10.0, 0.97);
+        let decision = decide(&read, own, &again);
+        assert_eq!(decision.vetoed, 1);
+        assert!(decision.own.contains(&Finding {
+            category: RedactCategory::Phone,
+            start: 5,
+            end: 17,
+        }));
+        assert!(
+            !decision
+                .own
+                .iter()
+                .any(|f| f.category == RedactCategory::Ip)
+        );
+    }
+
+    #[test]
+    fn a_sure_reread_adds_what_the_first_read_missed() {
+        let read = recognized("mail jane.doe©example.com", 0.0, 10.0, 0.9);
+        let again = recognized("mail jane.doe@example.com", 0.0, 10.0, 0.96);
+        let decision = decide(&read, Vec::new(), &again);
+        assert!(decision.added >= 1);
+        assert!(decision.own.contains(&Finding {
+            category: RedactCategory::Email,
+            start: 5,
+            end: 25,
+        }));
+    }
+
+    #[test]
+    fn an_unsure_reread_changes_nothing() {
+        let read = recognized("mail jane.doe©example.com", 0.0, 10.0, 0.9);
+        let again = recognized("mail jane.doe@example.com", 0.0, 10.0, 0.5);
+        let decision = decide(&read, Vec::new(), &again);
+        assert_eq!(decision.added, 0);
+        assert!(decision.own.is_empty());
+    }
+
+    #[test]
+    fn reads_worth_a_second_look() {
+        let sure = recognized("jane.doe@example.com", 0.0, 10.0, 0.95);
+        assert!(worth_rereading(&sure, &[], None));
+        let email = classify_line(&sure.text);
+        assert!(!worth_rereading(&sure, &email, None));
+        let earlier = HashSet::from([RedactCategory::Ip]);
+        let phone_read = recognized("415-555-0132", 0.0, 10.0, 0.95);
+        let phone = classify_line(&phone_read.text);
+        assert!(worth_rereading(&phone_read, &phone, Some(&earlier)));
+        assert!(!worth_rereading(&phone_read, &phone, None));
+        let unsure = recognized("415-555-0132", 0.0, 10.0, 0.5);
+        assert!(!worth_rereading(
+            &unsure,
+            &classify_line(&unsure.text),
+            None
+        ));
+        assert!(!worth_rereading(
+            &recognized("Settings", 0.0, 10.0, 0.99),
+            &[],
+            None
+        ));
+    }
+}
