@@ -17,6 +17,9 @@ mod engine;
 #[cfg(windows)]
 #[path = "text_capture/engine_windows.rs"]
 mod engine;
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod qr;
 
 #[cfg(test)]
 mod tests;
