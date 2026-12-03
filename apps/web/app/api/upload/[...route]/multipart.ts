@@ -1089,7 +1089,7 @@ app.post(
 							fileKey,
 							{
 								ContentType: "video/mp4",
-								CacheControl: "max-age=31536000",
+								CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
 								Metadata: {
 									userId: user.id,
 									source: "cap-multipart-upload",
