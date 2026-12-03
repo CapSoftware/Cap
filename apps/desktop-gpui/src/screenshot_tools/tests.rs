@@ -716,11 +716,14 @@ fn shift_squares_a_shape_to_the_pointer_distance_over_root_two() {
 fn the_pen_keeps_every_third_sample_and_ends_on_the_last_kept() {
     let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
     let kept = pen_samples(&samples);
-    assert_eq!(kept, [[0., 0.], [30., 0.], [60., 0.], [90., 0.]]);
+    assert_eq!(kept, [[0., 0.], [10., 0.], [40., 0.], [70., 0.], [100., 0.]]);
     let curve = pen_curve(&kept);
     assert_eq!(curve.first(), Some(&[0., 0.]));
     let end = curve.last().unwrap();
-    assert!((end[0] - 90.).abs() < 1e-9 && end[1].abs() < 1e-9);
+    assert!((end[0] - 100.).abs() < 1e-9 && end[1].abs() < 1e-9);
+    // 30 moves of 10 pt end on move 28: 20 pt short, about 17 with the round cap.
+    let thirty: Vec<[f64; 2]> = (0..=30).map(|i| [f64::from(i) * 10., 0.]).collect();
+    assert_eq!(pen_samples(&thirty).last(), Some(&[280., 0.]));
     assert_eq!(pen_samples(&samples[..2]), [[0., 0.], [10., 0.]]);
 }
 
@@ -794,12 +797,12 @@ fn shift_snaps_a_pen_leg_to_the_nearest_45_degrees() {
 
 #[test]
 fn the_live_pen_reaches_the_pointer_and_the_drawn_one_ends_short() {
-    let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
+    let samples: Vec<[f64; 2]> = (0..12).map(|i| [f64::from(i) * 10., 0.]).collect();
     let live = pen_points(&samples, None, true);
-    assert_eq!(live.last(), Some(&[100., 0.]));
+    assert_eq!(live.last(), Some(&[110., 0.]));
     let drawn = pen_points(&samples, None, false);
     let end = drawn.last().unwrap();
-    assert!((end[0] - 90.).abs() < 1e-9);
+    assert!((end[0] - 100.).abs() < 1e-9);
     let leg = pen_points(&samples, Some(4), false);
     assert_eq!(leg.last(), Some(&[100., 0.]));
 }

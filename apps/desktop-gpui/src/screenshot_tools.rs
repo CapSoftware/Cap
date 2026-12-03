@@ -1892,7 +1892,14 @@ pub const PEN_SAMPLE_STEP: usize = 3;
 const PEN_CURVE_STEPS: usize = 6;
 
 pub fn pen_samples(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let kept: Vec<[f64; 2]> = samples.iter().step_by(PEN_SAMPLE_STEP).copied().collect();
+    // The press, then the first move and every third move after it: a
+    // 30-move stroke ends on move 28, two samples short, as the reference does.
+    let kept: Vec<[f64; 2]> = samples
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index == 0 || index % PEN_SAMPLE_STEP == 1)
+        .map(|(_, sample)| *sample)
+        .collect();
     if kept.len() < 2 && samples.len() >= 2 {
         return vec![samples[0], samples[samples.len() - 1]];
     }

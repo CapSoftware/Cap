@@ -203,7 +203,8 @@ fn icon_px(tool: Tool) -> f32 {
         Tool::Circle | Tool::Draw => 13.,
         Tool::Line => 18.,
         Tool::Arrow => 23.,
-        Tool::Mask | Tool::Spotlight => 20.,
+        Tool::Mask => 17.,
+        Tool::Spotlight => 20.,
         Tool::Counter => 14.,
         Tool::Highlighter => 17.,
         Tool::Rectangle | Tool::FilledRectangle | Tool::Text => 15.,
@@ -2763,6 +2764,23 @@ pub(super) fn set_editor_cursor(cursor: EditorCursor) {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn set_editor_cursor(_cursor: EditorCursor) {}
+
+/// ⇧ from the system-wide state as well as the event, so a ⇧ held before the
+/// drag still counts when the drag events themselves carry no flags.
+pub(super) fn shift_held(window: &Window) -> bool {
+    if window.modifiers().shift {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{class, msg_send};
+        const NS_EVENT_MODIFIER_FLAG_SHIFT: usize = 1 << 17;
+        let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+        flags & NS_EVENT_MODIFIER_FLAG_SHIFT != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
 
 /// Puts the canvas's own system cursor back once an editor cursor is no
 /// longer wanted where gpui's style did not change.

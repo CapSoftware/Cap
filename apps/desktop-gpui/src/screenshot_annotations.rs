@@ -1822,7 +1822,7 @@ impl ScreenshotEditorWindow {
         };
         // `handleMouseMove` reads `e.shiftKey` off the event; gpui's drag layer
         // hands the position only, so the modifier comes off the window.
-        let shift = window.modifiers().shift;
+        let shift = tool_bar::shift_held(window);
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
