@@ -139,7 +139,6 @@ fn choose_area(cx: &mut App) {
     }
 }
 
-/// A picker window was placed on screen.
 pub(crate) fn picker_placed() {
     if let Ok(mut clock) = FADE_CLOCK.lock()
         && matches!(*clock, Some(FadeClock::Waiting(_)))
@@ -619,14 +618,20 @@ fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
 fn status_top(display: Rect, selection: Rect, controls: Rect) -> Option<f64> {
     let gap = STATUS_GAP as f64;
     let height = STATUS_HEIGHT as f64;
-    let above = selection.y - gap - height;
-    if above >= 4. && controls.y > selection.y {
-        Some(above)
-    } else if controls.bottom() + gap + height <= display.height - 4. {
-        Some(controls.bottom() + gap)
-    } else {
-        IN_REGION_PANELS.then_some(4.)
-    }
+    let clear_of = |top: f64, other: Rect| top + height <= other.y || top >= other.bottom();
+    [
+        selection.y - gap - height,
+        controls.bottom() + gap,
+        controls.y - gap - height,
+    ]
+    .into_iter()
+    .find(|&top| {
+        top >= 4.
+            && top + height <= display.height - 4.
+            && clear_of(top, selection)
+            && clear_of(top, controls)
+    })
+    .or_else(|| IN_REGION_PANELS.then_some(4.))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2279,7 +2284,6 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
                     true
                 });
                 cx.new(|cx| {
-                    // The guide follows a switch of the system appearance.
                     cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                         .detach();
                     Guide { page: 0, then }
@@ -2998,6 +3002,20 @@ mod tests {
             status_top(DISPLAY, roomy, controls),
             Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
         );
+        // Tall regions low on the display put the controls above them.
+        for selection in [rect(300., 60., 600., 840.), rect(300., 100., 600., 796.)] {
+            let controls = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let height = STATUS_HEIGHT as f64;
+            match status_top(DISPLAY, selection, controls) {
+                // Over the region only where frames leave the pill out.
+                Some(top) if IN_REGION_PANELS && top == 4. => {}
+                Some(top) => {
+                    assert!(top + height <= selection.y || top >= selection.bottom());
+                    assert!(top + height <= controls.y || top >= controls.bottom());
+                }
+                None => assert!(!IN_REGION_PANELS),
+            }
+        }
     }
 
     #[test]
