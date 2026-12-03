@@ -294,9 +294,11 @@ fun StudioExportSample(progress: Float?) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
                 StudioExportContent(
                     quality = ExportQuality.FULL_HD,
+                    motionBlur = true,
                     progress = progress,
                     duration = "0:42",
                     onQuality = {},
+                    onMotionBlur = {},
                     onUpload = {},
                     onShare = {},
                     onSave = {},

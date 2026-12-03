@@ -2,6 +2,7 @@ package so.cap.kit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioLayoutTest {
@@ -130,6 +131,39 @@ class StudioLayoutTest {
     }
 
     @Test
+    fun motionIsStillOutsideAZoomAndWhileItHolds() {
+        val segments = listOf(ZoomSegment(2.0, 6.0, amount = 2.0))
+        val output = StudioSize(1000.0, 1000.0)
+        val display = StudioRect(0.0, 0.0, 1000.0, 1000.0)
+        assertEquals(
+            StudioMotion.STILL,
+            StudioLayout.motion(segments, output, display, 1.0, SHUTTER),
+        )
+        assertEquals(
+            StudioMotion.STILL,
+            StudioLayout.motion(segments, output, display, 4.0, SHUTTER),
+        )
+    }
+
+    @Test
+    fun zoomingInPushesPointsAwayFromTheFocusAndZoomingOutPullsThemBack() {
+        val segments = listOf(ZoomSegment(2.0, 6.0, amount = 2.0))
+        val output = StudioSize(1000.0, 1000.0)
+        val display = StudioRect(0.0, 0.0, 1000.0, 1000.0)
+        val zoomingIn = StudioLayout.motion(segments, output, display, 2.3, SHUTTER)
+        assertEquals(0.0, zoomingIn.scale * 0.5 + zoomingIn.x, 1e-9)
+        assertEquals(0.0, zoomingIn.scale * 0.5 + zoomingIn.y, 1e-9)
+        assertTrue(zoomingIn.scale > 0)
+        val zoomingOut = StudioLayout.motion(segments, output, display, 5.7, SHUTTER)
+        assertTrue(zoomingOut.scale < 0)
+        val corner = listOf(ZoomSegment(2.0, 6.0, amount = 2.0, x = 0.0, y = 0.0))
+        val fromCorner = StudioLayout.motion(corner, output, display, 2.3, SHUTTER)
+        assertEquals(0.0, fromCorner.x, 1e-9)
+        assertEquals(0.0, fromCorner.y, 1e-9)
+        assertTrue(fromCorner.scale > 0)
+    }
+
+    @Test
     fun keepsTheZoomWindowInsideTheFrame() {
         val output = StudioSize(1000.0, 1000.0)
         val display = StudioRect(100.0, 100.0, 800.0, 800.0)
@@ -140,5 +174,9 @@ class StudioLayoutTest {
         assertEquals(0.25, centre.left(output, display), 1e-9)
         val far = StudioZoom(4.0, 1.0, 1.0, 1.0)
         assertEquals(0.75, far.left(output, display), 1e-9)
+    }
+
+    private companion object {
+        const val SHUTTER = 1.0 / 30
     }
 }

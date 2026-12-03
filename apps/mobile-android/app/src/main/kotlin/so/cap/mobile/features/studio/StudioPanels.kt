@@ -27,9 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -50,12 +53,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -579,6 +590,7 @@ fun ZoomPanel(
     model: StudioEditorModel,
     filmstrip: Filmstrip?,
     aspect: Float,
+    onSuggest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val project = model.project
@@ -591,15 +603,7 @@ fun ZoomPanel(
         EditorTimeline(model, filmstrip, aspect)
         ZoomLane(model)
         if (selected == null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.zoom_empty_hint),
-                    Modifier.weight(1f).padding(start = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = PanelText,
-                )
-                PanelAction(R.drawable.ic_add, R.string.zoom_add, true, model::addZoom)
-            }
+            ZoomActions(model, onSuggest)
             return@Column
         }
         LabeledSlider(
@@ -612,6 +616,40 @@ fun ZoomPanel(
             val index = model.selectedZoom ?: return@LabeledSlider
             model.adjust(project.replacingZoom(index, selected.copy(amount = it)))
         }
+        if (selected.suggested) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_auto_awesome),
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                    tint = ZoomColor,
+                )
+                Text(
+                    stringResource(R.string.zoom_suggested_hint),
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PanelText,
+                )
+                PanelAction(R.drawable.ic_delete, R.string.zoom_discard, true, model::deleteZoom)
+                FilledTonalButton(
+                    onClick = model::keepZoom,
+                    colors =
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = ZoomColor,
+                            contentColor = Color.Black,
+                        ),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_check),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.zoom_keep), fontWeight = FontWeight.SemiBold)
+                }
+            }
+            return@Column
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.zoom_focus_hint),
@@ -621,6 +659,61 @@ fun ZoomPanel(
             )
             PanelAction(R.drawable.ic_delete, R.string.zoom_delete, true, model::deleteZoom)
         }
+    }
+}
+
+@Composable
+private fun ZoomActions(model: StudioEditorModel, onSuggest: () -> Unit) {
+    val analysis = model.analysis
+    if (analysis is StudioEditorModel.ZoomAnalysis.Running) {
+        Column(
+            Modifier.testTag("zoom-analysis"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_auto_awesome),
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                    tint = ZoomColor,
+                )
+                Text(
+                    stringResource(R.string.zoom_analysing, (analysis.progress * 100).toInt()),
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White,
+                )
+                TextButton(onClick = model::stopSuggesting) {
+                    Text(stringResource(R.string.zoom_stop))
+                }
+            }
+            LinearProgressIndicator(
+                progress = { analysis.progress },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(4.dp),
+                color = ZoomColor,
+                trackColor = Color.White.copy(alpha = 0.12f),
+            )
+        }
+        return
+    }
+    val waiting = model.project.zoomSegments.count { it.suggested }
+    Text(
+        when {
+            waiting > 0 ->
+                pluralStringResource(R.plurals.zoom_suggestions_waiting, waiting, waiting)
+            analysis is StudioEditorModel.ZoomAnalysis.Failed ->
+                stringResource(R.string.zoom_analysis_failed)
+            analysis is StudioEditorModel.ZoomAnalysis.Finished && analysis.found == 0 ->
+                stringResource(R.string.zoom_none_found)
+            else -> stringResource(R.string.zoom_empty_hint)
+        },
+        Modifier.fillMaxWidth().padding(start = 4.dp).testTag("zoom-hint"),
+        style = MaterialTheme.typography.bodySmall,
+        color = PanelText,
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        PanelAction(R.drawable.ic_auto_awesome, R.string.zoom_suggest, true, onSuggest)
+        PanelAction(R.drawable.ic_add, R.string.zoom_add, true, model::addZoom)
     }
 }
 
@@ -648,22 +741,54 @@ private fun ZoomLane(model: StudioEditorModel) {
                 val chosen = index == model.selectedZoom
                 val label =
                     stringResource(
-                        R.string.zoom_segment,
+                        if (zoom.suggested) R.string.zoom_suggested_segment
+                        else R.string.zoom_segment,
                         index + 1,
                         CapFormat.timestamp(zoom.start),
                         CapFormat.timestamp(zoom.end),
                     )
+                val shape = RoundedCornerShape(7.dp)
                 Box(
                     Modifier.offset(x = (handle + start).dp)
                         .width(maxOf(8f, end - start).dp)
                         .fillMaxSize()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (chosen) ZoomColor else ZoomColor.copy(alpha = 0.45f))
+                        .clip(shape)
                         .then(
-                            if (chosen)
-                                Modifier.border(1.5.dp, Color.White, RoundedCornerShape(7.dp))
-                            else Modifier
+                            when {
+                                zoom.suggested ->
+                                    Modifier.background(
+                                            ZoomColor.copy(alpha = if (chosen) 0.34f else 0.14f)
+                                        )
+                                        .drawBehind {
+                                            val stroke = 1.5.dp.toPx()
+                                            drawRoundRect(
+                                                color = if (chosen) Color.White else ZoomColor,
+                                                topLeft = Offset(stroke / 2, stroke / 2),
+                                                size =
+                                                    Size(
+                                                        size.width - stroke,
+                                                        size.height - stroke,
+                                                    ),
+                                                cornerRadius = CornerRadius(6.dp.toPx()),
+                                                style =
+                                                    Stroke(
+                                                        width = stroke,
+                                                        pathEffect =
+                                                            PathEffect.dashPathEffect(
+                                                                floatArrayOf(
+                                                                    4.dp.toPx(),
+                                                                    3.dp.toPx(),
+                                                                )
+                                                            ),
+                                                    ),
+                                            )
+                                        }
+                                chosen ->
+                                    Modifier.background(ZoomColor)
+                                        .border(1.5.dp, Color.White, shape)
+                                else -> Modifier.background(ZoomColor.copy(alpha = 0.45f))
+                            }
                         )
                         .clickable(role = Role.Button) {
                             model.selectZoom(if (chosen) null else index)
@@ -674,14 +799,26 @@ private fun ZoomLane(model: StudioEditorModel) {
                         },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        String.format(Locale.ROOT, "%.1f×", zoom.amount),
+                    Row(
                         Modifier.padding(horizontal = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (zoom.suggested) {
+                            Icon(
+                                painterResource(R.drawable.ic_auto_awesome),
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 3.dp).size(11.dp),
+                                tint = if (chosen) Color.White else ZoomColor,
+                            )
+                        }
+                        Text(
+                            String.format(Locale.ROOT, "%.1f×", zoom.amount),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (zoom.suggested && !chosen) ZoomColor else Color.White,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

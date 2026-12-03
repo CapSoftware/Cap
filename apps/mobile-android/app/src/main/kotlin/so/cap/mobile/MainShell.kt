@@ -115,7 +115,7 @@ sealed interface Route : NavKey {
     data class Cap(val id: String, val startTime: Double? = null, val commentId: String? = null) :
         Route
 
-    @Serializable data class Studio(val id: String) : Route
+    @Serializable data class Studio(val id: String, val suggestZooms: Boolean = false) : Route
 
     @Serializable data class Screenshot(val id: String) : Route
 
@@ -164,8 +164,8 @@ fun MainShell(
         StudioRecordingService.opened(saved.projectId)
         recorderOpen = false
         tab = AppTab.Caps
-        if (capsStack.lastOrNull() != Route.Studio(saved.projectId)) {
-            capsStack.add(Route.Studio(saved.projectId))
+        if ((capsStack.lastOrNull() as? Route.Studio)?.id != saved.projectId) {
+            capsStack.add(Route.Studio(saved.projectId, suggestZooms = true))
         }
     }
     val screenshot by ScreenshotService.current.collectAsState()
@@ -405,6 +405,7 @@ fun MainShell(
                         entry<Route.Studio> { route ->
                             StudioRoute(
                                 projectId = route.id,
+                                suggestZooms = route.suggestZooms,
                                 projects = studioProjects,
                                 client = mediaClient,
                                 uploads = uploads,
