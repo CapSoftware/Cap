@@ -452,6 +452,17 @@ struct Pins {
 
 impl Global for Pins {}
 
+/// Where Save starts and the name it suggests, for a capture's bundle: the
+/// output settings' folder and file-name template, as the card's Save As.
+#[derive(Clone, Copy)]
+struct SaveAsHook(fn(&Path) -> (PathBuf, String));
+
+impl Global for SaveAsHook {}
+
+pub fn register_save_as(hook: fn(&Path) -> (PathBuf, String), cx: &mut App) {
+    cx.set_global(SaveAsHook(hook));
+}
+
 fn pins(cx: &mut App) -> &mut Pins {
     cx.default_global::<Pins>()
 }
@@ -1609,6 +1620,12 @@ impl PinView {
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.png.clone();
+        if let Some(bundle) = owning_bundle(&source)
+            && let Some(SaveAsHook(defaults)) = cx.try_global::<SaveAsHook>().copied()
+        {
+            self.save_capture(bundle, defaults, window, cx);
+            return;
+        }
         let stem = owning_bundle(&source)
             .and_then(|bundle| cap_project::RecordingMeta::load_for_project(&bundle).ok())
             .map(|meta| meta.pretty_name)
@@ -1643,6 +1660,56 @@ impl PinView {
                 .spawn(async move { std::fs::copy(&source, &destination).map(|_| ()) })
                 .await;
             if let Err(error) = result {
+                tracing::error!("saving a pinned screenshot failed: {error}");
+                platform::alert_dialog(
+                    tr::pinned_screenshots::error_title(),
+                    tr::pinned_screenshots::error_save(),
+                );
+            }
+        })
+        .detach();
+    }
+
+    /// A Cap capture saves as the card's Save As does: the panel starts in
+    /// the export folder with the template's name, and the file is written
+    /// with the output settings.
+    fn save_capture(
+        &mut self,
+        bundle: PathBuf,
+        defaults: fn(&Path) -> (PathBuf, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (dir, name) = defaults(&bundle);
+        let extension = Path::new(&name)
+            .extension()
+            .map(|extension| extension.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "png".into());
+        #[cfg(target_os = "macos")]
+        let pin_windows = self.pin_windows(window, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            #[cfg(target_os = "macos")]
+            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
+                Some(path) => Ok(Some(PathBuf::from(path))),
+                None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,
+            };
+            #[cfg(target_os = "macos")]
+            mac::set_levels(&pin_windows, pin_level());
+            let destination = match chosen {
+                Ok(Some(destination)) => destination,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!("save panel failed: {error}");
+                    return;
+                }
+            };
+            let Ok(saved) = cx.update(|_, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, destination, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = saved.await {
                 tracing::error!("saving a pinned screenshot failed: {error}");
                 platform::alert_dialog(
                     tr::pinned_screenshots::error_title(),

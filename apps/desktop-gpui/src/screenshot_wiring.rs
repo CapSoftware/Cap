@@ -13,6 +13,23 @@ pub fn init(cx: &mut App) {
     register_history(cx);
     register_all_in_one(cx);
     register_card_hooks(cx);
+    if crate::pinned_screenshots::SUPPORTED {
+        crate::pinned_screenshots::register_save_as(save_as_defaults, cx);
+    }
+}
+
+/// Where Save As starts and the name it suggests for a capture's bundle:
+/// the export folder and the output settings' file-name template. The card
+/// and the pin both use it.
+fn save_as_defaults(bundle: &std::path::Path) -> (std::path::PathBuf, String) {
+    let settings = crate::screenshot_output::OutputSettings::load();
+    let info = crate::screenshot_output::CaptureInfo::load(bundle);
+    let name = format!(
+        "{}.{}",
+        crate::screenshot_output::template_stem(&settings, &info),
+        settings.file_format.extension()
+    );
+    (settings.export_dir(), name)
 }
 
 /// What the card borrows from the other features: Capture Text for Extract
@@ -22,16 +39,7 @@ fn register_card_hooks(cx: &mut App) {
         crate::screenshot_card::Hooks {
             extract_text: crate::text_capture::SUPPORTED
                 .then_some(crate::text_capture::recognize_file as fn(_, &mut App)),
-            save_as: Some(|bundle| {
-                let settings = crate::screenshot_output::OutputSettings::load();
-                let info = crate::screenshot_output::CaptureInfo::load(bundle);
-                let name = format!(
-                    "{}.{}",
-                    crate::screenshot_output::template_stem(&settings, &info),
-                    settings.file_format.extension()
-                );
-                (settings.export_dir(), name)
-            }),
+            save_as: Some(save_as_defaults),
             history_off: Some(|| {
                 (crate::capture_history::keep() == crate::capture_history::Keep::Never)
                     .then(crate::capture_history::disabled_message)
@@ -380,6 +388,21 @@ fn annotate_last(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Save As on a card or a pin starts in the export folder with the
+    /// output settings' name and extension.
+    #[test]
+    fn save_as_starts_where_save_writes() {
+        let bundle = tempfile::tempdir().unwrap();
+        let settings = crate::screenshot_output::OutputSettings::load();
+        let (dir, name) = save_as_defaults(bundle.path());
+        assert_eq!(dir, settings.export_dir());
+        assert!(
+            name.ends_with(&format!(".{}", settings.file_format.extension())),
+            "{name}"
+        );
+        assert!(name.len() > settings.file_format.extension().len() + 1);
+    }
 
     /// Open From Clipboard takes an image and ignores text.
     #[test]

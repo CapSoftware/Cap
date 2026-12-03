@@ -16,6 +16,7 @@ pub(crate) mod anim;
 mod hover_keys;
 mod layout;
 mod native;
+pub(crate) use native::choose_save_path_in;
 mod preview;
 pub mod settings;
 mod tips;
