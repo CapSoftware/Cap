@@ -8301,7 +8301,9 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
             app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             focus: true,
-            show: true,
+            // macOS: opened hidden, so it is transparent before it is first
+            // on screen (shown below).
+            show: !cfg!(target_os = "macos"),
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(fitted_window_min_size(
@@ -8330,7 +8332,7 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     cx.global_mut::<AppWindows>()
         .screenshot_editors
         .push((key.clone(), handle));
-    handle
+    let native = handle
         .update(cx, |view, window, cx| {
             view.canvas.save_in_place = done;
             crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
@@ -8340,14 +8342,26 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
                 path = %key.display(),
                 "screenshot editor window opened"
             );
+            platform::native_window(window)
         })
-        .ok();
+        .ok()
+        .flatten();
 
     hide_main_window(cx);
     // A global shortcut fires while another app is frontmost, and a window
     // opened by an inactive app lands behind that app's windows: the editor
-    // only showed up once Cap was clicked.
-    cx.defer(move |cx| bring_screenshot_editor_forward(handle, cx));
+    // only showed up once Cap was clicked. On macOS the window opened hidden
+    // and is already transparent here; showing it re-enters gpui's window
+    // callbacks, so it runs from a fresh runloop turn.
+    cx.spawn(async move |cx| {
+        if cfg!(target_os = "macos")
+            && let Some(native) = &native
+        {
+            platform::show_native(native);
+        }
+        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
+    })
+    .detach();
     prewarm_shared_wgpu_device(cx);
     screenshot_editor::load_screenshot_project(key, handle, cx);
 }
