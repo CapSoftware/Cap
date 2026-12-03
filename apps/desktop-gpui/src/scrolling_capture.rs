@@ -794,7 +794,6 @@ struct AutoScroll {
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
-/// Auto-Scroll gives up when the capture cannot find its place for this long.
 const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
 /// After a step that brought in blank rows, the next waits until nothing has
 /// moved or been redrawn for this long: pages draw content that scrolled in
@@ -2018,7 +2017,6 @@ fn done(cx: &mut App) {
     .detach();
 }
 
-/// Runs `finish` on the first press and then stops listening.
 fn on_first_press(
     presses: flume::Receiver<()>,
     cx: &mut App,
@@ -3181,11 +3179,9 @@ mod tests {
         assert!(!auto.may_post());
         auto.see(Step::Lost, false, false, at(900));
         assert!(!auto.may_post() && !auto.ended(at(900)));
-        // Found again: carries on.
         auto.see(moved, false, false, at(950));
         auto.see(Step::Still, false, false, at(980));
         assert!(auto.may_post() && !auto.ended(at(980)));
-        // Lost for good: gives up after the limit.
         auto.posted(at(1000));
         auto.see(Step::Lost, false, false, at(1010));
         assert!(!auto.ended(at(2900)));

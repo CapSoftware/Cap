@@ -534,7 +534,6 @@ impl Canvas {
         (self.below_stamps.len(), self.above_stamps.len())
     }
 
-    /// Back to the lines it had at `ends`.
     fn truncate(&mut self, (below, above): (usize, usize)) {
         self.below.truncate(below * self.line_bytes);
         self.below_stamps.truncate(below);
@@ -689,7 +688,6 @@ impl Stitcher {
         self.full
     }
 
-    /// Whether lines already stitched were redrawn since the last call.
     /// The last frame was lost because the content moved too far since the
     /// one before it, rather than being away from where the capture is.
     pub fn too_fast(&self) -> bool {
@@ -705,6 +703,7 @@ impl Stitcher {
         self.trace.as_mut()?.take()
     }
 
+    /// Whether lines already stitched were redrawn since the last call.
     pub fn take_repaired(&mut self) -> bool {
         std::mem::take(&mut self.repaired)
     }
@@ -1935,10 +1934,8 @@ mod tests {
             assert_eq!(stitcher.push(viewport.frame(at)), Step::Lost);
             assert!(!stitcher.too_fast(), "at {at}");
         }
-        // Another jump is too fast again.
         assert_eq!(stitcher.push(viewport.frame(1200)), Step::Lost);
         assert!(stitcher.too_fast());
-        // Back within reach: found again.
         assert!(matches!(
             stitcher.push(viewport.frame(300)),
             Step::Moved { shift: 200, .. }
