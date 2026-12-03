@@ -4694,7 +4694,7 @@ border = "Border"
 description = "How screenshots you pin to the screen look."
 rounded_corners = "Rounded corners"
 shadow = "Shadow"
-title = "Pinned screenshots"
+title = "Pinned Screenshots"
 
 [pinned_screenshots.shortcuts]
 close_all = "Close all pins"

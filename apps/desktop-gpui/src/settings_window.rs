@@ -2724,7 +2724,7 @@ impl SettingsWindow {
             ]
         };
 
-        let mut sections = vec![
+        vec![
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,9 +2732,7 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ];
-        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
-        sections
+        ]
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3504,6 +3502,11 @@ impl SettingsWindow {
         sections.extend([
             self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
+        ]);
+        // The reference's capture options follow Recording: Text Recognition,
+        // All-In-One, then Pinned Screenshots.
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
