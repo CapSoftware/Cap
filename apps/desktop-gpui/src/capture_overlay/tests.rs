@@ -305,12 +305,46 @@ fn the_desktop_is_what_sits_below_app_windows() {
     assert!(!is_desktop_layer(25));
 }
 
+/// Press at `p`, the 30 drag moves a synthetic drag makes, release at the
+/// end: what the picker does with it.
+fn drag_and_release(p: (f32, f32), end: (f32, f32), shift: bool, alt: bool) -> bool {
+    let display = (1920., 1080.);
+    // ⇧ held from the press holds an axis from the press point.
+    let mut lock = shift.then_some(p);
+    for step in 1..=30 {
+        let t = step as f32 / 30.;
+        let point = (p.0 + (end.0 - p.0) * t, p.1 + (end.1 - p.1) * t);
+        if shift && lock.is_none() {
+            lock = Some(point);
+        }
+    }
+    release_takes_capture(p, end, lock, alt, display)
+}
+
+#[test]
+fn a_five_point_drag_takes_five_by_five_and_four_takes_nothing() {
+    let p = (500., 500.);
+    assert!(drag_and_release(p, (505., 505.), false, false));
+    assert!(drag_and_release(p, (506., 506.), false, false));
+    assert!(!drag_and_release(p, (504., 504.), false, false));
+    // Up-left of the press, and a release a hair short of the point.
+    assert!(drag_and_release(p, (495., 495.), false, false));
+    assert!(drag_and_release(p, (504.999, 504.98), false, false));
+    // ⌥ doubles about the press: 2.5 pt each way draws 5 x 5.
+    assert!(drag_and_release(p, (502.5, 502.5), false, true));
+    // ⇧ from the press: a diagonal drag is a flat line, which takes nothing.
+    assert!(!drag_and_release(p, (520., 510.), true, false));
+}
+
 #[test]
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));
+    // A release a hair short of the point still draws 5 × 5.
+    assert!(big_enough_to_capture(4.999, 4.98));
+    assert!(!big_enough_to_capture(4.4, 4.4));
     assert!(!big_enough_to_capture(260., 0.));
-    assert!(!big_enough_to_capture(4.9, 200.));
+    assert!(!big_enough_to_capture(4.4, 200.));
 }
 
 #[test]
@@ -678,6 +712,9 @@ fn the_window_tint_matches_the_reference_samples() {
     for (under, want) in [
         ([243., 239., 233.], [202., 228., 243.]),
         ([253., 253., 253.], [207., 233., 254.]),
+        // The desktop wallpaper and the page, from the later reference takes.
+        ([47., 89., 121.], [100., 141., 179.]),
+        ([243., 241., 235.], [208., 225., 242.]),
     ] {
         let got = [
             blend(under[0], tint.r),
@@ -685,7 +722,7 @@ fn the_window_tint_matches_the_reference_samples() {
             blend(under[2], tint.b),
         ];
         for channel in 0..3 {
-            assert!((got[channel] - want[channel]).abs() <= 3., "{got:?} vs {want:?}");
+            assert!((got[channel] - want[channel]).abs() <= 4., "{got:?} vs {want:?}");
         }
     }
 }

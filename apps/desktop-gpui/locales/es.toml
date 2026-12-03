@@ -4861,7 +4861,7 @@ coordinates_description = "Muestra dónde está el puntero antes de empezar a se
 crosshair_label = "Cruz"
 crosshair_description = "Líneas que cruzan el puntero mientras seleccionas un área."
 magnifier_label = "Mostrar lupa"
-magnifier_description = "Un primer plano de los píxeles bajo el puntero. Activa antes la cruz."
+magnifier_description = "Para activar la lupa, primero debes activar la cruz."
 
 [screenshot_card]
 annotate_tooltip = "Abrir en el editor"

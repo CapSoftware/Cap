@@ -6267,18 +6267,12 @@ impl OverlayWindow {
         if self.area_ratio.is_some() {
             return true;
         }
-        let point = (
-            f32::from(position.x).clamp(0., self.display_size.0),
-            f32::from(position.y).clamp(0., self.display_size.1),
-        );
-        let (x, y) = match self.axis_lock {
-            Some(from) => crate::capture_overlay::axis_locked(from, point),
-            None => point,
-        };
-        let grow = if self.pointer_modifiers.alt { 2. } else { 1. };
-        crate::capture_overlay::big_enough_to_capture(
-            (x - anchor.0).abs() * grow,
-            (y - anchor.1).abs() * grow,
+        crate::capture_overlay::release_takes_capture(
+            anchor,
+            (f32::from(position.x), f32::from(position.y)),
+            self.axis_lock,
+            self.pointer_modifiers.alt,
+            self.display_size,
         )
     }
 

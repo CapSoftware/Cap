@@ -4863,7 +4863,7 @@ coordinates_description = "Show where the pointer is before you start selecting.
 crosshair_label = "Crosshair"
 crosshair_description = "Lines through the pointer while you select an area."
 magnifier_label = "Show magnifier"
-magnifier_description = "A close-up of the pixels under the pointer. Turn on the crosshair first."
+magnifier_description = "To enable magnifier, you must enable Crosshair first."
 
 [screenshot_card]
 annotate_tooltip = "Open in editor"

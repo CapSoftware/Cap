@@ -217,6 +217,9 @@ async fn window(cx: &mut AsyncApp) {
 
 async fn walkthrough(cx: &mut AsyncApp) {
     cx.update(crate::app_windows::hide_main_window);
+    // Let the hide land: a picker opened in the same moment still sees the
+    // main window on screen and brings it back after each capture.
+    pause(cx, 600).await;
     step("crosshair, magnifier and the size pill");
     cx.update(|_| {
         super::set_crosshair(super::CrosshairMode::Always);

@@ -387,6 +387,10 @@ struct CaptureState {
     /// glass and magnifier start from it, so the overlay never has to step
     /// out of captures to take its first one.
     backdrop: HashMap<String, Arc<RenderImage>>,
+    /// Display id -> the desktop alone (wallpaper and icons), grabbed with the
+    /// frozen still when the window picker freezes: a desktop click takes
+    /// the desktop as it was frozen.
+    frozen_desktop: HashMap<String, Arc<RenderImage>>,
     freezing: bool,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
@@ -471,6 +475,7 @@ pub fn picker_closed(cx: &mut App) {
     let current = state(cx);
     current.frozen.clear();
     current.backdrop.clear();
+    current.frozen_desktop.clear();
     current.freeze_tried = false;
     current.timer = None;
     current.countdown = None;
@@ -554,16 +559,26 @@ pub fn freeze_first(
                 .await;
         }
         let mut frozen = HashMap::new();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut frozen_desktop = HashMap::new();
         for display in displays {
             let id = display.id();
+            // The desktop alone, alongside the still, for a desktop click.
+            #[cfg(target_os = "macos")]
+            let desktop = (grab == OpeningGrab::Freeze && mode == TargetType::Window).then(|| {
+                let id = id.clone();
+                cx.background_executor()
+                    .spawn(async move { crate::overlay_backdrop::desktop_bgra(&id) })
+            });
             if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
             {
-                frozen.insert(
-                    id.to_string(),
-                    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
-                        image
-                    )])),
-                );
+                frozen.insert(id.to_string(), still_image(image));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(desktop) = desktop
+                && let Some(image) = desktop.await
+            {
+                frozen_desktop.insert(id.to_string(), still_image(image));
             }
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -583,7 +598,10 @@ pub fn freeze_first(
             let current = state(cx);
             current.freezing = false;
             match grab {
-                OpeningGrab::Freeze => current.frozen = frozen,
+                OpeningGrab::Freeze => {
+                    current.frozen = frozen;
+                    current.frozen_desktop = frozen_desktop;
+                }
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
             reopen(cx);
@@ -969,8 +987,9 @@ fn held_modifier_flags() -> Option<u64> {
         unsafe extern "C" {
             fn CGEventSourceFlagsState(state: i32) -> u64;
         }
-        // kCGEventSourceStateCombinedSessionState
-        Some(unsafe { CGEventSourceFlagsState(0) })
+        // kCGEventSourceStateCombinedSessionState and HIDSystemState: a key
+        // can show in one before the other.
+        Some(unsafe { CGEventSourceFlagsState(0) | CGEventSourceFlagsState(1) })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1106,15 +1125,46 @@ pub fn is_desktop_layer(layer: i64) -> bool {
     layer < 0
 }
 
+fn still_image(image: image::RgbaImage) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        image
+    )]))
+}
+
+/// The whole of `image`, as a capture's pixels.
+fn whole_image(image: Arc<RenderImage>) -> FrozenCrop {
+    let size = image.size(0);
+    FrozenCrop {
+        image,
+        rect: PixelRect {
+            x: 0,
+            y: 0,
+            width: size.width.0 as u32,
+            height: size.height.0 as u32,
+        },
+    }
+}
+
 /// Take the desktop the window picker was clicked on: the wallpaper and the
-/// icons, no app windows, through the usual output. Where it cannot be
-/// grabbed on its own, the whole display.
+/// icons, no app windows, through the usual output. A frozen picker takes
+/// the desktop grabbed when it froze; otherwise it is grabbed now. Where it
+/// cannot be grabbed on its own, the whole display.
 pub fn capture_desktop(display: DisplayId, mut options: CaptureOptions, cx: &mut App) {
     let target = ScreenCaptureTarget::Display {
         id: display.clone(),
     };
+    if let Some(frozen) = cx
+        .try_global::<CaptureState>()
+        .and_then(|state| state.frozen_desktop.get(&display.to_string()).cloned())
+    {
+        tracing::info!("taking the desktop alone, as frozen");
+        options.frozen = Some(whole_image(frozen));
+        crate::screenshot::take_screenshot_with(target, options, cx);
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
+        tracing::info!("taking the desktop alone, no windows");
         cx.spawn(async move |cx| {
             let grabbed = cx
                 .background_executor()
@@ -1122,20 +1172,7 @@ pub fn capture_desktop(display: DisplayId, mut options: CaptureOptions, cx: &mut
                 .await;
             cx.update(|cx| {
                 match grabbed {
-                    Some(image) => {
-                        let (width, height) = image.dimensions();
-                        options.frozen = Some(FrozenCrop {
-                            image: Arc::new(RenderImage::new(smallvec::smallvec![
-                                image::Frame::new(image)
-                            ])),
-                            rect: PixelRect {
-                                x: 0,
-                                y: 0,
-                                width,
-                                height,
-                            },
-                        });
-                    }
+                    Some(image) => options.frozen = Some(whole_image(still_image(image))),
                     None => tracing::warn!("desktop grab failed; taking the whole display"),
                 }
                 crate::screenshot::take_screenshot_with(target, options, cx);
@@ -1184,14 +1221,14 @@ pub fn visible_parts(
     parts
 }
 
-/// The window picker's tint. One blend reproduces the reference's samples
-/// (page 243,239,233 -> 202,228,243; white -> 207,233,254) within 2 levels.
+/// The window picker's tint. One blend reproduces every reference sample
+/// (page, white, the desktop wallpaper) within ΔE 2.
 pub fn window_tint() -> Hsla {
     Hsla::from(gpui::Rgba {
-        r: 166. / 255.,
-        g: 218. / 255.,
+        r: 160. / 255.,
+        g: 210. / 255.,
         b: 252. / 255.,
-        a: 0.53,
+        a: 0.46,
     })
 }
 
@@ -1358,7 +1395,7 @@ const LOUPE_LINE: Hsla = Hsla {
     h: 0.,
     s: 0.,
     l: 0.,
-    a: 0.16,
+    a: 0.148,
 };
 
 pub fn crosshair(pointer: (f32, f32), display: (f32, f32)) -> impl IntoElement {
@@ -1435,8 +1472,30 @@ pub fn drawn_selection(rect: (f32, f32, f32, f32)) -> impl IntoElement {
 /// smaller one closes the picker with nothing taken.
 pub const MIN_CAPTURE_SIZE: f32 = 5.;
 
+/// Measured in whole points, as the selection is drawn: a pointer that
+/// lands a hair short of a point (event positions are not always whole)
+/// still makes a 5 × 5 selection.
 pub fn big_enough_to_capture(width: f32, height: f32) -> bool {
-    width >= MIN_CAPTURE_SIZE && height >= MIN_CAPTURE_SIZE
+    width.round() >= MIN_CAPTURE_SIZE && height.round() >= MIN_CAPTURE_SIZE
+}
+
+/// Whether letting go at `release` takes the screenshot, for a selection
+/// pressed at `anchor`: the size as drawn (the moving corner held on one
+/// axis by ⇧ since `lock`, doubled about the anchor by ⌥), in whole points.
+pub fn release_takes_capture(
+    anchor: (f32, f32),
+    release: (f32, f32),
+    lock: Option<(f32, f32)>,
+    alt: bool,
+    display: (f32, f32),
+) -> bool {
+    let point = (release.0.clamp(0., display.0), release.1.clamp(0., display.1));
+    let (x, y) = match lock {
+        Some(from) => axis_locked(from, point),
+        None => point,
+    };
+    let grow = if alt { 2. } else { 1. };
+    big_enough_to_capture((x - anchor.0).abs() * grow, (y - anchor.1).abs() * grow)
 }
 
 /// The selection's moving corner with ⇧ held since `from`: whichever axis
@@ -1703,7 +1762,8 @@ pub fn loupe(
                             .left(px(centre))
                             .top(px(centre))
                             .size(px(1.))
-                            .bg(gpui::hsla(0., 0., 0., 0.02)),
+                            // Where the lines cross: 243 -> 195.
+                            .bg(gpui::hsla(0., 0., 0., 0.058)),
                     )
                     .child(
                         div()

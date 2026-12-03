@@ -4861,7 +4861,7 @@ coordinates_description = "Zeigt die Position des Zeigers, bevor Sie mit der Aus
 crosshair_label = "Fadenkreuz"
 crosshair_description = "Linien durch den Zeiger, während Sie einen Bereich wählen."
 magnifier_label = "Lupe zeigen"
-magnifier_description = "Eine Nahaufnahme der Pixel unter dem Zeiger. Zuerst das Fadenkreuz einschalten."
+magnifier_description = "Um die Lupe zu aktivieren, müssen Sie zuerst das Fadenkreuz aktivieren."
 
 [screenshot_card]
 annotate_tooltip = "Im Editor öffnen"
