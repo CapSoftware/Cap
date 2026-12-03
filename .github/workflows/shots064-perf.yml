@@ -257,7 +257,7 @@ jobs:
         run: |
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
-      - name: Build the app (debug: the card/history harness hooks are debug-only)
+      - name: Build the app (debug build, the card and history hooks are debug-only)
         shell: bash
         run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.os.target }} --bin cap-gpui
       - name: Display size
