@@ -1844,7 +1844,6 @@ zoom_in = "Acercar"
 zoom_out = "Alejar"
 
 [screenshot_editor.annotation]
-default_text = "Texto"
 done = "Listo"
 fill = "Relleno"
 intensity = "Intensidad"

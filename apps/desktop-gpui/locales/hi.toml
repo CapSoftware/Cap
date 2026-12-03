@@ -1844,7 +1844,6 @@ zoom_in = "ज़ूम इन"
 zoom_out = "ज़ूम आउट"
 
 [screenshot_editor.annotation]
-default_text = "टेक्स्ट"
 done = "हो गया"
 fill = "फ़िल"
 intensity = "तीव्रता"

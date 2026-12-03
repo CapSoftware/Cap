@@ -1844,7 +1844,6 @@ zoom_in = "拡大"
 zoom_out = "縮小"
 
 [screenshot_editor.annotation]
-default_text = "テキスト"
 done = "完了"
 fill = "塗りつぶし"
 intensity = "強さ"

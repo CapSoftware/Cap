@@ -1844,7 +1844,6 @@ zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
 
 [screenshot_editor.annotation]
-default_text = "Texte"
 done = "Terminé"
 fill = "Remplissage"
 intensity = "Intensité"

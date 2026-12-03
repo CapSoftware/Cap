@@ -46,7 +46,7 @@ impl ToolSlider {
                 tools::REDACT_RANGE.1 as f32,
                 1.,
             ),
-            Self::Dim => (0.1, 0.9, 0.05),
+            Self::Dim => (0., 0.95, 0.05),
             Self::Opacity => (0.1, 1., 0.05),
         }
     }
@@ -324,8 +324,12 @@ impl ScreenshotEditorWindow {
                         return false;
                     }
                     entry.arrow_style = Some(style);
-                    if matches!(style, ArrowStyle::Curved | ArrowStyle::Double) && entry.bend.is_none() {
-                        entry.bend = Some(tools::DEFAULT_BEND);
+                    if entry.bend.is_none() {
+                        match style {
+                            ArrowStyle::Curved => entry.bend = Some(0.),
+                            ArrowStyle::Double => entry.bend = Some(tools::DEFAULT_BEND),
+                            ArrowStyle::Standard | ArrowStyle::Fancy => {}
+                        }
                     }
                     true
                 },
@@ -364,20 +368,8 @@ impl ScreenshotEditorWindow {
     fn set_redact_style(&mut self, style: RedactStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.redact_style = style;
         self.annotation_state.tools.save();
-        if self.selection_is(Tool::Mask) {
-            self.edit_selected(
-                move |annotation| {
-                    let entry = annotation.style.get_or_insert_with(Default::default);
-                    if entry.redact_style == Some(style) {
-                        return false;
-                    }
-                    entry.redact_style = Some(style);
-                    annotation.mask_type = Some(tools::legacy_mask_type(style));
-                    true
-                },
-                window,
-                cx,
-            );
+        if tools::restyle_redactions(&mut self.project.annotations, style) {
+            self.commit_annotations(window, cx);
         }
         cx.notify();
     }
@@ -621,7 +613,8 @@ impl ScreenshotEditorWindow {
         let Some(source) = self.selected().cloned() else {
             return false;
         };
-        let copy = tools::duplicate(&source, crate::store::new_uuid_v4(), (16., 16.));
+        let offset = tools::DUPLICATE_OFFSET;
+        let copy = tools::duplicate(&source, crate::store::new_uuid_v4(), (offset, offset));
         self.selected_annotation = Some(copy.id.clone());
         self.project.annotations.push(copy);
         self.commit_annotations(window, cx);
@@ -841,6 +834,7 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.popover_fade = None;
                 self.annotation_state.own_button_close = false;
                 self.annotation_state.favorites_full = false;
+                self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
                 let focus = self.focus.clone();
                 window.focus(&focus, cx);
@@ -1014,6 +1008,11 @@ impl ScreenshotEditorWindow {
                         .into_any_element(),
                     cx,
                 ),
+                Control::Intensity
+                    if self.annotation_state.tools.redact_style == RedactStyle::BlackOut =>
+                {
+                    continue;
+                }
                 Control::Intensity => self.render_tool_slider(ToolSlider::Intensity, cx),
                 Control::Dim => self.render_tool_slider(ToolSlider::Dim, cx),
                 Control::Opacity => self.render_tool_slider(ToolSlider::Opacity, cx),
@@ -1082,7 +1081,7 @@ impl ScreenshotEditorWindow {
                 fraction,
                 track,
             )
-            .row_width(px(72.))
+            .row_width(px(100.))
             .track(px(4.), theme.gray_5.into())
             .fill(theme.blue_9.into())
             .thumb(px(14.), gpui::white(), Some(theme.gray_6.into()))
@@ -1138,11 +1137,17 @@ impl ScreenshotEditorWindow {
                     .into_any_element(),
             );
             layers.push(self.popover_panel(popover, 1., window, cx));
+            if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
+                layers.extend(self.render_counter_size_menu(1., cx));
+            }
         } else if let Some((popover, started)) = self.annotation_state.popover_fade {
             let opacity = tools::popover_fade_opacity(started.elapsed());
             if opacity > 0. {
                 window.request_animation_frame();
                 layers.push(self.popover_panel(popover, opacity, window, cx));
+                if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
+                    layers.extend(self.render_counter_size_menu(opacity, cx));
+                }
             }
         }
         layers
@@ -1274,7 +1279,8 @@ impl ScreenshotEditorWindow {
             ToolPopover::Size => (61., Placement::Centered),
             ToolPopover::ArrowStyle => (149., Placement::Over),
             ToolPopover::TextStyle => (187., Placement::Over),
-            ToolPopover::RedactStyle | ToolPopover::SpotlightShape => (141., Placement::Over),
+            ToolPopover::RedactStyle => (141., Placement::Over),
+            ToolPopover::SpotlightShape => (52., Placement::Over),
             ToolPopover::CounterStyle => (224., Placement::Over),
         }
     }
@@ -1617,20 +1623,7 @@ impl ScreenshotEditorWindow {
         let sizes = ToolSettings::key_sizes(tool);
         let selected_index = tools::nearest_index(sizes, current);
         for (index, size) in sizes.iter().copied().enumerate() {
-            let preview: AnyElement = if tool == Tool::Counter {
-                let diameter = (size as f32 * 0.55).clamp(8., 26.);
-                div()
-                    .size(px(diameter))
-                    .rounded_full()
-                    .bg(if index == selected_index {
-                        emphasis(theme)
-                    } else {
-                        theme.gray_11.into()
-                    })
-                    .into_any_element()
-            } else {
-                line_sample(LINE_SAMPLE_WEIGHTS[index], index == selected_index, theme)
-            };
+            let preview = line_sample(LINE_SAMPLE_WEIGHTS[index], index == selected_index, theme);
             column = column.child(self.popover_row(
                 SharedString::from(format!("screenshot-tool-size-{index}")),
                 MENU_ROW,
@@ -1822,23 +1815,51 @@ impl ScreenshotEditorWindow {
         )
     }
 
+    /// Icon-only rows, the label left to the tooltip.
     fn render_spotlight_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
         let current = self
             .selected()
             .filter(|annotation| tools::is_kind(annotation, AnnotationKind::Spotlight))
             .map_or(self.annotation_state.tools.spotlight_shape, tools::spotlight_shape_of);
-        self.icon_rows(
-            "screenshot-tool-spotlight",
-            &SPOTLIGHT_SHAPES,
-            current,
-            spotlight_shape_label,
-            |this, shape, window, cx| this.set_spotlight_shape(shape, window, cx),
-            cx,
-        )
+        let mut column = div().flex().flex_col();
+        for (shape, icon) in SPOTLIGHT_SHAPES {
+            let selected = shape == current;
+            column = column.child(
+                div()
+                    .id(SharedString::from(format!("screenshot-tool-spotlight-tip-{shape:?}")))
+                    .tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                    .tooltip(move |_window, cx| {
+                        ToolTooltip::view(spotlight_shape_label(shape), theme, cx)
+                    })
+                    .child(self.popover_row(
+                        SharedString::from(format!("screenshot-tool-spotlight-{shape:?}")),
+                        MENU_ROW,
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w_full()
+                            .child(svg().path(icon).size(px(16.)).text_color(if selected {
+                                emphasis(theme)
+                            } else {
+                                theme.gray_10.into()
+                            }))
+                            .into_any_element(),
+                        move |this, window, cx| {
+                            this.fade_out_tool_popover(cx);
+                            this.set_spotlight_shape(shape, window, cx);
+                        },
+                        cx,
+                    )),
+            );
+        }
+        column.into_any_element()
     }
 
     fn render_counter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let size_row = self.annotation_state.counter_size_row.clone();
         let style = self.annotation_state.tools.counter_style;
         let start = self.annotation_state.tools.counter_start;
         let mut column = div().flex().flex_col();
@@ -1926,26 +1947,115 @@ impl ScreenshotEditorWindow {
                     ),
             )
             .child(hairline())
-            .child(self.popover_row(
-                SharedString::from("screenshot-tool-counter-size"),
-                33.,
+            .child(
+                div()
+                    .id("screenshot-tool-counter-size-row")
+                    .relative()
+                    .child(
+                        canvas(move |bounds, _, _| size_row.set(Some(bounds)), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                        if *hovered && !this.annotation_state.counter_size_open {
+                            this.annotation_state.counter_size_open = true;
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.popover_row(
+                        SharedString::from("screenshot-tool-counter-size"),
+                        33.,
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .px(px(10.))
+                            .child(tr::screenshot_tools::counter::size_label())
+                            .child(
+                                svg()
+                                    .path("icons/chevron-right.svg")
+                                    .size(px(12.))
+                                    .text_color(theme.gray_11),
+                            )
+                            .into_any_element(),
+                        |this, _window, cx| {
+                            this.annotation_state.counter_size_open = true;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
+        column.into_any_element()
+    }
+
+    /// The counter menu's Size submenu, beside its row.
+    fn render_counter_size_menu(&self, opacity: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = self.annotation_state.counter_size_row.get()?;
+        let theme = self.theme;
+        let current = self
+            .selected()
+            .filter(|annotation| tools::is_kind(annotation, AnnotationKind::Counter))
+            .map_or(self.annotation_state.tools.counter_size, |annotation| {
+                annotation.width.abs() / tools::COUNTER_DIAMETER_PER_SIZE
+            });
+        let mut column = div().flex().flex_col();
+        for size in tools::COUNTER_SIZES {
+            let selected = (size - current).abs() < 0.5;
+            column = column.child(self.popover_row(
+                SharedString::from(format!("screenshot-tool-counter-size-{size}")),
+                24.5,
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
                     .w_full()
-                    .px(px(10.))
-                    .child(tr::screenshot_tools::counter::size_label())
-                    .child(svg().path("icons/chevron-right.svg").size(px(12.)).text_color(theme.gray_11))
+                    .px(px(8.))
+                    .child(div().w(px(16.)).when(selected, |this| this.child("✓")))
+                    .child(tr::screenshot_tools::control::points(size as i64))
                     .into_any_element(),
-                |this, _window, cx| {
-                    this.annotation_state.tool_popover = Some(ToolPopover::Size);
-                    cx.notify();
+                move |this, window, cx| {
+                    this.fade_out_tool_popover(cx);
+                    this.set_counter_size(size, window, cx);
                 },
                 cx,
             ));
-        column.into_any_element()
+        }
+        Some(
+            div()
+                .id("screenshot-tool-counter-sizes")
+                .occlude()
+                .absolute()
+                .left(row.origin.x + row.size.width + px(10.))
+                .top(row.origin.y - px(4.))
+                .w(px(76.))
+                .p(px(POPOVER_INSET))
+                .rounded(px(POPOVER_RADIUS))
+                .border_1()
+                .border_color(theme.gray_5)
+                .bg(theme.gray_2)
+                .shadow_lg()
+                .opacity(opacity)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(column)
+                .when(opacity < 1., |panel| {
+                    panel.child(div().absolute().top_0().left_0().size_full().occlude())
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn set_counter_size(&mut self, size: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.annotation_state.tools.counter_size = size;
+        self.annotation_state.tools.save();
+        if self
+            .selected()
+            .is_some_and(|annotation| tools::is_kind(annotation, AnnotationKind::Counter))
+        {
+            self.edit_selected(move |annotation| tools::apply_counter_size(annotation, size), window, cx);
+        }
+        cx.notify();
     }
 }
 

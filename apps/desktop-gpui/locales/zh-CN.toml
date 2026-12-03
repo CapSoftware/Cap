@@ -1844,7 +1844,6 @@ zoom_in = "放大"
 zoom_out = "缩小"
 
 [screenshot_editor.annotation]
-default_text = "文本"
 done = "完成"
 fill = "填充"
 intensity = "强度"

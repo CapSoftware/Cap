@@ -1846,7 +1846,6 @@ zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
 
 [screenshot_editor.annotation]
-default_text = { text = "Text", context = "Initial content of a new text annotation drawn on a screenshot." }
 done = "Done"
 fill = "Fill"
 intensity = "Intensity"

@@ -1844,7 +1844,6 @@ zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
 
 [screenshot_editor.annotation]
-default_text = "Text"
 done = "Fertig"
 fill = "Füllung"
 intensity = "Stärke"

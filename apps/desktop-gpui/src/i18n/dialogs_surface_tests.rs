@@ -861,7 +861,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::screenshot_editor::zoom_in(), "Zoom In"),
         (tr::screenshot_editor::zoom_out(), "Zoom Out"),
-        (tr::screenshot_editor::annotation::default_text(), "Text"),
         (tr::screenshot_editor::annotation::done(), "Done"),
         (tr::screenshot_editor::annotation::fill(), "Fill"),
         (tr::screenshot_editor::annotation::intensity(), "Intensity"),
