@@ -4468,6 +4468,7 @@ impl OverlayWindow {
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
             }
+            // No area toolbar while scrolling, dragging or not.
             return root;
         }
         // The reference draws nothing but the wash and the size while an

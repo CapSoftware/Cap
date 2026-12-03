@@ -892,8 +892,8 @@ fn run_capture(
             }
         }
 
-        preview_dirty |=
-            matches!(step, Step::Started | Step::Moved { .. }) || stitcher.take_repaired();
+        preview_dirty |= matches!(step, Step::Started | Step::Moved { .. } | Step::Full)
+            || stitcher.take_repaired();
         let due = last_preview.is_none_or(|last| last.elapsed() >= PREVIEW_INTERVAL);
         let preview = (preview_dirty && due)
             .then(|| stitcher.preview(preview_pixels.0, preview_pixels.1))
@@ -2359,7 +2359,7 @@ fn bar_button(
         .id(id)
         .h(px(PILL_HEIGHT))
         .min_w(px(min_width))
-        .px(px(14.))
+        .px(px(13.))
         .flex()
         .items_center()
         .justify_center()

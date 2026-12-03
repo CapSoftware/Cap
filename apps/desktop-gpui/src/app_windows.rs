@@ -8498,12 +8498,21 @@ pub fn screenshot_finished(
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
-        // The editor owns the foreground now, the way a stopped studio
-        // recording hands off to the video editor; `screenshot_editor_closed`
-        // brings the main window back.
-        cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-        open_screenshot_editor_without_done(png, cx);
-        return;
+        // An image too tall for the editor opens in the system viewer, which
+        // never brings the main window back, so that case falls through to
+        // the copy-or-save rule below.
+        let oversized = screenshot_editor::resolve_bundle(&png)
+            .and_then(|bundle| crate::scrolling_capture::too_large_for_editor(&bundle))
+            .is_some();
+        if !oversized {
+            // The editor owns the foreground now, the way a stopped studio
+            // recording hands off to the video editor;
+            // `screenshot_editor_closed` brings the main window back.
+            cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
+            open_screenshot_editor_without_done(png, cx);
+            return;
+        }
+        open_screenshot_editor_without_done(png.clone(), cx);
     }
 
     // Copy or save only: put the main window back only if it was actually on
