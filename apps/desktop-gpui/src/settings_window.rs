@@ -1805,7 +1805,7 @@ impl SettingsWindow {
                 let current = crate::capture_history::keep();
                 crate::capture_history::Keep::ALL
                     .iter()
-                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
+                    .map(|keep| ui::MenuItem::new(keep.settings_label(), *keep == current))
                     .collect()
             }
             MenuKind::AddWindow => self
@@ -3524,6 +3524,7 @@ impl SettingsWindow {
             self.render_updates(cx).into_any_element(),
             self.render_self_host(window, cx).into_any_element(),
             self.render_privacy(cx).into_any_element(),
+            self.render_other(cx).into_any_element(),
         ]);
         sections
     }
@@ -5232,21 +5233,52 @@ impl SettingsWindow {
     fn render_capture_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
             tr::settings::capture_history::title(),
-            Some(tr::settings::capture_history::description()),
+            None,
             None,
             vec![
-                self.rows(vec![self.setting_row(
-                    tr::settings::capture_history::keep_label(),
-                    Some(tr::settings::capture_history::keep_description()),
-                    self.select(
-                        "capture-history-keep",
-                        crate::capture_history::keep().label(),
-                        MenuKind::CaptureHistoryKeep,
-                        cx,
-                    )
-                    .into_any_element(),
-                )])
+                self.rows(vec![
+                    self.setting_row(
+                        tr::settings::capture_history::keep_label(),
+                        Some(crate::capture_history::settings_help()),
+                        self.select(
+                            "capture-history-keep",
+                            crate::capture_history::keep().settings_label(),
+                            MenuKind::CaptureHistoryKeep,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                ])
                 .into_any_element(),
+            ],
+        )
+    }
+
+    /// "Other": Reset All Warning Dialogs turns the confirms that were set
+    /// to "Don't ask for confirmation" back on.
+    fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::other_title(),
+            None,
+            None,
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.button(
+                        "reset-warning-dialogs",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::settings::capture_history::reset_warnings(),
+                        false,
+                        cx,
+                        |_, _, _| {
+                            if !crate::capture_history::reset_warning_dialogs() {
+                                tracing::error!("resetting warning dialogs failed");
+                            }
+                        },
+                    ))
+                    .into_any_element(),
             ],
         )
     }

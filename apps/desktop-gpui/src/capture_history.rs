@@ -89,6 +89,28 @@ impl Keep {
             Self::OneMonth => tr::settings::capture_history::keep_one_month(),
         }
     }
+
+    /// Settings names the off state "Disabled"; the band's menu says "Never".
+    pub fn settings_label(self) -> &'static str {
+        match self {
+            Self::Never => tr::settings::capture_history::keep_disabled(),
+            other => other.label(),
+        }
+    }
+}
+
+/// The help under Keep history, naming where the tray item lives.
+pub fn settings_help() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr::settings::capture_history::keep_description()
+    } else {
+        tr::settings::capture_history::keep_description_tray()
+    }
+}
+
+/// Reset All Warning Dialogs: the remove confirm asks again.
+pub fn reset_warning_dialogs() -> bool {
+    set_skip_remove_confirm(false)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3160,6 +3182,25 @@ mod tests {
     }
 
     #[test]
+    fn reset_warning_dialogs_brings_the_remove_confirm_back() {
+        let path = std::env::temp_dir().join(format!(
+            "cap-history-store-{}.json",
+            crate::store::new_uuid_v4()
+        ));
+        std::fs::write(&path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(path.clone()));
+        assert!(set_skip_remove_confirm(true));
+        let skipped = Prefs::load().skip_remove_confirm;
+        assert!(reset_warning_dialogs());
+        let after = Prefs::load();
+        crate::store::set_test_tauri_store_path(None);
+        let _ = std::fs::remove_file(&path);
+        assert!(skipped);
+        assert!(!after.skip_remove_confirm);
+        assert_eq!(after.keep, Keep::ThreeDays);
+    }
+
+    #[test]
     fn english_strings_read_as_written() {
         let pairs: &[(&str, &str)] = &[
             (tr::capture_history::all(), "All"),
@@ -3212,15 +3253,20 @@ mod tests {
                 tr::capture_history::shortcut_sentence(),
                 "Open your recent screenshots and recordings.",
             ),
-            (tr::settings::capture_history::title(), "Capture history"),
-            (
-                tr::settings::capture_history::description(),
-                "Recent screenshots and recordings you can bring back from the menu bar.",
-            ),
+            (tr::settings::capture_history::title(), "Capture History"),
             (tr::settings::capture_history::keep_label(), "Keep history"),
             (
                 tr::settings::capture_history::keep_description(),
-                "How far back history looks. Your library is never deleted.",
+                "You can restore old files with \"Capture History\" option from the menu bar.",
+            ),
+            (
+                tr::settings::capture_history::keep_description_tray(),
+                "You can restore old files with \"Capture History\" option from the tray icon.",
+            ),
+            (tr::settings::capture_history::other_title(), "Other"),
+            (
+                tr::settings::capture_history::reset_warnings(),
+                "Reset All Warning Dialogs",
             ),
         ];
         for (translated, literal) in pairs {
@@ -3229,5 +3275,10 @@ mod tests {
         assert_eq!(tr::capture_history::remove_title(), "Remove from history?");
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
+        let settings: Vec<_> = Keep::ALL.iter().map(|keep| keep.settings_label()).collect();
+        assert_eq!(
+            settings,
+            ["Disabled", "1 day", "3 days", "1 week", "1 month"]
+        );
     }
 }
