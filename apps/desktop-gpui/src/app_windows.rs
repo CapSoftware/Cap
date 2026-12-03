@@ -2237,6 +2237,13 @@ fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode:
     armed != Some(mode) || (mode == TargetType::Area && recording_mode == Mode::Screenshot)
 }
 
+/// Overlays kept across a re-arm keep the level they opened at; switching
+/// between a screenshot picker and a recording picker (All-In-One's Record)
+/// changes that level.
+fn rearm_changes_level(armed: Mode, requested: Mode) -> bool {
+    (armed == Mode::Screenshot) != (requested == Mode::Screenshot)
+}
+
 pub(crate) fn reject_unavailable_window(cx: &mut App) {
     dismiss_target_overlays(cx);
     RecordingSession::global(cx).update(cx, |session, cx| {
@@ -2539,7 +2546,10 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
     }
 
     let select = TargetSelect::global(cx);
-    if reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode) {
+    let reopen = reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode);
+    let relevel =
+        !reopen && rearm_changes_level(select.read(cx).recording_mode, request.recording_mode);
+    if reopen {
         close_overlay_windows(cx);
     }
 
@@ -2552,6 +2562,9 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
         select.arm(Some(request.mode), request.recording_mode, pinned, cx)
     });
     sync_camera_presentation(cx);
+    if relevel {
+        cx.defer(|cx| lower_target_overlays(false, cx));
+    }
 
     if request.mode == TargetType::Window
         || (request.mode == TargetType::Area && request.recording_mode != Mode::Screenshot)
@@ -10352,6 +10365,15 @@ mod tests {
             );
             assert_eq!(bounds.size, size(px(expected_size.0), px(expected_size.1)));
         }
+    }
+
+    #[test]
+    fn kept_overlays_change_level_between_screenshot_and_recording_pickers() {
+        assert!(rearm_changes_level(Mode::Screenshot, Mode::Studio));
+        assert!(rearm_changes_level(Mode::Screenshot, Mode::Instant));
+        assert!(rearm_changes_level(Mode::Studio, Mode::Screenshot));
+        assert!(!rearm_changes_level(Mode::Screenshot, Mode::Screenshot));
+        assert!(!rearm_changes_level(Mode::Studio, Mode::Instant));
     }
 
     #[test]
