@@ -110,8 +110,12 @@ mod curves {
     pub const CLOSE_ALPHA: Curve = Curve::new(170, Easing::CubicBezier(0.91, 0.06, 0.68, 0.2));
 }
 const CORNER_RADIUS: f32 = 18.;
+/// The drawn disc of the ✕ and lock buttons.
 const BUTTON_SIZE: f32 = 22.;
 const BUTTON_INSET: f32 = 10.;
+/// Their clickable area: a 24 pt square 9 pt in, centred on the disc.
+const BUTTON_HIT: f32 = 24.;
+const BUTTON_HIT_INSET: f32 = 9.;
 const BADGE_SIZE: (f32, f32) = (35., 20.);
 const HANDLE_SIZE: (f32, f32) = (52., 22.);
 const HANDLE_INSET: f32 = 10.;
@@ -353,9 +357,10 @@ pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -
 /// button, the parts of a locked pin that still take clicks.
 pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
     let within = |x: f32, y: f32| {
-        local.0 >= x && local.0 <= x + BUTTON_SIZE && local.1 >= y && local.1 <= y + BUTTON_SIZE
+        local.0 >= x && local.0 <= x + BUTTON_HIT && local.1 >= y && local.1 <= y + BUTTON_HIT
     };
-    within(BUTTON_INSET, BUTTON_INSET) || within(pin.0 - BUTTON_INSET - BUTTON_SIZE, BUTTON_INSET)
+    within(BUTTON_HIT_INSET, BUTTON_HIT_INSET)
+        || within(pin.0 - BUTTON_HIT_INSET - BUTTON_HIT, BUTTON_HIT_INSET)
 }
 
 /// A path the pin can show: a `.cap` screenshot bundle means its PNG.
@@ -1703,15 +1708,13 @@ impl PinView {
         div()
             .id(id)
             .absolute()
-            .top(px(BUTTON_INSET))
-            .when(left, |this| this.left(px(BUTTON_INSET)))
-            .when(!left, |this| this.right(px(BUTTON_INSET)))
-            .size(px(BUTTON_SIZE))
+            .top(px(BUTTON_HIT_INSET))
+            .when(left, |this| this.left(px(BUTTON_HIT_INSET)))
+            .when(!left, |this| this.right(px(BUTTON_HIT_INSET)))
+            .size(px(BUTTON_HIT))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .bg(gpui::rgba(CONTROL_FILL))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1722,10 +1725,19 @@ impl PinView {
                     .tooltip_show_delay(TOOLTIP_DELAY)
             })
             .child(
-                svg()
-                    .path(icon)
-                    .size(px(icon_size))
-                    .text_color(gpui::rgb(0x151616)),
+                div()
+                    .size(px(BUTTON_SIZE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(gpui::rgba(CONTROL_FILL))
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(px(icon_size))
+                            .text_color(gpui::rgb(0x151616)),
+                    ),
             )
             .into_any_element()
     }
