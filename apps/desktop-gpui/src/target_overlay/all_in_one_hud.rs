@@ -401,19 +401,27 @@ impl OverlayWindow {
         shown: Option<AreaRect>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let reshaping = match &self.drag {
+        // A fresh selection being drawn hides the HUD until release; moving or
+        // resizing the selection keeps it up, following the selection.
+        let drawing = match &self.drag {
             Some(AreaDrag::Draw { previous, .. }) => self.crop != *previous,
             Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
-                self.crop != Some(*start)
+                if self.crop != Some(*start) {
+                    self.hud.edit = None;
+                    self.hud.ratio_menu = None;
+                }
+                false
             }
             None => false,
         };
-        if reshaping || self.hud.handed_off {
+        if drawing || self.hud.handed_off {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
             self.hud.closing_menu = None;
             return None;
         }
+        // With nothing selected the HUD shows nothing until a selection is drawn.
+        let shown = shown?;
         let work = self.controls_work_area.clamped(self.display_size);
         let stacked = all_in_one::hud_stacks(work.width, HUD_WIDTH);
         let size = if stacked {
@@ -421,7 +429,7 @@ impl OverlayWindow {
         } else {
             (HUD_WIDTH, PILL_HEIGHT)
         };
-        let (x, y) = all_in_one::hud_position(shown, size, work);
+        let (x, y) = all_in_one::hud_position(shown, size, work, self.display_size);
         Some(
             div()
                 .absolute()

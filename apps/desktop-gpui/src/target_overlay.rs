@@ -4200,6 +4200,10 @@ impl OverlayWindow {
         };
 
         if let Some(shown) = shown {
+            // Drawing under the All-In-One HUD shows a bare cut-out: no
+            // handles, size label or grid.
+            let hud = self.all_in_one_shown(cx);
+            let hud_drawing = hud && matches!(self.drag, Some(AreaDrag::Draw { .. }));
             if drawing_shot {
                 root = root.child(crate::capture_overlay::drawn_selection((
                     shown.x,
@@ -4208,8 +4212,8 @@ impl OverlayWindow {
                     shown.height,
                 )));
             } else {
-                root = root.child(self.render_crop_region(shown, editable));
-                if interactive && self.drag.is_some() {
+                root = root.child(self.render_crop_region(shown, editable && !hud_drawing));
+                if interactive && self.drag.is_some() && !hud {
                     root = root
                         .child(render_thirds(shown))
                         .child(self.render_area_size(shown));
@@ -4234,7 +4238,7 @@ impl OverlayWindow {
             self.show_picker_cursor(cx);
             root = root.children(self.render_capture_aids(window, cx));
         }
-        if crop.is_none() && !interacting && !scrolling && !shot {
+        if crop.is_none() && !interacting && !scrolling && !shot && !self.all_in_one_shown(cx) {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if scrolling {
