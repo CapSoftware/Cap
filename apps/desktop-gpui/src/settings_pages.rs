@@ -2279,7 +2279,6 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// Settings › General › API: the URL scheme API switch.
     pub(crate) fn render_url_api(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.section(
             tr::url_api::settings::title(),

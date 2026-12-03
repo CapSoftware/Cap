@@ -4,6 +4,8 @@
 //! "Don't Allow" turns the API off until the switch is turned back on.
 //! Sign-in callbacks are not actions and never reach this gate.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::Value;
 
 use crate::i18n::tr;
@@ -12,6 +14,10 @@ use crate::store::{self, GENERAL_SETTINGS};
 const ALLOW_KEY: &str = "allowUrlSchemeApi";
 const ASKED_KEY: &str = "didAskAboutUrlSchemeApi";
 
+/// A denial holds for the rest of the session even if saving it failed, so
+/// a failed write can never leave the API open.
+static DENIED: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
     Run,
@@ -19,7 +25,6 @@ pub enum Gate {
     Drop,
 }
 
-/// The API is on unless turned off; the first command is asked about.
 pub fn gate(allowed: bool, asked: bool) -> Gate {
     match (allowed, asked) {
         (false, _) => Gate::Drop,
@@ -35,7 +40,7 @@ fn flag(key: &str) -> Option<bool> {
 }
 
 pub fn allowed() -> bool {
-    flag(ALLOW_KEY).unwrap_or(true)
+    !DENIED.load(Ordering::Acquire) && flag(ALLOW_KEY).unwrap_or(true)
 }
 
 pub fn current_gate() -> Gate {
@@ -43,31 +48,37 @@ pub fn current_gate() -> Gate {
 }
 
 pub fn set_allowed(on: bool) -> bool {
+    DENIED.store(!on, Ordering::Release);
     store::set_store_setting(GENERAL_SETTINGS, ALLOW_KEY, Value::Bool(on))
 }
 
-/// The prompt's answer stands: "Launch & Allow" keeps the API on and stops
-/// asking, "Don't Allow" turns it off.
+/// Both flags go in one store write: a half-saved answer must never read
+/// back as "asked, still allowed".
 pub fn remember_answer(allow: bool) {
-    if !store::set_store_setting(GENERAL_SETTINGS, ASKED_KEY, Value::Bool(true))
-        || !set_allowed(allow)
-    {
+    if !allow {
+        DENIED.store(true, Ordering::Release);
+    }
+    let saved = store::update_store_section(GENERAL_SETTINGS, |section| {
+        section.insert(ASKED_KEY.to_string(), Value::Bool(true));
+        section.insert(ALLOW_KEY.to_string(), Value::Bool(allow));
+        true
+    });
+    if !saved {
         tracing::warn!("saving the URL scheme API answer failed");
     }
 }
 
-/// Asks about one command, showing it the way it arrived. "Don't Allow" is
-/// the default button (Return), as in the reference. Modal, so it runs from
-/// a task with no borrow held.
+/// Only an explicit "Launch & Allow" allows; closing the prompt or a dialog
+/// failure is a denial. Modal, so it runs from a task with no borrow held.
 pub fn ask(command: &str) -> bool {
     crate::platform::activate_app();
-    !deny_first_dialog(&tr::url_api::prompt::message(command))
+    explicitly_allowed(&tr::url_api::prompt::message(command))
 }
 
-/// The critical alert style draws the caution icon with Cap's badge, as the
-/// reference's prompt does. Returns whether "Don't Allow" was chosen.
+/// "Don't Allow" is the default (first) button, as in the reference; the
+/// critical style draws the caution icon with Cap's badge.
 #[cfg(target_os = "macos")]
-fn deny_first_dialog(message: &str) -> bool {
+fn explicitly_allowed(message: &str) -> bool {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -75,8 +86,8 @@ fn deny_first_dialog(message: &str) -> bool {
 
     /// `NSAlertStyleCritical`, an `NSUInteger`.
     const CRITICAL: usize = 2;
-    /// `NSAlertFirstButtonReturn`.
-    const FIRST: isize = 1000;
+    /// `NSAlertSecondButtonReturn`: "Launch & Allow".
+    const SECOND: isize = 1001;
 
     unsafe {
         let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
@@ -90,17 +101,19 @@ fn deny_first_dialog(message: &str) -> bool {
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
         }
         let response: isize = msg_send![&*alert, runModal];
-        response == FIRST
+        response == SECOND
     }
 }
 
+/// `confirm_dialog` is true only for its accept button, so "Launch & Allow"
+/// is that button here and every other outcome denies.
 #[cfg(not(target_os = "macos"))]
-fn deny_first_dialog(message: &str) -> bool {
+fn explicitly_allowed(message: &str) -> bool {
     crate::platform::confirm_dialog(
         tr::url_api::prompt::title(),
         message,
-        tr::url_api::prompt::deny(),
         tr::url_api::prompt::allow(),
+        tr::url_api::prompt::deny(),
         true,
     )
 }
