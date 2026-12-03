@@ -2242,6 +2242,10 @@ impl Render for OverlayWindow {
             return gpui::Empty.into_any_element();
         }
         if let Some(countdown) = crate::capture_overlay::countdown(cx) {
+            // The ring retracts smoothly: one step per frame, not per tick.
+            if countdown.display == self.display_id {
+                window.request_animation_frame();
+            }
             return div()
                 .id("overlay-countdown-root")
                 .track_focus(&self.focus)
