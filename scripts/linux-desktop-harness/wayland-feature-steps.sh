@@ -8,7 +8,10 @@
 #   text       Capture Text reads two lines of text and a QR code into the
 #              clipboard;
 #   timer      the self-timer over another app's window: a click during the
-#              countdown goes through Cap's overlay to the window (GNOME).
+#              countdown goes through Cap's overlay to the window (GNOME);
+#   pin        a pinned screenshot shows its image exactly, moves when nudged
+#              and stays above a window opened after it (Plasma's layer
+#              shell; GNOME pins are normal windows).
 
 want() { [[ " $STEPS " == *" $1 "* ]]; }
 rect_of() { python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1])[int(sys.argv[2])][:4])))' "$monitors" "$1"; }
@@ -193,6 +196,43 @@ if want timer && [[ $kde == no ]]; then
   stop
   kill "$target" 2>/dev/null
 fi
+if want pin; then
+  desktop_picture "$coded"
+  settle
+  python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
+  launch pin CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
+    "CAP_GPUI_AUTO_PIN_STEPS=wait:4000;nudge:right:fast;nudge:right:fast;wait:60000"
+  if wait_log "screenshot pinned" 30; then
+    sleep 2
+    reference "$out/shots/pin-opened.png"
+    opened=$(python3 "$here/find-pin.py" "$out/shots/pin-opened.png" "$HOME/pin.png")
+    note "pin opened: $opened"
+    result pin_shown "$opened"
+    sleep 5
+    reference "$out/shots/pin-nudged.png"
+    nudged=$(python3 "$here/find-pin.py" "$out/shots/pin-nudged.png" "$HOME/pin.png")
+    note "pin nudged: $nudged"
+    result pin_moved_by "$(python3 -c 'import sys
+a, b = sys.argv[1].split()[0], sys.argv[2].split()[0]
+if "none" in (a + b):
+    print("unknown")
+else:
+    (x1, y1), (x2, y2) = (map(int, v.split("=")[1].split(",")) for v in (a, b))
+    print(f"{x2 - x1},{y2 - y1}")' "$opened" "$nudged")"
+    # Another window opened after the pin, over it.
+    GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-window.log" 2>&1 &
+    target=$!
+    sleep 4
+    reference "$out/shots/pin-covered.png"
+    result pin_above_new_window "$(python3 "$here/find-pin.py" "$out/shots/pin-covered.png" "$HOME/pin.png")"
+    kill "$target" 2>/dev/null
+  else
+    result pin_shown "not-pinned ($(grep -a 'pinned screenshot\|pins open' "$log" | tail -1 | cut -c1-160))"
+  fi
+  result pin_layer "$(grep -ac 'pins open as normal windows' "$log")"
+  stop
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then

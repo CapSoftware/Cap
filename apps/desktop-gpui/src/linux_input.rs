@@ -49,9 +49,7 @@ thread_local! {
     static REGIONS: RefCell<Option<Regions>> = const { RefCell::new(None) };
 }
 
-fn empty_region(
-    surface: &wayland_client::protocol::wl_surface::WlSurface,
-) -> Option<WlRegion> {
+fn empty_region(surface: &wayland_client::protocol::wl_surface::WlSurface) -> Option<WlRegion> {
     REGIONS.with(|regions| {
         let mut regions = regions.borrow_mut();
         if regions.is_none() {
@@ -66,7 +64,11 @@ fn empty_region(
             *regions = Some(Regions { compositor, queue });
         }
         let regions = regions.as_ref()?;
-        Some(regions.compositor.create_region(&regions.queue.handle(), ()))
+        Some(
+            regions
+                .compositor
+                .create_region(&regions.queue.handle(), ()),
+        )
     })
 }
 

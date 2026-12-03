@@ -43,7 +43,9 @@ mod tint;
 mod win;
 
 /// Pins float, move and resize their own windows: built for macOS, Windows
-/// and Linux, where X11 allows it and Wayland does not ([`available`]).
+/// and Linux. On Wayland a pin floats as a layer-shell overlay where the
+/// compositor has one (KDE, wlroots); GNOME has none, so there it is a normal
+/// window the desktop moves and stacks.
 pub const SUPPORTED: bool = cfg!(any(
     target_os = "macos",
     target_os = "windows",
@@ -52,14 +54,41 @@ pub const SUPPORTED: bool = cfg!(any(
 
 /// Whether pins work in this session. Where not, the entry points are hidden.
 pub fn available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !cap_recording::screenshot::uses_wayland_portal()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        SUPPORTED
-    }
+    SUPPORTED
+}
+
+/// How a pin's window lives on Wayland.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WaylandPin {
+    /// X11, where the pin places its own window.
+    #[default]
+    No,
+    /// A layer-shell overlay, placed by its margins from its display's
+    /// top-left corner.
+    Layer,
+    /// A normal window: the desktop places it, and moves it for a drag.
+    Window,
+}
+
+/// The pin's window on Wayland: a layer-shell overlay on the display, at
+/// `bounds` (global points) measured from the display's top-left corner.
+#[cfg(target_os = "linux")]
+fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels>) -> WindowKind {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    WindowKind::LayerShell(LayerShellOptions {
+        namespace: "cap-pin".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: Some((
+            bounds.origin.y - display.origin.y,
+            px(0.),
+            px(0.),
+            bounds.origin.x - display.origin.x,
+        )),
+        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        ..Default::default()
+    })
 }
 
 /// Dragging an image out into another app is an AppKit drag session.
@@ -814,12 +843,61 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
         size: size(px(window_size.0), px(window_size.1)),
     };
     let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
+    // Wayland: a layer-shell overlay, or a normal window where there is none.
+    #[cfg(target_os = "linux")]
+    let mut wayland = WaylandPin::No;
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        let display_bounds = display_id
+            .and_then(|id| cx.find_display(id))
+            .or_else(|| cx.primary_display())
+            .map(|display| display.bounds());
+        if let Some(display_bounds) = display_bounds {
+            let view_png = png.clone();
+            let layer = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    display_id,
+                    titlebar: None,
+                    kind: wayland_layer_kind(bounds, display_bounds),
+                    focus: true,
+                    show: true,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: gpui::WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
+                    })
+                },
+            );
+            match layer {
+                Ok(handle) => {
+                    wayland = WaylandPin::Layer;
+                    return finish_open(id, handle, png, zoom, wayland, cx);
+                }
+                Err(error) => {
+                    tracing::info!("pins open as normal windows here (no layer shell): {error:#}");
+                    wayland = WaylandPin::Window;
+                }
+            }
+        }
+    }
     let view_png = png.clone();
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             titlebar: None,
+            #[cfg(target_os = "linux")]
+            kind: if wayland == WaylandPin::Window {
+                WindowKind::Normal
+            } else {
+                WindowKind::PopUp
+            },
+            #[cfg(not(target_os = "linux"))]
             kind: WindowKind::PopUp,
             // A new pin takes the keyboard (arrows, ⌘=, Esc) without
             // activating Cap: a non-activating panel can be key on its own.
@@ -843,6 +921,25 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    finish_open(id, handle, png, zoom, wayland, cx);
+    #[cfg(not(target_os = "linux"))]
+    finish_open(id, handle, png, zoom, cx);
+}
+
+/// Registers an opened pin and gives its window the panel behaviour.
+fn finish_open(
+    id: u64,
+    handle: WindowHandle<PinView>,
+    png: PathBuf,
+    zoom: f32,
+    #[cfg(target_os = "linux")] wayland: WaylandPin,
+    cx: &mut App,
+) {
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |view, _, _| view.wayland = wayland)
+        .ok();
     let hidden = {
         let pins = pins(cx);
         pins.entries.push(PinEntry {
@@ -1286,6 +1383,8 @@ pub struct PinView {
     /// X11: a move under way, as the pointer's offset from the pin's origin.
     #[cfg(target_os = "linux")]
     moving: Option<(f32, f32)>,
+    #[cfg(target_os = "linux")]
+    wayland: WaylandPin,
     focus: FocusHandle,
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
@@ -1372,6 +1471,8 @@ impl PinView {
             pending_move: None,
             #[cfg(target_os = "linux")]
             moving: None,
+            #[cfg(target_os = "linux")]
+            wayland: WaylandPin::No,
             focus: {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
@@ -1468,9 +1569,29 @@ impl PinView {
     }
 
     fn sync_frame(&mut self, window: &Window) {
+        // A Wayland window does not know where it is: the pin keeps its own
+        // origin there.
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            self.frame.size = window.bounds().size;
+            return;
+        }
         if self.applied.get() == self.generation.get() {
             self.frame = window.bounds();
         }
+    }
+
+    /// Where `position` (in the pin's window) is in global points.
+    fn pointer_point(&self, position: Point<Pixels>, window: &Window) -> (f32, f32) {
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            let origin = self.origin();
+            return (
+                f32::from(position.x) + origin.0,
+                f32::from(position.y) + origin.1,
+            );
+        }
+        screen_point(position, window)
     }
 
     fn origin(&self) -> (f32, f32) {
@@ -1490,7 +1611,24 @@ impl PinView {
         // turn, below.
         #[cfg(target_os = "linux")]
         let native: Option<platform::NativeWindow> = {
-            platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
+            match self.wayland {
+                WaylandPin::No => {
+                    platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
+                }
+                WaylandPin::Layer => {
+                    if let Some(display) = window.display(cx) {
+                        let corner = display.bounds().origin;
+                        window.set_layer_shell_margin(
+                            (origin.1 - f32::from(corner.y)).round() as i32,
+                            0,
+                            0,
+                            (origin.0 - f32::from(corner.x)).round() as i32,
+                        );
+                    }
+                    window.resize(size(px(width), px(height)));
+                }
+                WaylandPin::Window => window.resize(size(px(width), px(height))),
+            }
             cx.notify();
             None
         };
@@ -1888,7 +2026,7 @@ impl PinView {
         #[cfg(target_os = "linux")]
         {
             let _ = cx;
-            platform::set_x11_click_through(window, through);
+            crate::linux_input::set_click_through(window, through);
         }
         #[cfg(not(target_os = "linux"))]
         if let Some(native) = platform::native_window(window) {
@@ -2000,7 +2138,7 @@ impl PinView {
         window.focus(&self.focus, cx);
         self.current_max_zoom(window, cx);
         self.sync_frame(window);
-        let screen = screen_point(event.position, window);
+        let screen = self.pointer_point(event.position, window);
         self.corner_drag = Some(CornerDrag {
             corner,
             start_zoom: self.zoom,
@@ -2019,7 +2157,7 @@ impl PinView {
             self.end_corner_drag(cx);
             return;
         }
-        let screen = screen_point(event.position, window);
+        let screen = self.pointer_point(event.position, window);
         let delta = (screen.0 - drag.start_pointer.0, screen.1 - drag.start_pointer.1);
         let zoom = zoom_after_corner_drag(
             drag.start_zoom,
@@ -2060,11 +2198,14 @@ impl PinView {
             cx.notify();
             return;
         }
-        let now = screen_point(event.position, window);
+        let now = self.pointer_point(event.position, window);
         if (now.0 - start.0).hypot(now.1 - start.1) > MOVE_THRESHOLD {
             self.pending_move = None;
+            // A normal Wayland window is moved by the desktop.
             #[cfg(target_os = "linux")]
-            {
+            if self.wayland == WaylandPin::Window {
+                window.start_window_move();
+            } else {
                 let origin = self.origin();
                 self.moving = Some((start.0 - origin.0, start.1 - origin.1));
             }
@@ -2086,7 +2227,7 @@ impl PinView {
             self.end_move(cx);
             return false;
         }
-        let now = global_pointer(window).unwrap_or_else(|| screen_point(event.position, window));
+        let now = global_pointer(window).unwrap_or_else(|| self.pointer_point(event.position, window));
         self.set_frame((now.0 - grab.0, now.1 - grab.1), window, cx);
         true
     }
@@ -2471,7 +2612,7 @@ impl Render for PinView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     if this.corner_drag.is_none() && !this.locked {
-                        this.pending_move = Some(screen_point(event.position, window));
+                        this.pending_move = Some(this.pointer_point(event.position, window));
                         cx.notify();
                     }
                 }),
