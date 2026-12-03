@@ -26,6 +26,9 @@ app.connect("activate", () => {
 		area.queue_draw();
 	});
 	area.add_controller(click);
+	const motion = new Gtk.EventControllerMotion();
+	motion.connect("enter", () => print("target window entered"));
+	area.add_controller(motion);
 	area.set_draw_func((_area, cr, width, height) => {
 		if (clicked) {
 			cr.setSourceRGB(0, 0.8, 0);

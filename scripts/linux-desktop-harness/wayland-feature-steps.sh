@@ -105,6 +105,9 @@ if want freeze; then
       stop
       continue
     fi
+    # The desktop changes while the frozen picker is up.
+    swapped=$(date -u +%Y-%m-%dT%H:%M:%S.%N)
+    desktop_picture "$inverted"
     if [[ $kde == yes ]]; then
       placed=$(kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass)).map(w => [w.caption, w.output ? w.output.name : '', w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width])")
     else
@@ -130,9 +133,6 @@ for x, y, w, h, _ in monitors:
 print("yes" if all(v == "yes" for v in verdicts) else " ".join(verdicts))
 PY
 )"
-    # The desktop changes while the frozen picker is up.
-    swapped=$(date -u +%Y-%m-%dT%H:%M:%S.%N)
-    desktop_picture "$inverted"
     if ! wait_log "screenshot captured" 40; then
       result "$name" "no-capture"
       stop
@@ -216,6 +216,7 @@ if want timer && [[ $kde == no ]]; then
     # During the countdown: a click on the window under Cap's overlay, left
     # of Cap's own main window.
     pointer "click-at $((tx + 60)) $((ty + th / 2))"
+    reference "$out/shots/timer-countdown.png"
     result timer_fired "$(wait_log "self-timer fired" 15 && echo yes || echo no)"
     if wait_log "screenshot captured" 20; then
       cp "$(captured_png)" "$out/shots/timer.png"

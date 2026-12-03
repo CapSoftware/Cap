@@ -3389,6 +3389,17 @@ fn open_overlay(
                             window.activate_window();
                         }
                         window.refresh();
+                        // GNOME at times puts a new fullscreen window on the
+                        // output already in use: once it is up, each overlay
+                        // asks again for the output it was opened for.
+                        #[cfg(target_os = "linux")]
+                        if uses_wayland() {
+                            window.on_next_frame(|window, _| {
+                                if window.fullscreen_on_preferred_output() {
+                                    tracing::debug!("picker overlay asked again for its output");
+                                }
+                            });
+                        }
                     })
                     .ok();
                 raise_camera_above_overlays(cx);
