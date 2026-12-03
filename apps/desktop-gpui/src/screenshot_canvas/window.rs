@@ -84,9 +84,6 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 
 /// How long a new editor stays hidden waiting for its first image.
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
-/// From the paint of the first image to showing the window: one 60 Hz
-/// refresh, so the presented frame is the one with the image.
-const REVEAL_AFTER_PAINT: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// A new editor window stays transparent until its image has been drawn, so
 /// chrome and image appear in the same frame; the main window goes away in
@@ -134,14 +131,10 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.canvas.reveal_scheduled = true;
-        // One display refresh after the frame with the image was presented.
-        // Not `on_next_frame`: gpui holds an inactive window to 30 fps while
-        // a next-frame callback waits, and a new editor is often not key yet.
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(REVEAL_AFTER_PAINT).await;
-            this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
-        })
-        .detach();
+        let entity = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
+        });
     }
 
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
