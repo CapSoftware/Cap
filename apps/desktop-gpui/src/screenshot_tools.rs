@@ -642,9 +642,9 @@ impl ToolSettings {
             else {
                 return;
             };
-            crate::store::update_store_section(SECTION, |section| {
-                for (key, value) in map {
-                    section.insert(key, value);
+            let written = crate::store::update_store_section(SECTION, |section| {
+                for (key, value) in &map {
+                    section.insert(key.clone(), value.clone());
                 }
                 if !ops.is_empty() {
                     let mut list = string_list(section.get(keys::FAVORITES));
@@ -653,6 +653,15 @@ impl ToolSettings {
                 }
                 true
             });
+            // A failed write goes back ahead of anything queued since, so the next save retries it.
+            if !written && let Ok(mut pending) = SAVE_PENDING.lock() {
+                let (mut map, mut ops) = (map, ops);
+                if let Some((newer, newer_ops)) = pending.take() {
+                    map.extend(newer);
+                    ops.extend(newer_ops);
+                }
+                *pending = Some((map, ops));
+            }
         });
         written
     }

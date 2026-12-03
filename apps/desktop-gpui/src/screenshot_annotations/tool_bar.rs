@@ -2828,7 +2828,6 @@ pub(super) fn set_system_cursor(_crosshair: bool) {}
 pub(super) fn cursor_svg(cursor: EditorCursor) -> (String, (f64, f64), (f64, f64)) {
     match cursor {
         EditorCursor::Pen(width, height) => {
-            // One point of room around the ring for its light outline.
             let (outer_width, outer_height) = (width + 2., height + 2.);
             let radius = (width - 1.).min(height - 1.).max(1.) / 2.;
             let ring = format!(
