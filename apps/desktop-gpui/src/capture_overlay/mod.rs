@@ -1088,6 +1088,57 @@ pub fn window_stack(display: &DisplayId) -> Vec<crate::target_overlay::HoveredWi
     }
 }
 
+/// A window that is part of the desktop, by its level: the wallpaper and
+/// the desktop icons sit below the normal level (0); app windows, the Dock
+/// and the menu bar at or above it.
+pub fn is_desktop_layer(layer: i64) -> bool {
+    layer < 0
+}
+
+/// Take the desktop the window picker was clicked on: the wallpaper and the
+/// icons, no app windows, through the usual output. Where it cannot be
+/// grabbed on its own, the whole display.
+pub fn capture_desktop(display: DisplayId, mut options: CaptureOptions, cx: &mut App) {
+    let target = ScreenCaptureTarget::Display {
+        id: display.clone(),
+    };
+    #[cfg(target_os = "macos")]
+    {
+        cx.spawn(async move |cx| {
+            let grabbed = cx
+                .background_executor()
+                .spawn(async move { crate::overlay_backdrop::desktop_bgra(&display) })
+                .await;
+            cx.update(|cx| {
+                match grabbed {
+                    Some(image) => {
+                        let (width, height) = image.dimensions();
+                        options.frozen = Some(FrozenCrop {
+                            image: Arc::new(RenderImage::new(smallvec::smallvec![
+                                image::Frame::new(image)
+                            ])),
+                            rect: PixelRect {
+                                x: 0,
+                                y: 0,
+                                width,
+                                height,
+                            },
+                        });
+                    }
+                    None => tracing::warn!("desktop grab failed; taking the whole display"),
+                }
+                crate::screenshot::take_screenshot_with(target, options, cx);
+            });
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display;
+        crate::screenshot::take_screenshot_with(target, options, cx);
+    }
+}
+
 /// `rect` less every rectangle in `cut`, as non-overlapping rectangles
 /// (x, y, width, height): the part of a window the windows in front of it
 /// leave visible, which is all the tint covers.

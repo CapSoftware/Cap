@@ -294,6 +294,18 @@ fn only_screenshot_pickers_grab_the_screen_before_opening() {
 }
 
 #[test]
+fn the_desktop_is_what_sits_below_app_windows() {
+    // kCGDesktopWindowLevel, kCGDesktopIconWindowLevel and the icon cover.
+    assert!(is_desktop_layer(-2_147_483_623));
+    assert!(is_desktop_layer(-2_147_483_603));
+    assert!(is_desktop_layer(-2_147_483_600));
+    // App windows, the Dock, the menu bar.
+    assert!(!is_desktop_layer(0));
+    assert!(!is_desktop_layer(20));
+    assert!(!is_desktop_layer(25));
+}
+
+#[test]
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));

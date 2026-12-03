@@ -3035,6 +3035,14 @@ impl OverlayWindow {
             // lookup has run; before that a click takes nothing.
             None if listed || self.select.read(cx).window_probed => {
                 let id = self.display_id.clone();
+                // The desktop itself is the target: wallpaper and icons,
+                // none of the windows in front of it.
+                if cfg!(target_os = "macos") && crate::capture_overlay::armed_timer(cx).is_none() {
+                    let modifiers = crate::capture_overlay::keys_at_capture(modifiers);
+                    let options = crate::capture_overlay::CaptureOptions::from_modifiers(&modifiers);
+                    cx.defer(move |cx| crate::capture_overlay::capture_desktop(id, options, cx));
+                    return;
+                }
                 self.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
             }
             None => {}
