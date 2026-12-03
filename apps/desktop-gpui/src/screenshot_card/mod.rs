@@ -1244,6 +1244,8 @@ impl Stack {
                 existing.drop = None;
                 existing.exit = anim::Exit::Close;
                 existing.hover = anim::Toggle::default();
+                existing.check = None;
+                existing.settle = None;
                 existing.added = Instant::now();
             }
             let id = existing.id;
@@ -1253,6 +1255,9 @@ impl Stack {
                     self.cards.insert(0, card);
                 }
                 self.schedule_auto_close(id, cx);
+                if self.limit > 0 {
+                    self.enforce_limit(self.limit, cx);
+                }
             }
             cx.notify();
             return id;
