@@ -82,6 +82,19 @@ fn query_pointer() -> Option<(i16, i16, KeyButMask)> {
     })
 }
 
+/// The root window's size in pixels: the whole X screen, every monitor.
+pub fn root_size() -> Option<(u32, u32)> {
+    with_server(|server| {
+        let reply = server
+            .connection
+            .get_geometry(server.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((u32::from(reply.width), u32::from(reply.height)))
+    })
+}
+
 /// In root window pixels.
 pub fn pointer() -> Option<(f64, f64)> {
     query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
@@ -103,6 +116,12 @@ impl Held {
             alt: mask.contains(KeyButMask::MOD1),
         }
     }
+}
+
+/// The primary button, as the X server has it: a release outside the
+/// window that took the press reaches no element there.
+pub fn primary_button_down() -> Option<bool> {
+    query_pointer().map(|(_, _, mask)| mask.contains(KeyButMask::BUTTON1))
 }
 
 pub fn held() -> Option<Held> {

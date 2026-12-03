@@ -72,6 +72,12 @@ pub(crate) fn display_work_area(
     if uses_wayland() {
         return target.and_then(capture_display_bounds);
     }
+    // gpui's X11 display is the whole X screen, which spans every monitor:
+    // with more than one, each takes its own monitor's bounds.
+    #[cfg(target_os = "linux")]
+    if let Some(area) = target.and_then(|target| x11_monitor_area(target, cx)) {
+        return Some(area);
+    }
     let display = display.or_else(|| cx.primary_display())?;
     let available = display.visible_bounds();
     #[cfg(target_os = "macos")]
@@ -170,6 +176,33 @@ pub(crate) fn gpui_display_id(
         let _ = (target, cx);
         None
     }
+}
+
+/// `display`'s bounds in gpui's points on an X11 screen with more than one
+/// monitor; `None` with one, where the screen is the monitor.
+#[cfg(target_os = "linux")]
+fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Option<Bounds<Pixels>> {
+    if scap_targets::Display::list().len() < 2 {
+        return None;
+    }
+    let (root_width, _) = crate::x11_query::root_size()?;
+    let screen = cx.primary_display()?.bounds();
+    x11_points(capture_display_bounds(display)?, root_width, screen.size.width)
+}
+
+/// Monitor `bounds` in X11 pixels as gpui points, given the root's width in
+/// pixels and in points.
+#[cfg(target_os = "linux")]
+fn x11_points(bounds: Bounds<Pixels>, root_pixels: u32, root_points: Pixels) -> Option<Bounds<Pixels>> {
+    let points = f32::from(root_points);
+    if root_pixels == 0 || points <= 0. {
+        return None;
+    }
+    let scale = points / root_pixels as f32;
+    Some(Bounds {
+        origin: point(bounds.origin.x * scale, bounds.origin.y * scale),
+        size: size(bounds.size.width * scale, bounds.size.height * scale),
+    })
 }
 
 fn capture_display_bounds(display: &scap_targets::Display) -> Option<Bounds<Pixels>> {
@@ -10359,6 +10392,26 @@ mod tests {
             assert_eq!(secondary.size.width * 2., primary.size.width);
             assert_eq!(secondary.size.height * 2., primary.size.height);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_x11_monitor_work_area_is_that_monitor_in_points() {
+        let bounds = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        // 1x: a monitor to the right of the primary keeps its place and size.
+        assert_eq!(
+            x11_points(bounds(1920., 0., 1280., 1024.), 3200, px(3200.)),
+            Some(bounds(1920., 0., 1280., 1024.))
+        );
+        // 2x: the X screen is 3200 px across, 1600 points.
+        assert_eq!(
+            x11_points(bounds(1920., 0., 1280., 1024.), 3200, px(1600.)),
+            Some(bounds(960., 0., 640., 512.))
+        );
+        assert_eq!(x11_points(bounds(0., 0., 10., 10.), 0, px(100.)), None);
     }
 
     #[cfg(target_os = "linux")]

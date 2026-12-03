@@ -1135,7 +1135,11 @@ pub fn primary_button_down() -> Option<bool> {
         // kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft
         Some(unsafe { CGEventSourceButtonState(0, 0) })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::primary_button_down()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -1279,12 +1283,22 @@ pub fn drag_point_off_display(
 }
 
 /// [`drag_point_off_display`] for where the pointer is now.
-pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+/// `scale` as for [`pointer_on_display`]: X11 gives the pointer and
+/// `origin` in physical pixels.
+pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32), scale: f64) -> Option<(f32, f32)> {
     #[cfg(target_os = "macos")]
     let global = pointer_location();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let global = crate::x11_query::pointer();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let global: Option<(f64, f64)> = None;
-    drag_point_off_display(origin, size, global?)
+    let (x, y) = global?;
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    drag_point_off_display(
+        (0., 0.),
+        size,
+        ((x - origin.0) / scale, (y - origin.1) / scale),
+    )
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]

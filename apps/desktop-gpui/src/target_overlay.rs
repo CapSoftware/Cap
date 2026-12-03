@@ -4354,7 +4354,13 @@ impl OverlayWindow {
             });
 
         if !visible {
-            // `classList={{ "opacity-0 pointer-events-none": !shouldShowOverlay() }}`
+            // `classList={{ "opacity-0 pointer-events-none": !shouldShowOverlay() }}`.
+            // X11 learns which display the pointer is on from a poll, so a
+            // press right as the pointer arrives here would land before this
+            // display is active: it stays able to take it, drawn clear.
+            if cfg!(target_os = "linux") {
+                return root.opacity(0.);
+            }
             return root.invisible();
         }
 
@@ -6048,7 +6054,11 @@ impl OverlayWindow {
 
     /// Where the pointer is, held to this display, while it is on another.
     fn pointer_off_display(&self) -> Option<(f32, f32)> {
-        crate::capture_overlay::pointer_off_display(self.display_origin?, self.display_size)
+        crate::capture_overlay::pointer_off_display(
+            self.display_origin?,
+            self.display_size,
+            f64::from(self.capture_scale),
+        )
     }
 
     fn snap_free_area_to_ratio(
