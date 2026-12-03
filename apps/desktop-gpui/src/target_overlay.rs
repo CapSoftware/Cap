@@ -55,6 +55,10 @@ mod window_shot_picker;
 
 mod all_in_one_hud;
 
+/// The All-In-One wash: the screen at 0.494 of its brightness, as measured
+/// on the reference.
+const ALL_IN_ONE_DIM: f32 = 0.506;
+
 /// How often the cursor probe runs. The Tauri loop sleeps 50ms between
 /// `Display::get_containing_cursor` / `Window::get_topmost_at_cursor` reads;
 /// this one is a touch lazier because each probe walks the whole window list
@@ -4157,6 +4161,9 @@ impl OverlayWindow {
                 window.request_animation_frame();
             }
             crate::scrolling_capture::DIM.opacity(fade.unwrap_or(1.))
+        } else if self.all_in_one_shown(cx) {
+            // All-In-One keeps the screen dimmed around its selection.
+            gpui::hsla(0., 0., 0., ALL_IN_ONE_DIM)
         } else if shot {
             gpui::transparent_black()
         } else {
