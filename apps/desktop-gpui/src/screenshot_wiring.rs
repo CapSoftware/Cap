@@ -13,7 +13,7 @@ pub fn init(cx: &mut App) {
     register_history(cx);
     register_all_in_one(cx);
     register_card_hooks(cx);
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         crate::pinned_screenshots::register_save_as(save_as_defaults, cx);
     }
 }
@@ -126,7 +126,7 @@ fn register_entry_points(cx: &mut App) {
             cx,
         );
     }
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         screenshot_entry::register(
             ShotAction::PinImage,
             Hook::new(crate::pinned_screenshots::choose_and_pin),
@@ -176,7 +176,7 @@ fn register_history(cx: &mut App) {
         },
         cx,
     );
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         crate::capture_history::set_pin_handler(
             |item, cx| {
                 if item.kind == crate::capture_history::Kind::Screenshot {

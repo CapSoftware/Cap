@@ -4036,6 +4036,38 @@ mod stub {
         Ok(())
     }
 
+    /// Move and resize an X11 window to `frame` (x, y, width, height in
+    /// gpui's global points). For windows the window manager leaves alone
+    /// (override-redirect), which gpui places only as they open.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_window_frame(window: &Window, frame: (f32, f32, f32, f32)) -> bool {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let px = |value: f32| (value * scale).round() as i32;
+        let configure = || -> anyhow::Result<()> {
+            let (connection, _) = x11rb::connect(None)?;
+            connection
+                .configure_window(
+                    window_id,
+                    &ConfigureWindowAux::new()
+                        .x(px(frame.0))
+                        .y(px(frame.1))
+                        .width(px(frame.2).max(1) as u32)
+                        .height(px(frame.3).max(1) as u32),
+                )?
+                .check()?;
+            connection.flush()?;
+            Ok(())
+        };
+        configure()
+            .inspect_err(|error| tracing::debug!(%error, "x11 window frame not set"))
+            .is_ok()
+    }
+
     /// Whether an X11 window is mapped and viewable; false on Wayland.
     #[cfg(target_os = "linux")]
     pub fn x11_window_viewable(window: &Window) -> bool {

@@ -312,7 +312,7 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
 /// caller, which already owns those.
 pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
     let after = settings.after;
-    if after.pin && settings::PIN_AVAILABLE {
+    if after.pin && settings::pin_available() {
         crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
     }
     if !after.show_card && !after.save && !after.upload {
@@ -2773,7 +2773,7 @@ impl Stack {
     }
 
     fn watch_preview(&mut self, cx: &mut Context<Self>) {
-        if settings::PIN_AVAILABLE {
+        if settings::pin_available() {
             self.offer_tip(tips::Tip::Pin, cx);
         }
         self.drop_preview_watch(cx);
