@@ -72,6 +72,9 @@ fn zoom_stops_at_the_minimum_size_and_the_usable_height() {
     let floor = clamp_zoom(0.01, base, 10.);
     let (w, h) = scaled(base, floor);
     assert!((w - 64.).abs() <= 1. && (h - 20.).abs() <= 1.5, "{w}x{h}");
+    // The shorter side stops at 20 pt, whichever side it is.
+    assert_eq!(scaled((600., 300.), clamp_zoom(0.01, (600., 300.), 10.)), (40., 20.));
+    assert_eq!(scaled((200., 800.), clamp_zoom(0.01, (200., 800.), 10.)), (20., 80.));
     let max = max_zoom_for((600., 300.), 1410.);
     assert!(close(max, 4.7));
     assert!(close(clamp_zoom(9., (600., 300.), max), 4.7));
@@ -453,4 +456,79 @@ fn a_cropped_edit_resizes_the_pin() {
     assert_eq!(after, (100., 50.));
     assert_eq!(scaled(after, 1.5), (150., 75.));
     assert!(image_base(&dir.path().join("missing.png"), 2.).is_none());
+}
+
+fn close_to(actual: [f32; 3], expected: [f32; 3], tolerance: f32) -> bool {
+    actual
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| (actual - expected).abs() <= tolerance)
+}
+
+#[test]
+fn control_fill_is_neutral_until_the_image_is_read_and_over_neutral_images() {
+    assert_eq!(tint::fill(None), tint::fill(Some([255.; 3])));
+    assert_eq!(tint::target([247.5, 246.4, 243.2]), tint::BASE);
+    assert_eq!(tint::target([128.; 3]), tint::BASE);
+    assert_eq!(tint::target([0.; 3]), tint::BASE);
+}
+
+#[test]
+fn control_fill_keeps_the_image_hue_over_saturated_images() {
+    // The reference's measured fills over solid red, green and yellow pins,
+    // converted from its display space to sRGB.
+    for (image, reference) in [
+        ([229., 57., 53.], [228.5, 205.2, 204.6]),
+        ([67., 160., 71.], [199.5, 225.1, 203.7]),
+        ([253., 216., 53.], [222.3, 224.1, 201.9]),
+    ] {
+        let fill = tint::target(image);
+        // Within 5 levels a channel (ΔE2000 under 1.5 for all three).
+        assert!(close_to(fill, reference, 5.), "{image:?} gave {fill:?}");
+    }
+    // Over yellow the fill is cream: blue is the weak channel, never red or
+    // green (no turn toward pink).
+    let cream = tint::target([253., 216., 53.]);
+    assert!(cream[2] < cream[0] - 15. && cream[2] < cream[1] - 15.);
+    assert!((cream[0] - cream[1]).abs() < 3.);
+}
+
+#[test]
+fn control_fill_tint_grows_with_saturation() {
+    let pale = tint::target([250., 235., 235.]);
+    let strong = tint::target([250., 60., 60.]);
+    assert!(tint::BASE[1] - pale[1] < tint::BASE[1] - strong[1]);
+    assert!(strong.iter().all(|value| (200. ..=230.).contains(value)));
+}
+
+#[test]
+fn backdrop_averages_the_area_around_a_point() {
+    // 100 x 40 px: white on the left half, red on the right, and one
+    // transparent column that counts as white.
+    let (width, height) = (100, 40);
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for _ in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(match x {
+                0 => &[0, 0, 0, 0],
+                x if x < 50 => &[255, 255, 255, 255],
+                _ => &[200, 0, 0, 255],
+            });
+        }
+    }
+    let backdrop = tint::Backdrop::from_rgba(width, height, &pixels);
+    // Drawn at twice the image's size: the 20 pt half-area is 10 px.
+    let pin = (200., 80.);
+    assert!(close_to(backdrop.mean((50., 40.), pin), [255.; 3], 0.01));
+    assert!(close_to(
+        backdrop.mean((150., 40.), pin),
+        [200., 0., 0.],
+        0.01
+    ));
+    assert!(close_to(
+        backdrop.mean((100., 40.), pin),
+        [227.5, 127.5, 127.5],
+        0.01
+    ));
+    assert!(close_to(backdrop.mean((0., 0.), pin), [255.; 3], 0.01));
 }

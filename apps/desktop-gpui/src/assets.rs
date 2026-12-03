@@ -234,6 +234,13 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "circle-check.svg",
     "lock.svg",
     "lock-open.svg",
+    // Pinned screenshots: the close, padlock and Drag me glyphs drawn to the
+    // reference's measured shapes.
+    "pin-x.svg",
+    "pin-lock.svg",
+    "pin-lock-open.svg",
+    "pin-grip.svg",
+    "pin-doc.svg",
     // The screenshot editor's annotation toolbar, layers panel and header
     // (`AnnotationTools.tsx`, `LayersPanel.tsx`, `Header.tsx`). Lucide 24x24
     // originals, matching the `~icons/lucide/*` imports over there.
@@ -441,6 +448,7 @@ mod tests {
         include_str!("meetings_ui/documents/start.rs"),
         include_str!("meetings_ui/documents/style.rs"),
         include_str!("meetings_ui/documents/upgrade.rs"),
+        include_str!("pinned_screenshots.rs"),
     ];
 
     /// Every icon a window asks for must be in the table. gpui draws
