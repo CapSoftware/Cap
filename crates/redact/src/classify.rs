@@ -829,7 +829,7 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
                     }
                     // An IPv4 address (or its start, on a line cut short) is
                     // a value of its own, never the rest of a phone number.
-                    if dotted_quad_piece(upper_piece) || dotted_quad_piece(lower_piece) {
+                    if address_piece(upper_piece, upper) || address_piece(lower_piece, lower) {
                         continue;
                     }
                 }
@@ -862,19 +862,25 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     }
 }
 
-/// Whether `piece` is, between spaces, digits in groups of one to three
-/// joined by dots, two groups at least: an IPv4 address or the start of one.
-fn dotted_quad_piece(piece: &[char]) -> bool {
+/// Whether `piece` of `line` is an IP address: a whole valid IPv4 address
+/// (four groups, each 0 to 255), or two or three dotted groups on a line cut
+/// by the frame's edge (an address cut short).
+fn address_piece(piece: &[char], line: &LineContext<'_>) -> bool {
     let text = piece.iter().collect::<String>();
     let groups = text
         .trim()
         .trim_end_matches('.')
         .split('.')
         .collect::<Vec<_>>();
-    groups.len() >= 2
+    let digits = groups
+        .iter()
+        .all(|g| (1..=3).contains(&g.len()) && g.chars().all(|c| c.is_ascii_digit()));
+    let whole = groups.len() == 4
         && groups
             .iter()
-            .all(|g| (1..=3).contains(&g.len()) && g.chars().all(|c| c.is_ascii_digit()))
+            .all(|g| g.parse::<u16>().is_ok_and(|v| v <= 255));
+    let cut = line.x <= FRAME_EDGE || line.x + line.w >= 1.0 - FRAME_EDGE;
+    digits && (whole || (cut && (2..=3).contains(&groups.len())))
 }
 
 /// Whether `piece` starts, after spaces, with '+' or '('.
