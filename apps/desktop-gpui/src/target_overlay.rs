@@ -1493,6 +1493,45 @@ impl AreaHandle {
     }
 }
 
+fn area_handle_zone(handle: AreaHandle) -> gpui::Stateful<gpui::Div> {
+    let zone = div().id(handle.id()).absolute().cursor(handle.cursor());
+    let reach = px(AREA_HANDLE_GRAB * 2.);
+
+    if handle.is_corner() {
+        let zone = zone.size(reach);
+        let zone = if handle.west() {
+            zone.left(px(-AREA_HANDLE_GRAB))
+        } else {
+            zone.right(px(-AREA_HANDLE_GRAB))
+        };
+        if handle.north() {
+            zone.top(px(-AREA_HANDLE_GRAB))
+        } else {
+            zone.bottom(px(-AREA_HANDLE_GRAB))
+        }
+    } else if handle.north() || handle.south() {
+        let zone = zone
+            .left(px(AREA_HANDLE_GRAB))
+            .right(px(AREA_HANDLE_GRAB))
+            .h(reach);
+        if handle.north() {
+            zone.top(px(-AREA_HANDLE_GRAB))
+        } else {
+            zone.bottom(px(-AREA_HANDLE_GRAB))
+        }
+    } else {
+        let zone = zone
+            .top(px(AREA_HANDLE_GRAB))
+            .bottom(px(AREA_HANDLE_GRAB))
+            .w(reach);
+        if handle.west() {
+            zone.left(px(-AREA_HANDLE_GRAB))
+        } else {
+            zone.right(px(-AREA_HANDLE_GRAB))
+        }
+    }
+}
+
 enum AreaDrag {
     /// Drawing a fresh selection from an anchor point.
     Draw {
@@ -3924,7 +3963,11 @@ impl OverlayWindow {
             // handles, size label or grid.
             let hud = self.all_in_one_shown(cx);
             let hud_drawing = hud && matches!(self.drag, Some(AreaDrag::Draw { .. }));
-            root = root.child(self.render_crop_region(shown, editable && !hud_drawing));
+            root = if hud {
+                root.child(self.render_all_in_one_selection(shown, editable && !hud_drawing))
+            } else {
+                root.child(self.render_crop_region(shown, editable))
+            };
             if interactive && self.drag.is_some() && !hud {
                 root = root
                     .child(render_thirds(shown))
@@ -4032,42 +4075,7 @@ impl OverlayWindow {
         }
 
         for handle in AreaHandle::ALL.into_iter().filter(|_| interactive) {
-            let mut zone = div().id(handle.id()).absolute().cursor(handle.cursor());
-            let reach = px(AREA_HANDLE_GRAB * 2.);
-
-            zone = if handle.is_corner() {
-                let zone = zone.size(reach);
-                let zone = if handle.west() {
-                    zone.left(px(-AREA_HANDLE_GRAB))
-                } else {
-                    zone.right(px(-AREA_HANDLE_GRAB))
-                };
-                if handle.north() {
-                    zone.top(px(-AREA_HANDLE_GRAB))
-                } else {
-                    zone.bottom(px(-AREA_HANDLE_GRAB))
-                }
-            } else if handle.north() || handle.south() {
-                let zone = zone
-                    .left(px(AREA_HANDLE_GRAB))
-                    .right(px(AREA_HANDLE_GRAB))
-                    .h(reach);
-                if handle.north() {
-                    zone.top(px(-AREA_HANDLE_GRAB))
-                } else {
-                    zone.bottom(px(-AREA_HANDLE_GRAB))
-                }
-            } else {
-                let zone = zone
-                    .top(px(AREA_HANDLE_GRAB))
-                    .bottom(px(AREA_HANDLE_GRAB))
-                    .w(reach);
-                if handle.west() {
-                    zone.left(px(-AREA_HANDLE_GRAB))
-                } else {
-                    zone.right(px(-AREA_HANDLE_GRAB))
-                }
-            };
+            let mut zone = area_handle_zone(handle);
 
             // Edge grips are left off a side too short to hold one clear of
             // the corners.

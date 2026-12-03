@@ -273,6 +273,49 @@ fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
     }
 }
 
+pub const HANDLE_ARM: f32 = 20.;
+pub const HANDLE_THICKNESS: f32 = 6.;
+
+/// The selection's handle bars as (x, y, width, height), outline included:
+/// an L of two arms at each corner and a bar at each edge's middle, all
+/// centred on the edge. Edge bars need room clear of the corner arms.
+pub fn handle_bars(rect: AreaRect) -> Vec<(f32, f32, f32, f32)> {
+    let half = HANDLE_THICKNESS / 2.;
+    let (left, top) = (rect.x - half, rect.y - half);
+    let (right, bottom) = (rect.x + rect.width - half, rect.y + rect.height - half);
+    let mut bars = Vec::with_capacity(12);
+    for (corner_x, corner_y, east, south) in [
+        (left, top, false, false),
+        (right, top, true, false),
+        (left, bottom, false, true),
+        (right, bottom, true, true),
+    ] {
+        let arm_x = if east {
+            right + HANDLE_THICKNESS - HANDLE_ARM
+        } else {
+            left
+        };
+        let arm_y = if south {
+            bottom + HANDLE_THICKNESS - HANDLE_ARM
+        } else {
+            top
+        };
+        bars.push((arm_x, corner_y, HANDLE_ARM, HANDLE_THICKNESS));
+        bars.push((corner_x, arm_y, HANDLE_THICKNESS, HANDLE_ARM));
+    }
+    let mid_x = rect.x + (rect.width - HANDLE_ARM) / 2.;
+    let mid_y = rect.y + (rect.height - HANDLE_ARM) / 2.;
+    if rect.width >= HANDLE_ARM * 3. {
+        bars.push((mid_x, top, HANDLE_ARM, HANDLE_THICKNESS));
+        bars.push((mid_x, bottom, HANDLE_ARM, HANDLE_THICKNESS));
+    }
+    if rect.height >= HANDLE_ARM * 3. {
+        bars.push((left, mid_y, HANDLE_THICKNESS, HANDLE_ARM));
+        bars.push((right, mid_y, HANDLE_THICKNESS, HANDLE_ARM));
+    }
+    bars
+}
+
 /// Measured: the pills' visible edge sits 36 pt below the selection (a HUD
 /// window 30 pt below, its pills inset 6 pt). Cap's glass rim draws 1 pt
 /// outside the pill, so the pill itself starts 1 pt lower.
@@ -547,11 +590,12 @@ fn picker_shows_area_screenshot(cx: &App) -> bool {
 }
 
 pub fn active(cx: &App) -> bool {
-    cx.try_global::<Session>().is_some_and(|session| match session.phase {
-        Phase::Open => true,
-        Phase::Opening(at) => at.elapsed() <= OPENING_GRACE,
-        Phase::Closed => false,
-    })
+    cx.try_global::<Session>()
+        .is_some_and(|session| match session.phase {
+            Phase::Open => true,
+            Phase::Opening(at) => at.elapsed() <= OPENING_GRACE,
+            Phase::Closed => false,
+        })
 }
 
 pub fn end(cx: &mut App) {
@@ -570,7 +614,10 @@ pub fn escape(cx: &mut App) -> bool {
     if !active(cx) {
         return false;
     }
-    let overlays = cx.global::<crate::app_windows::AppWindows>().overlays.clone();
+    let overlays = cx
+        .global::<crate::app_windows::AppWindows>()
+        .overlays
+        .clone();
     let mut handled = false;
     for (_, overlay) in overlays {
         handled |= overlay
@@ -611,9 +658,7 @@ pub fn open_window_picker(cx: &mut App) {
 }
 
 pub fn open(cx: &mut App) {
-    if crate::session::RecordingSession::global(cx).read(cx).phase
-        != crate::session::Phase::Idle
-    {
+    if crate::session::RecordingSession::global(cx).read(cx).phase != crate::session::Phase::Idle {
         tracing::info!("All-In-One ignored while a recording runs");
         return;
     }
@@ -709,10 +754,8 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx);
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "cap-all-in-one-{}-{copy}.png",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("cap-all-in-one-{}-{copy}.png", std::process::id()));
     let written = path.clone();
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
@@ -731,7 +774,8 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         match task.await {
             Ok(()) => {
                 crate::app_sounds::AppSound::Notification.play();
-                let copied = cx.update(|cx| crate::platform::copy_image_to_clipboard(path.clone(), cx));
+                let copied =
+                    cx.update(|cx| crate::platform::copy_image_to_clipboard(path.clone(), cx));
                 if let Err(error) = copied.await {
                     tracing::error!("copying the selection to the clipboard failed: {error}");
                 }
@@ -782,7 +826,11 @@ mod tests {
             ("A", HudMode::Area),
         ];
         for (key, mode) in cases {
-            assert_eq!(key_action(key, false, false), Some(HudKey::Mode(mode)), "{key}");
+            assert_eq!(
+                key_action(key, false, false),
+                Some(HudKey::Mode(mode)),
+                "{key}"
+            );
         }
         assert_eq!(key_action("enter", false, false), Some(HudKey::Capture));
         assert_eq!(key_action("c", true, false), Some(HudKey::CopySelection));
@@ -855,7 +903,7 @@ mod tests {
         }
         let ease = (0.25, 0.1, 0.25, 1.0);
         assert!((cubic_bezier(ease, 0.5) - 0.8024).abs() < 2e-3);
-        assert!(cubic_bezier(ease, 0.) .abs() < 1e-4);
+        assert!(cubic_bezier(ease, 0.).abs() < 1e-4);
         assert!((cubic_bezier(ease, 1.) - 1.).abs() < 1e-4);
     }
 
@@ -987,6 +1035,24 @@ mod tests {
         assert_eq!(cleared.value(), None);
         cleared.push('0');
         assert_eq!(cleared.value(), None);
+    }
+
+    #[test]
+    fn handles_match_the_measured_reference_selection() {
+        let bars = handle_bars(rect(340., 70., 730., 280.));
+        assert_eq!(bars.len(), 12);
+        assert!(bars.contains(&(337., 67., 20., 6.)));
+        assert!(bars.contains(&(337., 67., 6., 20.)));
+        assert!(bars.contains(&(1053., 347., 20., 6.)));
+        assert!(bars.contains(&(1067., 333., 6., 20.)));
+        assert!(bars.contains(&(695., 67., 20., 6.)));
+        assert!(bars.contains(&(337., 200., 6., 20.)));
+    }
+
+    #[test]
+    fn a_small_selection_keeps_its_corners_but_drops_the_edge_bars() {
+        assert_eq!(handle_bars(rect(100., 100., 59., 200.)).len(), 10);
+        assert_eq!(handle_bars(rect(100., 100., 40., 40.)).len(), 8);
     }
 
     #[test]
