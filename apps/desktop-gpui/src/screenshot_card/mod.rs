@@ -1210,6 +1210,16 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
                     stack.release_keys(cx);
                 });
                 open_window(model, shape, cx);
+                // Gone once the new window has drawn (two frames, so the
+                // first has reached the screen); the timer is a fallback.
+                if let Some(new) = model.read(cx).window {
+                    new.update(cx, |_, window, _| {
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |_, cx| close_window(handle, cx));
+                        });
+                    })
+                    .ok();
+                }
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(SWAP_OVERLAP).await;
                     cx.update(|cx| close_window(handle, cx));
