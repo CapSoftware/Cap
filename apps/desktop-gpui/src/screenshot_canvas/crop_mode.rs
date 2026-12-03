@@ -1302,6 +1302,7 @@ impl ScreenshotEditorWindow {
                 .child(
                     div()
                         .size(px(14.))
+                        .flex_shrink_0()
                         .rounded(px(3.))
                         .border_1()
                         .border_color(if flatten { theme.blue_9 } else { theme.gray_7 })
