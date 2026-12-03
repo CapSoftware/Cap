@@ -120,7 +120,7 @@ write_store() { # write_store [hotkeys json]
     "windowScreenshotPadding": 0,
     "windowScreenshotShadow": false
   },
-  "screenshot_after_capture": { "showCard": false, "copy": false, "save": false },
+  "screenshot_after_capture": { "showCard": false, "copy": false, "save": false, "openEditor": false },
   "hotkeys": { "hotkeys": $hotkeys }
 }
 JSON
@@ -134,7 +134,7 @@ launch() { # launch <name> [KEY=VALUE...]; the dock's unit unless LAUNCH=termina
   else
     unset CAP_LAUNCH_PREFIX
   fi
-  pid=$(bash "$here/launch-cap.sh" "$name" "$@")
+  pid=$(bash "$here/launch-cap.sh" "$name" NO_COLOR=1 "$@")
   log=$out/$name.log
 }
 stop() {
@@ -157,7 +157,7 @@ wait_log() { # wait_log <pattern> <seconds> [count before]
   return 1
 }
 captured_png() {
-  grep -a "screenshot captured" "$log" | tail -1 | sed -n 's/.*path=\([^ ]*\.png\).*/\1/p'
+  grep -a "screenshot captured" "$log" | tail -1 | sed -n 's/.*screenshot captured path=\(.*\.png\).*/\1/p'
 }
 cap_windows() {
   if [[ $kde == yes ]]; then
@@ -269,34 +269,43 @@ result distinct_monitors "$monitors_seen"
 # The harness hook runs actions two seconds apart; unknown names only wait.
 [[ -n $last_area ]] && shoot previous_area "$last_area" CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotPreviousArea
 
-# Window: the desktop's window picker lists Cap's own main window; a person
-# picks it and presses Share.
+# Window: another app's window, picked in the desktop's window picker the way
+# a person does (its row, then Share).
+GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-window.log" 2>&1 &
+target=$!
+sleep 3
+if [[ $kde == yes ]]; then
+  target_rect=$(kwin_json "workspace.windowList().filter(w => w.caption === 'Harness target').map(w => [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])[0] || []")
+else
+  target_rect=$(shell_json "(w => { if (!w) return []; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === 'Harness target'))")
+fi
+target_rect=$(python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1] or "[]"))))' "$target_rect")
 launch window CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,wait,screenshotWindow
 sleep 5
-main_rect=$(python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1] or "[]"))))' \
-  "$(shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })[0] || []")")
+windows=$(cap_windows)
 reference "$out/shots/window-reference.png"
 before=$(count "screenshot captured")
-note "window target: $main_rect"
+note "window target: $target_rect"
 sleep 4
 dialog="Share Screen|xdg-desktop-portal-gnome"
 [[ $kde == yes ]] && dialog="xdg-desktop-portal-kde"
 python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog.txt" 2>&1
-python3 "$here/atspi-select.py" "$dialog" "^Cap$" 20 >>"$out/actions.log" 2>&1
+python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 >>"$out/actions.log" 2>&1
 sleep 1
 python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 20 >>"$out/actions.log" 2>&1
 if wait_log "screenshot captured" 30 "$before"; then
   png=$(captured_png)
   cp "$png" "$out/shots/window.png"
-  diff=$(compare window "$out/shots/window.png" "$out/shots/window-reference.png" "$main_rect" "[]")
+  diff=$(compare window "$out/shots/window.png" "$out/shots/window-reference.png" "$target_rect" "$windows")
   result window_size "$(sed -n 's/^size=\([0-9x]*\).*/\1/p' <<<"$diff")"
-  result window_expected_size "$(cut -d, -f3,4 <<<"$main_rect" | tr , x)"
+  result window_expected_size "$(cut -d, -f3,4 <<<"$target_rect" | tr , x)"
   result window "$diff"
 else
   result window "no-capture"
-  note "window: $(grep -a 'screenshot capture failed\|window picker' "$log" | tail -2)"
+  note "window: $(grep -a 'screenshot capture failed\|window picker\|window frame\|window picked' "$log" | tail -3)"
 fi
 stop
+kill "$target" 2>/dev/null
 
 # Shortcuts through the GlobalShortcuts portal: GNOME asks once, then keeps
 # the answer for the next launch.

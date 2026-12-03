@@ -605,6 +605,11 @@ pub(crate) async fn capture_wayland_window_frame(
         portal_session,
     } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false).await?;
     let node_id = stream.pipe_wire_node_id();
+    tracing::info!(
+        node_id,
+        size = ?stream.size(),
+        "window picked for a screenshot; waiting for its frame"
+    );
     let (video_tx, mut video_rx) = mpsc::channel(2);
     let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
     let stop = CancellationToken::new();
@@ -627,10 +632,21 @@ pub(crate) async fn capture_wayland_window_frame(
     });
     let frame = tokio::time::timeout(WAYLAND_WINDOW_FRAME_TIMEOUT, video_rx.next()).await;
     stop.cancel();
-    let ended = capture.await.context("Wayland window capture task failed")?;
+    drop(video_rx);
+    // The capture loop checks the stop every 20 ms; a PipeWire call that never
+    // returns must not hold the screenshot up with it.
+    let ended = match tokio::time::timeout(Duration::from_secs(3), capture).await {
+        Ok(joined) => joined.context("Wayland window capture task failed")?,
+        Err(_) => Err(anyhow!("The window capture did not stop")),
+    };
     drop(portal_session);
     match frame {
         Ok(Some(frame)) => {
+            tracing::info!(
+                width = frame.inner.width(),
+                height = frame.inner.height(),
+                "window frame received"
+            );
             if let Err(error) = ended {
                 tracing::debug!(%error, "Wayland window stream ended after its frame");
             }
