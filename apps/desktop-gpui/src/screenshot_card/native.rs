@@ -259,7 +259,11 @@ mod mac {
                     let _: () = msg_send![menu, addItem: item];
                 }
             }
-            let location: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            // Opens up and to the right of the click, as the reference's
+            // does: the anchor is the menu's top-left corner.
+            let pointer: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let size: NSSize = msg_send![menu, size];
+            let location = NSPoint::new(pointer.x, pointer.y + size.height);
             let _: bool = msg_send![
                 menu,
                 popUpMenuPositioningItem: std::ptr::null_mut::<AnyObject>(),
@@ -407,7 +411,7 @@ mod win {
         Foundation::{HWND, POINT},
         UI::WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
-            SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+            SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
         },
     };
 
@@ -442,7 +446,8 @@ mod win {
             SetForegroundWindow(hwnd);
             let picked = TrackPopupMenuEx(
                 menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                // Up and to the right of the click.
+                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
                 point.x,
                 point.y,
                 hwnd,

@@ -22,6 +22,8 @@ use crate::platform;
 const OPEN: anim::Bezier = anim::Bezier::new(0.31, 1.44, 0.13, 0.73);
 const OPEN_TIME: Duration = Duration::from_millis(290);
 const CLOSE_TIME: Duration = Duration::from_millis(75);
+/// Space to the popover starting to show.
+pub const OPEN_DELAY: Duration = Duration::from_millis(100);
 
 pub const WIDTH: f32 = 386.;
 pub const HEIGHT: f32 = 276.;
@@ -199,6 +201,10 @@ pub fn open(
         })
         .ok()
         .flatten();
+    if let Some(native) = &native {
+        // Its own fade only; AppKit's would stretch the close.
+        platform::set_window_unanimated(native);
+    }
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)
 }
