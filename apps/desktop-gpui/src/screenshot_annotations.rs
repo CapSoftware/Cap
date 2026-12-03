@@ -1346,6 +1346,8 @@ pub struct AnnotationState {
     counter_size_row: BoundsCell,
     hex_edited: bool,
     custom_cursor: bool,
+    /// ⇧ as the last modifier change left it; drag events can carry no flags.
+    shift_down: bool,
     caret_task: Option<gpui::Task<()>>,
 }
 
@@ -1807,6 +1809,10 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    pub(crate) fn annotation_modifiers_changed(&mut self, modifiers: &gpui::Modifiers) {
+        self.annotation_state.shift_down = modifiers.shift;
+    }
+
     /// A drag move while the annotation layer owns the pointer.
     pub(crate) fn annotation_mouse_move(
         &mut self,
@@ -1822,7 +1828,7 @@ impl ScreenshotEditorWindow {
         };
         // `handleMouseMove` reads `e.shiftKey` off the event; gpui's drag layer
         // hands the position only, so the modifier comes off the window.
-        let shift = tool_bar::shift_held(window);
+        let shift = self.annotation_state.shift_down || tool_bar::shift_held(window);
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
@@ -6425,6 +6431,29 @@ mod tests {
                     }
                 });
             }
+        }
+
+        #[gpui::test]
+        fn shift_stays_down_through_flagless_drag_events(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update(cx, |editor, _| editor.ready = true);
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let shift_down = |cx: &mut gpui::VisualTestContext| {
+                editor.read_with(cx, |editor, _| editor.annotation_state.shift_down)
+            };
+            cx.simulate_modifiers_change(gpui::Modifiers::shift());
+            assert!(shift_down(cx));
+            cx.simulate_mouse_move(
+                point(px(200.), px(200.)),
+                Some(gpui::MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            assert!(shift_down(cx));
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            assert!(!shift_down(cx));
         }
     }
 }

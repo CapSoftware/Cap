@@ -238,8 +238,11 @@ impl ScreenshotEditorWindow {
         self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && !this.annotation_state.color_alert {
-                this.dismiss_tool_popover(cx);
+            if !window.is_window_active() {
+                this.annotation_state.shift_down = false;
+                if !this.annotation_state.color_alert {
+                    this.dismiss_tool_popover(cx);
+                }
             }
         })
         .detach();

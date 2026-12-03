@@ -4546,6 +4546,11 @@ impl Render for ScreenshotEditorWindow {
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
                 this.crop_dialog_key_up(event, cx);
             }))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _window, _cx| {
+                    this.annotation_modifiers_changed(&event.modifiers);
+                },
+            ))
             .relative()
             .size_full()
             .flex()
