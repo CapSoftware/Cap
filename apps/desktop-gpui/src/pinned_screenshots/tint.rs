@@ -14,7 +14,7 @@ pub const BASE: [f32; 3] = [222.7, 221.4, 230.];
 /// Over a saturated image the fill keeps the image's own hue: each channel
 /// moves from [`CEILING`] (where the image is strong) to [`FLOOR`] (where it
 /// is weakest).
-const CEILING: [f32; 3] = [224., 224., 224.];
+const CEILING: [f32; 3] = [224., 225., 224.];
 const FLOOR: [f32; 3] = [198., 203., 204.];
 /// How sharply a channel falls toward [`FLOOR`] as it weakens relative to
 /// the image's strongest channel.

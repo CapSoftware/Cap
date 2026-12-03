@@ -2372,7 +2372,7 @@ impl Render for PinView {
                                         )
                                         // Grip, document, grip, placed on whole
                                         // points so the 1 pt grip lines stay crisp.
-                                        .children([7., 41.].map(|left| {
+                                        .children([7., 40.].map(|left| {
                                             svg()
                                                 .path("icons/pin-grip.svg")
                                                 .absolute()
