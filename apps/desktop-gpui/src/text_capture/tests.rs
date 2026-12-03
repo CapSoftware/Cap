@@ -493,11 +493,11 @@ fn english_strings_read_as_written() {
         ),
         (
             t::shortcuts::with_line_breaks(),
-            "Capture Text With Line Breaks",
+            "Capture text with line breaks",
         ),
         (
             t::shortcuts::without_line_breaks(),
-            "Capture Text Without Line Breaks",
+            "Capture text without line breaks",
         ),
         (
             t::shortcuts::with_line_breaks_effect(),
