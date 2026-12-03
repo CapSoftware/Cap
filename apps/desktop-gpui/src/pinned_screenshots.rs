@@ -366,6 +366,28 @@ pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
         || within(pin.0 - BUTTON_HIT_INSET - BUTTON_HIT, BUTTON_HIT_INSET)
 }
 
+/// Which hover controls a pin of `size` points has room for. A pin can shrink
+/// to 64 x 20, smaller than the controls; at that size the right-click menu
+/// and the keys still reach every action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlsFit {
+    pub buttons: bool,
+    pub badge: bool,
+    pub handle: bool,
+}
+
+pub fn controls_fit(size: (f32, f32)) -> ControlsFit {
+    let corner = BUTTON_HIT_INSET + BUTTON_HIT;
+    let buttons = size.0 >= 2. * corner && size.1 >= corner + BUTTON_HIT_INSET;
+    ControlsFit {
+        buttons,
+        badge: buttons && size.0 >= 2. * corner + BADGE_SIZE.0,
+        handle: buttons
+            && size.0 >= HANDLE_SIZE.0 + 2. * HANDLE_INSET
+            && size.1 >= corner + HANDLE_SIZE.1 + 2. * HANDLE_INSET,
+    }
+}
+
 /// A path the pin can show: a `.cap` screenshot bundle means its PNG.
 pub fn image_path(path: &Path) -> PathBuf {
     if path.extension().and_then(|ext| ext.to_str()) == Some("cap") && path.is_dir() {
@@ -1148,6 +1170,8 @@ pub struct PinView {
     driver: crate::motion::Driver,
     #[cfg(target_os = "macos")]
     shadow_window: Option<mac::ShadowWindow>,
+    /// What the last frame had room for.
+    controls_fit: ControlsFit,
 }
 
 impl PinView {
@@ -1204,6 +1228,10 @@ impl PinView {
             driver: crate::motion::Driver::default(),
             #[cfg(target_os = "macos")]
             shadow_window: None,
+            controls_fit: controls_fit((
+                f32::from(frame.size.width),
+                f32::from(frame.size.height),
+            )),
         };
         view.drive(cx);
         view
@@ -1289,8 +1317,19 @@ impl PinView {
         cx.notify();
     }
 
+    /// The zoom limit for the display the pin is on now: it may have been
+    /// moved since it opened.
+    fn current_max_zoom(&mut self, window: &Window, cx: &App) -> f32 {
+        if let Some(display) = window.display(cx) {
+            self.max_zoom =
+                max_zoom_for(self.base, f32::from(display.visible_bounds().size.height));
+        }
+        self.max_zoom
+    }
+
     fn zoom_to(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let zoom = clamp_zoom(zoom, self.base, self.max_zoom);
+        let max = self.current_max_zoom(window, cx);
+        let zoom = clamp_zoom(zoom, self.base, max);
         if (zoom - self.zoom).abs() < f32::EPSILON {
             return;
         }
@@ -1311,7 +1350,8 @@ impl PinView {
             return;
         }
         if event.modifiers.secondary() {
-            let zoom = zoom_after_scroll(self.zoom, delta_y, self.base, self.max_zoom);
+            let max = self.current_max_zoom(window, cx);
+            let zoom = zoom_after_scroll(self.zoom, delta_y, self.base, max);
             self.zoom_to(zoom, window, cx);
             return;
         }
@@ -1323,7 +1363,8 @@ impl PinView {
     }
 
     fn on_pinch(&mut self, event: &gpui::PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let zoom = zoom_after_pinch(self.zoom, event.delta, self.base, self.max_zoom);
+        let max = self.current_max_zoom(window, cx);
+        let zoom = zoom_after_pinch(self.zoom, event.delta, self.base, max);
         self.zoom_to(zoom, window, cx);
     }
 
@@ -1517,7 +1558,7 @@ impl PinView {
             self.sync_transitions(cx);
             cx.notify();
         }
-        let through = !(inside && on_control(local, size));
+        let through = !(inside && controls_fit(size).buttons && on_control(local, size));
         self.apply_click_through(through, window, cx);
         true
     }
@@ -1614,6 +1655,7 @@ impl PinView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.current_max_zoom(window, cx);
         self.sync_frame(window);
         let screen = screen_point(event.position, window);
         self.corner_drag = Some(CornerDrag {
@@ -1716,6 +1758,9 @@ impl PinView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        if !self.controls_fit.buttons {
+            return div().into_any_element();
+        }
         let theme = self.theme;
         div()
             .id(id)
@@ -1920,11 +1965,18 @@ impl Render for PinView {
                 self.settings.border,
             );
         }
+        let fit = controls_fit((
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        ));
+        self.controls_fit = fit;
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
-        let show_locked_controls = locked && chrome_visible;
-        let badge = if show_controls {
+        let show_locked_controls = locked && chrome_visible && fit.buttons;
+        let badge = if !fit.badge {
+            None
+        } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))
         } else {
             self.corner_drag.is_some().then(|| (zoom_percent(self.zoom), 1.))
@@ -2087,7 +2139,7 @@ impl Render for PinView {
                         .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
                 )
             })
-            .when(locked && chrome < 0.999, |this| {
+            .when(locked && chrome < 0.999 && fit.buttons, |this| {
                 this.child(
                     div()
                         .absolute()
@@ -2148,7 +2200,7 @@ impl Render for PinView {
                         cx,
                         |this, window, cx| this.set_locked(true, window, cx),
                     ))
-                    .when(DRAG_OUT_SUPPORTED, |this| {
+                    .when(DRAG_OUT_SUPPORTED && fit.handle, |this| {
                         this.child(
                             div()
                                 .absolute()
