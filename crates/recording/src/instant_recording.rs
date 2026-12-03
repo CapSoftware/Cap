@@ -6,7 +6,7 @@ mod linux_camera;
 #[cfg(target_os = "linux")]
 pub use linux_camera::{
     LINUX_CAMERA_MAX_MASK_AGE, LinuxCameraBlur, LinuxCameraEffect, LinuxCameraMaskReceipt,
-    LinuxCameraPixels, LinuxCameraPresentation, LinuxCameraPresentationError,
+    LinuxCameraPicture, LinuxCameraPixels, LinuxCameraPresentation, LinuxCameraPresentationError,
     LinuxCameraProcessing, LinuxCameraPublisher, LinuxCameraRect, LinuxCameraSampleFormat,
     LinuxCameraShape, LinuxProcessedCameraFrame, LinuxProcessedCameraSource,
 };
@@ -81,6 +81,7 @@ struct InstantLifecycleInner {
     completion: tokio::sync::watch::Sender<Option<Result<(), output_pipeline::PipelineDoneError>>>,
     error: std::sync::Mutex<Option<String>>,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
+    recording_lock: crate::recovery::RecordingLockHolder,
 }
 
 #[cfg(target_os = "linux")]
@@ -94,6 +95,7 @@ impl InstantLifecycle {
             completion,
             error: std::sync::Mutex::new(None),
             runtime: std::sync::Mutex::new(None),
+            recording_lock: Default::default(),
         }))
     }
 
@@ -325,9 +327,18 @@ pub struct ActorHandle {
             >,
         >,
     >,
+    microphone_switch: Option<crate::sources::MicrophoneSwitch>,
+    _recording_lock: crate::recovery::RecordingLockHolder,
 }
 
 impl ActorHandle {
+    /// Moves the recording's microphone onto another open feed without
+    /// interrupting the audio track. `None` when the recording has no
+    /// microphone or its pipeline cannot swap one.
+    pub fn microphone_switch(&self) -> Option<crate::sources::MicrophoneSwitch> {
+        self.microphone_switch.clone()
+    }
+
     #[cfg(target_os = "linux")]
     pub fn lifecycle(&self) -> InstantLifecycle {
         self.lifecycle.clone()
@@ -750,7 +761,10 @@ struct ScreenPipelineInput {
 async fn create_pipeline(
     content_dir: PathBuf,
     screen: ScreenPipelineInput,
-    mic_feed: Option<Arc<MicrophoneFeedLock>>,
+    mic_feed: Option<(
+        Arc<MicrophoneFeedLock>,
+        Option<flume::Receiver<crate::sources::MicrophoneSwitchRequest>>,
+    )>,
     system_audio_source: Option<crate::sources::screen_capture::SystemAudioSourceConfig>,
     max_output_size: Option<u32>,
     start_time: Timestamps,
@@ -818,6 +832,7 @@ async fn create_pipeline(
                 timed_fragments: false,
                 segment_duration: std::time::Duration::from_secs(2),
                 preset: cap_enc_ffmpeg::h264::H264Preset::Ultrafast,
+                video_bitrate: None,
                 output_size: Some(output_resolution),
                 shared_pause_state: None,
                 segment_tx: segment_tx_for_video,
@@ -857,8 +872,19 @@ async fn create_pipeline(
                 .with_audio_source::<crate::sources::screen_capture::SystemAudioSource>(sys_audio);
         }
 
-        if let Some(mic) = mic_feed {
-            builder = builder.with_audio_source::<crate::sources::Microphone>(mic);
+        match mic_feed {
+            Some((lock, Some(switch_requests))) => {
+                builder = builder.with_audio_source::<crate::sources::SwitchableMicrophone>(
+                    crate::sources::SwitchableMicrophoneConfig {
+                        lock,
+                        switch_requests,
+                    },
+                );
+            }
+            Some((mic, None)) => {
+                builder = builder.with_audio_source::<crate::sources::Microphone>(mic);
+            }
+            None => {}
         }
 
         let segment_tx_for_audio = segment_channel.as_ref().map(|(tx, _)| tx.clone());
@@ -916,6 +942,8 @@ pub struct ActorBuilder {
     #[cfg(target_os = "linux")]
     processed_camera: Option<LinuxProcessedCameraSource>,
     #[cfg(target_os = "linux")]
+    camera_picture: Option<LinuxCameraPicture>,
+    #[cfg(target_os = "linux")]
     camera_reference_size: Option<(u32, u32)>,
     max_output_size: Option<u32>,
     max_fps: u32,
@@ -941,6 +969,8 @@ impl ActorBuilder {
             camera_presentation: None,
             #[cfg(target_os = "linux")]
             processed_camera: None,
+            #[cfg(target_os = "linux")]
+            camera_picture: None,
             #[cfg(target_os = "linux")]
             camera_reference_size: None,
             max_output_size: None,
@@ -1024,6 +1054,22 @@ impl ActorBuilder {
         self
     }
 
+    /// Draws a still picture where the camera would be, for a recording with
+    /// a picture in place of a camera.
+    #[cfg(target_os = "linux")]
+    pub fn with_linux_camera_picture(
+        mut self,
+        picture: LinuxCameraPicture,
+        presentation: LinuxCameraPresentation,
+        reference_size: (u32, u32),
+    ) -> Self {
+        self.composite_camera = true;
+        self.camera_presentation = Some(presentation);
+        self.camera_picture = Some(picture);
+        self.camera_reference_size = Some(reference_size);
+        self
+    }
+
     pub fn with_max_fps(mut self, max_fps: u32) -> Self {
         self.max_fps = max_fps.clamp(1, 120);
         self
@@ -1060,6 +1106,7 @@ impl ActorBuilder {
                 composite_camera: self.composite_camera,
                 camera_presentation: self.camera_presentation,
                 processed_camera: self.processed_camera,
+                camera_picture: self.camera_picture,
                 camera_reference_size: self.camera_reference_size,
             },
             #[cfg(target_os = "linux")]
@@ -1094,6 +1141,7 @@ struct LinuxCameraConfig {
     composite_camera: bool,
     camera_presentation: Option<LinuxCameraPresentation>,
     processed_camera: Option<LinuxProcessedCameraSource>,
+    camera_picture: Option<LinuxCameraPicture>,
     camera_reference_size: Option<(u32, u32)>,
 }
 
@@ -1162,6 +1210,7 @@ async fn spawn_instant_recording_actor_inner(
     owner: InstantLifetimeOwner,
 ) -> anyhow::Result<ActorHandle> {
     let lifecycle = owner.lifecycle.clone();
+    let recording_lock = lifecycle.0.recording_lock.clone();
     run_owned_instant_build(
         owner,
         build_instant_recording_actor(
@@ -1169,6 +1218,7 @@ async fn spawn_instant_recording_actor_inner(
             inputs,
             max_output_size,
             max_fps,
+            recording_lock,
             camera,
             lifecycle,
         ),
@@ -1183,7 +1233,14 @@ async fn spawn_instant_recording_actor_inner(
     max_output_size: Option<u32>,
     max_fps: u32,
 ) -> anyhow::Result<ActorHandle> {
-    let startup = build_instant_recording_actor(recording_dir, inputs, max_output_size, max_fps);
+    let recording_lock = crate::recovery::RecordingLockHolder::default();
+    let startup = build_instant_recording_actor(
+        recording_dir,
+        inputs,
+        max_output_size,
+        max_fps,
+        recording_lock.clone(),
+    );
     #[cfg(windows)]
     {
         let scope = output_pipeline::PipelineBuildScope::new();
@@ -1199,6 +1256,7 @@ async fn build_instant_recording_actor(
     inputs: RecordingBaseInputs,
     max_output_size: Option<u32>,
     max_fps: u32,
+    recording_lock: crate::recovery::RecordingLockHolder,
     #[cfg(target_os = "linux")] camera: LinuxCameraConfig,
     #[cfg(target_os = "linux")] lifecycle: InstantLifecycle,
 ) -> anyhow::Result<ActorHandle> {
@@ -1243,6 +1301,11 @@ async fn build_instant_recording_actor(
     }
     diagnostic.stage("initializing_capture");
 
+    anyhow::ensure!(
+        !inputs.capture_target.is_audio_only(),
+        "Audio only recordings are made in Studio Mode"
+    );
+
     #[cfg(target_os = "linux")]
     anyhow::ensure!(
         !matches!(inputs.capture_target, ScreenCaptureTarget::CameraOnly)
@@ -1254,10 +1317,15 @@ async fn build_instant_recording_actor(
         composite_camera,
         camera_presentation,
         processed_camera,
+        camera_picture,
         camera_reference_size,
     } = camera;
     #[cfg(target_os = "linux")]
-    if camera_presentation.is_some() && inputs.camera_feed.is_none() {
+    if camera_picture.is_some() && (inputs.camera_feed.is_some() || processed_camera.is_some()) {
+        anyhow::bail!("A camera picture cannot be recorded together with a camera");
+    }
+    #[cfg(target_os = "linux")]
+    if camera_presentation.is_some() && inputs.camera_feed.is_none() && camera_picture.is_none() {
         return Err(LinuxCameraPresentationError::MissingCamera.into());
     }
     #[cfg(target_os = "linux")]
@@ -1267,6 +1335,7 @@ async fn build_instant_recording_actor(
         return Err(LinuxCameraPresentationError::UnsupportedTarget.into());
     }
     ensure_dir(&recording_dir)?;
+    recording_lock.hold(&recording_dir);
 
     let timestamps = Timestamps::now();
 
@@ -1276,6 +1345,15 @@ async fn build_instant_recording_actor(
 
     #[cfg(windows)]
     cap_mediafoundation_utils::thread_init();
+
+    let (microphone_switch, mut mic_switch_requests) = if inputs.mic_feed.is_some()
+        && !matches!(inputs.capture_target, ScreenCaptureTarget::CameraOnly)
+    {
+        let (switch, requests) = crate::sources::MicrophoneSwitch::channel();
+        (Some(switch), Some(requests))
+    } else {
+        (None, None)
+    };
 
     let (mut pipeline, video_info) = match inputs.capture_target {
         ScreenCaptureTarget::CameraOnly => {
@@ -1293,7 +1371,9 @@ async fn build_instant_recording_actor(
                 let output_path = content_dir.join("output.mp4");
 
                 let mut builder = OutputPipeline::builder(output_path.clone())
-                    .with_video::<crate::sources::Camera>(camera_feed.clone())
+                    .with_video::<crate::sources::Camera>(crate::sources::CameraTrackInput::new(
+                        camera_feed.clone(),
+                    ))
                     .with_timestamps(timestamps);
 
                 if let Some(mic_feed) = inputs.mic_feed.clone() {
@@ -1332,7 +1412,9 @@ async fn build_instant_recording_actor(
                 let output_path = content_dir.join("output.mp4");
 
                 let mut builder = OutputPipeline::builder(output_path.clone())
-                    .with_video::<crate::sources::NativeCamera>(camera_feed.clone())
+                    .with_video::<crate::sources::NativeCamera>(
+                        crate::sources::CameraTrackInput::new(camera_feed.clone()),
+                    )
                     .with_timestamps(timestamps)
                     .with_start_gate(inputs.start_gate.clone());
 
@@ -1425,6 +1507,8 @@ async fn build_instant_recording_actor(
                     .ok_or_else(|| anyhow::anyhow!("Missing shareable content"))?,
                 #[cfg(target_os = "macos")]
                 inputs.excluded_windows,
+                #[cfg(target_os = "macos")]
+                true,
             )
             .await
             .context("screen capture init")?;
@@ -1437,21 +1521,31 @@ async fn build_instant_recording_actor(
             #[cfg(target_os = "linux")]
             let screen_info = screen_capture.video_info();
             #[cfg(target_os = "linux")]
-            let (prepared_camera, timestamps) = if let Some(camera_feed) =
-                inputs.camera_feed.clone().filter(|_| composite_camera)
-            {
-                let (camera, timestamps) = linux_camera::PreparedCamera::prepare(
-                    camera_feed,
-                    camera_presentation,
-                    processed_camera,
-                    camera_reference_size,
-                    screen_info,
-                )
-                .await?;
-                (Some(camera), timestamps)
-            } else {
-                (None, Timestamps::now())
-            };
+            let (prepared_camera, timestamps) =
+                if let Some(picture) = camera_picture.filter(|_| composite_camera) {
+                    let (camera, timestamps) = linux_camera::PreparedCamera::prepare_picture(
+                        picture,
+                        camera_presentation,
+                        camera_reference_size,
+                        screen_info,
+                    )
+                    .await?;
+                    (Some(camera), timestamps)
+                } else if let Some(camera_feed) =
+                    inputs.camera_feed.clone().filter(|_| composite_camera)
+                {
+                    let (camera, timestamps) = linux_camera::PreparedCamera::prepare(
+                        camera_feed,
+                        camera_presentation,
+                        processed_camera,
+                        camera_reference_size,
+                        screen_info,
+                    )
+                    .await?;
+                    (Some(camera), timestamps)
+                } else {
+                    (None, Timestamps::now())
+                };
 
             let pipeline = create_pipeline(
                 content_dir.clone(),
@@ -1461,7 +1555,10 @@ async fn build_instant_recording_actor(
                     #[cfg(target_os = "linux")]
                     prepared_camera,
                 },
-                inputs.mic_feed.clone(),
+                inputs
+                    .mic_feed
+                    .clone()
+                    .map(|lock| (lock, mic_switch_requests.take())),
                 system_audio_source,
                 max_output_size,
                 timestamps,
@@ -1521,10 +1618,13 @@ async fn build_instant_recording_actor(
         done_fut: done_fut.clone(),
         health_rx,
         segment_rx: segment_rx.map(|rx| std::sync::Mutex::new(Some(rx))),
+        microphone_switch,
+        _recording_lock: recording_lock.clone(),
     };
 
     #[cfg(not(target_os = "linux"))]
     tokio::spawn(async move {
+        let _recording_lock = recording_lock;
         let _ = done_fut.await;
         let _ = actor_ref.ask(Stop).await;
     });
@@ -1651,6 +1751,23 @@ fn instant_capture_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instant_frame_rate_keeps_its_own_ceiling() {
+        let builder = |fps| {
+            ActorBuilder::new(PathBuf::from("unused.cap"), ScreenCaptureTarget::CameraOnly)
+                .with_max_fps(fps)
+                .max_fps
+        };
+        assert_eq!(
+            ActorBuilder::new(PathBuf::from("unused.cap"), ScreenCaptureTarget::CameraOnly).max_fps,
+            crate::defaults::DEFAULT_INSTANT_MODE_FPS
+        );
+        assert_eq!(builder(60), 60);
+        assert_eq!(builder(120), 120);
+        assert_eq!(builder(144), 120);
+        assert_eq!(builder(240), 120);
+    }
 
     #[cfg(any(target_os = "macos", windows))]
     #[test]
@@ -2051,6 +2168,8 @@ mod quiescence_tests {
                 done_fut: lifecycle.done_fut(),
                 health_rx: None,
                 segment_rx: None,
+                microphone_switch: None,
+                _recording_lock: Default::default(),
                 lifecycle,
             },
             audio_cancel,
@@ -2269,6 +2388,8 @@ mod quiescence_tests {
             done_fut: lifecycle.done_fut(),
             health_rx: None,
             segment_rx: None,
+            microphone_switch: None,
+            _recording_lock: Default::default(),
             lifecycle,
         };
         if start_video {
