@@ -142,6 +142,30 @@ fn a_heading_and_a_wrapped_paragraph_from_real_vision_boxes() {
     );
 }
 
+/// Footnotes set small and tight under body text keep their own spacing: the
+/// body lines are judged against body spacing, not the footnotes'.
+#[test]
+fn tightly_set_footnotes_do_not_split_body_paragraphs() {
+    let footnote = |text: &str, y: f32| {
+        let ems: f32 = text
+            .chars()
+            .map(|c| if c.is_whitespace() { 0.3 } else { 0.5 })
+            .sum();
+        TextLine::new(text, 40., y, ems * 10., 12.)
+    };
+    let lines = vec![
+        line("Cap records your screen and", 40., 0.),
+        line("keeps every frame sharp when", 40., 1.),
+        line("you export or share it.", 40., 2.),
+        footnote("1. Measured on an M4 mini.", 120.),
+        footnote("2. Exports use the GPU.", 132.),
+    ];
+    assert_eq!(
+        format_lines(&lines, false),
+        "Cap records your screen and keeps every frame sharp when you export or share it.\n\n1. Measured on an M4 mini. 2. Exports use the GPU."
+    );
+}
+
 #[test]
 fn a_word_hyphenated_across_lines_is_mended_when_joined() {
     let lines = vec![line("screen re-", 40., 0.), line("cording", 40., 1.)];
