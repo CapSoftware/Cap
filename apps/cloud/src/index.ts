@@ -6,6 +6,7 @@ import {
 	type Question,
 	recipientAnswers,
 } from "./answers";
+import { CARD_HEIGHT, CARD_WIDTH, renderCard } from "./card";
 import { ID as FEEDBACK_ID, feedback } from "./feedback";
 import { recovery } from "./recovery";
 import {
@@ -18,13 +19,18 @@ import {
 	trimStray,
 } from "./shared";
 
-type RuntimeEnv = Env & { UPLOAD_TOKEN?: string; FEEDBACK_SITES?: string };
+type RuntimeEnv = Env & {
+	UPLOAD_TOKEN?: string;
+	FEEDBACK_SITES?: string;
+	SHARE_ORIGIN?: string;
+};
 
 interface Share {
 	id: string;
 	owner: string;
 	readHash: string;
 	title: string;
+	description?: string;
 	contentType: string;
 	size: number;
 	uploadId: string;
@@ -38,6 +44,9 @@ interface Share {
 const PART_SIZE = 8 * 1024 * 1024;
 const CAPTIONS_LIMIT = 256 * 1024;
 const CARD_LIMIT = 2 * 1024 * 1024;
+const PAGE_CARD_LIMIT = 1024 * 1024;
+const DESCRIPTION_LIMIT = 200;
+const PAGE_DESCRIPTION = "Open the link to view this page.";
 const PAGE_LIMIT = PART_SIZE;
 const PAGE_SCRIPT_LIMIT = 32;
 const CSP =
@@ -52,6 +61,7 @@ const rewindPage = (pathname: string) =>
 	pathname.startsWith("/rewind/") &&
 	FEEDBACK_ID.test(pathname.slice("/rewind/".length));
 const PAGE_RESPONSE_PATH = /^\/api\/v1\/shares\/[a-f0-9-]{36}\/(?:page|media)$/;
+const PAGE_PATH = /^\/api\/v1\/shares\/[a-f0-9-]{36}\/page$/;
 const VIEWER_PATH = /^\/s\/([a-f0-9-]{36})$/;
 const CARD_PATH = /^\/s\/([a-f0-9-]{36})\/card$/;
 const PAGE_TYPE = "text/html";
@@ -74,7 +84,7 @@ function pageCsp(scriptHashes: string[]): string {
 		"media-src data: blob:",
 		"connect-src 'self'",
 		"form-action 'self'",
-		"frame-ancestors 'none'",
+		"frame-ancestors 'self'",
 		"base-uri 'none'",
 	].join("; ");
 }
@@ -165,6 +175,34 @@ async function readable(
 	return token;
 }
 
+function shareOrigin(request: Request, env: RuntimeEnv): string {
+	const configured = env.SHARE_ORIGIN?.trim();
+	return configured ? new URL(configured).origin : new URL(request.url).origin;
+}
+
+function parseDescription(
+	value: unknown,
+	contentType: string,
+): string | undefined {
+	if (value === undefined) return;
+	if (contentType !== PAGE_TYPE)
+		throw new HttpError(
+			400,
+			"Only an HTML page share can carry a description.",
+		);
+	if (
+		typeof value !== "string" ||
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
+		/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value) ||
+		value.trim().length > DESCRIPTION_LIMIT
+	)
+		throw new HttpError(
+			400,
+			`A description is one plain line of at most ${DESCRIPTION_LIMIT} characters.`,
+		);
+	return value.trim() || undefined;
+}
+
 async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 	const ownerId = await owner(request, env);
 	const body = await json(request);
@@ -194,6 +232,8 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		throw new HttpError(400, "Only an HTML page share can carry questions.");
 	const questions =
 		body.questions === undefined ? undefined : parseQuestions(body.questions);
+	const description = parseDescription(body.description, contentType);
+	const origin = shareOrigin(request, env);
 	const id = crypto.randomUUID();
 	const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
 		byte.toString(16).padStart(2, "0"),
@@ -206,6 +246,7 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		owner: ownerId,
 		readHash: await hash(token),
 		title: title.trim() || `${brand.display_name} recording`,
+		...(description ? { description } : {}),
 		contentType,
 		size,
 		uploadId: upload.uploadId,
@@ -215,12 +256,15 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 			? { questions, answerHash: await hash(await answerToken(token)) }
 			: {}),
 	};
+	const sharePath = `/s/${id}#${token}`;
+	const shareUrl = `${origin}${sharePath}`;
 	await env.MEDIA.put(`shares/${id}.json`, JSON.stringify(share));
 	return response(
 		{
 			id,
 			partSize: PART_SIZE,
-			sharePath: `/s/${id}#${token}`,
+			sharePath,
+			shareUrl,
 			expiresAt: share.expiresAt,
 		},
 		201,
@@ -326,8 +370,12 @@ async function servePage(
 			headers: {
 				"Content-Type": "text/html; charset=utf-8",
 				"Content-Length": `${object.size}`,
-				"Content-Security-Policy": `${share.pageCsp}; ${PAGE_SANDBOX}`,
-				"X-Frame-Options": "DENY",
+				// Pages published before the viewer framed them stored 'none'.
+				"Content-Security-Policy": `${share.pageCsp.replace(
+					"frame-ancestors 'none'",
+					"frame-ancestors 'self'",
+				)}; ${PAGE_SANDBOX}`,
+				"X-Frame-Options": "SAMEORIGIN",
 			},
 		},
 	);
@@ -399,22 +447,49 @@ function cardType(bytes: Uint8Array): string | undefined {
 		return "image/png";
 }
 
+function pngSize(bytes: Uint8Array): { width: number; height: number } {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const ihdr =
+		bytes.length >= 24 &&
+		new TextDecoder().decode(bytes.subarray(12, 16)) === "IHDR";
+	const width = ihdr ? view.getUint32(16) : 0;
+	const height = ihdr ? view.getUint32(20) : 0;
+	return width > 0 && width <= 10000 && height > 0 && height <= 10000
+		? { width, height }
+		: { width: 0, height: 0 };
+}
+
 async function putCard(
 	request: Request,
 	env: RuntimeEnv,
 	share: Share,
 ): Promise<Response> {
-	if (!share.ready || share.contentType === PAGE_TYPE)
+	const page = share.contentType === PAGE_TYPE;
+	if (!page && !share.ready)
 		throw new HttpError(
 			409,
 			"A preview card needs a published video or image share.",
 		);
-	const bytes = await boundedBody(request, CARD_LIMIT);
+	const bytes = await boundedBody(request, page ? PAGE_CARD_LIMIT : CARD_LIMIT);
 	const type = cardType(bytes);
-	if (!type)
-		throw new HttpError(400, "A preview card must be a JPEG or PNG image.");
+	if (!type || (page && type !== "image/png"))
+		throw new HttpError(
+			400,
+			page
+				? "A page's preview image must be a PNG of at most 1 MiB."
+				: "A preview card must be a JPEG or PNG image.",
+		);
+	const size = type === "image/png" ? pngSize(bytes) : undefined;
 	await env.MEDIA.put(`cards/${share.id}`, bytes, {
 		httpMetadata: { contentType: type },
+		...(size?.width && size.height
+			? {
+					customMetadata: {
+						width: `${size.width}`,
+						height: `${size.height}`,
+					},
+				}
+			: {}),
 	});
 	// A revoke that landed while the body streamed has already deleted cards/ID.
 	if (await env.MEDIA.head(`revoked/${share.id}`)) {
@@ -424,21 +499,63 @@ async function putCard(
 	return new Response(null, { status: 204 });
 }
 
-async function liveCard(
+interface Preview {
+	share: Share;
+	type: string;
+	width?: string;
+	height?: string;
+	generated: boolean;
+}
+
+async function livePreview(
 	env: RuntimeEnv,
 	id: string,
-): Promise<{ share: Share; type: string } | undefined> {
+): Promise<Preview | undefined> {
 	try {
 		const share = await load(env, id);
-		const type =
-			share.ready && share.contentType !== PAGE_TYPE
-				? (await env.MEDIA.head(`cards/${id}`))?.httpMetadata?.contentType
-				: undefined;
-		return type ? { share, type } : undefined;
+		if (!share.ready) return;
+		const card = await env.MEDIA.head(`cards/${id}`);
+		const type = card?.httpMetadata?.contentType;
+		if (card && type)
+			return {
+				share,
+				type,
+				width: card.customMetadata?.width,
+				height: card.customMetadata?.height,
+				generated: false,
+			};
+		if (share.contentType === PAGE_TYPE)
+			return {
+				share,
+				type: "image/png",
+				width: `${CARD_WIDTH}`,
+				height: `${CARD_HEIGHT}`,
+				generated: true,
+			};
 	} catch {
 		// A storage error must not fail the viewer page for people who hold the key.
-		return undefined;
+		return;
 	}
+}
+
+async function generatedCard(
+	env: RuntimeEnv,
+	share: Share,
+): Promise<Uint8Array | undefined> {
+	const key = `generated-cards/${share.id}`;
+	const cached = await env.MEDIA.get(key);
+	if (cached) return new Uint8Array(await cached.arrayBuffer());
+	const image = await renderCard(
+		env.ASSETS,
+		brand.display_name,
+		share.title,
+		share.description ?? PAGE_DESCRIPTION,
+	);
+	if (image)
+		await env.MEDIA.put(key, image, {
+			httpMetadata: { contentType: "image/png" },
+		});
+	return image;
 }
 
 async function cardImage(
@@ -446,8 +563,21 @@ async function cardImage(
 	env: RuntimeEnv,
 	id: string,
 ): Promise<Response> {
-	if (!(await liveCard(env, id)))
-		throw new HttpError(404, "Share unavailable.");
+	const preview = await livePreview(env, id);
+	if (!preview) throw new HttpError(404, "Share unavailable.");
+	if (preview.generated) {
+		const image = await generatedCard(env, preview.share);
+		if (!image) {
+			const fallback = new URL("/card.png", request.url);
+			return env.ASSETS.fetch(new Request(fallback, request));
+		}
+		return new Response(request.method === "HEAD" ? null : image, {
+			headers: {
+				"Content-Type": "image/png",
+				"Content-Length": `${image.byteLength}`,
+			},
+		});
+	}
 	const object =
 		request.method === "HEAD"
 			? await env.MEDIA.head(`cards/${id}`)
@@ -466,11 +596,11 @@ async function cardImage(
 	);
 }
 
-function withCard(
+function withPreview(
 	page: Response,
 	origin: string,
 	id: string,
-	card: { share: Share; type: string },
+	preview: Preview,
 ): Response {
 	// The rewriter only escapes quotes in attribute values, so `&` would be read
 	// back as the start of an entity.
@@ -490,21 +620,57 @@ function withCard(
 			element.remove();
 		},
 	};
+	const text = (value: string) => ({
+		element(element: Element) {
+			element.setInnerContent(value);
+		},
+	});
+	const { share } = preview;
 	const image = `${origin}/s/${id}/card`;
-	return new HTMLRewriter()
-		.on("title", {
-			element(element) {
-				element.setInnerContent(card.share.title);
-			},
-		})
-		.on('meta[property="og:title"]', content(card.share.title))
-		.on('meta[name="twitter:title"]', content(card.share.title))
+	const rewriter = new HTMLRewriter()
+		.on("title", text(share.title))
+		.on('meta[property="og:title"]', content(share.title))
+		.on('meta[name="twitter:title"]', content(share.title))
 		.on('meta[property="og:image"]', content(image))
 		.on('meta[name="twitter:image"]', content(image))
-		.on('meta[property="og:image:type"]', content(card.type))
-		.on('meta[property="og:image:width"]', drop)
-		.on('meta[property="og:image:height"]', drop)
-		.transform(page);
+		.on('meta[property="og:image:type"]', content(preview.type))
+		.on(
+			'meta[property="og:image:width"]',
+			preview.width ? content(preview.width) : drop,
+		)
+		.on(
+			'meta[property="og:image:height"]',
+			preview.height ? content(preview.height) : drop,
+		);
+	if (share.contentType === PAGE_TYPE) {
+		const description = share.description ?? PAGE_DESCRIPTION;
+		rewriter
+			.on('meta[name="description"]', content(description))
+			.on('meta[property="og:description"]', content(description))
+			.on('meta[name="twitter:description"]', content(description))
+			.on("#title", text(share.title))
+			.on("#status", text("Opening the page…"));
+	}
+	return rewriter.transform(page);
+}
+
+function unavailablePage(status: number): Response {
+	const app = brand.display_name;
+	return new Response(
+		`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Open the original link · ${app}</title><link rel="stylesheet" href="/style.css"></head>
+<body><main class="viewer"><a class="brand" href="/"><img src="/icon.png" alt="" width="40" height="40"><span>${app}</span></a><h1>Open the original link</h1><p>This address cannot open the page by itself. Open the full link you were sent (it ends with a long key after #) to view it again.</p><p>If the full link does not open either, it has expired or the sender revoked it. Ask them for a new one.</p><footer>Shared with ${app}</footer></main></body></html>`,
+		{
+			status,
+			headers: {
+				"Content-Type": "text/html; charset=utf-8",
+				"Content-Security-Policy": CSP.replace(
+					"frame-ancestors 'none'",
+					"frame-ancestors 'self'",
+				),
+			},
+		},
+	);
 }
 
 async function route(request: Request, env: RuntimeEnv): Promise<Response> {
@@ -536,6 +702,15 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		);
 	if (match) {
 		const [, id, action, part] = match;
+		if (
+			action === "page" &&
+			["GET", "HEAD"].includes(request.method) &&
+			request.headers.get("Sec-Fetch-Dest") === "document"
+		)
+			return new Response(null, {
+				status: 302,
+				headers: { Location: `/s/${id}` },
+			});
 		if (action === "answers")
 			return recipientAnswers(request, env, id, () => load(env, id));
 		const writing =
@@ -563,7 +738,12 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 					`media/${id}`,
 					share.uploadId,
 				).abort();
-			await env.MEDIA.delete([`media/${id}`, `captions/${id}`, `cards/${id}`]);
+			await env.MEDIA.delete([
+				`media/${id}`,
+				`captions/${id}`,
+				`cards/${id}`,
+				`generated-cards/${id}`,
+			]);
 			return new Response(null, { status: 204 });
 		}
 		if (request.method === "PUT" && action === "captions")
@@ -679,8 +859,10 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			.replaceAll("%origin%", url.origin),
 		{ status: asset.status, headers },
 	);
-	const card = viewerId ? await liveCard(env, viewerId) : undefined;
-	return viewerId && card ? withCard(page, url.origin, viewerId, card) : page;
+	const preview = viewerId ? await livePreview(env, viewerId) : undefined;
+	return viewerId && preview
+		? withPreview(page, url.origin, viewerId, preview)
+		: page;
 }
 
 export default {
@@ -689,7 +871,12 @@ export default {
 		try {
 			result = await route(request, env);
 		} catch (error) {
-			if (error instanceof HttpError)
+			if (
+				error instanceof HttpError &&
+				PAGE_PATH.test(new URL(request.url).pathname)
+			)
+				result = unavailablePage(error.status);
+			else if (error instanceof HttpError)
 				result = response({ error: error.message }, error.status);
 			else {
 				console.error(

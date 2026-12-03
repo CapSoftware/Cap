@@ -166,3 +166,37 @@ main.rewind {
 .rewind [hidden] {
 	display: none;
 }
+
+.viewer h1 {
+	overflow-wrap: anywhere;
+}
+body.page-view {
+	color-scheme: light;
+	overflow: hidden;
+}
+iframe.page {
+	position: fixed;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	border: 0;
+	background: #fff;
+}
+@media (max-width: 600px) {
+	main {
+		padding: 32px 20px;
+	}
+	h1 {
+		margin-top: 40px;
+	}
+	.viewer h1 {
+		font-size: 26px;
+		margin-top: 28px;
+	}
+	p {
+		font-size: 17px;
+	}
+	footer {
+		margin-top: 32px;
+	}
+}

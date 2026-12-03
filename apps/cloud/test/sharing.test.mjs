@@ -314,7 +314,7 @@ test("viewer preserves the share path and serves the viewer without a redirect",
 	assert.equal(result.status, 200);
 	assert.equal(result.headers.get("Location"), null);
 	const page = await result.text();
-	assert.match(page, /Opening shared recording/);
+	assert.match(page, /Opening shared link/);
 	assert.match(page, new RegExp(`Shared with ${brand.display_name}`));
 	assert.doesNotMatch(page, /%app%/);
 });
@@ -688,7 +688,8 @@ test("card: only the owner stores one, only a bounded JPEG or PNG is accepted, a
 		400,
 	);
 	assert.equal(
-		(await putCard(share.id, headers, new Uint8Array([0x89, 0x50, 0x4e]))).status,
+		(await putCard(share.id, headers, new Uint8Array([0x89, 0x50, 0x4e])))
+			.status,
 		400,
 	);
 	const oversize = new Uint8Array(2 * 1024 * 1024 + 1);
@@ -768,16 +769,13 @@ test("card: the viewer page shows the title and card only for a live share that 
 	assert.doesNotMatch(carded, /%origin%|%app%/);
 	const attribute = (property) =>
 		decode(
-			new RegExp(`<meta (?:property|name)="${property}" content="([^"]*)">`).exec(
-				carded,
-			)[1],
+			new RegExp(
+				`<meta (?:property|name)="${property}" content="([^"]*)">`,
+			).exec(carded)[1],
 		);
 	assert.equal(attribute("og:title"), trickyTitle);
 	assert.equal(attribute("twitter:title"), trickyTitle);
-	assert.equal(
-		decode(/<title>([^<]*)<\/title>/.exec(carded)[1]),
-		trickyTitle,
-	);
+	assert.equal(decode(/<title>([^<]*)<\/title>/.exec(carded)[1]), trickyTitle);
 	const absolute = `https://sharing.test/s/${share.id}/card`;
 	assert.equal(attribute("og:image"), absolute);
 	assert.equal(attribute("twitter:image"), absolute);
@@ -824,7 +822,10 @@ test("card: revoking or expiring a share takes its title and image back", async 
 	);
 	assert.equal(await bucket.head(`cards/${revoked.id}`), null);
 	assert.equal(await page(revoked.id), generic);
-	assert.equal(await (await request(`/s/${revoked.id}/card`)).text(), missingBody);
+	assert.equal(
+		await (await request(`/s/${revoked.id}/card`)).text(),
+		missingBody,
+	);
 	assert.equal((await putCard(revoked.id, headers)).status, 404);
 
 	const lapsing = await create(new Uint8Array([1, 2, 3]));
@@ -837,7 +838,10 @@ test("card: revoking or expiring a share takes its title and image back", async 
 	const expired = await request(`/s/${lapsing.id}/card`);
 	assert.equal(expired.status, 404);
 	assert.equal(await expired.text(), missingBody);
-	assert.equal((await request(`/s/${lapsing.id}/card`, { method: "HEAD" })).status, 404);
+	assert.equal(
+		(await request(`/s/${lapsing.id}/card`, { method: "HEAD" })).status,
+		404,
+	);
 });
 
 test("a card uploaded while the share is being revoked is not kept", async () => {

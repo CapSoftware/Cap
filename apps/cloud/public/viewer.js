@@ -30,6 +30,20 @@ async function answerToken(readToken) {
 	).join("");
 }
 
+// The page stays inside this viewer so the address bar keeps /s/ID#KEY, which
+// reopens after a reload or from another app; the page's own URL needs the
+// session cookie and a SameSite=Strict cookie is not sent from other apps.
+function showPage(src, title) {
+	const frame = document.createElement("iframe");
+	frame.className = "page";
+	frame.title = title;
+	frame.setAttribute("sandbox", "allow-scripts allow-forms");
+	frame.src = src;
+	document.title = title;
+	document.body.className = "page-view";
+	document.body.replaceChildren(frame);
+}
+
 async function openShare() {
 	const id = trimStray(location.pathname).split("/").at(-1);
 	const base = `/api/v1/shares/${id}`;
@@ -48,13 +62,13 @@ async function openShare() {
 	});
 	if (!response.ok)
 		throw new Error(
-			"Open the full sharing link to view this recording. It may have expired or been revoked.",
+			"Open the full link you were sent to view this. It may have expired or been revoked.",
 		);
 	const share = await response.json();
 	if (share.contentType === "text/html") {
 		const answer =
 			token && share.questions ? `#answer=${await answerToken(token)}` : "";
-		location.replace(`${base}/page${answer}`);
+		showPage(`${base}/page${answer}`, share.title);
 		return;
 	}
 	document.title = document.title.replace("Shared recording", share.title);
@@ -79,6 +93,6 @@ async function openShare() {
 	element.hidden = false;
 }
 openShare().catch((error) => {
-	document.getElementById("title").textContent = "Recording unavailable";
+	document.getElementById("title").textContent = "Link unavailable";
 	document.getElementById("status").textContent = error.message;
 });

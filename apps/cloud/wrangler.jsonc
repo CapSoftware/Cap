@@ -5,6 +5,15 @@
 	"compatibility_date": "2026-10-25",
 	"workers_dev": true,
 	"preview_urls": false,
+	"routes": [
+		{
+			"pattern": "review.jacks.med",
+			"custom_domain": true
+		}
+	],
+	"vars": {
+		"SHARE_ORIGIN": "https://review.jacks.med"
+	},
 	"build": {
 		"command": "node scripts/vendor-player.mjs"
 	},

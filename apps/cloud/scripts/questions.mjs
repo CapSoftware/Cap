@@ -130,7 +130,7 @@ export async function sharePage(api, origin, spec, { days = 1, title } = {}) {
 	return {
 		id: created.id,
 		expiresAt: new Date(created.expiresAt).toISOString(),
-		link: `${origin}${created.sharePath}`,
+		link: created.shareUrl ?? `${origin}${created.sharePath}`,
 	};
 }
 
