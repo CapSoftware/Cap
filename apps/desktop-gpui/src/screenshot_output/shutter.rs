@@ -86,40 +86,62 @@ pub fn play_screenshot_sound(sound: ScreenshotSound) {
         return;
     }
     tracing::info!(?sound, shutter = ?settings.shutter_sound, "screenshot sound");
-    match sound {
-        ScreenshotSound::Shutter => play(settings.shutter_sound),
-        ScreenshotSound::Action => crate::app_sounds::AppSound::Notification.play(),
-        ScreenshotSound::TextRecognized => play_cue(1.5, 0.7),
-    }
+    send(match sound {
+        ScreenshotSound::Shutter => Cue::Shutter(settings.shutter_sound),
+        ScreenshotSound::Action => Cue::Action,
+        ScreenshotSound::TextRecognized => Cue::TextRecognized,
+    });
 }
 
-/// Cap's cue at another speed and volume, on its own thread.
-fn play_cue(speed: f32, volume: f32) {
-    let spawned = std::thread::Builder::new()
-        .name("screenshot-sound".into())
-        .spawn(move || {
-            let played = (|| -> anyhow::Result<()> {
-                use rodio::Source as _;
-                let (_stream, handle) = crate::app_sounds::open_output()?;
-                let sink = rodio::Sink::try_new(&handle)?;
-                let source = rodio::Decoder::new(std::io::Cursor::new(CUE))?.speed(speed);
-                sink.set_volume(volume);
-                sink.append(source);
-                sink.sleep_until_end();
-                Ok(())
-            })();
-            if let Err(error) = played {
-                tracing::warn!(%error, "screenshot sound unavailable");
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not start the screenshot sound");
+/// One sound on the shared output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cue {
+    Shutter(ShutterSound),
+    /// Cap's cue, as the card's Copy and Save have always played it.
+    Action,
+    /// Cap's cue, faster and quieter.
+    TextRecognized,
+}
+
+impl Cue {
+    fn clip(self) -> anyhow::Result<Clip> {
+        match self {
+            Self::Shutter(sound) => clip(sound),
+            Self::Action | Self::TextRecognized => cue(),
+        }
+    }
+
+    fn speed(self) -> f32 {
+        if self == Self::TextRecognized {
+            1.5
+        } else {
+            1.
+        }
+    }
+
+    fn volume(self) -> f32 {
+        if self == Self::TextRecognized {
+            0.7
+        } else {
+            1.
+        }
+    }
+
+    /// The shutter is asked for as the overlays close, and they leave the
+    /// screen a couple of frames later. It follows them out by about a frame
+    /// (OUT-014).
+    fn delay(self) -> std::time::Duration {
+        match self {
+            Self::Shutter(_) => std::time::Duration::from_millis(20),
+            Self::Action | Self::TextRecognized => std::time::Duration::ZERO,
+        }
     }
 }
 
 const CUE: &[u8] = include_bytes!("../../assets/sounds/action.ogg");
 
-/// A shutter decoded and ready for an open output.
+/// A sound decoded and ready for an open output.
+#[derive(Clone)]
 struct Clip {
     channels: u16,
     rate: u32,
@@ -127,12 +149,52 @@ struct Clip {
 }
 
 fn clip(sound: ShutterSound) -> anyhow::Result<Clip> {
-    untrimmed(sound).map(without_lead_in)
+    match sound {
+        ShutterSound::Classic => cue(),
+        ShutterSound::SystemDefault => {
+            #[cfg(target_os = "macos")]
+            if let Some(clip) = system_shutter() {
+                return Ok(clip);
+            }
+            cue()
+        }
+        synthesized => Ok(without_lead_in(Clip {
+            channels: 1,
+            rate: SAMPLE_RATE,
+            samples: samples(synthesized).unwrap_or_default(),
+        })),
+    }
 }
 
-/// Cap's cue opens on ~143 ms of near-silence before its click, and a shutter
-/// has to land on the click. Playback starts 2 ms before the first sample
-/// within 40 dB of the peak.
+/// Cap's cue without its lead-in, decoded once.
+fn cue() -> anyhow::Result<Clip> {
+    static CUE_CLIP: std::sync::OnceLock<Result<Clip, String>> = std::sync::OnceLock::new();
+    CUE_CLIP
+        .get_or_init(|| {
+            decoded(CUE)
+                .map(without_lead_in)
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
+#[cfg(target_os = "macos")]
+fn system_shutter() -> Option<Clip> {
+    static SYSTEM: std::sync::OnceLock<Option<Clip>> = std::sync::OnceLock::new();
+    SYSTEM
+        .get_or_init(|| {
+            std::fs::read(SYSTEM_SHUTTER)
+                .ok()
+                .and_then(|bytes| read_aiff(&bytes))
+                .map(without_lead_in)
+        })
+        .clone()
+}
+
+/// Cap's cue opens on ~143 ms of near-silence before its click, and every
+/// screenshot sound has to land on its click. Playback starts 2 ms before the
+/// first sample within 40 dB of the peak.
 fn without_lead_in(mut clip: Clip) -> Clip {
     const KEPT_MS: usize = 2;
     let channels = usize::from(clip.channels.max(1));
@@ -151,27 +213,6 @@ fn without_lead_in(mut clip: Clip) -> Clip {
     let start = (first / channels * channels).saturating_sub(kept);
     clip.samples.drain(..start);
     clip
-}
-
-fn untrimmed(sound: ShutterSound) -> anyhow::Result<Clip> {
-    match sound {
-        ShutterSound::Classic => decoded(CUE),
-        ShutterSound::SystemDefault => {
-            #[cfg(target_os = "macos")]
-            if let Some(clip) = std::fs::read(SYSTEM_SHUTTER)
-                .ok()
-                .and_then(|bytes| read_aiff(&bytes))
-            {
-                return Ok(clip);
-            }
-            decoded(CUE)
-        }
-        synthesized => Ok(Clip {
-            channels: 1,
-            rate: SAMPLE_RATE,
-            samples: samples(synthesized).unwrap_or_default(),
-        }),
-    }
 }
 
 fn decoded(bytes: &'static [u8]) -> anyhow::Result<Clip> {
@@ -239,138 +280,137 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
     })
 }
 
-fn play_through(handle: &rodio::OutputStreamHandle, sound: ShutterSound) -> anyhow::Result<()> {
-    play_clip(&rodio::Sink::try_new(handle)?, clip(sound)?);
-    Ok(())
-}
+/// The output every screenshot sound plays through, kept open while sounds
+/// keep coming: the picker opens it, so the shutter does not wait on a device,
+/// and the card's Copy and Save and text recognition right after reuse it.
+static OUTPUT: std::sync::Mutex<Option<(u64, std::sync::mpsc::Sender<Cue>)>> =
+    std::sync::Mutex::new(None);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn play_clip(sink: &rodio::Sink, clip: Clip) {
-    sink.append(rodio::buffer::SamplesBuffer::new(
-        clip.channels,
-        clip.rate,
-        clip.samples,
-    ));
-    sink.sleep_until_end();
-}
+/// How long the output stays open after its last sound, or with a picker up.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// An output opened while a screenshot picker is up, waiting for the shutter.
-struct Primed {
-    play: std::sync::mpsc::Sender<ShutterSound>,
-    until: std::time::Instant,
-}
-
-static PRIMED: std::sync::Mutex<Option<Primed>> = std::sync::Mutex::new(None);
-
-/// A picker left open longer than this closes its output; the shutter then
-/// opens one as it plays.
-const PRIMED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Opens an output as a screenshot picker appears, so the shutter starts as
-/// the overlays leave instead of once a device has opened.
+/// Opens the output as a screenshot picker appears.
 pub fn prime_shutter() {
-    let settings = super::OutputSettings::load();
-    if !settings.play_sounds {
-        return;
-    }
-    let expected = settings.shutter_sound;
-    let Ok(mut primed) = PRIMED.lock() else {
-        return;
-    };
-    let now = std::time::Instant::now();
-    if primed
-        .as_ref()
-        .is_some_and(|primed| primed.until > now + std::time::Duration::from_secs(5))
-    {
-        return;
-    }
-    let (play, waiting) = std::sync::mpsc::channel();
-    let until = now + PRIMED_FOR;
-    let spawned = std::thread::Builder::new()
-        .name("shutter-output".into())
-        .spawn(move || primed_output(expected, waiting, until));
-    match spawned {
-        Ok(_) => *primed = Some(Primed { play, until }),
-        Err(error) => tracing::warn!(%error, "could not open the shutter's output"),
+    if super::OutputSettings::load().play_sounds {
+        output();
     }
 }
 
-/// The shutter is asked for as the overlays close, and they leave the screen a
-/// couple of frames later. It follows them out by about a frame (OUT-014).
-const AFTER_OVERLAYS_CLOSE: std::time::Duration = std::time::Duration::from_millis(20);
+/// The picker closed without a capture: the output closes once anything still
+/// playing has finished.
+pub fn release_shutter() {
+    if let Ok(mut slot) = OUTPUT.lock() {
+        slot.take();
+    }
+}
 
-/// Waits for the shutter on an output that is already running, with the
-/// expected sound decoded, so playing is only starting samples.
-fn primed_output(
-    expected: ShutterSound,
-    waiting: std::sync::mpsc::Receiver<ShutterSound>,
-    until: std::time::Instant,
-) {
-    let ready = crate::app_sounds::open_output()
-        .map_err(anyhow::Error::from)
-        .and_then(|(stream, handle)| {
-            let sink = rodio::Sink::try_new(&handle)?;
-            Ok((stream, sink, clip(expected)?))
-        });
-    let (_stream, sink, prepared) = match ready {
-        Ok(ready) => ready,
+/// The Shutter sound setting's preview.
+pub fn play(sound: ShutterSound) {
+    send(Cue::Shutter(sound));
+}
+
+fn send(cue: Cue) {
+    for _ in 0..2 {
+        let Some(output) = output() else {
+            break;
+        };
+        if output.send(cue).is_ok() {
+            return;
+        }
+        // The output closed between the lookup and the send: open another.
+        release_shutter();
+    }
+    tracing::warn!(?cue, "screenshot sound unavailable: no output");
+}
+
+fn output() -> Option<std::sync::mpsc::Sender<Cue>> {
+    let mut slot = OUTPUT.lock().ok()?;
+    if let Some((_, sender)) = slot.as_ref() {
+        return Some(sender.clone());
+    }
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (sender, cues) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("screenshot-sounds".into())
+        .spawn(move || run_output(generation, cues))
+        .map_err(|error| tracing::warn!(%error, "could not start the screenshot sound output"))
+        .ok()?;
+    *slot = Some((generation, sender.clone()));
+    Some(sender)
+}
+
+fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
+    let (_stream, handle) = match crate::app_sounds::open_output() {
+        Ok(output) => output,
         Err(error) => {
-            tracing::warn!(%error, "could not open the shutter's output");
+            tracing::warn!(%error, "could not open the screenshot sound output");
+            retire(generation);
             return;
         }
     };
-    tracing::info!(shutter = ?expected, "shutter output primed");
-    // Released or expired pickers drop the sender and end the wait.
-    let Ok(sound) =
-        waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-    else {
-        return;
-    };
-    let clip = if sound == expected {
-        Ok(prepared)
-    } else {
-        clip(sound)
-    };
-    match clip {
-        Ok(clip) => {
-            std::thread::sleep(AFTER_OVERLAYS_CLOSE);
-            tracing::info!(?sound, "shutter plays through the primed output");
-            play_clip(&sink, clip);
-        }
-        Err(error) => tracing::warn!(?sound, %error, "shutter sound unavailable"),
-    }
-}
-
-/// The picker closed without a capture: its output closes now.
-pub fn release_shutter() {
-    if let Ok(mut primed) = PRIMED.lock() {
-        primed.take();
-    }
-}
-
-fn take_primed() -> Option<std::sync::mpsc::Sender<ShutterSound>> {
-    let primed = PRIMED.lock().ok()?.take()?;
-    (primed.until > std::time::Instant::now()).then_some(primed.play)
-}
-
-pub fn play(sound: ShutterSound) {
-    if let Some(primed) = take_primed()
-        && primed.send(sound).is_ok()
-    {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("shutter-sound".into())
-        .spawn(move || {
-            let played = crate::app_sounds::open_output()
-                .map_err(anyhow::Error::from)
-                .and_then(|(_stream, handle)| play_through(&handle, sound));
-            if let Err(error) = played {
-                tracing::warn!(?sound, %error, "shutter sound unavailable");
+    // Decoded here, before anything asks, so playing is only handing over
+    // samples.
+    let _ = cue();
+    #[cfg(target_os = "macos")]
+    let _ = system_shutter();
+    tracing::info!("screenshot sound output open");
+    let mut playing_until = std::time::Instant::now();
+    loop {
+        match cues.recv_timeout(IDLE) {
+            Ok(cue) => match start(&handle, cue) {
+                Ok(length) => {
+                    tracing::info!(?cue, "screenshot sound plays");
+                    playing_until = playing_until.max(std::time::Instant::now() + length);
+                }
+                Err(error) => tracing::warn!(?cue, %error, "screenshot sound unavailable"),
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                retire(generation);
+                // A sender taken just before retiring may still have sent.
+                while let Ok(cue) = cues.try_recv() {
+                    if let Ok(length) = start(&handle, cue) {
+                        playing_until = playing_until.max(std::time::Instant::now() + length);
+                    }
+                }
+                break;
             }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not start the shutter sound");
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
+    std::thread::sleep(playing_until.saturating_duration_since(std::time::Instant::now()));
+}
+
+/// Closes the output this worker opened, unless a newer one replaced it.
+fn retire(generation: u64) {
+    if let Ok(mut slot) = OUTPUT.lock()
+        && slot
+            .as_ref()
+            .is_some_and(|(current, _)| *current == generation)
+    {
+        slot.take();
+    }
+}
+
+/// Starts `cue` on its own sink, so sounds close together overlap, and
+/// returns how long it plays.
+fn start(handle: &rodio::OutputStreamHandle, cue: Cue) -> anyhow::Result<std::time::Duration> {
+    use rodio::Source as _;
+    let clip = cue.clip()?;
+    let frames = clip.samples.len() / usize::from(clip.channels.max(1));
+    let length = cue.delay()
+        + std::time::Duration::from_secs_f64(
+            frames as f64 / f64::from(clip.rate.max(1)) / f64::from(cue.speed()),
+        );
+    let sink = rodio::Sink::try_new(handle)?;
+    sink.set_volume(cue.volume());
+    sink.append(
+        rodio::buffer::SamplesBuffer::new(clip.channels, clip.rate, clip.samples)
+            .speed(cue.speed())
+            .delay(cue.delay()),
+    );
+    sink.detach();
+    Ok(length + std::time::Duration::from_millis(200))
 }
 
 #[cfg(test)]
@@ -409,15 +449,16 @@ mod tests {
     }
 
     #[test]
-    fn the_text_recognition_cue_decodes() {
-        use rodio::Source as _;
-        let source = rodio::Decoder::new(std::io::Cursor::new(CUE)).unwrap();
-        let original = source.total_duration();
-        let sped = rodio::Decoder::new(std::io::Cursor::new(CUE))
-            .unwrap()
-            .speed(1.5);
-        assert!(sped.collect::<Vec<_>>().iter().any(|sample| *sample != 0));
-        assert!(original.is_none_or(|duration| duration.as_millis() > 0));
+    fn card_and_text_sounds_play_the_trimmed_cue() {
+        let shutter = clip(ShutterSound::Classic).unwrap();
+        for cue in [Cue::Action, Cue::TextRecognized] {
+            let played = cue.clip().unwrap();
+            assert_eq!(played.samples, shutter.samples, "{cue:?}");
+        }
+        assert_eq!(Cue::TextRecognized.speed(), 1.5);
+        assert_eq!(Cue::TextRecognized.volume(), 0.7);
+        assert_eq!(Cue::Action.delay(), std::time::Duration::ZERO);
+        assert!(Cue::Shutter(ShutterSound::Classic).delay() > std::time::Duration::ZERO);
     }
 
     #[test]
@@ -429,7 +470,7 @@ mod tests {
 
     #[test]
     fn the_classic_shutter_starts_on_its_click() {
-        let whole = untrimmed(ShutterSound::Classic).unwrap();
+        let whole = decoded(CUE).unwrap();
         let trimmed = clip(ShutterSound::Classic).unwrap();
         let channels = usize::from(trimmed.channels);
         let ms = |samples: usize| samples / channels * 1000 / trimmed.rate as usize;
