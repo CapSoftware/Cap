@@ -138,18 +138,22 @@ pub enum AfterCapture {
 }
 
 impl AfterCapture {
-    /// The screenshot card's after-capture actions for this one capture:
-    /// only what the shortcut names. Pin runs through the pin hook in
-    /// [`after_capture_extras`], so it asks the card for nothing.
-    pub fn card_actions(self) -> crate::screenshot_card::settings::AfterCapture {
-        crate::screenshot_card::settings::AfterCapture {
-            show_card: false,
-            copy: self == Self::Copy,
-            save: self == Self::Save,
-            upload: false,
-            open_editor: self == Self::Annotate,
-            pin: false,
+    /// This capture's after-capture actions: the person's After Capture
+    /// settings plus the one the shortcut names, as the reference does since
+    /// its 4.3. Pin runs through the pin hook in [`after_capture_extras`], so
+    /// the card does not pin it a second time.
+    pub fn card_actions(
+        self,
+        settings: crate::screenshot_card::settings::AfterCapture,
+    ) -> crate::screenshot_card::settings::AfterCapture {
+        let mut after = settings;
+        match self {
+            Self::Copy => after.copy = true,
+            Self::Save => after.save = true,
+            Self::Annotate => after.open_editor = true,
+            Self::Pin => after.pin = false,
         }
+        after
     }
 
     /// The after-capture setting this capture behaves as. Pin saves, then
@@ -552,13 +556,22 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_area_shortcut_asks_the_card_for_its_one_action() {
-        let copy = AfterCapture::Copy.card_actions();
-        assert!(copy.copy && !copy.show_card && !copy.save && !copy.open_editor);
-        assert!(AfterCapture::Save.card_actions().save);
-        assert!(AfterCapture::Annotate.card_actions().open_editor);
-        let pin = AfterCapture::Pin.card_actions();
-        assert!(!pin.pin && !pin.copy && !pin.save && !pin.show_card);
+    fn a_capture_area_shortcut_adds_its_action_to_after_capture() {
+        use crate::screenshot_card::settings::AfterCapture as Card;
+        let settings = Card {
+            show_card: true,
+            copy: false,
+            save: false,
+            upload: false,
+            open_editor: false,
+            pin: true,
+        };
+        let copy = AfterCapture::Copy.card_actions(settings);
+        assert!(copy.copy && copy.show_card, "the settings still run");
+        assert!(AfterCapture::Save.card_actions(settings).save);
+        assert!(AfterCapture::Annotate.card_actions(settings).open_editor);
+        let pin = AfterCapture::Pin.card_actions(settings);
+        assert!(!pin.pin && pin.show_card, "pinned once, by the pin hook");
     }
 
     #[test]

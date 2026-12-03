@@ -8258,11 +8258,11 @@ pub fn screenshot_finished(
         return;
     };
 
-    // A "Capture Area & ..." shortcut decides this one capture's actions
-    // instead of the after-capture settings.
+    // A "Capture Area & ..." shortcut adds its action to the after-capture
+    // settings for this one capture.
     let mut card_settings = crate::screenshot_card::settings::Settings::load();
     if let Some(after) = after_capture {
-        card_settings.after = after.card_actions();
+        card_settings.after = after.card_actions(card_settings.after);
     }
     // With its own card on, a screenshot no longer joins the Studio stack.
     let studio_card = !rule_deletes && !card_settings.after.show_card;
