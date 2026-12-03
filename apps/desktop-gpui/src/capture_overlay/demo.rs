@@ -45,9 +45,9 @@ pub fn run(cx: &mut App) {
 }
 
 /// For the parity rig, which drives the pointer with the same synthetic
-/// events as the reference recording: opens a picker whenever the file named
-/// by `CAP_DEMO_TRIGGER` appears (its text: `area`, `timer`, `window` or
-/// `quit`), and appends `<host seconds> url cap://<kind>` to `$EVLOG` on the
+/// events as the reference recording: opens a picker, or takes a fullscreen
+/// shot, whenever the file named by `CAP_DEMO_TRIGGER` appears (its text:
+/// `area`, `timer`, `window`, `display` or `quit`), and appends `<host seconds> url cap://<kind>` to `$EVLOG` on the
 /// clock the recorder stamps frames with.
 async fn listen(cx: &mut AsyncApp) {
     let Ok(trigger) = std::env::var("CAP_DEMO_TRIGGER") else {
@@ -75,6 +75,17 @@ async fn listen(cx: &mut AsyncApp) {
             "timer" => cx.update(super::start_self_timer),
             "window" => cx.update(|cx| {
                 crate::app_windows::arm_screenshot_picker(TargetType::Window, cx)
+            }),
+            // What the Capture Fullscreen shortcut does.
+            "display" => cx.update(|cx| {
+                let display = scap_targets::Display::get_containing_cursor()
+                    .unwrap_or_else(scap_targets::Display::primary);
+                crate::screenshot::take_screenshot(
+                    cap_recording::sources::screen_capture::ScreenCaptureTarget::Display {
+                        id: display.id(),
+                    },
+                    cx,
+                );
             }),
             "quit" => return,
             other => tracing::warn!(kind = other, "capture demo: unknown trigger"),
