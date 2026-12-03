@@ -53,6 +53,10 @@ const CHIP_WINDOW: (f32, f32) = (180., 25.);
 const CHIP_INSET: f32 = 15.;
 const INDICATOR_SIZE: (f32, f32) = (24., 46.);
 const INDICATOR_INSET: f32 = 15.;
+/// "Please slow down..." sits on the region with the pointer near its
+/// lower-left, as measured in the reference.
+const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
+const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 const OVERLAY_FADE: Duration = Duration::from_millis(155);
 const PREVIEW_FADE: Duration = Duration::from_millis(330);
 const PREVIEW_WIDTH: f32 = 300.;
@@ -282,7 +286,6 @@ pub(crate) fn handle_knob(
 pub(crate) fn picker_controls(
     crop: (f32, f32, f32, f32),
     display: (f32, f32),
-    display_id: DisplayId,
     on_start: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
     let (x, y, width, height) = crop;
@@ -317,9 +320,11 @@ pub(crate) fn picker_controls(
                 .absolute()
                 .right(px(HELP_INSET))
                 .on_mouse_down(gpui::MouseButton::Left, keep_press)
-                .on_click(move |_, _, cx| {
-                    let then = GuideThen::StartPicker(display_id.clone());
-                    cx.defer(move |cx| open_guide(then, None, cx));
+                .on_click(|_, _, cx| {
+                    cx.defer(|cx| {
+                        app_windows::dismiss_target_overlays(cx);
+                        open_guide(GuideThen::ChooseArea, None, cx);
+                    });
                 }),
         )
         .into_any_element()
@@ -574,6 +579,7 @@ struct Report {
     cursor_outside: bool,
     auto_ended: bool,
     grab_failed: bool,
+    pointer: Option<(f64, f64)>,
 }
 
 struct Shared {
@@ -748,6 +754,9 @@ fn run_capture(
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
             report.grab_failed = false;
+            if step == Step::Lost {
+                report.pointer = cursor_position();
+            }
         }
 
         if let Some(rest) = FRAME_INTERVAL.checked_sub(tick.elapsed()) {
@@ -1127,6 +1136,7 @@ pub struct ScrollSession {
     preview_generation: u64,
     preview_box: Option<(Rect, Side)>,
     status_top: Option<f64>,
+    pointer: Option<(f64, f64)>,
     chip: Option<gpui::AnyWindowHandle>,
     _tick: Task<()>,
 }
@@ -1189,6 +1199,10 @@ impl ScrollSession {
             };
             if snapshot != self.snapshot {
                 self.snapshot = snapshot;
+                changed = true;
+            }
+            if report.pointer != self.pointer {
+                self.pointer = report.pointer;
                 changed = true;
             }
             if std::mem::take(&mut report.auto_ended) && self.auto {
@@ -1310,6 +1324,7 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
             preview_generation: 0,
             preview_box,
             status_top,
+            pointer: None,
             chip: None,
             _tick: tick,
         }
@@ -1729,7 +1744,38 @@ impl Render for Backdrop {
                 .h(px(h.max(0.) as f32))
                 .bg(DIM)
         };
+        let bands = [
+            band(0., 0., display.width, s.y),
+            band(0., s.bottom(), display.width, display.height - s.bottom()),
+            band(0., s.y, s.x, s.height),
+            band(s.right(), s.y, display.width - s.right(), s.height),
+        ];
         let status = session.status();
+        let slow_down_at = session
+            .pointer
+            .filter(|_| status == Status::SlowDown && IN_REGION_PANELS)
+            .map(|(x, y)| (x - display.x, y - display.y));
+        if let Some((x, y)) = slow_down_at {
+            return div().size_full().relative().children(bands).child(
+                div()
+                    .absolute()
+                    .left(px((x - SLOW_DOWN_ANCHOR.0) as f32))
+                    .top(px((y - SLOW_DOWN_ANCHOR.1) as f32))
+                    .w(px(SLOW_DOWN_SIZE.0))
+                    .h(px(SLOW_DOWN_SIZE.1))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(gpui::rgb(0x4d4d4d))
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(LIGHT_TEXT)
+                    .font_family(crate::theme::UI_FONT)
+                    .locale_font()
+                    .child(tr::scrolling_capture::slow_down()),
+            );
+        }
         let status_pill = status.text().zip(session.status_top).map(|(text, top)| {
             div()
                 .absolute()
@@ -1743,15 +1789,7 @@ impl Render for Backdrop {
         div()
             .size_full()
             .relative()
-            .child(band(0., 0., display.width, s.y))
-            .child(band(
-                0.,
-                s.bottom(),
-                display.width,
-                display.height - s.bottom(),
-            ))
-            .child(band(0., s.y, s.x, s.height))
-            .child(band(s.right(), s.y, display.width - s.right(), s.height))
+            .children(bands)
             .children(status_pill)
     }
 }
@@ -2019,7 +2057,6 @@ impl Render for Bar {
 enum GuideThen {
     ChooseArea,
     StartCapture,
-    StartPicker(DisplayId),
 }
 
 const GUIDE_PAGES: usize = 4;
@@ -2141,9 +2178,6 @@ fn finish_guide(then: GuideThen, cx: &mut App) {
     match then {
         GuideThen::ChooseArea => choose_area(cx),
         GuideThen::StartCapture => with_session(cx, |session, cx| session.start_capture(cx)),
-        GuideThen::StartPicker(display) => {
-            app_windows::start_from_overlay(Some(display), cx);
-        }
     }
 }
 
@@ -2214,18 +2248,35 @@ fn guide_page(page: usize) -> (&'static str, Vec<&'static str>, Vec<Sketch>) {
     }
 }
 
-const GUIDE_BACKGROUND: gpui::Hsla = gpui::Hsla {
-    h: 0.62,
-    s: 0.11,
-    l: 0.145,
-    a: 1.,
-};
-const GUIDE_BODY: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.58,
-    a: 1.,
-};
+/// The guide follows the system appearance: dark (33,35,41) or white, with
+/// a slightly deeper band along the bottom.
+struct GuidePalette {
+    background: gpui::Hsla,
+    foot: gpui::Hsla,
+    title: gpui::Hsla,
+    body: gpui::Hsla,
+}
+
+impl GuidePalette {
+    fn for_appearance(appearance: gpui::WindowAppearance) -> Self {
+        let rgb = |value: u32| gpui::Hsla::from(gpui::rgb(value));
+        match appearance {
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Self {
+                background: rgb(0xffffff),
+                foot: rgb(0xe9e9e9),
+                title: rgb(0x000000),
+                body: rgb(0x7f7f7f),
+            },
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Self {
+                background: rgb(0x212329),
+                foot: rgb(0x1e2025),
+                title: rgb(0xffffff),
+                body: rgb(0x949494),
+            },
+        }
+    }
+}
+
 const GUIDE_BUTTON: gpui::Hsla = gpui::Hsla {
     h: 0.616,
     s: 0.91,
@@ -2346,7 +2397,8 @@ fn sketch_card(sketch: Sketch) -> gpui::Div {
 const SKETCH_SIZE: (f32, f32) = (150., 115.);
 
 impl Render for Guide {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = GuidePalette::for_appearance(window.appearance());
         let (title, lines, sketches) = guide_page(self.page);
         let last = self.page + 1 == GUIDE_PAGES;
         let next = div()
@@ -2379,7 +2431,7 @@ impl Render for Guide {
                         .gap(px(8.))
                         .text_size(px(15.))
                         .line_height(px(22.))
-                        .text_color(LIGHT_TEXT)
+                        .text_color(palette.title)
                         .child(div().flex_none().child("•"))
                         .child(div().flex_1().min_w_0().child(*line)),
                 );
@@ -2393,7 +2445,7 @@ impl Render for Guide {
                     div()
                         .text_size(px(15.))
                         .line_height(px(20.))
-                        .text_color(GUIDE_BODY)
+                        .text_color(palette.body)
                         .child(lines[0]),
                 )
                 .child(list)
@@ -2405,7 +2457,7 @@ impl Render for Guide {
                 .text_center()
                 .text_size(px(15.))
                 .line_height(px(20.))
-                .text_color(GUIDE_BODY)
+                .text_color(palette.body)
                 .child(lines[0])
         };
         let sketches = (!sketches.is_empty()).then(|| {
@@ -2419,7 +2471,11 @@ impl Render for Guide {
         });
         div()
             .size_full()
-            .bg(GUIDE_BACKGROUND)
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(palette.background, 0.8),
+                gpui::linear_color_stop(palette.foot, 1.),
+            ))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .flex()
@@ -2439,7 +2495,7 @@ impl Render for Guide {
                         div()
                             .text_size(px(28.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(LIGHT_TEXT)
+                            .text_color(palette.title)
                             .child(title),
                     )
                     .child(body),
