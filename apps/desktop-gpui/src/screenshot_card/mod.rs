@@ -2060,15 +2060,19 @@ impl Stack {
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |stack, cx| {
+                let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 if let Some(card) = stack.card_mut(id) {
                     match made {
                         Ok(made) => {
                             // The card draws the thumbnails from now on:
                             // the full-size capture (unless its preview is
                             // up) and any older thumbnails can go.
-                            let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
-                            let mut spent: Vec<PathBuf> =
-                                card.sharp.iter().chain(card.blurred.iter()).cloned().collect();
+                            let mut spent: Vec<PathBuf> = card
+                                .sharp
+                                .iter()
+                                .chain(card.blurred.iter())
+                                .cloned()
+                                .collect();
                             if !previewing {
                                 spent.push(card.png.clone());
                                 spent.extend(card.edited.clone());
