@@ -485,7 +485,7 @@ pub fn cancel_countdown(cx: &mut App) -> bool {
         return false;
     }
     tracing::info!("self-timer countdown cancelled");
-    crate::app_windows::dismiss_target_overlays(cx);
+    crate::app_windows::dismiss_target_overlays_for_next_picker(cx);
     true
 }
 

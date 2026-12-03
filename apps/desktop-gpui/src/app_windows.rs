@@ -2728,6 +2728,19 @@ pub fn dismiss_target_overlays(cx: &mut App) {
     }
 }
 
+/// The picker goes as on Esc, but the main window it hid stays hidden for the
+/// capture asked for next: a picker that opens keeps the visibility saved
+/// when this one opened, rather than the main window showing in between.
+pub fn dismiss_target_overlays_for_next_picker(cx: &mut App) {
+    let windows = cx.global_mut::<AppWindows>();
+    let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+    let was_visible = windows.main_visible_before_picker;
+    dismiss_target_overlays(cx);
+    let windows = cx.global_mut::<AppWindows>();
+    windows.main_hidden_for_picker = hidden;
+    windows.main_visible_before_picker = was_visible;
+}
+
 /// A picker reopened over one that already hid the main window keeps the
 /// visibility saved when the first one opened.
 fn picker_start_visibility(
