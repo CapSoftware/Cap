@@ -2587,8 +2587,9 @@ pub fn dismiss_target_overlays(cx: &mut App) {
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
     let keep_hidden = crate::store::GeneralSettings::load().keep_main_hidden_on_cancel;
-    tracing::info!(hidden, was_visible, idle, keep_hidden, "picker dismissed");
-    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden) {
+    let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
+    tracing::info!(hidden, was_visible, idle, keep_hidden, screenshot, "picker dismissed");
+    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden, screenshot) {
         show_main_window(cx);
     }
 }
@@ -2607,13 +2608,16 @@ fn picker_start_visibility(
     }
 }
 
+/// A screenshot picker puts the main window back as it found it: a closed
+/// one stays closed, whatever `keepMainHiddenOnCancel` says.
 fn reveal_main_after_picker_cancel(
     hidden_for_picker: bool,
     was_visible: bool,
     idle: bool,
     keep_hidden: bool,
+    screenshot: bool,
 ) -> bool {
-    hidden_for_picker && idle && (was_visible || !keep_hidden)
+    hidden_for_picker && idle && (was_visible || !(keep_hidden || screenshot))
 }
 
 /// Drop the picker overlays under macOS's own prompts while one is asking
@@ -10003,12 +10007,22 @@ mod tests {
 
     #[test]
     fn cancelling_a_picker_keeps_main_hidden_only_when_asked() {
-        assert!(reveal_main_after_picker_cancel(true, false, true, false));
-        assert!(reveal_main_after_picker_cancel(true, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, false, true, true));
-        assert!(reveal_main_after_picker_cancel(true, true, true, true));
-        assert!(!reveal_main_after_picker_cancel(false, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, false, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, false));
+        assert!(!reveal_main_after_picker_cancel(false, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, true, false, false, false));
+    }
+
+    #[test]
+    fn cancelling_a_screenshot_picker_leaves_main_as_it_was() {
+        // Closed before the picker: stays closed, with or without the setting.
+        assert!(!reveal_main_after_picker_cancel(true, false, true, false, true));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, true));
+        // Open before: comes back.
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, true));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, true));
     }
 
     #[test]

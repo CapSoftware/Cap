@@ -279,6 +279,21 @@ fn a_real_right_click_is_not_taken_for_a_control_click() {
 }
 
 #[test]
+fn only_screenshot_pickers_grab_the_screen_before_opening() {
+    use crate::main_window::{Mode, TargetType};
+    assert_eq!(opening_grab(TargetType::Area, Mode::Screenshot, true), Some(OpeningGrab::Freeze));
+    assert_eq!(opening_grab(TargetType::Window, Mode::Screenshot, true), Some(OpeningGrab::Freeze));
+    // Freeze off: the area picker's glass starts from a still; the window
+    // picker draws on the live screen with nothing to wait for.
+    assert_eq!(opening_grab(TargetType::Area, Mode::Screenshot, false), Some(OpeningGrab::Backdrop));
+    assert_eq!(opening_grab(TargetType::Window, Mode::Screenshot, false), None);
+    assert_eq!(opening_grab(TargetType::Display, Mode::Screenshot, true), None);
+    // Recording pickers never wait.
+    assert_eq!(opening_grab(TargetType::Area, Mode::Studio, true), None);
+    assert_eq!(opening_grab(TargetType::Window, Mode::Instant, false), None);
+}
+
+#[test]
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));

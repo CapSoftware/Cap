@@ -384,6 +384,10 @@ pub fn crop_frozen(crop: &FrozenCrop) -> Option<image::DynamicImage> {
 struct CaptureState {
     /// Display id -> the still the picker shows instead of the live screen.
     frozen: HashMap<String, Arc<RenderImage>>,
+    /// Display id -> a still taken as the picker opened with Freeze off: the
+    /// glass and magnifier start from it, so the overlay never has to step
+    /// out of captures to take its first one.
+    backdrop: HashMap<String, Arc<RenderImage>>,
     freezing: bool,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
@@ -437,6 +441,13 @@ pub fn frozen_frame(display: &DisplayId, cx: &App) -> Option<Arc<RenderImage>> {
         .cloned()
 }
 
+pub fn opening_backdrop(display: &DisplayId, cx: &App) -> Option<Arc<RenderImage>> {
+    cx.try_global::<CaptureState>()?
+        .backdrop
+        .get(&display.to_string())
+        .cloned()
+}
+
 pub fn armed_timer(cx: &App) -> Option<u32> {
     cx.try_global::<CaptureState>()?.timer
 }
@@ -460,16 +471,39 @@ pub fn picker_closed(cx: &mut App) {
     }
     let current = state(cx);
     current.frozen.clear();
+    current.backdrop.clear();
     current.freeze_tried = false;
     current.timer = None;
     current.countdown = None;
 }
 
-/// Freeze the screen before a Screenshot picker opens over it, when the
-/// setting asks. True when a freeze is under way: the picker opens once it
-/// is done, through `reopen`. `clear_screen` runs first and hides Cap's own
-/// windows; it answers whether any was on screen, which then gets a moment
-/// to leave before the grab.
+/// What a Screenshot picker grabs of the screen before it opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OpeningGrab {
+    /// Freeze on: the still the picker shows.
+    Freeze,
+    /// Freeze off, Area: the still its glass and magnifier start from.
+    Backdrop,
+}
+
+pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Option<OpeningGrab> {
+    if recording_mode != Mode::Screenshot {
+        return None;
+    }
+    match mode {
+        TargetType::Area | TargetType::Window if freeze => Some(OpeningGrab::Freeze),
+        // The window picker draws only its tint, over the live screen.
+        TargetType::Area => Some(OpeningGrab::Backdrop),
+        _ => None,
+    }
+}
+
+/// Grab the screen before a Screenshot picker opens over it: to freeze it
+/// when the setting asks, and otherwise for the area picker's glass. True
+/// when a grab is under way: the picker opens once it is done, through
+/// `reopen`. `clear_screen` runs first and hides Cap's own windows; it
+/// answers whether any was on screen, which then gets a moment to leave
+/// before the grab.
 pub fn freeze_first(
     mode: TargetType,
     recording_mode: Mode,
@@ -477,19 +511,18 @@ pub fn freeze_first(
     reopen: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) -> bool {
-    let wanted = recording_mode == Mode::Screenshot
-        && matches!(mode, TargetType::Area | TargetType::Window)
-        && armed_timer(cx).is_none()
-        && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty()
-        && CaptureSettings::load().freeze_enabled();
-    if !wanted {
+    let first = armed_timer(cx).is_none()
+        && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty();
+    let Some(grab) = opening_grab(mode, recording_mode, CaptureSettings::load().freeze_enabled())
+        .filter(|_| first)
+    else {
         return false;
-    }
+    };
     let current = state(cx);
     if current.freezing {
         return true;
     }
-    if current.freeze_tried || !current.frozen.is_empty() {
+    if current.freeze_tried || !current.frozen.is_empty() || !current.backdrop.is_empty() {
         return false;
     }
     current.freezing = true;
@@ -497,6 +530,12 @@ pub fn freeze_first(
     // What clears the screen first, and a signal for anything that paints
     // over it (the desktop icon covers) before the grab.
     let (settle, covered) = clear_screen(cx);
+    // Waiting for Cap's own windows to leave only pays for a freeze: the
+    // glass takes its own capture instead, and the picker opens at once.
+    if settle && grab == OpeningGrab::Backdrop {
+        state(cx).freezing = false;
+        return false;
+    }
     let displays = scap_targets::Display::list();
     let started = Instant::now();
     cx.spawn(async move |cx| {
@@ -528,15 +567,26 @@ pub fn freeze_first(
                 );
             }
         }
-        tracing::info!(
-            displays = frozen.len(),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "screen frozen for the screenshot picker"
-        );
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        match grab {
+            OpeningGrab::Freeze => tracing::info!(
+                displays = frozen.len(),
+                elapsed_ms,
+                "screen frozen for the screenshot picker"
+            ),
+            OpeningGrab::Backdrop => tracing::info!(
+                displays = frozen.len(),
+                elapsed_ms,
+                "screen grabbed for the screenshot picker's glass"
+            ),
+        }
         cx.update(|cx| {
             let current = state(cx);
             current.freezing = false;
-            current.frozen = frozen;
+            match grab {
+                OpeningGrab::Freeze => current.frozen = frozen,
+                OpeningGrab::Backdrop => current.backdrop = frozen,
+            }
             reopen(cx);
         });
     })
