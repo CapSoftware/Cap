@@ -32,6 +32,7 @@ class LocalDataTest {
                 .uiAutomation
                 .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
+        manager.cancelAll()
     }
 
     @After
@@ -57,7 +58,7 @@ class LocalDataTest {
         manager.activeNotifications
             .filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
             .map { it.tag }
-            .sorted()
+            .sortedWith(nullsFirst(naturalOrder()))
 
     @Test
     fun removingLocalDataTakesDownEveryNotificationTheAppPosted() {

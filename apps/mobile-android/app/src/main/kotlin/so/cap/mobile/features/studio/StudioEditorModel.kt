@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -11,11 +13,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.Cut
 import so.cap.kit.EditTimeline
+import so.cap.kit.InsetSpan
+import so.cap.kit.SocialAspect
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioZoom
 import so.cap.kit.TrimEdge
 import so.cap.kit.UndoHistory
+import so.cap.kit.ZoomSegment
+import so.cap.kit.editingReframe
+import so.cap.kit.reframed
 import so.cap.mobile.features.edit.PreviewListener
 import so.cap.mobile.features.edit.PreviewPlayback
 import so.cap.mobile.features.edit.TimelineEditing
@@ -33,6 +40,16 @@ class StudioEditorModel(
         CAPTIONS,
     }
 
+    sealed interface ZoomAnalysis {
+        data object Idle : ZoomAnalysis
+
+        data class Running(val progress: Float) : ZoomAnalysis
+
+        data class Finished(val found: Int) : ZoomAnalysis
+
+        data object Failed : ZoomAnalysis
+    }
+
     var history by mutableStateOf(UndoHistory(initial))
         private set
 
@@ -48,6 +65,15 @@ class StudioEditorModel(
         private set
 
     var selectedZoom: Int? by mutableStateOf(null)
+        private set
+
+    var reframe: SocialAspect? by mutableStateOf(null)
+        private set
+
+    val shown: StudioProject
+        get() = project.reframed(reframe)
+
+    var analysis: ZoomAnalysis by mutableStateOf(ZoomAnalysis.Idle)
         private set
 
     override var outputTime by mutableDoubleStateOf(0.0)
@@ -70,6 +96,7 @@ class StudioEditorModel(
 
     private var trimPreview: EditTimeline? by mutableStateOf(null)
     private var settling: Job? = null
+    private var suggesting: Job? = null
 
     var playback: PreviewPlayback? = null
         set(value) {
@@ -95,6 +122,9 @@ class StudioEditorModel(
 
     val zoom: StudioZoom
         get() = StudioLayout.zoom(project.zoomSegments, outputTime)
+
+    val insets: InsetSpan?
+        get() = project.insetsAt(outputTime)
 
     val canUndo: Boolean
         get() = history.canUndo
@@ -122,6 +152,14 @@ class StudioEditorModel(
         draft = next
     }
 
+    fun showReframe(aspect: SocialAspect?) {
+        reframe = aspect
+    }
+
+    fun changeShown(next: StudioProject) = change(project.editingReframe(reframe, next))
+
+    fun adjustShown(next: StudioProject) = adjust(project.editingReframe(reframe, next))
+
     fun finishAdjusting() {
         val next = draft ?: return
         draft = null
@@ -139,6 +177,45 @@ class StudioEditorModel(
         val zoom = selectedZoom?.let { project.zoomSegments[it] } ?: return
         if (!zoom.contains(outputTime))
             seek(zoom.start + minOf(zoom.duration / 2, StudioLayout.ZOOM_RAMP))
+    }
+
+    fun suggestZooms(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {
+        if (suggesting?.isActive == true) return
+        analysis = ZoomAnalysis.Running(0f)
+        suggesting = scope.launch {
+            val found =
+                try {
+                    find { analysis = ZoomAnalysis.Running(it) }
+                } catch (failure: CancellationException) {
+                    analysis = ZoomAnalysis.Idle
+                    throw failure
+                } catch (_: IOException) {
+                    analysis = ZoomAnalysis.Failed
+                    return@launch
+                }
+            val selected = selectedZoom?.let { project.zoomSegments.getOrNull(it) }
+            val first = !history.current.zoomsSuggested
+            if (first) history = history.mapping { it.copy(zoomsSuggested = true) }
+            draft = draft?.copy(zoomsSuggested = true)?.suggestingZooms(found)
+            val next = history.current.suggestingZooms(found)
+            if (next != history.current) commit(next) else if (first) onChange(history.current)
+            selectedZoom = selected?.let { project.zoomSegments.indexOf(it) }?.takeIf { it >= 0 }
+            analysis = ZoomAnalysis.Finished(next.zoomSegments.count { it.suggested })
+        }
+    }
+
+    fun suggestZoomsOnOpen(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) {
+        if (!history.current.zoomsSuggested) suggestZooms(find)
+    }
+
+    fun stopSuggesting() {
+        suggesting?.cancel()
+        analysis = ZoomAnalysis.Idle
+    }
+
+    fun keepZoom() {
+        val index = selectedZoom ?: return
+        change(project.keepingZoom(index))
     }
 
     fun deleteZoom() {

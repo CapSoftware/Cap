@@ -22,6 +22,7 @@ open class CapApplication : Application() {
         SpeechModels(this, SpeechPreferences(filesDir.resolve("datastore/speech.preferences_pb")))
     }
     val nowPlaying = NowPlaying()
+    open val overlayFoldMillis: Long? = 3_000L
     private var provider = lazy {
         AppServices(this, CapEnvironment.PRODUCTION, imageCache, playback, capture, speech)
     }

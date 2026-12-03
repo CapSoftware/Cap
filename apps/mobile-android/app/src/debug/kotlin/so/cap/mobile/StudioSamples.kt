@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,8 +41,15 @@ import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
 import so.cap.kit.CutList
+import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
+import so.cap.kit.InsetRect
+import so.cap.kit.InsetSpan
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
+import so.cap.kit.SocialAspect
 import so.cap.kit.SpeechCatalogue
 import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
@@ -67,20 +76,38 @@ fun sampleStudioProject(): StudioProject =
                 screen = StudioTrack(1080, 2340),
                 camera = StudioTrack(720, 1280),
                 microphone = true,
+                insets = listOf(InsetSpan(0.0, SampleInsets, SampleBarColor)),
             ),
+    )
+
+val SampleInsets = ScreenInsets(1080, 2340, 110, listOf(InsetRect(510, 25, 570, 85)))
+val SampleBarColor = Rgb(0xF7, 0xF7, 0xFA)
+
+@Composable
+fun sampleDevice(device: DeviceStyle): DeviceStyle =
+    device.copy(
+        finish =
+            if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) DeviceFinish.DARK
+            else DeviceFinish.LIGHT
     )
 
 @Composable
 fun StudioEditorSample(
     tool: StudioEditorModel.Tool,
+    device: DeviceStyle = DeviceStyle(),
     overlay: (@Composable (Modifier) -> Unit)? = null,
     captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val style = sampleDevice(device)
     val model =
-        remember(tool) {
-            StudioEditorModel(sampleStudioProject(), scope) {}
+        remember(tool, style) {
+            val project = sampleStudioProject()
+            StudioEditorModel(
+                    project.copy(background = project.background.copy(device = style)),
+                    scope,
+                ) {}
                 .also {
                     it.choose(tool)
                     prepare(it)
@@ -90,12 +117,20 @@ fun StudioEditorSample(
         model = model,
         filmstrip = null,
         onClose = {},
+        onSuggestZooms = {},
         onExport = {},
         camera = { SampleCamera(it) },
         overlay = overlay,
         captions = { captions(model, it) },
         screen = { SampleScreen(it) },
     )
+}
+
+@Composable
+fun ReframeSample(aspect: SocialAspect) {
+    StudioEditorSample(StudioEditorModel.Tool.CAMERA, DeviceStyle(frame = true)) {
+        it.showReframe(aspect)
+    }
 }
 
 @Composable
@@ -119,11 +154,40 @@ fun SampleCamera(modifier: Modifier) {
 fun SampleScreen(modifier: Modifier) {
     BoxWithConstraints(modifier.background(Color(0xFFF7F7FA)).clipToBounds()) {
         val scale = maxWidth / SAMPLE_WIDTH
-        SampleApp(
+        Box(
             Modifier.requiredSize(SAMPLE_WIDTH, SAMPLE_WIDTH * 2340f / 1080f).graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
+        ) {
+            SampleApp(Modifier.fillMaxSize())
+            CapturedStatusBar()
+        }
+    }
+}
+
+@Composable
+private fun CapturedStatusBar() {
+    Row(
+        Modifier.fillMaxWidth().height(SAMPLE_WIDTH * 110f / 1080f).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("12:07", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.Black)
+        repeat(3) {
+            Box(
+                Modifier.padding(start = 6.dp)
+                    .size(10.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFF6C6C70))
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Text("62%", fontSize = 12.sp, color = Color.Black)
+        Box(
+            Modifier.padding(start = 4.dp)
+                .size(width = 7.dp, height = 12.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color(0xFF6C6C70))
         )
     }
 }

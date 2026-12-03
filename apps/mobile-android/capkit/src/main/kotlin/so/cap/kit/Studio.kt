@@ -36,6 +36,7 @@ data class BackgroundConfiguration(
     val padding: Double = Studio.DEFAULT_PADDING,
     val rounding: Double = Studio.DEFAULT_ROUNDING,
     val shadow: Double = Studio.DEFAULT_SHADOW,
+    val device: DeviceStyle = DeviceStyle(),
 )
 
 @Serializable
@@ -80,6 +81,7 @@ data class ZoomSegment(
     val amount: Double = Studio.DEFAULT_ZOOM,
     val x: Double = 0.5,
     val y: Double = 0.5,
+    val suggested: Boolean = false,
 ) {
     val duration: Double
         get() = end - start
@@ -96,6 +98,7 @@ data class StudioRecording(
     val camera: StudioTrack? = null,
     val microphone: Boolean = false,
     val cameraOffset: Double = 0.0,
+    val insets: List<InsetSpan> = emptyList(),
 )
 
 @Serializable
@@ -110,12 +113,19 @@ data class StudioProject(
     val camera: CameraConfiguration = CameraConfiguration(),
     val zoomSegments: List<ZoomSegment> = emptyList(),
     val captions: CaptionSettings = CaptionSettings(),
+    val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
+    val zoomsSuggested: Boolean = false,
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)
 
     val showsCamera: Boolean
         get() = recording.camera != null && !camera.hide
+
+    fun insetsAt(output: Double): InsetSpan? {
+        val source = timeline.sourceTime(output)
+        return recording.insets.lastOrNull { it.start <= source } ?: recording.insets.firstOrNull()
+    }
 
     fun editing(timeline: EditTimeline): StudioProject {
         val length = timeline.outputDuration
@@ -190,8 +200,34 @@ data class StudioProject(
                                 ),
                             x = zoom.x.coerceIn(0.0, 1.0),
                             y = zoom.y.coerceIn(0.0, 1.0),
+                            suggested = false,
                         )
                     else current
+                }
+        )
+
+    fun suggestingZooms(found: List<ZoomSegment>): StudioProject {
+        val timeline = timeline
+        val placed = zoomSegments.filterNot { it.suggested }.toMutableList()
+        for (zoom in found) {
+            val piece =
+                timeline.clips
+                    .map { clip -> maxOf(zoom.start, clip.start) to minOf(zoom.end, clip.end) }
+                    .filter { (start, end) -> end - start >= Studio.MIN_ZOOM }
+                    .maxByOrNull { (start, end) -> end - start } ?: continue
+            val start = timeline.outputTime(piece.first)
+            val end = timeline.outputTime(piece.second)
+            if (placed.any { start < it.end && it.start < end }) continue
+            placed += zoom.copy(start = start, end = end, suggested = true)
+        }
+        return copy(zoomSegments = placed.sortedBy { it.start })
+    }
+
+    fun keepingZoom(index: Int): StudioProject =
+        copy(
+            zoomSegments =
+                zoomSegments.mapIndexed { position, zoom ->
+                    if (position == index) zoom.copy(suggested = false) else zoom
                 }
         )
 

@@ -1,0 +1,295 @@
+package so.cap.mobile.features.studio
+
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import so.cap.kit.AspectRatio
+import so.cap.kit.CameraPosition
+import so.cap.kit.CameraXPosition
+import so.cap.kit.CameraYPosition
+import so.cap.kit.LumaFrame
+import so.cap.kit.ReframeOverride
+import so.cap.kit.SocialAspect
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
+import so.cap.kit.ZoomSegment
+import so.cap.kit.reframed
+import so.cap.mobile.app.ModelClock
+
+class StudioEditorModelTest {
+    private val clock = ModelClock()
+    private val saved = mutableListOf<StudioProject>()
+
+    private fun project(vararg zooms: ZoomSegment) =
+        StudioProject(
+            id = "p",
+            title = "Studio Recording",
+            createdAt = 0,
+            recording = StudioRecording(20.0, StudioTrack(1080, 2340)),
+            zoomSegments = zooms.toList(),
+        )
+
+    private fun model(vararg zooms: ZoomSegment) = opened(project(*zooms))
+
+    private fun opened(project: StudioProject, scope: CoroutineScope = clock.scope) =
+        StudioEditorModel(project, scope) { saved += it }
+
+    private fun screen(typing: Boolean): List<LumaFrame> {
+        val pixels = ByteArray(WIDTH * HEIGHT) { 235.toByte() }
+        fun fill(x: Int, y: Int, w: Int, h: Int, luma: Int) {
+            for (row in y until y + h) for (col in x until x + w) pixels[row * WIDTH + col] =
+                luma.toByte()
+        }
+        fill(FIELD_LEFT, FIELD_TOP, FIELD_WIDTH, FIELD_HEIGHT, 250)
+        return List(FRAMES) { step ->
+            val typed = step - TYPING_FROM
+            if (typing && typed in 0 until CHARACTERS) fill(12 + typed * 6, 63, 4, 8, 30)
+            LumaFrame(step * STEP, WIDTH, HEIGHT, pixels.copyOf())
+        }
+    }
+
+    private suspend fun analyse(frames: List<LumaFrame>, report: (Float) -> Unit) =
+        findZooms(DURATION, report) { emit -> frames.forEach(emit) }
+
+    private fun ZoomSegment.isOnTheField() =
+        x * WIDTH in FIELD_LEFT.toDouble()..(FIELD_LEFT + FIELD_WIDTH).toDouble() &&
+            y * HEIGHT in FIELD_TOP.toDouble()..(FIELD_TOP + FIELD_HEIGHT).toDouble()
+
+    @Test
+    fun suggestionsArriveWithoutMovingTheSelectedZoom() {
+        val model = model(ZoomSegment(10.0, 12.0))
+        val frames = screen(typing = true)
+        val resume = CompletableDeferred<Unit>()
+        model.suggestZooms { report ->
+            findZooms(DURATION, report) { emit ->
+                frames.take(HALF).forEach(emit)
+                resume.await()
+                frames.drop(HALF).forEach(emit)
+            }
+        }
+        assertEquals(
+            StudioEditorModel.ZoomAnalysis.Running((frames[HALF - 1].time / DURATION).toFloat()),
+            model.analysis,
+        )
+        model.choose(StudioEditorModel.Tool.ZOOM)
+        model.selectZoom(0)
+
+        resume.complete(Unit)
+
+        val (suggestion, kept) = model.project.zoomSegments
+        assertTrue(suggestion.suggested)
+        assertTrue("$suggestion", suggestion.isOnTheField() && suggestion.end <= kept.start)
+        assertEquals(ZoomSegment(10.0, 12.0), kept)
+        assertEquals(1, model.selectedZoom)
+        assertEquals(StudioEditorModel.ZoomAnalysis.Finished(1), model.analysis)
+        assertEquals(model.project, saved.last())
+    }
+
+    @Test
+    fun aSuggestionIsKeptOrDeletedWithOneTap() {
+        val model =
+            model(ZoomSegment(1.0, 3.0, suggested = true), ZoomSegment(5.0, 7.0, suggested = true))
+        model.choose(StudioEditorModel.Tool.ZOOM)
+        model.selectZoom(0)
+        model.keepZoom()
+        assertEquals(ZoomSegment(1.0, 3.0), model.project.zoomSegments[0])
+        assertEquals(0, model.selectedZoom)
+        model.selectZoom(1)
+        model.deleteZoom()
+        assertEquals(listOf(ZoomSegment(1.0, 3.0)), model.project.zoomSegments)
+        model.undo()
+        model.undo()
+        assertTrue(model.project.zoomSegments.all { it.suggested })
+    }
+
+    private fun StudioEditorModel.suggestUntilStopped(stopped: CompletableDeferred<Unit>) =
+        suggestZooms {
+            try {
+                CompletableDeferred<List<ZoomSegment>>().await()
+            } finally {
+                stopped.complete(Unit)
+            }
+        }
+
+    @Test
+    fun stoppingTheAnalysisLeavesTheProjectAlone() {
+        val model = model()
+        val stopped = CompletableDeferred<Unit>()
+        model.suggestUntilStopped(stopped)
+        model.stopSuggesting()
+        assertTrue(stopped.isCompleted)
+        assertEquals(StudioEditorModel.ZoomAnalysis.Idle, model.analysis)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun leavingTheEditorStopsTheAnalysis() {
+        val model = model()
+        val stopped = CompletableDeferred<Unit>()
+        model.suggestUntilStopped(stopped)
+        clock.scope.cancel()
+        assertTrue(stopped.isCompleted)
+        assertEquals(StudioEditorModel.ZoomAnalysis.Idle, model.analysis)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun anAnalysisCutShortRunsAgainOnReturnButNotOnceItHasFinished() {
+        val leaving = CoroutineScope(clock.dispatcher)
+        val stopped = CompletableDeferred<Unit>()
+        opened(project(), leaving).suggestZoomsOnOpen {
+            try {
+                awaitCancellation()
+            } finally {
+                stopped.complete(Unit)
+            }
+        }
+        leaving.cancel()
+        assertTrue(stopped.isCompleted)
+        assertTrue(saved.isEmpty())
+
+        val returned = opened(project())
+        returned.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
+        assertEquals(StudioEditorModel.ZoomAnalysis.Finished(1), returned.analysis)
+        assertTrue(returned.project.zoomSegments.single().isOnTheField())
+        returned.choose(StudioEditorModel.Tool.ZOOM)
+        returned.selectZoom(0)
+        returned.deleteZoom()
+        assertEquals(emptyList<ZoomSegment>(), saved.last().zoomSegments)
+        assertTrue(saved.last().zoomsSuggested)
+
+        var analysedAgain = false
+        val reopened = opened(saved.last())
+        reopened.suggestZoomsOnOpen { report ->
+            analysedAgain = true
+            analyse(screen(typing = true), report)
+        }
+        assertFalse(analysedAgain)
+        assertEquals(StudioEditorModel.ZoomAnalysis.Idle, reopened.analysis)
+        assertEquals(emptyList<ZoomSegment>(), reopened.project.zoomSegments)
+    }
+
+    @Test
+    fun undoingSuggestionsStillCountsThemAsOffered() {
+        val model = model()
+        model.suggestZoomsOnOpen { report -> analyse(screen(typing = true), report) }
+        assertEquals(1, model.project.zoomSegments.size)
+        model.undo()
+        assertEquals(emptyList<ZoomSegment>(), model.project.zoomSegments)
+        assertTrue(model.project.zoomsSuggested)
+        assertTrue(saved.last().zoomsSuggested)
+    }
+
+    @Test
+    fun anAnalysisThatFindsNothingAddsNoUndoStep() {
+        val model = model()
+        model.suggestZoomsOnOpen { report -> analyse(screen(typing = false), report) }
+        assertEquals(StudioEditorModel.ZoomAnalysis.Finished(0), model.analysis)
+        assertFalse(model.canUndo)
+        assertTrue(saved.single().zoomsSuggested)
+    }
+
+    @Test
+    fun aFailedAnalysisLeavesTheProjectAlone() {
+        val model = model(ZoomSegment(1.0, 3.0, suggested = true))
+        model.suggestZooms { throw IOException("unreadable") }
+        assertEquals(StudioEditorModel.ZoomAnalysis.Failed, model.analysis)
+        assertEquals(listOf(ZoomSegment(1.0, 3.0, suggested = true)), model.project.zoomSegments)
+        assertFalse(model.canUndo)
+    }
+
+    private val withCamera =
+        StudioProject(
+            id = "p",
+            title = "Studio Recording",
+            createdAt = 0,
+            recording =
+                StudioRecording(12.0, StudioTrack(1080, 2340), StudioTrack(720, 1280), true),
+        )
+    private val reframing = StudioEditorModel(withCamera, ModelClock().scope) { saved += it }
+    private val topLeft = CameraPosition(CameraXPosition.LEFT, CameraYPosition.TOP)
+
+    @Test
+    fun aCameraMoveIn16By9OnlyChangesTheWideFile() {
+        reframing.showReframe(SocialAspect.WIDE)
+        assertEquals(AspectRatio.WIDE, reframing.shown.aspectRatio)
+
+        reframing.changeShown(
+            reframing.shown.copy(camera = reframing.shown.camera.copy(position = topLeft))
+        )
+
+        assertEquals(topLeft, reframing.shown.camera.position)
+        assertEquals(
+            mapOf(SocialAspect.WIDE to ReframeOverride(cameraPosition = topLeft)),
+            reframing.project.reframes,
+        )
+        assertEquals(withCamera.camera, reframing.project.camera)
+        assertEquals(withCamera.aspectRatio, reframing.project.aspectRatio)
+        assertEquals(
+            withCamera.reframed(SocialAspect.VERTICAL),
+            reframing.project.reframed(SocialAspect.VERTICAL).copy(reframes = emptyMap()),
+        )
+        assertEquals(listOf(reframing.project), saved)
+        reframing.undo()
+        assertTrue(reframing.project.reframes.isEmpty())
+    }
+
+    @Test
+    fun aSliderDragInSquareBecomesOneUndoableChange() {
+        reframing.showReframe(SocialAspect.SQUARE)
+
+        reframing.adjustShown(
+            reframing.shown.copy(background = reframing.shown.background.copy(padding = 30.0))
+        )
+        reframing.adjustShown(
+            reframing.shown.copy(background = reframing.shown.background.copy(padding = 40.0))
+        )
+
+        assertEquals(40.0, reframing.shown.background.padding, 0.0)
+        assertTrue(saved.isEmpty())
+        reframing.finishAdjusting()
+        assertEquals(
+            mapOf(SocialAspect.SQUARE to ReframeOverride(padding = 40.0)),
+            reframing.project.reframes,
+        )
+        assertEquals(withCamera.background.padding, reframing.project.background.padding, 0.0)
+        assertEquals(1, saved.size)
+        reframing.undo()
+        assertEquals(withCamera, reframing.project)
+    }
+
+    @Test
+    fun theOriginalChipEditsTheProjectItself() {
+        reframing.showReframe(SocialAspect.VERTICAL)
+        reframing.showReframe(null)
+
+        reframing.changeShown(
+            reframing.shown.copy(camera = reframing.shown.camera.copy(position = topLeft))
+        )
+
+        assertEquals(topLeft, reframing.project.camera.position)
+        assertTrue(reframing.project.reframes.isEmpty())
+    }
+
+    private companion object {
+        const val DURATION = 20.0
+        const val WIDTH = 90
+        const val HEIGHT = 200
+        const val FIELD_LEFT = 10
+        const val FIELD_TOP = 60
+        const val FIELD_WIDTH = 70
+        const val FIELD_HEIGHT = 14
+        const val FRAMES = 30
+        const val HALF = 10
+        const val STEP = 0.2
+        const val TYPING_FROM = 5
+        const val CHARACTERS = 10
+    }
+}

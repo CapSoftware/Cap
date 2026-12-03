@@ -14,6 +14,9 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.Display
 import android.view.Surface
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -21,6 +24,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
@@ -35,6 +40,7 @@ import androidx.test.uiautomator.Until
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.regex.Pattern
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -54,15 +60,22 @@ import so.cap.kit.Annotation
 import so.cap.kit.AnnotationType
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
+import so.cap.kit.DeviceStyle
+import so.cap.kit.InsetRect
 import so.cap.kit.MaskType
 import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
 import so.cap.kit.ScreenshotProject
+import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioSize
+import so.cap.kit.StudioTrack
 import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.features.screenshot.renderScreenshot
+import so.cap.mobile.features.studio.drawStatusBar
+import so.cap.mobile.features.studio.exportTextMeasurer
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 
@@ -82,10 +95,14 @@ class ScreenshotTest {
 
     @Before
     fun openScreenshotMode() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            InstrumentationRegistry.getInstrumentation()
-                .uiAutomation
-                .grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
         }
         app.getSystemService(NotificationManager::class.java).cancelAll()
         app.services.screenshotProjects.removeAll()
@@ -125,6 +142,13 @@ class ScreenshotTest {
         val source = checkNotNull(BitmapFactory.decodeFile(File(folder, "source.png").path))
         assertEquals(screenSize(), source.width to source.height)
         assertTrue(colours(source) > 1)
+        val insets = checkNotNull(app.services.screenshotProjects.load(folder.name)?.insets)
+        assertTrue(insets.statusBar > 0)
+        assertEquals(
+            source.width.toDouble() / source.height,
+            insets.width.toDouble() / insets.height,
+            0.01,
+        )
 
         device.openNotification()
         val ready = device.wait(Until.findObject(By.text("Your screenshot is ready")), WAIT_MILLIS)
@@ -211,6 +235,141 @@ class ScreenshotTest {
         assertEquals(setOf(Color.BLACK, Color.WHITE), setOf(at(300.0, 200.0), at(301.0, 200.0)))
         val edge = at(220.0, 680.0)
         assertTrue(Color.red(edge) > 200 && Color.green(edge) < 60 && Color.blue(edge) < 60)
+    }
+
+    @Test
+    fun aCleanStatusBarReplacesTheCapturedOneInTheExport() {
+        val captured = Color.rgb(200, 0, 0)
+        val content = Color.rgb(20, 40, 200)
+        val pixels =
+            IntArray(1080 * 2400) {
+                val x = it % 1080
+                when {
+                    it / 1080 >= 72 -> content
+                    x % 40 < 12 -> Color.WHITE
+                    else -> captured
+                }
+            }
+        val source = createBitmap(1080, 2400).apply { setPixels(pixels, 0, 1080, 0, 0, 1080, 2400) }
+        val insets = ScreenInsets(1080, 2400, 72, listOf(InsetRect(510, 18, 570, 78)))
+        val barColor = Rgb(20, 40, 200)
+        val project =
+            ScreenshotProject(
+                "bar",
+                1080,
+                2400,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0, 0, 0)),
+                        padding = 0.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                        device = DeviceStyle(cleanStatusBar = true),
+                    ),
+                insets = insets,
+                barColor = barColor,
+            )
+
+        val output = renderScreenshot(app, project, ScreenshotImages.of(source))
+
+        val expected = createBitmap(1080, 72)
+        CanvasDrawScope().draw(
+            Density(1f),
+            LayoutDirection.Ltr,
+            androidx.compose.ui.graphics.Canvas(expected.asImageBitmap()),
+            Size(1080f, 72f),
+        ) {
+            drawStatusBar(
+                StatusBars.layout(
+                    checkNotNull(StatusBars.geometry(insets, StudioTrack(1080, 2400)))
+                ),
+                barColor,
+                exportTextMeasurer(app),
+            )
+        }
+        assertEquals(1080 to 2400, output.width to output.height)
+        val different =
+            (0 until 72).sumOf { y ->
+                (0 until 1080).count { x ->
+                    val a = output[x, y]
+                    val b = expected[x, y]
+                    listOf(16, 8, 0).any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > 16 }
+                }
+            }
+        assertTrue("$different pixels differ", different <= 1080 * 72 / 500)
+        assertEquals(content, output[680, 6])
+        assertEquals(content, output[540, 40])
+        assertEquals(content, output[680, 200])
+    }
+
+    @Test
+    fun aMaskOverTheStatusBarLeavesTheCleanBarOnTop() {
+        val pixels =
+            IntArray(1080 * 2400) {
+                when {
+                    it / 1080 >= 72 -> Color.rgb(20, 40, 200)
+                    it % 1080 % 40 < 12 -> Color.WHITE
+                    else -> Color.rgb(200, 0, 0)
+                }
+            }
+        val source = createBitmap(1080, 2400).apply { setPixels(pixels, 0, 1080, 0, 0, 1080, 2400) }
+        val insets = ScreenInsets(1080, 2400, 72, listOf(InsetRect(510, 18, 570, 78)))
+        val barColor = Rgb(240, 240, 240)
+        val project =
+            ScreenshotProject(
+                "masked",
+                1080,
+                2400,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0, 0, 0)),
+                        padding = 0.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                        device = DeviceStyle(cleanStatusBar = true),
+                    ),
+                annotations =
+                    listOf(
+                        Annotation(
+                            "mask",
+                            AnnotationType.MASK,
+                            0.0,
+                            0.0,
+                            1080.0,
+                            300.0,
+                            maskType = MaskType.PIXELATE,
+                        )
+                    ),
+                insets = insets,
+                barColor = barColor,
+            )
+
+        val output = renderScreenshot(app, project, ScreenshotImages.of(source))
+
+        val expected = createBitmap(1080, 72)
+        CanvasDrawScope().draw(
+            Density(1f),
+            LayoutDirection.Ltr,
+            androidx.compose.ui.graphics.Canvas(expected.asImageBitmap()),
+            Size(1080f, 72f),
+        ) {
+            drawStatusBar(
+                StatusBars.layout(
+                    checkNotNull(StatusBars.geometry(insets, StudioTrack(1080, 2400)))
+                ),
+                barColor,
+                exportTextMeasurer(app),
+            )
+        }
+        val different =
+            (0 until 72).sumOf { y ->
+                (0 until 1080).count { x ->
+                    val a = output[x, y]
+                    val b = expected[x, y]
+                    listOf(16, 8, 0).any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > 16 }
+                }
+            }
+        assertTrue("$different pixels differ", different <= 1080 * 72 / 500)
     }
 
     @Test

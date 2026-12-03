@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
+import so.cap.kit.SocialAspect
 import so.cap.kit.SpeechAnalysis
 import so.cap.kit.StudioProject
 
@@ -50,10 +51,10 @@ class StudioProjects(
 
     fun camera(id: String): File = File(directory(id), "camera.mp4")
 
-    fun export(project: StudioProject): File {
+    fun export(project: StudioProject, aspect: SocialAspect? = null): File {
         val name = project.title.replace(Regex("[^A-Za-z0-9 ._-]"), " ").trim().ifEmpty { "Studio" }
         val directory = File(exports, project.id).apply { mkdirs() }
-        return File(directory, "$name.mp4")
+        return File(directory, name + aspect?.let { " " + it.label }.orEmpty() + ".mp4")
     }
 
     fun load(id: String): StudioProject? = pending[id] ?: read(File(directory(id), PROJECT))

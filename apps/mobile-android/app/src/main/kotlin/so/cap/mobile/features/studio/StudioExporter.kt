@@ -10,12 +10,19 @@ import android.graphics.PorterDuffXfermode
 import android.media.MediaCodecInfo
 import android.opengl.GLES20
 import androidx.annotation.OptIn
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -51,6 +58,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
 import java.io.File
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -62,7 +71,14 @@ import kotlinx.coroutines.launch
 import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraShape
 import so.cap.kit.CaptionTrack
+import so.cap.kit.DeviceFrames
+import so.cap.kit.InsetSpan
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
+import so.cap.kit.StatusBars
+import so.cap.kit.StudioFrame
 import so.cap.kit.StudioLayout
+import so.cap.kit.StudioMotion
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
@@ -94,6 +110,7 @@ fun startStudioExport(
     screen: File,
     camera: File?,
     quality: ExportQuality,
+    motionBlur: Boolean,
     captions: CaptionTrack?,
     out: File,
     scope: CoroutineScope,
@@ -112,9 +129,9 @@ fun startStudioExport(
                 project,
                 screen,
                 output,
-                frame.display,
-                frame.displayRadius,
+                frame,
                 cameraRect != null,
+                motionBlur && project.zoomSegments.isNotEmpty(),
             )
         )
     if (cameraRect != null && camera != null)
@@ -212,10 +229,11 @@ private fun screenSequence(
     project: StudioProject,
     screen: File,
     output: StudioSize,
-    display: StudioRect,
-    radius: Double,
+    frame: StudioFrame,
     withCamera: Boolean,
+    motionBlur: Boolean,
 ): EditedMediaItemSequence {
+    val display = frame.display
     val width = output.width.roundToInt()
     val height = output.height.roundToInt()
     val source = project.recording.screen
@@ -225,7 +243,12 @@ private fun screenSequence(
     val placement = (display.width / fitted).toFloat()
     val background =
         BitmapOverlay.createStaticBitmapOverlay(
-            backgroundWithHole(context, project, width, height, display, radius)
+            backgroundWithHole(context, project, width, height, frame)
+        )
+    val overlays =
+        listOfNotNull<TextureOverlay>(
+            background,
+            deviceOverlay(context, project, frame, width, height),
         )
     val effects =
         Effects(
@@ -237,9 +260,13 @@ private fun screenSequence(
                     Presentation.LAYOUT_SCALE_TO_FIT,
                 ),
                 MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
-                OverlayEffect(listOf<TextureOverlay>(background)),
+                OverlayEffect(overlays),
                 MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
-            ) + listOfNotNull(CameraCutout(project, output).takeIf { withCamera }),
+            ) +
+                listOfNotNull(
+                    ZoomBlur(project, output, display).takeIf { motionBlur },
+                    CameraCutout(project, output).takeIf { withCamera },
+                ),
         )
     val items =
         project.clips.map { clip ->
@@ -330,9 +357,10 @@ private fun backgroundWithHole(
     project: StudioProject,
     width: Int,
     height: Int,
-    display: StudioRect,
-    radius: Double,
+    frame: StudioFrame,
 ): Bitmap {
+    val display = frame.display
+    val radius = frame.displayRadius
     val image = androidx.compose.ui.graphics.ImageBitmap(width, height)
     val wallpaper =
         (project.background.source as? BackgroundSource.Wallpaper)?.let { source ->
@@ -340,14 +368,7 @@ private fun backgroundWithHole(
                 BitmapFactory.decodeResource(context.resources, it.image)?.asImageBitmap()
             }
         }
-    CanvasDrawScope().draw(
-        Density(1f),
-        LayoutDirection.Ltr,
-        Canvas(image),
-        Size(width.toFloat(), height.toFloat()),
-    ) {
-        drawBackground(project.background.source, wallpaper)
-    }
+    draw(image, width, height) { drawBackground(project.background.source, wallpaper) }
     val bitmap = image.asAndroidBitmap()
     val canvas = android.graphics.Canvas(bitmap)
     val left = display.x.toFloat()
@@ -355,7 +376,8 @@ private fun backgroundWithHole(
     val right = display.right.toFloat()
     val bottom = display.bottom.toFloat()
     val corner = radius.toFloat()
-    val shadow = StudioLayout.shadow(project.background, display)
+    val shadow = frame.shadow
+    val device = frame.device
     if (shadow.opacity > 0) {
         val paint =
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -367,12 +389,147 @@ private fun backgroundWithHole(
                     Color.Black.copy(alpha = shadow.opacity.toFloat()).toArgb(),
                 )
             }
-        canvas.drawRoundRect(left, top, right, bottom, corner, corner, paint)
+        val body = device?.body ?: display
+        val bodyCorner = (device?.bodyRadius ?: radius).toFloat()
+        canvas.drawRoundRect(
+            body.x.toFloat(),
+            body.y.toFloat(),
+            body.right.toFloat(),
+            body.bottom.toFloat(),
+            bodyCorner,
+            bodyCorner,
+            paint,
+        )
     }
     val hole =
         Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
     canvas.drawRoundRect(left, top, right, bottom, corner, corner, hole)
+    if (device != null) {
+        draw(image, width, height) { drawDeviceBody(device, project.background.device.finish) }
+    }
     return bitmap
+}
+
+private fun draw(image: ImageBitmap, width: Int, height: Int, block: DrawScope.() -> Unit) =
+    CanvasDrawScope()
+        .draw(
+            Density(1f),
+            LayoutDirection.Ltr,
+            Canvas(image),
+            Size(width.toFloat(), height.toFloat()),
+            block,
+        )
+
+@OptIn(UnstableApi::class)
+internal fun deviceOverlay(
+    context: Context,
+    project: StudioProject,
+    frame: StudioFrame,
+    width: Int,
+    height: Int,
+): TextureOverlay? {
+    val style = project.background.device
+    val hole = frame.device != null && style.punchHole
+    if (!hole && !style.cleanStatusBar) return null
+    val looks = project.recording.insets.map { it.look(style.cleanStatusBar) }.distinct()
+    if (!hole && looks.isEmpty()) return null
+    val text = exportTextMeasurer(context)
+    val track = project.recording.screen
+    val display = frame.display
+    val scale = display.width / track.width
+    val drawn =
+        looks
+            .ifEmpty { listOf(null) }
+            .associateWith { look ->
+                val statusBar =
+                    look
+                        ?.let { StatusBars.geometry(it.insets, track) }
+                        ?.placed(scale, display.x, display.y)
+                val bar = statusBar?.takeIf { style.cleanStatusBar }
+                val punch = if (hole) DeviceFrames.punchHole(display, statusBar) else null
+                val areas =
+                    listOfNotNull(
+                        bar?.bar,
+                        punch?.let {
+                            StudioRect(
+                                it.x - it.radius,
+                                it.y - it.radius,
+                                2 * it.radius,
+                                2 * it.radius,
+                            )
+                        },
+                    )
+                val left =
+                    areas.minOfOrNull { it.x }?.let { floor(it).toInt() }?.coerceIn(0, width - 1)
+                        ?: 0
+                val top =
+                    areas.minOfOrNull { it.y }?.let { floor(it).toInt() }?.coerceIn(0, height - 1)
+                        ?: 0
+                val right =
+                    areas
+                        .maxOfOrNull { it.right }
+                        ?.let { ceil(it).toInt() }
+                        ?.coerceIn(left + 1, width) ?: 1
+                val bottom =
+                    areas
+                        .maxOfOrNull { it.bottom }
+                        ?.let { ceil(it).toInt() }
+                        ?.coerceIn(top + 1, height) ?: 1
+                val image = ImageBitmap(right - left, bottom - top)
+                draw(image, right - left, bottom - top) {
+                    translate(-left.toFloat(), -top.toFloat()) {
+                        if (bar != null) {
+                            clipPath(
+                                Path().apply {
+                                    addRoundRect(
+                                        RoundRect(
+                                            display.toRect(),
+                                            CornerRadius(frame.displayRadius.toFloat()),
+                                        )
+                                    )
+                                }
+                            ) {
+                                drawStatusBar(StatusBars.layout(bar), look.barColor, text)
+                            }
+                        }
+                        if (punch != null) drawPunchHole(punch)
+                    }
+                }
+                PlacedBitmap(
+                    image.asAndroidBitmap(),
+                    StaticOverlaySettings.Builder()
+                        .setBackgroundFrameAnchor(
+                            (left + right).toFloat() / width - 1,
+                            1 - (top + bottom).toFloat() / height,
+                        )
+                        .build(),
+                )
+            }
+    return InsetOverlay(project, style.cleanStatusBar, drawn)
+}
+
+private data class BarLook(val insets: ScreenInsets, val barColor: Rgb?)
+
+private fun InsetSpan.look(withColor: Boolean): BarLook =
+    BarLook(insets, barColor.takeIf { withColor })
+
+@OptIn(UnstableApi::class)
+private class PlacedBitmap(val bitmap: Bitmap, val settings: OverlaySettings)
+
+@OptIn(UnstableApi::class)
+private class InsetOverlay(
+    private val project: StudioProject,
+    private val withColor: Boolean,
+    private val drawn: Map<BarLook?, PlacedBitmap>,
+) : BitmapOverlay() {
+    private fun at(presentationTimeUs: Long): PlacedBitmap =
+        drawn[project.insetsAt(presentationTimeUs / MICROS)?.look(withColor)]
+            ?: drawn.values.first()
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap = at(presentationTimeUs).bitmap
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+        at(presentationTimeUs).settings
 }
 
 @OptIn(UnstableApi::class)
@@ -473,6 +630,88 @@ private class CameraCutoutProgram(useHdr: Boolean, private val hole: (Long) -> F
         }
     }
 }
+
+@OptIn(UnstableApi::class)
+private class ZoomBlur(
+    private val project: StudioProject,
+    private val output: StudioSize,
+    private val display: StudioRect,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): BaseGlShaderProgram =
+        ZoomBlurProgram(useHdr) { timeUs ->
+            StudioLayout.motion(project.zoomSegments, output, display, timeUs / MICROS, SHUTTER)
+        }
+}
+
+@OptIn(UnstableApi::class)
+private class ZoomBlurProgram(useHdr: Boolean, private val motion: (Long) -> StudioMotion) :
+    BaseGlShaderProgram(useHdr, 1) {
+    private val program =
+        try {
+            GlProgram(VERTEX_SHADER, BLUR_SHADER).apply {
+                setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                )
+            }
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure)
+        }
+
+    override fun configure(inputWidth: Int, inputHeight: Int): MediaSize =
+        MediaSize(inputWidth, inputHeight)
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        val moving = motion(presentationTimeUs)
+        try {
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            program.setFloatUniform("uScale", moving.scale.toFloat())
+            program.setFloatsUniform("uShift", floatArrayOf(moving.x.toFloat(), moving.y.toFloat()))
+            program.bindAttributesAndUniforms()
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GlUtil.checkGlError()
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            program.delete()
+        } catch (failure: GlUtil.GlException) {
+            throw VideoFrameProcessingException(failure)
+        }
+    }
+}
+
+private const val SHUTTER = 1.0 / 30
+
+private const val BLUR_SHADER =
+    """
+precision mediump float;
+uniform sampler2D uTexSampler;
+uniform float uScale;
+uniform vec2 uShift;
+varying vec2 vTexSamplingCoord;
+void main() {
+  vec2 point = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  vec2 shift = point * uScale + uShift;
+  shift.y = -shift.y;
+  if (length(shift) < 0.0005) {
+    gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
+    return;
+  }
+  vec4 sum = vec4(0.0);
+  for (int tap = 0; tap < 12; tap++) {
+    sum += texture2D(uTexSampler, vTexSamplingCoord + shift * (float(tap) / 11.0 - 0.5));
+  }
+  gl_FragColor = sum / 12.0;
+}
+"""
 
 private val NO_HOLE = floatArrayOf(-1e4f, -1e4f, 0f, 0f, 0f)
 

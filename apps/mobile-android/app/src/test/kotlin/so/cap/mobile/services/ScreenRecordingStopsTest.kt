@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.testTimeSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -69,6 +70,42 @@ class ScreenRecordingStopsTest {
         advanceTimeBy(1.milliseconds)
         runCurrent()
         assertEquals(listOf(ScreenRecordingStop.LIMIT), stopped)
+    }
+
+    @Test
+    fun timeSpentPausedDoesNotCountTowardsTheFreeLimit() = runTest {
+        val stopped = ArrayList<ScreenRecordingStop>()
+        val stops =
+            ScreenRecordingStops(backgroundScope, ScreenRecordingStops.FREE_LIMIT, testTimeSource) {
+                stopped += it
+            }
+        advanceTimeBy(100.seconds)
+        stops.pause()
+        advanceTimeBy(10.minutes)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
+        stops.resume()
+        advanceTimeBy(200.seconds - 1.milliseconds)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertEquals(listOf(ScreenRecordingStop.LIMIT), stopped)
+    }
+
+    @Test
+    fun aLimitLiftedWhilePausedStaysLiftedOnResume() = runTest {
+        val stopped = ArrayList<ScreenRecordingStop>()
+        val stops =
+            ScreenRecordingStops(backgroundScope, ScreenRecordingStops.FREE_LIMIT, testTimeSource) {
+                stopped += it
+            }
+        stops.pause()
+        stops.lift()
+        stops.resume()
+        advanceTimeBy(1.hours)
+        runCurrent()
+        assertTrue(stopped.isEmpty())
     }
 
     @Test
@@ -132,7 +169,7 @@ class ScreenRecordingStopsTest {
 
     @Test
     fun aRecordingOfASecondIsKept() = runBlocking {
-        recorder(::created) { uploads, api, job ->
+        recorder(::createdThenUnavailable) { uploads, api, job ->
             assertTrue(keepScreenRecording(uploads, api, job.id, 1.0))
             val kept = uploads.job(job.id)
             assertEquals(1.0, kept?.durationSeconds)
@@ -152,14 +189,7 @@ class ScreenRecordingStopsTest {
 
     @Test
     fun aRecordingBeingConcludedIsLeftAloneByResumeAll() = runBlocking {
-        val unavailableAfterCreating = { request: RecordedRequest ->
-            if (request.method == "POST" && request.path == "/api/mobile/recordings") {
-                created(request)
-            } else {
-                Reply(503)
-            }
-        }
-        recorder(unavailableAfterCreating) { uploads, api, job ->
+        recorder(::createdThenUnavailable) { uploads, api, job ->
             RecordingUploads.markActive(job.id, true)
             val resumeFirst =
                 object : CoroutineDispatcher() {
@@ -189,6 +219,13 @@ class ScreenRecordingStopsTest {
             ApiServer.json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
         } else {
             Reply(404)
+        }
+
+    private fun createdThenUnavailable(request: RecordedRequest): Reply =
+        if (request.method == "POST" && request.path == "/api/mobile/recordings") {
+            created(request)
+        } else {
+            Reply(503)
         }
 
     private suspend fun recorder(

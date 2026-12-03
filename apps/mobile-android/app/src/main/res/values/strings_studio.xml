@@ -18,6 +18,13 @@
     <string name="background_padding">Padding</string>
     <string name="background_rounding">Rounding</string>
     <string name="background_shadow">Shadow</string>
+    <string name="device_section">Device</string>
+    <string name="device_frame">Phone frame</string>
+    <string name="device_finish_light">Light</string>
+    <string name="device_finish_dark">Dark</string>
+    <string name="device_punch_hole">Camera hole</string>
+    <string name="device_status_bar">Clean status bar</string>
+    <string name="device_status_bar_unknown">Available for recordings and screenshots made with Cap, which measure the status bar as they capture.</string>
     <string name="background_aspect">Aspect ratio</string>
     <string name="aspect_auto">Auto</string>
     <string name="aspect_wide">Wide</string>
@@ -47,6 +54,20 @@
     <string name="zoom_empty_hint">Move the playhead and add a zoom to draw attention to part of the screen.</string>
     <string name="zoom_segment">Zoom %1$d, %2$s to %3$s</string>
     <string name="zoom_lane">Zooms</string>
+    <string name="zoom_suggest">Suggest zooms</string>
+    <string name="zoom_analysing">Finding zoom moments… %1$d%%</string>
+    <string name="zoom_stop">Stop</string>
+    <plurals name="zoom_suggestions_waiting">
+        <item quantity="one">%d suggested zoom. Tap it to keep or delete it.</item>
+        <item quantity="other">%d suggested zooms. Tap one to keep or delete it.</item>
+    </plurals>
+    <string name="zoom_none_found">No zoom moments found. Add one at the playhead.</string>
+    <string name="zoom_analysis_failed">Cap couldn\'t analyze this recording. Add zooms yourself or try again.</string>
+    <string name="zoom_suggested_hint">Suggested. Changing it keeps it too.</string>
+    <string name="zoom_keep">Keep</string>
+    <string name="zoom_discard">Delete</string>
+    <string name="zoom_suggested_segment">Suggested zoom %1$d, %2$s to %3$s</string>
+    <string name="export_motion_blur">Motion blur on zooms</string>
     <string name="export_title">Export</string>
     <string name="export_summary">%1$s, rendered on this phone with your background, camera and zooms.</string>
     <string name="export_quality_720">720p</string>
@@ -55,6 +76,12 @@
     <string name="export_share">Share</string>
     <string name="export_save">Save to device</string>
     <string name="export_rendering">Rendering your video</string>
+    <string name="export_rendering_count">Rendering video %1$d of %2$d</string>
+    <string name="reframe_original">Original</string>
+    <string name="reframe_vertical">9:16</string>
+    <string name="reframe_square">1:1</string>
+    <string name="reframe_wide">16:9</string>
+    <string name="reframe_all">All three</string>
     <string name="export_percent">%1$d%%</string>
     <string name="export_cancel">Cancel</string>
     <string name="studio_recording_failed">Cap couldn\'t save your Studio recording.</string>
@@ -67,5 +94,9 @@
     <string name="export_uploading">Uploading your Studio video</string>
     <string name="export_saved">Saved to Movies/Cap</string>
     <string name="export_save_failed">Cap couldn\'t save the video to your phone.</string>
+    <plurals name="export_saved_some">
+        <item quantity="one">Saved %1$d of %2$d video to Movies/Cap. Tap Save to try again.</item>
+        <item quantity="other">Saved %1$d of %2$d videos to Movies/Cap. Tap Save to try the rest.</item>
+    </plurals>
     <string name="studio_panel_resume">Continue your last recording</string>
 </resources>

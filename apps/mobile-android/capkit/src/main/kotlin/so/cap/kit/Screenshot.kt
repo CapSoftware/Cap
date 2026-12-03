@@ -84,7 +84,12 @@ data class ScreenshotProject(
     val aspectRatio: AspectRatio = AspectRatio.AUTO,
     val crop: ScreenshotRect? = null,
     val annotations: List<Annotation> = emptyList(),
+    val insets: ScreenInsets? = null,
+    val barColor: Rgb? = null,
 ) {
+    val statusBar: StatusBarGeometry?
+        get() = insets?.let { StatusBars.geometry(it, StudioTrack(width, height)) }
+
     val visible: ScreenshotRect
         get() = crop ?: ScreenshotRect(0.0, 0.0, width.toDouble(), height.toDouble())
 

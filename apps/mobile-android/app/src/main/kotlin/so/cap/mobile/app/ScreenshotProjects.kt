@@ -12,6 +12,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import so.cap.kit.CapJson
+import so.cap.kit.Rgb
+import so.cap.kit.ScreenInsets
 import so.cap.kit.ScreenshotProject
 
 class ScreenshotProjects(
@@ -38,8 +40,21 @@ class ScreenshotProjects(
         }
     }
 
-    fun create(width: Int, height: Int, writeSource: (OutputStream) -> Unit): ScreenshotProject {
-        val project = ScreenshotProject(UUID.randomUUID().toString(), width, height)
+    fun create(
+        width: Int,
+        height: Int,
+        insets: ScreenInsets? = null,
+        barColor: Rgb? = null,
+        writeSource: (OutputStream) -> Unit,
+    ): ScreenshotProject {
+        val project =
+            ScreenshotProject(
+                UUID.randomUUID().toString(),
+                width,
+                height,
+                insets = insets,
+                barColor = barColor,
+            )
         val directory = directory(project.id)
         if (!directory.mkdirs()) throw IOException("Couldn't create the screenshot")
         try {

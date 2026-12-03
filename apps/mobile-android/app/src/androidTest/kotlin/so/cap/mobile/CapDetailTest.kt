@@ -55,6 +55,7 @@ class CapDetailTest {
 
     @Before
     fun forgetEverything() {
+        recordWithoutTheOverlay(app)
         app.services.vault.clear()
         runBlocking {
             app.services.cache.removeAll()

@@ -77,6 +77,7 @@ fun StudioEditorScreen(
     model: StudioEditorModel,
     filmstrip: Filmstrip?,
     onClose: () -> Unit,
+    onSuggestZooms: () -> Unit,
     onExport: () -> Unit,
     camera: (@Composable (Modifier) -> Unit)?,
     overlay: (@Composable (Modifier) -> Unit)?,
@@ -84,7 +85,7 @@ fun StudioEditorScreen(
     screen: @Composable (Modifier) -> Unit,
 ) {
     BackHandler(onBack = onClose)
-    val project = model.project
+    val project = model.shown
     val aspect = project.recording.screen.width.toFloat() / project.recording.screen.height
     CapTheme(darkTheme = true) {
         Column(
@@ -94,6 +95,13 @@ fun StudioEditorScreen(
                 .testTag("studio-editor")
         ) {
             TopBar(model, onClose, onExport)
+            AspectChips(
+                options = ExportFormat.SINGLE,
+                selected = ExportFormat.of(model.reframe),
+                tag = "studio-aspect",
+                onSelect = { model.showReframe(it.aspects.single()) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            )
             val zooming = model.tool == StudioEditorModel.Tool.ZOOM
             val selectedZoom = model.selectedZoom?.let { project.zoomSegments.getOrNull(it) }
             StudioStage(
@@ -108,10 +116,11 @@ fun StudioEditorScreen(
                 focus = selectedZoom?.takeIf { zooming && !model.isPlaying },
                 onTapScreen = if (zooming && selectedZoom != null) model::focusZoom else null,
                 onMoveCamera = {
-                    model.change(project.copy(camera = project.camera.copy(position = it)))
+                    model.changeShown(project.copy(camera = project.camera.copy(position = it)))
                 },
                 camera = camera,
                 overlay = overlay,
+                insets = model.insets,
                 screen = screen,
             )
             val panelHeight by animateDpAsState(model.tool.panelHeight.dp, label = "panel-height")
@@ -131,23 +140,25 @@ fun StudioEditorScreen(
                     StudioEditorModel.Tool.BACKGROUND ->
                         BackgroundPanel(
                             background = project.background,
-                            onChange = { model.change(project.copy(background = it)) },
-                            onAdjust = { model.adjust(project.copy(background = it)) },
+                            onChange = { model.changeShown(project.copy(background = it)) },
+                            onAdjust = { model.adjustShown(project.copy(background = it)) },
                             onAdjusted = model::finishAdjusting,
                             modifier = scroll,
-                            aspectRatio = project.aspectRatio,
+                            aspectRatio = project.aspectRatio.takeIf { model.reframe == null },
                             onAspectRatio = { model.change(project.copy(aspectRatio = it)) },
+                            statusBarKnown = project.recording.insets.isNotEmpty(),
                         )
                     StudioEditorModel.Tool.CAMERA ->
                         CameraPanel(
                             camera = project.camera,
                             hasCamera = project.recording.camera != null,
-                            onChange = { model.change(project.copy(camera = it)) },
-                            onAdjust = { model.adjust(project.copy(camera = it)) },
+                            onChange = { model.changeShown(project.copy(camera = it)) },
+                            onAdjust = { model.adjustShown(project.copy(camera = it)) },
                             onAdjusted = model::finishAdjusting,
                             modifier = scroll,
                         )
-                    StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, filmstrip, aspect, scroll)
+                    StudioEditorModel.Tool.ZOOM ->
+                        ZoomPanel(model, filmstrip, aspect, onSuggestZooms, scroll)
                     StudioEditorModel.Tool.CAPTIONS -> captions(scroll)
                 }
             }

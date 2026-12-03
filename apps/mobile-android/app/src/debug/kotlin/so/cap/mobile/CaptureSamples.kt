@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.core.graphics.createBitmap
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
+import so.cap.kit.DeviceStyle
 import so.cap.kit.MaskType
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
@@ -55,8 +57,12 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotShareContent
 import so.cap.mobile.features.screenshot.textSize
-import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.ExportFormat
+import so.cap.mobile.features.studio.ExportProgress
+import so.cap.mobile.features.studio.StudioBatch
+import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportModel
 
 @Composable
 fun RecordModeSample(initial: CaptureMode) {
@@ -121,6 +127,16 @@ fun sampleScreenshotBitmap(): Bitmap {
     val canvas = android.graphics.Canvas(bitmap)
     canvas.drawColor(0xFFF7F7FA.toInt())
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = 0xFF000000.toInt()
+    paint.textSize = 40f
+    canvas.drawText("12:07", 54f, 70f, paint)
+    paint.color = 0xFF6C6C70.toInt()
+    for (index in 0 until 3) {
+        canvas.drawRoundRect(RectF(180f + index * 46f, 40f, 210f + index * 46f, 70f), 8f, 8f, paint)
+    }
+    canvas.drawRoundRect(RectF(990f, 36f, 1012f, 74f), 6f, 6f, paint)
+    paint.color = 0xFF000000.toInt()
+    canvas.drawText("62%", 900f, 70f, paint)
     fun card(top: Float, height: Float) {
         paint.color = 0xFFFFFFFF.toInt()
         canvas.drawRoundRect(RectF(48f, top, 1032f, top + height), 36f, 36f, paint)
@@ -174,6 +190,8 @@ fun sampleScreenshotProject(): ScreenshotProject =
         id = "sample",
         width = 1080,
         height = 2340,
+        insets = SampleInsets,
+        barColor = SampleBarColor,
         annotations =
             listOf(
                 Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
@@ -227,16 +245,23 @@ fun sampleScreenshotProject(): ScreenshotProject =
     )
 
 @Composable
-fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool) {
+fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool, device: DeviceStyle = DeviceStyle()) {
     val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
     val text = rememberTextMeasurer()
+    val style = sampleDevice(device)
     val model =
-        remember(tool) {
-            ScreenshotEditorModel(sampleScreenshotProject(), {}, { textSize(text, it) }).also {
-                it.choose(tool)
-                if (tool == ScreenshotEditorModel.Tool.SELECT)
-                    it.tap(AnnotationPoint(500.0, 840.0), 10.0)
-            }
+        remember(tool, style) {
+            val project = sampleScreenshotProject()
+            ScreenshotEditorModel(
+                    project.copy(background = project.background.copy(device = style)),
+                    {},
+                    { textSize(text, it) },
+                )
+                .also {
+                    it.choose(tool)
+                    if (tool == ScreenshotEditorModel.Tool.SELECT)
+                        it.tap(AnnotationPoint(500.0, 840.0), 10.0)
+                }
         }
     ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
 }
@@ -266,21 +291,35 @@ fun ScreenshotShareSample() {
 }
 
 @Composable
-fun StudioExportSample(progress: Float?) {
+fun StudioExportSample(
+    format: ExportFormat = ExportFormat.ORIGINAL,
+    progress: ExportProgress? = null,
+) {
+    val scope = rememberCoroutineScope()
+    val exports =
+        remember(format, progress) {
+            StudioExportModel(StudioEditorModel(sampleStudioProject(), scope) {}) { true }
+                .apply {
+                    choose(format)
+                    if (progress != null) {
+                        start { StudioBatch(emptyList()) }
+                        progressed(progress.index, progress.fraction)
+                    }
+                }
+        }
     CapTheme(darkTheme = true) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            StudioEditorSample(so.cap.mobile.features.studio.StudioEditorModel.Tool.BACKGROUND)
+            StudioEditorSample(StudioEditorModel.Tool.BACKGROUND) {
+                if (format != ExportFormat.ALL) it.showReframe(format.aspects.single())
+            }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
                 StudioExportContent(
-                    quality = ExportQuality.FULL_HD,
-                    progress = progress,
+                    exports = exports,
                     duration = "0:42",
-                    onQuality = {},
                     onUpload = {},
                     onShare = {},
                     onSave = {},
-                    onCancel = {},
                     modifier =
                         Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                             .background(Color(0xFF1C1C1E))
