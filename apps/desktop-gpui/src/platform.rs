@@ -3380,6 +3380,36 @@ mod mac {
         }
     }
 
+    /// [`confirm_dialog`] with only a title, over everything at the capture
+    /// overlay level: an alert's own modal level sits beneath those panels.
+    /// Cap comes forward so the alert takes the keyboard. Same borrow rule:
+    /// call it from a spawned task.
+    pub fn ask_above_panels(title: &str, accept: &str, cancel: &str) -> bool {
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+        const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+
+        activate_app();
+        unsafe {
+            let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+            let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            let _: () = msg_send![&*alert, layout];
+            let window: *mut AnyObject = msg_send![&*alert, window];
+            if !window.is_null() {
+                let _: () = msg_send![window, setLevel: target_overlay_level() + 1];
+            }
+            let response: isize = msg_send![&*alert, runModal];
+            response == NS_ALERT_FIRST_BUTTON_RETURN
+        }
+    }
+
     pub fn alert_dialog(title: &str, message: &str) {
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;

@@ -1026,6 +1026,22 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
     }
 }
 
+/// The reference's alert: Open System Settings registers Cap for posting
+/// events and opens the Accessibility pane; Cancel does nothing.
+fn ask_for_scroll_events() {
+    #[cfg(target_os = "macos")]
+    if platform::ask_above_panels(
+        tr::scrolling_capture::needs_permission(),
+        tr::main::device::access::open_system_settings(),
+        tr::common::cancel(),
+    ) {
+        mac::request_post_events();
+        crate::permissions::open_permission_settings(
+            crate::permissions::OSPermission::Accessibility,
+        );
+    }
+}
+
 fn scroll_events_allowed() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -1264,8 +1280,17 @@ mod mac {
         true
     }
 
+    /// Checks only: asking would raise the system's own prompt, where Cap
+    /// shows its alert first.
     pub(super) fn post_events_allowed() -> bool {
-        unsafe { CGPreflightPostEventAccess() || CGRequestPostEventAccess() }
+        unsafe { CGPreflightPostEventAccess() }
+    }
+
+    /// Lists Cap under Accessibility so the pane it opens has a switch.
+    pub(super) fn request_post_events() {
+        unsafe {
+            CGRequestPostEventAccess();
+        }
     }
 }
 
@@ -1280,7 +1305,6 @@ enum Phase {
 enum Status {
     GrabFailed,
     Full,
-    NeedsPermission,
     SlowDown,
     VeryLarge,
     MoveCursorHere,
@@ -1292,7 +1316,6 @@ impl Status {
         Some(match self {
             Self::GrabFailed => tr::scrolling_capture::grab_failed(),
             Self::Full => tr::scrolling_capture::full(),
-            Self::NeedsPermission => tr::scrolling_capture::needs_permission(),
             Self::SlowDown => tr::scrolling_capture::slow_down(),
             Self::VeryLarge => tr::scrolling_capture::very_large(),
             Self::MoveCursorHere => tr::scrolling_capture::move_cursor_here(),
@@ -1311,15 +1334,13 @@ struct Snapshot {
     grab_failed: bool,
 }
 
-fn status(phase: Phase, snapshot: Snapshot, auto: bool, needs_permission: bool) -> Status {
+fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
     if phase == Phase::Ready {
         Status::Quiet
     } else if snapshot.grab_failed {
         Status::GrabFailed
     } else if snapshot.full {
         Status::Full
-    } else if needs_permission {
-        Status::NeedsPermission
     } else if snapshot.slow_down {
         Status::SlowDown
     } else if snapshot.lines >= LARGE_LINES {
@@ -1348,7 +1369,6 @@ pub struct ScrollSession {
     snapshot: Snapshot,
     auto: bool,
     auto_used: bool,
-    needs_permission: bool,
     preview: Option<Arc<RenderImage>>,
     preview_generation: u64,
     preview_box: Option<(Rect, Side)>,
@@ -1361,7 +1381,7 @@ pub struct ScrollSession {
 
 impl ScrollSession {
     fn status(&self) -> Status {
-        status(self.phase, self.snapshot, self.auto, self.needs_permission)
+        status(self.phase, self.snapshot, self.auto)
     }
 
     fn start_capture(&mut self, cx: &mut Context<Self>) {
@@ -1390,11 +1410,7 @@ impl ScrollSession {
                 // app is frontmost.
                 let presses = platform::return_hotkey_events();
                 platform::register_return_hotkey();
-                self.finish_on_return = Some(cx.spawn(async move |_, cx| {
-                    if presses.recv_async().await.is_ok() {
-                        cx.update(done);
-                    }
-                }));
+                self.finish_on_return = Some(on_first_press(presses, cx, done));
                 let session = cx.entity();
                 cx.defer(move |cx| open_capture_panels(session, cx));
             }
@@ -1471,15 +1487,12 @@ impl ScrollSession {
         if self.auto {
             self.auto = false;
         } else if scroll_events_allowed() {
-            self.needs_permission = false;
             self.auto = true;
             self.auto_used = true;
         } else {
             tracing::info!("auto-scroll needs permission to post scroll events");
-            self.needs_permission = true;
-            crate::permissions::open_permission_settings(
-                crate::permissions::OSPermission::Accessibility,
-            );
+            // `runModal` re-enters gpui, so the alert runs from its own turn.
+            cx.spawn(async move |_, _| ask_for_scroll_events()).detach();
         }
         self.shared.auto.store(self.auto, Ordering::Release);
         cx.notify();
@@ -1566,7 +1579,6 @@ fn open(
             snapshot: Snapshot::default(),
             auto: false,
             auto_used: false,
-            needs_permission: false,
             preview: None,
             preview_generation: 0,
             preview_box,
@@ -1938,6 +1950,19 @@ fn done(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Runs `finish` on the first press and then stops listening.
+fn on_first_press(
+    presses: flume::Receiver<()>,
+    cx: &mut App,
+    finish: impl FnOnce(&mut App) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        if presses.recv_async().await.is_ok() {
+            cx.update(finish);
+        }
+    })
 }
 
 fn with_session(
@@ -2573,7 +2598,6 @@ fn guide_page(page: usize) -> (&'static str, Vec<&'static str>) {
                 tr::scrolling_capture::guide_trouble_animation(),
                 tr::scrolling_capture::guide_trouble_straight(),
                 tr::scrolling_capture::guide_trouble_fast(),
-                tr::scrolling_capture::guide_trouble_up(),
             ],
         ),
     }
@@ -2920,41 +2944,34 @@ mod tests {
             moved: true,
             ..Snapshot::default()
         };
+        assert_eq!(status(capturing, Snapshot::default(), false), Status::Quiet);
         assert_eq!(
-            status(capturing, Snapshot::default(), false, false),
-            Status::Quiet
-        );
-        assert_eq!(
-            status(Phase::Ready, Snapshot::default(), false, false),
+            status(Phase::Ready, Snapshot::default(), false),
             Status::Quiet
         );
         let outside = Snapshot {
             cursor_outside: true,
             ..quiet
         };
-        assert_eq!(
-            status(capturing, outside, true, false),
-            Status::MoveCursorHere
-        );
-        assert_eq!(status(capturing, outside, false, false), Status::Quiet);
+        assert_eq!(status(capturing, outside, true), Status::MoveCursorHere);
+        assert_eq!(status(capturing, outside, false), Status::Quiet);
         let large = Snapshot {
             lines: LARGE_LINES,
             ..outside
         };
-        assert_eq!(status(capturing, large, true, false), Status::VeryLarge);
+        assert_eq!(status(capturing, large, true), Status::VeryLarge);
         let fast = Snapshot {
             slow_down: true,
             ..large
         };
-        assert_eq!(status(capturing, fast, true, false), Status::SlowDown);
-        assert_eq!(status(capturing, fast, true, true), Status::NeedsPermission);
+        assert_eq!(status(capturing, fast, true), Status::SlowDown);
         let full = Snapshot { full: true, ..fast };
-        assert_eq!(status(capturing, full, true, true), Status::Full);
+        assert_eq!(status(capturing, full, true), Status::Full);
         let failed = Snapshot {
             grab_failed: true,
             ..full
         };
-        assert_eq!(status(capturing, failed, true, true), Status::GrabFailed);
+        assert_eq!(status(capturing, failed, true), Status::GrabFailed);
         assert_eq!(Status::Quiet.text(), None);
     }
 
@@ -2979,8 +2996,9 @@ mod tests {
             assert!(!title.is_empty());
             assert!(!lines.is_empty() && lines.iter().all(|line| !line.is_empty()));
         }
-        // Troubleshooting: the lead-in and four conditions.
-        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 5);
+        // Troubleshooting: the lead-in and three conditions. Scrolling up
+        // is not one: Cap stitches it.
+        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 4);
     }
 
     #[test]
@@ -3082,6 +3100,35 @@ mod tests {
         );
         assert_eq!(HarnessPlan::parse("1,2,3"), None);
         assert_eq!(HarnessPlan::parse("1,2,3,4,sideways"), None);
+    }
+
+    #[gpui::test]
+    fn return_finishes_once(cx: &mut gpui::TestAppContext) {
+        let finished = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (press, presses) = flume::unbounded();
+        let _task = cx.update(|cx| {
+            let finished = finished.clone();
+            on_first_press(presses, cx, move |_| finished.set(finished.get() + 1))
+        });
+        cx.run_until_parked();
+        assert_eq!(finished.get(), 0);
+        press.send(()).unwrap();
+        press.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(finished.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_capture_that_ends_otherwise_never_finishes_on_return(cx: &mut gpui::TestAppContext) {
+        let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (press, presses) = flume::unbounded::<()>();
+        let _task = cx.update(|cx| {
+            let finished = finished.clone();
+            on_first_press(presses, cx, move |_| finished.set(true))
+        });
+        drop(press);
+        cx.run_until_parked();
+        assert!(!finished.get());
     }
 
     #[test]
