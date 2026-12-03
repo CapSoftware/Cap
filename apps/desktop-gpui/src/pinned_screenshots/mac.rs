@@ -131,6 +131,9 @@ const SHADOW_MARGIN: f64 = 28.;
 const SHADOW_OPACITY: f32 = 0.34;
 const SHADOW_RADIUS: f64 = 7.;
 const SHADOW_OFFSET_Y: f64 = -2.;
+/// The Border setting: a 1 pt dark line just outside the pin, measured on the
+/// reference at about 35 % black over the page.
+const RIM_ALPHA: f64 = 0.35;
 
 /// The pin's shadow, drawn by a click-through child window behind it. AppKit
 /// gives a key window a heavier shadow than an idle one, and a pin is key so
@@ -142,7 +145,8 @@ pub struct ShadowWindow {
     parent: Retained<objc2_app_kit::NSWindow>,
     shadow: Retained<CALayer>,
     mask: Retained<CAShapeLayer>,
-    last: Option<(f64, f64, f64, f64, f32, bool)>,
+    rim: Retained<CAShapeLayer>,
+    last: Option<(f64, f64, f64, f64, f32, bool, bool)>,
     last_size: Option<(f64, f64)>,
 }
 
@@ -158,6 +162,10 @@ impl ShadowWindow {
         shadow.setShadowOffset(NSSize::new(0., SHADOW_OFFSET_Y));
         mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
         unsafe { shadow.setMask(Some(&mask)) };
+        let rim = CAShapeLayer::new();
+        rim.setFillColor(None);
+        rim.setStrokeColor(Some(&NSColor::colorWithWhite_alpha(0., RIM_ALPHA).CGColor()));
+        rim.setLineWidth(1.);
         unsafe {
             let child: *mut AnyObject = msg_send![class!(NSWindow), alloc];
             const BORDERLESS: usize = 0;
@@ -188,6 +196,7 @@ impl ShadowWindow {
                 return None;
             }
             let _: () = msg_send![root, addSublayer: &*shadow];
+            let _: () = msg_send![root, addSublayer: &*rim];
             const BELOW: isize = -1;
             let _: () = msg_send![&*parent, addChildWindow: &*child, ordered: BELOW];
             Some(Self {
@@ -195,6 +204,7 @@ impl ShadowWindow {
                 parent,
                 shadow,
                 mask,
+                rim,
                 last: None,
                 last_size: None,
             })
@@ -202,14 +212,15 @@ impl ShadowWindow {
     }
 
     /// Follow the pin: its frame, the drawn image's scale about its centre
-    /// (appear and close), the corner radius, and the pin's opacity.
-    pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, visible: bool) {
+    /// (appear and close), the corner radius, the pin's opacity, and the
+    /// Shadow and Border settings.
+    pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, shadow: bool, border: bool) {
         // AppKit moves a child window with its parent, so only a change of
         // size or look needs work here; `setFrame:` is a synchronous window
         // server call and must not run on every frame.
         let frame = self.parent.frame();
         let wanted = outset(frame);
-        let key = (frame.size.width, frame.size.height, scale, radius, opacity, visible);
+        let key = (frame.size.width, frame.size.height, scale, radius, opacity, shadow, border);
         if self.last == Some(key) {
             return;
         }
@@ -246,7 +257,24 @@ impl ShadowWindow {
         // Only what lies outside the pin: under a faded pin the shadow must
         // not show through.
         self.mask.setPath(Some(&outside));
-        self.shadow.setOpacity(if visible { opacity } else { 0. });
+        self.shadow.setOpacity(if shadow { opacity } else { 0. });
+        let rim_rect = NSRect::new(
+            NSPoint::new(shape.origin.x - 0.5, shape.origin.y - 0.5),
+            NSSize::new(shape.size.width + 1., shape.size.height + 1.),
+        );
+        let rim_path = CGMutablePath::new();
+        unsafe {
+            CGMutablePath::add_rounded_rect(
+                Some(&rim_path),
+                std::ptr::null(),
+                rim_rect,
+                r + 0.5,
+                r + 0.5,
+            );
+        }
+        self.rim.setFrame(bounds);
+        self.rim.setPath(Some(&rim_path));
+        self.rim.setOpacity(if border { opacity } else { 0. });
         CATransaction::commit();
     }
 }

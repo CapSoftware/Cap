@@ -1916,6 +1916,7 @@ impl Render for PinView {
                 radius,
                 alpha * self.opacity.min(dim),
                 self.settings.shadow,
+                self.settings.border,
             );
         }
         let locked = self.locked;
@@ -1969,7 +1970,8 @@ impl Render for PinView {
                     .rounded(radius)
                     .object_fit(ObjectFit::Fill),
             )
-            .when(self.settings.border, |this| {
+            // macOS draws the border outside the pin with its shadow window.
+            .when(self.settings.border && !cfg!(target_os = "macos"), |this| {
                 this.child(
                     div()
                         .absolute()
