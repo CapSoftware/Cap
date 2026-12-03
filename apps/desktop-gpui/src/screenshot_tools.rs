@@ -108,19 +108,20 @@ pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
 pub const DUPLICATE_OFFSET: f64 = 20.;
 
+// The reference draws a 14 pt band at width 7.
 pub fn highlighter_band(width: f64) -> f64 {
-    width * 2. + 2.
+    width * 2.
 }
 
 pub fn highlighter_width(band: f64) -> f64 {
-    ((band - 2.) / 2.).max(1.)
+    (band / 2.).max(1.)
 }
 
 pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
     let across = width * zoom + 2.;
     match tool {
         Tool::Draw => Some((across, across)),
-        Tool::Highlighter => Some((across, highlighter_band(width) * zoom)),
+        Tool::Highlighter => Some((across, (width * 2. + 2.) * zoom)),
         _ => None,
     }
 }

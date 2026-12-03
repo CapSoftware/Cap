@@ -431,10 +431,10 @@ fn the_size_control_resizes_each_kind_its_own_way() {
     assert!(moved.0.abs() < 1e-9 && moved.1.abs() < 1e-9);
 
     let mut band = create(Tool::Highlighter, (0., 0.));
-    assert_eq!(band.stroke_width, 16.);
+    assert_eq!(band.stroke_width, 14.);
     assert_eq!(size_of(&band), Some(7.));
     assert!(apply_size(&mut band, 25.));
-    assert_eq!(band.stroke_width, 52.);
+    assert_eq!(band.stroke_width, 50.);
 
     let mut text = create(Tool::Text, (0., 100.));
     let baseline = text.y + text.height;
