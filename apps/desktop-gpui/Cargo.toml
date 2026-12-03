@@ -268,6 +268,15 @@ wayland-client = "0.31"
 raw-window-handle = "0.6"
 x11rb = "0.13"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# QR codes in Capture Text where the system recogniser reads text only
+# (`src/text_capture/qr.rs`). Pure Rust, no image-crate dependency.
+rqrr = { version = "0.9", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+# Generates the QR fixtures for the decoder's tests.
+qrcode = { version = "0.14", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native window treatment (panel levels, Spaces) gpui does not expose. Same
 # direct 0.6 line used by this app's class definitions and AppKit bindings.
