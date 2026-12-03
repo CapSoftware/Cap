@@ -130,7 +130,7 @@ const ACTION_KEYS: [(&str, HotkeyAction); 24] = [
 impl HotkeyAction {
     /// `#[serde(other)] Other` over there: a newer app's action survives in
     /// the store and registers nothing here.
-    fn from_store_key(key: &str) -> Option<Self> {
+    pub(crate) fn from_store_key(key: &str) -> Option<Self> {
         ACTION_KEYS
             .iter()
             .find(|(stored, _)| *stored == key)
@@ -144,7 +144,7 @@ impl HotkeyAction {
         Self::from_store_key(action.store_key()).unwrap_or(Self::Shot(action))
     }
 
-    fn store_key(self) -> &'static str {
+    pub(crate) fn store_key(self) -> &'static str {
         if let Self::Shot(action) = self {
             return action.store_key();
         }
@@ -1091,6 +1091,8 @@ fn register_from_store(cx: &mut App) {
     hotkeys.release_idle_manager();
     tracing::info!(count = hotkeys.bindings.len(), "global hotkeys registered");
     crate::tray::refresh_menu(cx);
+    #[cfg(target_os = "linux")]
+    crate::wayland_shortcuts::sync(cx);
 }
 
 fn register_scoped_from_store(cx: &mut App) {
@@ -1156,6 +1158,13 @@ pub fn dispatch_for_harness(key: &str, cx: &mut App) {
         }
         None => tracing::error!(key, "CAP_GPUI_AUTO_HOTKEY: unknown action"),
     }
+}
+
+/// A shortcut the desktop pressed for Cap (the Wayland GlobalShortcuts
+/// portal), dispatched as if its own grab had fired.
+#[cfg(target_os = "linux")]
+pub(crate) fn dispatch_now(action: HotkeyAction, cx: &mut App) {
+    dispatch(action, std::time::Instant::now(), cx);
 }
 
 // The Tauri handler carries a ⌘, special case (`shortcut.mods ==

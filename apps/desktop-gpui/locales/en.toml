@@ -5408,3 +5408,10 @@ title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit Canvas"
+
+[wayland_shortcuts]
+approve = "Approve shortcuts"
+declined = "Screenshot shortcuts were not approved, so they may not work in every app."
+pending = "Approve Cap's screenshot shortcuts when your desktop asks."
+ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
+unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."

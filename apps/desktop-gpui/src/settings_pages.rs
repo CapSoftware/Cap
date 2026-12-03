@@ -1209,7 +1209,7 @@ const EDITOR_CLOSE_OUTCOMES: [(bool, OutcomeOption); 2] = [
     ),
 ];
 
-fn shortcut_label(action: &str) -> &'static str {
+pub(crate) fn shortcut_label(action: &str) -> &'static str {
     match action {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
@@ -1928,6 +1928,10 @@ impl SettingsWindow {
         {
             screenshots.push(self.render_macos_shortcuts_notice(cx));
         }
+        #[cfg(target_os = "linux")]
+        if !searching && let Some(state) = crate::wayland_shortcuts::state(cx) {
+            screenshots.push(self.render_wayland_shortcuts_notice(state, cx));
+        }
         screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
         let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
         let later: Vec<(&'static str, &'static str, Vec<gpui::AnyElement>)> =
@@ -2259,6 +2263,83 @@ impl SettingsWindow {
                         },
                     )),
             )
+            .into_any_element()
+    }
+
+    /// Wayland: whether the desktop took Cap's screenshot shortcuts.
+    #[cfg(target_os = "linux")]
+    fn render_wayland_shortcuts_notice(
+        &self,
+        state: crate::wayland_shortcuts::State,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::wayland_shortcuts::State;
+        let (message, icon, color): (&'static str, &'static str, Hsla) = match state {
+            State::Pending => (
+                tr::wayland_shortcuts::pending(),
+                "icons/info.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Ready => (
+                tr::wayland_shortcuts::ready(),
+                "icons/circle-check.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Declined => (
+                tr::wayland_shortcuts::declined(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+            State::Unavailable => (
+                tr::wayland_shortcuts::unavailable(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+        };
+        div()
+            .id("shortcuts-wayland-notice")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(color)
+                    .child(
+                        svg()
+                            .path(icon)
+                            .flex_shrink_0()
+                            .mt(px(2.))
+                            .size(px(12.))
+                            .text_color(color),
+                    )
+                    .child(div().min_w_0().child(message)),
+            )
+            .when(state == State::Declined, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.button(
+                            "shortcuts-wayland-approve",
+                            (ui::ButtonVariant::Gray, None),
+                            tr::wayland_shortcuts::approve(),
+                            false,
+                            cx,
+                            |_this, _window, cx| crate::wayland_shortcuts::ask_again(cx),
+                        )),
+                )
+            })
             .into_any_element()
     }
 

@@ -24,6 +24,18 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
 }
 
+/// A window screenshot on Wayland: the desktop's window picker (the
+/// ScreenCast portal) chooses the window once the capture starts.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_wayland_window_screenshot(cx: &mut App) {
+    let Some(window) = scap_targets::Window::list().into_iter().next() else {
+        tracing::error!("screenshot capture failed: no Wayland session to pick a window in");
+        return;
+    };
+    tracing::info!("window screenshot through the desktop's window picker");
+    cx.defer(move |cx| take_screenshot(ScreenCaptureTarget::Window { id: window.id() }, cx));
+}
+
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
 /// frozen frame to cut it from, the cursor.
 pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {

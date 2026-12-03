@@ -587,6 +587,94 @@ fn capture_wayland(
     )
 }
 
+/// How long a window screenshot waits for the window's first frame once the
+/// user has picked it.
+const WAYLAND_WINDOW_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const WAYLAND_WINDOW_FRAME_FPS: u32 = 30;
+
+/// One frame of a window the user picks in the desktop's own window picker
+/// (the ScreenCast portal's window source): Wayland lets no app find or grab
+/// another app's window itself. The frame keeps the size the compositor
+/// shares it at.
+pub(crate) async fn capture_wayland_window_frame(
+    id: WindowId,
+) -> anyhow::Result<image::RgbImage> {
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false).await?;
+    let node_id = stream.pipe_wire_node_id();
+    let (video_tx, mut video_rx) = mpsc::channel(2);
+    let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+    let stop = CancellationToken::new();
+    let capture = tokio::task::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            capture_pipewire_node(
+                native_size_video_info(),
+                PipewireNodeInput {
+                    fd,
+                    node_id,
+                    fps: WAYLAND_WINDOW_FRAME_FPS,
+                    crop_bounds: None,
+                },
+                video_tx,
+                stop,
+                health_tx,
+            )
+        }
+    });
+    let frame = tokio::time::timeout(WAYLAND_WINDOW_FRAME_TIMEOUT, video_rx.next()).await;
+    stop.cancel();
+    let ended = capture.await.context("Wayland window capture task failed")?;
+    drop(portal_session);
+    match frame {
+        Ok(Some(frame)) => {
+            if let Err(error) = ended {
+                tracing::debug!(%error, "Wayland window stream ended after its frame");
+            }
+            bgrz_frame_to_rgb(&frame.inner)
+        }
+        Ok(None) => Err(ended
+            .err()
+            .unwrap_or_else(|| anyhow!("The window stream ended before its first frame"))),
+        Err(_) => Err(anyhow!(
+            "The selected window shared no frame within {} seconds",
+            WAYLAND_WINDOW_FRAME_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// No size: frames keep the size they arrive at (see [`prepare_pipewire_frame`]).
+fn native_size_video_info() -> VideoInfo {
+    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 0, 0, WAYLAND_WINDOW_FRAME_FPS)
+}
+
+fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbImage> {
+    if frame.format() != ffmpeg::format::Pixel::BGRZ {
+        bail!("Unexpected window frame format {:?}", frame.format());
+    }
+    let (width, height) = (frame.width(), frame.height());
+    if width == 0 || height == 0 {
+        bail!("The window frame is empty");
+    }
+    let stride = frame.stride(0);
+    let data = frame.data(0);
+    let row_len = width as usize * 4;
+    if stride < row_len || data.len() < stride * (height as usize - 1) + row_len {
+        bail!("The window frame is shorter than its size");
+    }
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for row in data.chunks(stride).take(height as usize) {
+        for pixel in row[..row_len].chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| anyhow!("The window frame could not be read"))
+}
+
 /// A PipeWire video node to capture: the portal's remote and node, or in
 /// tests any producer on a PipeWire daemon.
 struct PipewireNodeInput {
@@ -996,6 +1084,16 @@ fn prepare_pipewire_frame(
     scaler: &mut Option<FrameScaler>,
     output: VideoInfo,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
+    // A one-frame capture asks for no size: keep the frame's own.
+    let output = if output.width == 0 || output.height == 0 {
+        VideoInfo {
+            width: frame.width(),
+            height: frame.height(),
+            ..output
+        }
+    } else {
+        output
+    };
     if frame.format() == output.pixel_format
         && frame.width() == output.width
         && frame.height() == output.height
@@ -5253,5 +5351,36 @@ mod shm_publish_tests {
             SHM_PLANE_PADDING,
             ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize
         );
+    }
+}
+
+#[cfg(test)]
+mod wayland_window_frame_tests {
+    use super::{bgrz_frame_to_rgb, native_size_video_info, prepare_pipewire_frame};
+
+    #[test]
+    fn a_window_frame_keeps_its_own_size_and_colours() {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, 3, 2);
+        let stride = frame.stride(0);
+        for y in 0..2usize {
+            for x in 0..3usize {
+                let offset = y * stride + x * 4;
+                frame.data_mut(0)[offset..offset + 4]
+                    .copy_from_slice(&[10 * x as u8, 20, 30 + y as u8, 0]);
+            }
+        }
+        let mut scaler = None;
+        let frame = prepare_pipewire_frame(frame, &mut scaler, native_size_video_info()).unwrap();
+        assert!(scaler.is_none(), "a frame at its own size needs no scaler");
+        let rgb = bgrz_frame_to_rgb(&frame).unwrap();
+        assert_eq!(rgb.dimensions(), (3, 2));
+        assert_eq!(rgb.get_pixel(2, 1).0, [31, 20, 20]);
+        assert_eq!(rgb.get_pixel(0, 0).0, [30, 20, 0]);
+    }
+
+    #[test]
+    fn frames_in_other_formats_are_not_misread() {
+        let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
+        assert!(bgrz_frame_to_rgb(&frame).is_err());
     }
 }

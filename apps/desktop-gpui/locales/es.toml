@@ -5406,3 +5406,10 @@ title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar al lienzo"
+
+[wayland_shortcuts]
+approve = "Aprobar atajos"
+declined = "Los atajos de captura no se aprobaron, así que puede que no funcionen en todas las apps."
+pending = "Aprueba los atajos de captura de Cap cuando tu escritorio lo pida."
+ready = "Los atajos de captura funcionan en todas las apps. Cámbialos en los ajustes de teclado de tu escritorio."
+unavailable = "Este escritorio no permite que las apps añadan atajos globales, así que puede que los atajos de captura no funcionen en todas las apps."

@@ -1,0 +1,431 @@
+//! Screenshot shortcuts on Wayland. The key grabs `hotkeys` registers go
+//! through X11, which reaches a Wayland desktop only while an X11 app has
+//! focus, so on Wayland the screenshot shortcuts are also registered with the
+//! desktop through the GlobalShortcuts portal, the way the recording Stop
+//! control is (`hotkeys::reserve_wayland_stop`). The desktop asks the user to
+//! approve them the first time and keeps the answer. Where there is no portal
+//! the X11 grabs stay the only ones, as before.
+
+use gpui::{App, Global};
+
+use crate::hotkeys::HotkeyAction;
+use crate::store;
+
+/// Where the desktop's screenshot shortcuts stand, for the Shortcuts page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Asked for; the desktop may be showing its approval dialog.
+    Pending,
+    Ready,
+    /// The user closed the desktop's dialog without approving.
+    Declined,
+    /// The desktop offers no global shortcuts to apps.
+    Unavailable,
+}
+
+/// One screenshot shortcut as the portal is asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Request {
+    /// The store key, which is also the portal's shortcut id.
+    id: &'static str,
+    description: &'static str,
+    /// The store's combo in the portal's words, offered as the default.
+    trigger: Option<String>,
+}
+
+struct WaylandShortcuts {
+    generation: u64,
+    state: Option<State>,
+    requested: Vec<Request>,
+    cancel: Option<flume::Sender<()>>,
+}
+
+impl Global for WaylandShortcuts {}
+
+enum Event {
+    Ready(usize),
+    Declined,
+    Unavailable(String),
+    Activated(String),
+}
+
+/// The state to show, or `None` outside Wayland or with no screenshot
+/// shortcut set.
+pub fn state(cx: &App) -> Option<State> {
+    cx.try_global::<WaylandShortcuts>()
+        .and_then(|shortcuts| shortcuts.state)
+}
+
+/// Registers the store's screenshot shortcuts with the desktop, or registers
+/// them again if they changed. Runs whenever `hotkeys` registers the store's
+/// bindings.
+pub fn sync(cx: &mut App) {
+    if !crate::app_windows::uses_wayland() {
+        return;
+    }
+    let requested = requests(&store::hotkeys_raw());
+    if let Some(shortcuts) = cx.try_global::<WaylandShortcuts>()
+        && shortcuts.requested == requested
+        && shortcuts.state != Some(State::Unavailable)
+    {
+        return;
+    }
+    start(requested, cx);
+}
+
+/// The Shortcuts page's "Approve shortcuts" after the dialog was dismissed.
+pub fn ask_again(cx: &mut App) {
+    if !crate::app_windows::uses_wayland() {
+        return;
+    }
+    start(requests(&store::hotkeys_raw()), cx);
+}
+
+fn start(requested: Vec<Request>, cx: &mut App) {
+    let generation = cx
+        .try_global::<WaylandShortcuts>()
+        .map_or(1, |shortcuts| shortcuts.generation + 1);
+    if let Some(cancel) = cx
+        .try_global_mut::<WaylandShortcuts>()
+        .and_then(|shortcuts| shortcuts.cancel.take())
+    {
+        let _ = cancel.send(());
+    }
+    if requested.is_empty() {
+        cx.set_global(WaylandShortcuts {
+            generation,
+            state: None,
+            requested,
+            cancel: None,
+        });
+        return;
+    }
+    let (cancel, cancelled) = flume::bounded(1);
+    let (events, received) = flume::unbounded();
+    tracing::info!(
+        count = requested.len(),
+        "registering screenshot shortcuts with the desktop"
+    );
+    gpui_tokio::Tokio::handle(cx).spawn(run(requested.clone(), cancelled, events));
+    cx.set_global(WaylandShortcuts {
+        generation,
+        state: Some(State::Pending),
+        requested,
+        cancel: Some(cancel),
+    });
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        while let Ok(event) = received.recv_async().await {
+            cx.update(|cx| handle(generation, event, cx));
+        }
+    })
+    .detach();
+}
+
+fn handle(generation: u64, event: Event, cx: &mut App) {
+    let Some(requested) = cx
+        .try_global::<WaylandShortcuts>()
+        .filter(|shortcuts| shortcuts.generation == generation)
+        .map(|shortcuts| shortcuts.requested.len())
+    else {
+        return;
+    };
+    let state = match event {
+        Event::Activated(id) => {
+            // A combo being recorded on the Shortcuts page is that page's.
+            if crate::hotkeys::is_paused(cx) {
+                return;
+            }
+            match HotkeyAction::from_store_key(&id) {
+                Some(action) => {
+                    tracing::info!(%id, "screenshot shortcut from the desktop");
+                    crate::hotkeys::dispatch_now(action, cx);
+                }
+                None => tracing::warn!(%id, "the desktop activated an unknown shortcut"),
+            }
+            return;
+        }
+        Event::Ready(granted) => {
+            tracing::info!(
+                granted,
+                requested,
+                "screenshot shortcuts approved by the desktop"
+            );
+            State::Ready
+        }
+        Event::Declined => {
+            tracing::info!("screenshot shortcuts were not approved");
+            State::Declined
+        }
+        Event::Unavailable(error) => {
+            tracing::info!(%error, "screenshot shortcuts stay with the X11 grabs only");
+            State::Unavailable
+        }
+    };
+    if let Some(shortcuts) = cx.try_global_mut::<WaylandShortcuts>() {
+        shortcuts.state = Some(state);
+    }
+    cx.refresh_windows();
+}
+
+fn requests(stored: &serde_json::Map<String, serde_json::Value>) -> Vec<Request> {
+    let mut requested: Vec<Request> = stored
+        .iter()
+        .filter_map(|(key, value)| {
+            let action = HotkeyAction::from_store_key(key)?;
+            if !registers_with_desktop(action) {
+                return None;
+            }
+            let binding = store::hotkey_from_value(value)?;
+            let id = action.store_key();
+            Some(Request {
+                id,
+                description: crate::settings_pages::shortcut_label(id),
+                trigger: portal_trigger(&binding),
+            })
+        })
+        .collect();
+    requested.sort_by_key(|request| request.id);
+    requested.dedup_by_key(|request| request.id);
+    requested
+}
+
+/// The screenshot shortcuts this platform can act on.
+fn registers_with_desktop(action: HotkeyAction) -> bool {
+    match action {
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::ScreenshotArea => true,
+        HotkeyAction::Shot(shot) => {
+            shot.supported()
+                && (shot != crate::screenshot_entry::ShotAction::Text
+                    || crate::text_capture::SUPPORTED)
+        }
+        HotkeyAction::CaptureTextWithLineBreaks | HotkeyAction::CaptureTextWithoutLineBreaks => {
+            crate::text_capture::SUPPORTED
+        }
+        HotkeyAction::PinLastScreenshot
+        | HotkeyAction::TogglePinsVisibility
+        | HotkeyAction::CloseAllPins => crate::pinned_screenshots::SUPPORTED,
+        _ => false,
+    }
+}
+
+/// A store combo (`KeyboardEvent.code` plus modifiers) in the shortcut
+/// syntax the portal takes: modifiers, then the key's XKB name, joined with
+/// `+`. A key without an XKB name here is offered without a default, and the
+/// desktop's dialog lets the user pick one.
+fn portal_trigger(binding: &store::Hotkey) -> Option<String> {
+    let key = xkb_key_name(&binding.code)?;
+    let mut trigger = String::new();
+    for (held, name) in [
+        (binding.ctrl, "CTRL"),
+        (binding.alt, "ALT"),
+        (binding.shift, "SHIFT"),
+        (binding.meta, "LOGO"),
+    ] {
+        if held {
+            trigger.push_str(name);
+            trigger.push('+');
+        }
+    }
+    trigger.push_str(&key);
+    Some(trigger)
+}
+
+fn xkb_key_name(code: &str) -> Option<String> {
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
+        && letter.chars().all(|c| c.is_ascii_uppercase())
+    {
+        return Some(letter.to_ascii_lowercase());
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && digit.len() == 1
+        && digit.chars().all(|c| c.is_ascii_digit())
+    {
+        return Some(digit.to_owned());
+    }
+    if let Some(number) = code.strip_prefix('F')
+        && number.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n))
+    {
+        return Some(code.to_owned());
+    }
+    let name = match code {
+        "Space" => "space",
+        "Enter" => "Return",
+        "Escape" => "Escape",
+        "Tab" => "Tab",
+        "Backspace" => "BackSpace",
+        "Delete" => "Delete",
+        "Insert" => "Insert",
+        "Home" => "Home",
+        "End" => "End",
+        "PageUp" => "Page_Up",
+        "PageDown" => "Page_Down",
+        "ArrowUp" => "Up",
+        "ArrowDown" => "Down",
+        "ArrowLeft" => "Left",
+        "ArrowRight" => "Right",
+        "PrintScreen" => "Print",
+        "Minus" => "minus",
+        "Equal" => "equal",
+        "BracketLeft" => "bracketleft",
+        "BracketRight" => "bracketright",
+        "Backslash" => "backslash",
+        "Semicolon" => "semicolon",
+        "Quote" => "apostrophe",
+        "Backquote" => "grave",
+        "Comma" => "comma",
+        "Period" => "period",
+        "Slash" => "slash",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+async fn run(
+    requested: Vec<Request>,
+    cancel: flume::Receiver<()>,
+    events: flume::Sender<Event>,
+) {
+    if let Err(error) = bind(&requested, &cancel, &events).await {
+        let _ = events.send(Event::Unavailable(format!("{error:#}")));
+    }
+}
+
+async fn bind(
+    requested: &[Request],
+    cancel: &flume::Receiver<()>,
+    events: &flume::Sender<Event>,
+) -> anyhow::Result<()> {
+    use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let portal = tokio::time::timeout(Duration::from_secs(5), GlobalShortcuts::new()).await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        portal.get_property::<u32>("version"),
+    )
+    .await??;
+    let session = tokio::time::timeout(Duration::from_secs(5), portal.create_session()).await??;
+    let outcome = async {
+        let session_path = serde_json::to_value(&session)?
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid shortcut session identity"))?
+            .to_owned();
+        let activated = portal.receive_activated().await?;
+        let changed = portal.receive_shortcuts_changed().await?;
+        let closed = session.receive_closed().await?;
+        futures_util::pin_mut!(activated, changed, closed);
+        let shortcuts: Vec<NewShortcut> = requested
+            .iter()
+            .map(|request| {
+                NewShortcut::new(request.id, request.description)
+                    .preferred_trigger(request.trigger.as_deref())
+            })
+            .collect();
+        // No time limit: the desktop's dialog waits on the user.
+        let response = tokio::select! {
+            _ = cancel.recv_async() => return Ok(()),
+            response = portal.bind_shortcuts(&session, &shortcuts, None) => response?.response(),
+        };
+        match response {
+            Ok(bound) => events.send(Event::Ready(bound.shortcuts().len()))?,
+            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
+                events.send(Event::Declined)?;
+                let _ = cancel.recv_async().await;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        }
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.recv_async() => return Ok(()),
+                event = activated.next() => {
+                    let event = event.ok_or_else(|| anyhow::anyhow!("Shortcut activation stream closed"))?;
+                    if event.session_handle().as_str() == session_path {
+                        events.send(Event::Activated(event.shortcut_id().to_owned()))?;
+                    }
+                }
+                event = changed.next() => {
+                    let event = event.ok_or_else(|| anyhow::anyhow!("Shortcut change stream closed"))?;
+                    if event.session_handle().as_str() == session_path {
+                        events.send(Event::Ready(event.shortcuts().len()))?;
+                    }
+                }
+                _ = closed.next() => anyhow::bail!("The desktop closed the shortcut session"),
+            }
+        }
+    }
+    .await;
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+        tracing::warn!(%error, "closing the screenshot shortcut session timed out");
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(code: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> store::Hotkey {
+        store::Hotkey {
+            code: code.into(),
+            meta,
+            ctrl,
+            alt,
+            shift,
+        }
+    }
+
+    #[test]
+    fn store_combos_become_portal_triggers() {
+        assert_eq!(
+            portal_trigger(&binding("Digit4", true, false, true, false)).as_deref(),
+            Some("CTRL+SHIFT+4")
+        );
+        assert_eq!(
+            portal_trigger(&binding("KeyA", true, true, false, false)).as_deref(),
+            Some("CTRL+ALT+a")
+        );
+        assert_eq!(
+            portal_trigger(&binding("PrintScreen", false, false, false, false)).as_deref(),
+            Some("Print")
+        );
+        assert_eq!(
+            portal_trigger(&binding("F12", false, false, true, true)).as_deref(),
+            Some("SHIFT+LOGO+F12")
+        );
+        assert_eq!(
+            portal_trigger(&binding("Quote", false, true, false, false)).as_deref(),
+            Some("ALT+apostrophe")
+        );
+    }
+
+    #[test]
+    fn keys_without_a_known_name_are_offered_without_a_default() {
+        assert_eq!(portal_trigger(&binding("Numpad5", true, false, false, false)), None);
+        assert_eq!(portal_trigger(&binding("KeyAB", true, false, false, false)), None);
+        assert_eq!(portal_trigger(&binding("F25", true, false, false, false)), None);
+        assert_eq!(portal_trigger(&binding("", true, false, false, false)), None);
+    }
+
+    #[test]
+    fn only_screenshot_shortcuts_are_registered_with_the_desktop() {
+        let stored = serde_json::json!({
+            "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "startRecording": {"code": "KeyR", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "someFutureAction": {"code": "KeyF", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        let requested = requests(stored.as_object().unwrap());
+        let ids: Vec<_> = requested.iter().map(|request| request.id).collect();
+        assert_eq!(ids, ["screenshotArea", "screenshotDisplay"]);
+        assert_eq!(requested[0].trigger.as_deref(), Some("CTRL+SHIFT+4"));
+        assert!(!requested[0].description.is_empty());
+    }
+}
