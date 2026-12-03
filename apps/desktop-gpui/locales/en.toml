@@ -1839,7 +1839,6 @@ zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
 
 [screenshot_editor.annotation]
-default_text = { text = "Text", context = "Initial content of a new text annotation drawn on a screenshot." }
 done = "Done"
 fill = "Fill"
 intensity = "Intensity"
@@ -5174,6 +5173,7 @@ redact_style = "Redaction style"
 size_label = "Size"
 spotlight_shape = "Spotlight shape"
 text_style = "Text style"
+thickness = "Thickness"
 
 [screenshot_tools.counter]
 size_label = "Size:"

@@ -1837,7 +1837,6 @@ zoom_in = "ज़ूम इन"
 zoom_out = "ज़ूम आउट"
 
 [screenshot_editor.annotation]
-default_text = "टेक्स्ट"
 done = "हो गया"
 fill = "फ़िल"
 intensity = "तीव्रता"
@@ -5172,6 +5171,7 @@ redact_style = "छिपाने की शैली"
 size_label = "आकार"
 spotlight_shape = "स्पॉटलाइट का आकार"
 text_style = "टेक्स्ट शैली"
+thickness = "मोटाई"
 
 [screenshot_tools.counter]
 size_label = "आकार:"

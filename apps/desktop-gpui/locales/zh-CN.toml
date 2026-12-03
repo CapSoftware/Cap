@@ -1837,7 +1837,6 @@ zoom_in = "放大"
 zoom_out = "缩小"
 
 [screenshot_editor.annotation]
-default_text = "文本"
 done = "完成"
 fill = "填充"
 intensity = "强度"
@@ -5172,6 +5171,7 @@ redact_style = "遮盖样式"
 size_label = "大小"
 spotlight_shape = "聚光灯形状"
 text_style = "文字样式"
+thickness = "粗细"
 
 [screenshot_tools.counter]
 size_label = "大小:"

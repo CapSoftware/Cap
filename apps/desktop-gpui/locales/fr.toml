@@ -1837,7 +1837,6 @@ zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
 
 [screenshot_editor.annotation]
-default_text = "Texte"
 done = "Terminé"
 fill = "Remplissage"
 intensity = "Intensité"
@@ -5172,6 +5171,7 @@ redact_style = "Style de masquage"
 size_label = "Taille"
 spotlight_shape = "Forme du projecteur"
 text_style = "Style de texte"
+thickness = "Épaisseur"
 
 [screenshot_tools.counter]
 size_label = "Taille :"

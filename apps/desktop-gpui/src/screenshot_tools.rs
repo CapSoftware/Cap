@@ -41,7 +41,7 @@ pub fn controls(tool: Tool) -> &'static [Control] {
         Tool::Spotlight => &[SpotlightShape, Dim],
         Tool::Counter => &[Color, Size, CounterStyle],
         Tool::Draw => &[Color, Size, Lock],
-        Tool::Highlighter => &[Color, Size, Opacity, Lock],
+        Tool::Highlighter => &[Color, Size, Lock],
     }
 }
 
@@ -90,9 +90,11 @@ pub fn is_kind(annotation: &Annotation, kind: AnnotationKind) -> bool {
     kind_of(annotation) == Some(kind)
 }
 
-pub const STROKE_WIDTHS: [f64; 6] = [3., 4., 7., 9., 10., 13.];
-pub const HIGHLIGHTER_WIDTHS: [f64; 6] = [6., 10., 14., 20., 28., 36.];
-pub const COUNTER_DIAMETERS: [f64; 6] = [18., 22., 28., 34., 42., 52.];
+pub const STROKE_WIDTHS: [f64; 6] = [1., 3., 7., 10., 15., 25.];
+pub const COUNTER_SIZES: [f64; 6] = [11., 14., 20., 24., 31., 45.];
+pub const DEFAULT_COUNTER_SIZE: f64 = 20.;
+// A counter of size 20 is a 28 pt badge.
+pub const COUNTER_DIAMETER_PER_SIZE: f64 = 1.4;
 pub const TEXT_SIZES: [f64; 13] = [
     10., 13., 16., 20., 24., 30., 36., 48., 72., 96., 144., 216., 288.,
 ];
@@ -100,11 +102,37 @@ pub const TEXT_KEY_SIZES: [f64; 6] = [13., 20., 30., 48., 72., 144.];
 pub const REDACT_LEVELS: [f64; 6] = [6., 10., 16., 24., 34., 46.];
 pub const DEFAULT_STROKE_INDEX: usize = 2;
 pub const DEFAULT_TEXT_SIZE: f64 = 30.;
-pub const DEFAULT_REDACT_LEVEL: f64 = 16.;
+pub const DEFAULT_REDACT_LEVEL: f64 = 17.4;
 pub const REDACT_RANGE: (f64, f64) = (4., 50.);
 pub const DEFAULT_SPOTLIGHT_DIM: f64 = 0.45;
 pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
+pub const DUPLICATE_OFFSET: f64 = 20.;
+
+/// The highlighter band for a width: 16 pt at the default 7, 52 pt at 25,
+/// the height of its capsule cursor.
+pub fn highlighter_band(width: f64) -> f64 {
+    width * 2. + 2.
+}
+
+pub fn highlighter_width(band: f64) -> f64 {
+    ((band - 2.) / 2.).max(1.)
+}
+
+/// The pen's cursor in screen points: a ring for Draw, an upright capsule for
+/// the highlighter, each 2 pt wider than the stroke on screen.
+pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
+    let across = width * zoom + 2.;
+    match tool {
+        Tool::Draw => Some((across, across)),
+        Tool::Highlighter => Some((across, highlighter_band(width) * zoom)),
+        _ => None,
+    }
+}
+
+pub fn counter_diameter(size: f64) -> f64 {
+    size * COUNTER_DIAMETER_PER_SIZE
+}
 pub const FAVORITES_LIMIT: usize = 10;
 
 pub fn nearest_index(values: &[f64], value: f64) -> usize {
@@ -131,18 +159,18 @@ pub fn step_size(values: &[f64], value: f64, up: bool) -> f64 {
 }
 
 pub const PALETTE: [(&str, fn() -> &'static str); 10] = [
-    ("#020202", crate::i18n::tr::screenshot_tools::color::black),
-    ("#E3675B", crate::i18n::tr::screenshot_tools::color::red),
-    ("#EDA541", crate::i18n::tr::screenshot_tools::color::orange),
-    ("#F9E45E", crate::i18n::tr::screenshot_tools::color::yellow),
-    ("#91D679", crate::i18n::tr::screenshot_tools::color::green),
-    ("#89D3CE", crate::i18n::tr::screenshot_tools::color::teal),
-    ("#5695F9", crate::i18n::tr::screenshot_tools::color::blue),
-    ("#937BF8", crate::i18n::tr::screenshot_tools::color::purple),
-    ("#E76880", crate::i18n::tr::screenshot_tools::color::pink),
-    ("#F8F8F8", crate::i18n::tr::screenshot_tools::color::white),
+    ("#000000", crate::i18n::tr::screenshot_tools::color::black),
+    ("#F93442", crate::i18n::tr::screenshot_tools::color::red),
+    ("#FF8C00", crate::i18n::tr::screenshot_tools::color::orange),
+    ("#FFE100", crate::i18n::tr::screenshot_tools::color::yellow),
+    ("#40D652", crate::i18n::tr::screenshot_tools::color::green),
+    ("#2ECFC2", crate::i18n::tr::screenshot_tools::color::teal),
+    ("#007AFF", crate::i18n::tr::screenshot_tools::color::blue),
+    ("#8A52FF", crate::i18n::tr::screenshot_tools::color::purple),
+    ("#FF2E6B", crate::i18n::tr::screenshot_tools::color::pink),
+    ("#FFFFFF", crate::i18n::tr::screenshot_tools::color::white),
 ];
-pub const DEFAULT_COLOR: &str = "#E3675B";
+pub const DEFAULT_COLOR: &str = "#F93442";
 
 pub fn hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
@@ -210,8 +238,7 @@ pub struct ToolSettings {
     pub tool: Tool,
     pub color: String,
     pub stroke_width: f64,
-    pub highlighter_width: f64,
-    pub counter_diameter: f64,
+    pub counter_size: f64,
     pub text_size: f64,
     pub arrow_style: ArrowStyle,
     pub text_style: TextStyle,
@@ -236,8 +263,7 @@ impl Default for ToolSettings {
             tool: Tool::Rectangle,
             color: DEFAULT_COLOR.to_string(),
             stroke_width: STROKE_WIDTHS[DEFAULT_STROKE_INDEX],
-            highlighter_width: HIGHLIGHTER_WIDTHS[DEFAULT_STROKE_INDEX],
-            counter_diameter: COUNTER_DIAMETERS[DEFAULT_STROKE_INDEX],
+            counter_size: DEFAULT_COUNTER_SIZE,
             text_size: DEFAULT_TEXT_SIZE,
             arrow_style: ArrowStyle::Standard,
             text_style: TextStyle::Standard,
@@ -262,8 +288,7 @@ pub mod keys {
     pub const TOOL: &str = "tool";
     pub const COLOR: &str = "color";
     pub const STROKE_WIDTH: &str = "strokeWidth";
-    pub const HIGHLIGHTER_WIDTH: &str = "highlighterWidth";
-    pub const COUNTER_DIAMETER: &str = "counterDiameter";
+    pub const COUNTER_SIZE: &str = "counterSize";
     pub const TEXT_SIZE: &str = "textSize";
     pub const ARROW_STYLE: &str = "arrowStyle";
     pub const TEXT_STYLE: &str = "textStyle";
@@ -331,10 +356,8 @@ impl ToolSettings {
                 .and_then(normalize_hex)
                 .unwrap_or(defaults.color),
             stroke_width: number_in(map, keys::STROKE_WIDTH, 1., 64.).unwrap_or(defaults.stroke_width),
-            highlighter_width: number_in(map, keys::HIGHLIGHTER_WIDTH, 2., 120.)
-                .unwrap_or(defaults.highlighter_width),
-            counter_diameter: number_in(map, keys::COUNTER_DIAMETER, 8., 160.)
-                .unwrap_or(defaults.counter_diameter),
+            counter_size: number_in(map, keys::COUNTER_SIZE, 6., 120.)
+                .unwrap_or(defaults.counter_size),
             text_size: number_in(map, keys::TEXT_SIZE, 6., 400.).unwrap_or(defaults.text_size),
             arrow_style: enum_from(map, keys::ARROW_STYLE).unwrap_or(defaults.arrow_style),
             text_style: enum_from(map, keys::TEXT_STYLE).unwrap_or(defaults.text_style),
@@ -378,8 +401,7 @@ impl ToolSettings {
         map.insert(keys::TOOL.into(), Value::from(self.tool.id()));
         map.insert(keys::COLOR.into(), Value::from(self.color.clone()));
         map.insert(keys::STROKE_WIDTH.into(), Value::from(self.stroke_width));
-        map.insert(keys::HIGHLIGHTER_WIDTH.into(), Value::from(self.highlighter_width));
-        map.insert(keys::COUNTER_DIAMETER.into(), Value::from(self.counter_diameter));
+        map.insert(keys::COUNTER_SIZE.into(), Value::from(self.counter_size));
         map.insert(keys::TEXT_SIZE.into(), Value::from(self.text_size));
         map.insert(keys::ARROW_STYLE.into(), enum_value(self.arrow_style));
         map.insert(keys::TEXT_STYLE.into(), enum_value(self.text_style));
@@ -438,8 +460,6 @@ impl ToolSettings {
 
     pub fn size_for(&self, tool: Tool) -> f64 {
         match tool {
-            Tool::Highlighter => self.highlighter_width,
-            Tool::Counter => self.counter_diameter,
             Tool::Text => self.text_size,
             Tool::Mask => self.redact_level,
             _ => self.stroke_width,
@@ -448,8 +468,6 @@ impl ToolSettings {
 
     pub fn key_sizes(tool: Tool) -> &'static [f64] {
         match tool {
-            Tool::Highlighter => &HIGHLIGHTER_WIDTHS,
-            Tool::Counter => &COUNTER_DIAMETERS,
             Tool::Text => &TEXT_KEY_SIZES,
             Tool::Mask => &REDACT_LEVELS,
             _ => &STROKE_WIDTHS,
@@ -465,8 +483,6 @@ impl ToolSettings {
 
     pub fn set_size_for(&mut self, tool: Tool, value: f64) {
         match tool {
-            Tool::Highlighter => self.highlighter_width = value,
-            Tool::Counter => self.counter_diameter = value,
             Tool::Text => self.text_size = value,
             Tool::Mask => self.redact_level = value,
             _ => self.stroke_width = value,
@@ -476,29 +492,64 @@ impl ToolSettings {
 
 pub fn size_of(annotation: &Annotation) -> Option<f64> {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => None,
-        Tool::Counter => Some(annotation.width.abs()),
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => None,
+        Tool::Highlighter => Some(highlighter_width(annotation.stroke_width)),
         Tool::Text => Some(annotation.height),
         Tool::Mask => annotation.mask_level,
         _ => Some(annotation.stroke_width),
     }
 }
 
+/// ⇧ squares a shape to the pointer distance ÷ √2, keeping the drag's direction.
+pub fn square_from_drag(width: f64, height: f64) -> (f64, f64) {
+    let side = width.hypot(height) / std::f64::consts::SQRT_2;
+    (side.copysign(width), side.copysign(height))
+}
+
+/// The redaction style is one per document: a pick restyles every region.
+pub fn restyle_redactions(annotations: &mut [Annotation], style: RedactStyle) -> bool {
+    let mut changed = false;
+    for annotation in annotations
+        .iter_mut()
+        .filter(|annotation| annotation.annotation_type == AnnotationType::Mask)
+    {
+        let entry = annotation.style.get_or_insert_with(Default::default);
+        if entry.redact_style == Some(style) {
+            continue;
+        }
+        entry.redact_style = Some(style);
+        annotation.mask_type = Some(legacy_mask_type(style));
+        changed = true;
+    }
+    changed
+}
+
+/// Resizes a counter badge around its centre to the counter-menu size.
+pub fn apply_counter_size(annotation: &mut Annotation, size: f64) -> bool {
+    let diameter = counter_diameter(size);
+    if annotation.width == diameter && annotation.height == diameter {
+        return false;
+    }
+    let center = (
+        annotation.x + annotation.width / 2.,
+        annotation.y + annotation.height / 2.,
+    );
+    annotation.x = center.0 - diameter / 2.;
+    annotation.y = center.1 - diameter / 2.;
+    annotation.width = diameter;
+    annotation.height = diameter;
+    true
+}
+
 pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => false,
-        Tool::Counter => {
-            if annotation.width == value && annotation.height == value {
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => false,
+        Tool::Highlighter => {
+            let band = highlighter_band(value);
+            if annotation.stroke_width == band {
                 return false;
             }
-            let center = (
-                annotation.x + annotation.width / 2.,
-                annotation.y + annotation.height / 2.,
-            );
-            annotation.x = center.0 - value / 2.;
-            annotation.y = center.1 - value / 2.;
-            annotation.width = value;
-            annotation.height = value;
+            annotation.stroke_width = band;
             true
         }
         Tool::Text => {
@@ -533,7 +584,6 @@ pub fn new_annotation(
     settings: &ToolSettings,
     point: (f64, f64),
     id: String,
-    default_text: &str,
 ) -> Option<Annotation> {
     let annotation_type = tool.annotation_type()?;
     let transparent = "transparent".to_string();
@@ -570,17 +620,19 @@ pub fn new_annotation(
         }
         Tool::Arrow => {
             style.arrow_style = Some(settings.arrow_style);
-            if matches!(settings.arrow_style, ArrowStyle::Curved | ArrowStyle::Double) {
-                style.bend = Some(DEFAULT_BEND);
+            match settings.arrow_style {
+                ArrowStyle::Curved => style.bend = Some(0.),
+                ArrowStyle::Double => style.bend = Some(DEFAULT_BEND),
+                ArrowStyle::Standard | ArrowStyle::Fancy => {}
             }
         }
         Tool::Text => {
             style.text_style = Some(settings.text_style);
             annotation.height = settings.text_size;
             annotation.y = point.1 - settings.text_size * 0.75;
-            annotation.width = settings.text_size * 3.;
+            annotation.width = empty_text_width(settings.text_size);
             annotation.stroke_width = 0.;
-            annotation.text = Some(default_text.to_string());
+            annotation.text = Some(String::new());
         }
         Tool::Mask => {
             style.redact_style = Some(settings.redact_style);
@@ -598,7 +650,7 @@ pub fn new_annotation(
         Tool::Counter => {
             style.counter_style = Some(settings.counter_style);
             style.counter_start = Some(settings.counter_start);
-            let diameter = settings.counter_diameter;
+            let diameter = counter_diameter(settings.counter_size);
             annotation.x = point.0 - diameter / 2.;
             annotation.y = point.1 - diameter / 2.;
             annotation.width = diameter;
@@ -612,6 +664,7 @@ pub fn new_annotation(
         }
         Tool::Highlighter => {
             annotation.points = Some(vec![[point.0, point.1]]);
+            annotation.stroke_width = highlighter_band(settings.stroke_width);
             annotation.opacity = settings.highlighter_opacity;
         }
     }
@@ -1035,16 +1088,41 @@ fn smooth_cmds(points: &[[f64; 2]]) -> Vec<Cmd> {
         .collect()
 }
 
+// A soft drop under each object: 2 pt down, blurred over about 4.5 pt, about 6 % at its darkest.
+const SHADOW_DROP: f64 = 2.;
+const SHADOW_BLUR: f64 = 4.5;
+const SHADOW_LAYERS: usize = 4;
+const SHADOW_LAYER_ALPHA: f32 = 0.016;
+
 pub fn shadow_ops(annotation: &Annotation, ops: &[Op], unit: f64) -> Vec<Op> {
     if annotation.style.as_ref().and_then(|style| style.shadow) != Some(true) {
         return Vec::new();
     }
-    let offset = shadow_offset(annotation, unit);
     let alpha = annotation.opacity.clamp(0., 1.) as f32;
-    let mut out = Vec::with_capacity(ops.len() * 2);
-    for (factor, strength) in [(2., 0.10_f32), (1., 0.18_f32)] {
+    let color = ([0, 0, 0], SHADOW_LAYER_ALPHA * alpha);
+    let mut out = Vec::with_capacity(ops.len() * SHADOW_LAYERS * 2);
+    for layer in 0..SHADOW_LAYERS {
+        let spread = SHADOW_BLUR * unit * layer as f64 / (SHADOW_LAYERS - 1) as f64;
         for op in ops {
-            out.push(op.translated(offset * 0.35 * factor, offset * factor, ([0, 0, 0], strength * alpha)));
+            match op.translated(0., SHADOW_DROP * unit, color) {
+                Op::Stroke { path, width, .. } => out.push(Op::Stroke {
+                    path,
+                    color,
+                    width: width + spread * 2.,
+                    round: true,
+                }),
+                Op::Fill { path, .. } => {
+                    if spread > 0. {
+                        out.push(Op::Stroke {
+                            path: path.clone(),
+                            color,
+                            width: spread * 2.,
+                            round: true,
+                        });
+                    }
+                    out.push(Op::Fill { path, color });
+                }
+            }
         }
     }
     out
@@ -1244,8 +1322,21 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
+/// How far either side of a stroke a press still lands on it.
+pub const STROKE_REACH: f64 = 3.;
+
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
-    if annotation.annotation_type != AnnotationType::Arrow || annotation.style.is_none() {
+    annotation.style.as_ref()?;
+    let outline_only = kind_of(annotation).is_none()
+        && matches!(
+            annotation.annotation_type,
+            AnnotationType::Rectangle | AnnotationType::Circle
+        );
+    if outline_only {
+        // An unfilled shape is hit on its stroke; a press inside draws.
+        return Some(outline_distance(annotation, point) <= annotation.stroke_width / 2. + STROKE_REACH);
+    }
+    if annotation.annotation_type != AnnotationType::Arrow {
         return None;
     }
     let (start, end) = arrow_ends(annotation);
@@ -1274,6 +1365,31 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
             )
         }
     }
+}
+
+fn outline_distance(annotation: &Annotation, point: (f64, f64)) -> f64 {
+    let rect = normalized_rect(annotation);
+    if annotation.annotation_type == AnnotationType::Circle {
+        let (rx, ry) = (rect.width / 2., rect.height / 2.);
+        if rx <= 0. || ry <= 0. {
+            return f64::INFINITY;
+        }
+        let (dx, dy) = (point.0 - (rect.x + rx), point.1 - (rect.y + ry));
+        let normalized = (dx / rx).hypot(dy / ry);
+        if normalized <= f64::EPSILON {
+            return rx.min(ry);
+        }
+        // Distance along the ray from the centre: exact for circles, close for ellipses.
+        let along = dx.hypot(dy);
+        return (along - along / normalized).abs();
+    }
+    let (left, top) = (rect.x, rect.y);
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let corners = [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)];
+    corners
+        .windows(2)
+        .map(|edge| distance_to_segment(point, edge[0], edge[1]))
+        .fold(f64::INFINITY, f64::min)
 }
 
 fn distance_to_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
@@ -1587,6 +1703,70 @@ pub fn apply_band(annotation: &mut Annotation, band: Band) {
     annotation.height = (band.bottom - band.top).max(1.);
     annotation.stroke_width = annotation.height;
     annotation.points = Some(vec![[0., 0.5], [1., 0.5]]);
+}
+
+/// An empty text box is 100 pt wide at the default 30 pt.
+pub fn empty_text_width(size: f64) -> f64 {
+    size * 10. / 3.
+}
+
+/// The text caret: on for 600 ms of every second, each change one step.
+const CARET_ON: std::time::Duration = std::time::Duration::from_millis(600);
+const CARET_PERIOD: std::time::Duration = std::time::Duration::from_millis(1000);
+
+pub fn caret_visible(elapsed: std::time::Duration) -> bool {
+    elapsed.as_nanos() % CARET_PERIOD.as_nanos() < CARET_ON.as_nanos()
+}
+
+pub fn caret_next_change(elapsed: std::time::Duration) -> std::time::Duration {
+    let phase = elapsed.as_nanos() % CARET_PERIOD.as_nanos();
+    let next = if phase < CARET_ON.as_nanos() {
+        CARET_ON.as_nanos()
+    } else {
+        CARET_PERIOD.as_nanos()
+    };
+    std::time::Duration::from_nanos((next - phase) as u64)
+}
+
+/// The pen keeps every third pointer sample, so the stroke grows in steps and
+/// ends on the last kept one.
+pub const PEN_SAMPLE_STEP: usize = 3;
+const PEN_CURVE_STEPS: usize = 6;
+
+pub fn pen_samples(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let kept: Vec<[f64; 2]> = samples.iter().step_by(PEN_SAMPLE_STEP).copied().collect();
+    if kept.len() < 2 && samples.len() >= 2 {
+        return vec![samples[0], samples[samples.len() - 1]];
+    }
+    kept
+}
+
+/// A Catmull-Rom curve through the kept samples.
+pub fn pen_curve(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let last = points.len() - 1;
+    let mut out = Vec::with_capacity(last * PEN_CURVE_STEPS + 1);
+    out.push(points[0]);
+    for index in 0..last {
+        let p0 = points[index.saturating_sub(1)];
+        let p1 = points[index];
+        let p2 = points[index + 1];
+        let p3 = points[(index + 2).min(last)];
+        for step in 1..=PEN_CURVE_STEPS {
+            let t = step as f64 / PEN_CURVE_STEPS as f64;
+            let (t2, t3) = (t * t, t * t * t);
+            let axis = |a: usize| {
+                0.5 * (2. * p1[a]
+                    + (p2[a] - p0[a]) * t
+                    + (2. * p0[a] - 5. * p1[a] + 4. * p2[a] - p3[a]) * t2
+                    + (3. * p1[a] - p0[a] - 3. * p2[a] + p3[a]) * t3)
+            };
+            out.push([axis(0), axis(1)]);
+        }
+    }
+    out
 }
 
 pub fn smooth_stroke(points: &[[f64; 2]]) -> Vec<[f64; 2]> {

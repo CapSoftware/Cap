@@ -1069,11 +1069,6 @@ impl ScreenshotEditorWindow {
             }
         })
         .detach();
-        cx.observe_window_appearance(window, |this, window, cx| {
-            this.theme = Theme::for_window(window, cx, false);
-            cx.notify();
-        })
-        .detach();
         // Every shortcut (Cmd+C included) is a key listener on the root div,
         // and with nothing focused gpui dispatches keys to the root view only,
         // so the editor ignored the keyboard until something in it was clicked.
@@ -1271,6 +1266,10 @@ impl ScreenshotEditorWindow {
         self.theme.refresh(window, cx, false);
     }
 
+    pub(crate) fn header_menu_open(&self) -> bool {
+        self.active_popover.is_some() || self.menu.is_some()
+    }
+
     // -- History ---------------------------------------------------------------
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1303,7 +1302,22 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let restored = config
+            .annotations
+            .iter()
+            .find(|annotation| {
+                !self
+                    .project
+                    .annotations
+                    .iter()
+                    .any(|existing| existing.id == annotation.id)
+            })
+            .map(|annotation| annotation.id.clone());
         self.project = config;
+        // An undone delete brings the object back selected.
+        if restored.is_some() {
+            self.selected_annotation = restored;
+        }
         self.bg_tab = BgTab::for_source(&self.project.background.source);
         if let Some(id) = &self.selected_annotation
             && !self

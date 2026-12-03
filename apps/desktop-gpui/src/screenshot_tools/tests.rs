@@ -6,11 +6,11 @@ fn settings() -> ToolSettings {
 }
 
 fn create(tool: Tool, point: (f64, f64)) -> Annotation {
-    new_annotation(tool, &settings(), point, format!("{}-1", tool.id()), "Text").unwrap()
+    new_annotation(tool, &settings(), point, format!("{}-1", tool.id())).unwrap()
 }
 
 fn counter(id: &str) -> Annotation {
-    new_annotation(Tool::Counter, &settings(), (10., 10.), id.to_string(), "").unwrap()
+    new_annotation(Tool::Counter, &settings(), (10., 10.), id.to_string()).unwrap()
 }
 
 #[test]
@@ -78,12 +78,12 @@ fn number_keys_pick_the_six_sizes() {
 
 #[test]
 fn plus_and_minus_step_through_the_sizes_and_stop_at_the_ends() {
-    assert_eq!(step_size(&STROKE_WIDTHS, 7., true), 9.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 7., false), 4.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 13., true), 13.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 3., false), 3.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7., true), 10.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7., false), 3.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 25., true), 25.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 1., false), 1.);
     assert_eq!(step_size(&TEXT_SIZES, 30., true), 36.);
-    assert_eq!(step_size(&STROKE_WIDTHS, 7.2, true), 9.);
+    assert_eq!(step_size(&STROKE_WIDTHS, 7.2, true), 10.);
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn each_tool_shows_the_reference_controls() {
     assert_eq!(controls(Tool::Spotlight), &[SpotlightShape, Dim]);
     assert_eq!(controls(Tool::Counter), &[Color, Size, CounterStyle]);
     assert!(controls(Tool::Draw).contains(&Lock));
-    assert!(controls(Tool::Highlighter).contains(&Opacity));
+    assert_eq!(controls(Tool::Highlighter), &[Color, Size, Lock]);
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn inverting_an_arrow_swaps_its_ends_and_keeps_the_bow_on_its_side() {
     let mut settings = settings();
     settings.arrow_style = ArrowStyle::Curved;
     let mut arrow =
-        new_annotation(Tool::Arrow, &settings, (10., 10.), "a".into(), "").unwrap();
+        new_annotation(Tool::Arrow, &settings, (10., 10.), "a".into()).unwrap();
     arrow.width = 100.;
     arrow.height = 40.;
     let before = curve_midpoint(arrow_ends(&arrow).0, arrow_ends(&arrow).1, bend_of(&arrow));
@@ -220,7 +220,7 @@ fn every_arrow_style_paints_and_hits_along_its_own_line() {
         let mut settings = settings();
         settings.arrow_style = style;
         let mut arrow =
-            new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into(), "").unwrap();
+            new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
         arrow.width = 200.;
         let ops = shape_ops(&arrow, 1.);
         let fills = ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
@@ -336,7 +336,7 @@ fn each_redaction_style_maps_to_its_filter_and_a_safe_fallback() {
     let mask = |style: RedactStyle| {
         let mut settings = settings();
         settings.redact_style = style;
-        new_annotation(Tool::Mask, &settings, (0., 0.), "m".into(), "").unwrap()
+        new_annotation(Tool::Mask, &settings, (0., 0.), "m".into()).unwrap()
     };
     assert_eq!(kernel_redaction(&mask(RedactStyle::Pixelate)), Some(Redaction::NoisyPixelate));
     assert_eq!(kernel_redaction(&mask(RedactStyle::SecureBlur)), Some(Redaction::SecureBlur));
@@ -399,11 +399,15 @@ fn a_shadow_follows_the_setting_and_never_reaches_old_annotations() {
     rect.width = 20.;
     rect.height = 20.;
     let ops = shape_ops(&rect, 1.);
-    assert_eq!(shadow_ops(&rect, &ops, 1.).len(), ops.len() * 2);
+    let shadow = shadow_ops(&rect, &ops, 1.);
+    assert_eq!(shadow.len(), ops.len() * 4);
+    let bounds = ops_bounds(&ops).unwrap();
+    let reach = ops_bounds(&shadow).unwrap();
+    assert!((reach.y + reach.height - (bounds.y + bounds.height) - 6.5).abs() < 1e-9);
 
     let mut off = settings();
     off.draw_shadow = false;
-    let plain = new_annotation(Tool::Rectangle, &off, (0., 0.), "p".into(), "").unwrap();
+    let plain = new_annotation(Tool::Rectangle, &off, (0., 0.), "p".into()).unwrap();
     assert!(shadow_ops(&plain, &ops, 1.).is_empty());
     assert!(shadow_ops(&legacy_arrow("a"), &ops, 1.).is_empty());
     let highlight = create(Tool::Highlighter, (0., 0.));
@@ -418,10 +422,19 @@ fn the_size_control_resizes_each_kind_its_own_way() {
     assert!(!apply_size(&mut rect, 12.));
 
     let mut badge = counter("n");
+    assert_eq!(badge.width, 28.);
     let center = (badge.x + badge.width / 2., badge.y + badge.height / 2.);
-    assert!(apply_size(&mut badge, 52.));
-    assert_eq!((badge.width, badge.height), (52., 52.));
-    assert_eq!((badge.x + 26., badge.y + 26.), center);
+    assert!(!apply_size(&mut badge, 25.));
+    assert!(apply_counter_size(&mut badge, 45.));
+    assert!((badge.width - 63.).abs() < 1e-9 && badge.width == badge.height);
+    let moved = (badge.x + badge.width / 2. - center.0, badge.y + badge.height / 2. - center.1);
+    assert!(moved.0.abs() < 1e-9 && moved.1.abs() < 1e-9);
+
+    let mut band = create(Tool::Highlighter, (0., 0.));
+    assert_eq!(band.stroke_width, 16.);
+    assert_eq!(size_of(&band), Some(7.));
+    assert!(apply_size(&mut band, 25.));
+    assert_eq!(band.stroke_width, 52.);
 
     let mut text = create(Tool::Text, (0., 100.));
     let baseline = text.y + text.height;
@@ -647,4 +660,122 @@ fn arrow_keys_nudge_one_point_and_ten_with_shift() {
     assert_eq!(nudge("up", true), Some((0., -10.)));
     assert_eq!(nudge("down", true), Some((0., 10.)));
     assert_eq!(nudge("a", false), None);
+}
+
+#[test]
+fn a_fresh_install_starts_on_the_reference_defaults() {
+    let defaults = ToolSettings::default();
+    assert_eq!(defaults.tool, Tool::Rectangle);
+    assert_eq!(defaults.color, "#F93442");
+    assert_eq!(defaults.stroke_width, 7.);
+    for tool in [Tool::Rectangle, Tool::Arrow, Tool::Draw, Tool::Highlighter, Tool::Counter] {
+        assert_eq!(defaults.size_for(tool), 7., "{tool:?}");
+    }
+    assert_eq!(STROKE_WIDTHS, [1., 3., 7., 10., 15., 25.]);
+    assert_eq!(defaults.arrow_style, ArrowStyle::Standard);
+    assert_eq!((defaults.text_size, defaults.text_style), (30., TextStyle::Standard));
+    assert_eq!(defaults.redact_style, RedactStyle::Pixelate);
+    let knob = (defaults.redact_level - REDACT_RANGE.0) / (REDACT_RANGE.1 - REDACT_RANGE.0);
+    assert!((knob - 0.29).abs() < 0.005, "{knob}");
+    assert_eq!(
+        (defaults.spotlight_shape, defaults.spotlight_dim),
+        (SpotlightShape::RoundedRectangle, 0.45)
+    );
+    assert_eq!((defaults.counter_start, defaults.counter_size), (1, 20.));
+    assert_eq!(COUNTER_SIZES, [11., 14., 20., 24., 31., 45.]);
+    assert!(!defaults.lock_canvas);
+    assert!(defaults.draw_shadow);
+    let palette: Vec<&str> = PALETTE.iter().map(|(hex, _)| *hex).collect();
+    assert_eq!(
+        palette,
+        [
+            "#000000", "#F93442", "#FF8C00", "#FFE100", "#40D652", "#2ECFC2", "#007AFF",
+            "#8A52FF", "#FF2E6B", "#FFFFFF"
+        ]
+    );
+}
+
+#[test]
+fn stored_choices_survive_the_new_defaults() {
+    let mut map = Map::new();
+    map.insert(keys::COLOR.into(), json!("#123456"));
+    map.insert(keys::STROKE_WIDTH.into(), json!(4.));
+    map.insert(keys::TOOL.into(), json!("Arrow"));
+    let read = ToolSettings::from_map(&map);
+    assert_eq!((read.color.as_str(), read.stroke_width, read.tool), ("#123456", 4., Tool::Arrow));
+}
+
+#[test]
+fn shift_squares_a_shape_to_the_pointer_distance_over_root_two() {
+    let (width, height) = square_from_drag(120., 40.);
+    assert!((width - 89.44).abs() < 0.01 && width == height);
+    assert_eq!(square_from_drag(-30., 40.), (-35.35533905932737, 35.35533905932737));
+}
+
+#[test]
+fn the_pen_keeps_every_third_sample_and_ends_on_the_last_kept() {
+    let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
+    let kept = pen_samples(&samples);
+    assert_eq!(kept, [[0., 0.], [30., 0.], [60., 0.], [90., 0.]]);
+    let curve = pen_curve(&kept);
+    assert_eq!(curve.first(), Some(&[0., 0.]));
+    let end = curve.last().unwrap();
+    assert!((end[0] - 90.).abs() < 1e-9 && end[1].abs() < 1e-9);
+    assert_eq!(pen_samples(&samples[..2]), [[0., 0.], [10., 0.]]);
+}
+
+#[test]
+fn one_redaction_style_covers_every_region() {
+    let mut regions = vec![create(Tool::Mask, (0., 0.)), create(Tool::Mask, (50., 50.))];
+    regions[1].id = "second".into();
+    regions.push(create(Tool::Rectangle, (0., 0.)));
+    assert!(restyle_redactions(&mut regions, RedactStyle::BlackOut));
+    for region in &regions[..2] {
+        assert_eq!(redact_style_of(region), Some(RedactStyle::BlackOut));
+    }
+    assert_eq!(regions[2].style.as_ref().unwrap().redact_style, None);
+    assert!(!restyle_redactions(&mut regions, RedactStyle::BlackOut));
+}
+
+#[test]
+fn an_unfilled_shape_is_hit_on_its_stroke_only() {
+    for tool in [Tool::Rectangle, Tool::Circle] {
+        let mut shape = create(tool, (0., 0.));
+        shape.width = 100.;
+        shape.height = 60.;
+        assert_eq!(hit_styled(&shape, (50., 30.), 4.), Some(false), "{tool:?}");
+        assert_eq!(hit_styled(&shape, (100. + 5., 30.), 4.), Some(true), "{tool:?}");
+        assert_eq!(hit_styled(&shape, (100. + 8., 30.), 4.), Some(false), "{tool:?}");
+    }
+    let mut filled = create(Tool::FilledRectangle, (0., 0.));
+    filled.width = 100.;
+    filled.height = 60.;
+    assert_eq!(hit_styled(&filled, (50., 30.), 4.), None);
+}
+
+#[test]
+fn the_caret_is_on_600_ms_of_each_second() {
+    use std::time::Duration;
+    assert!(caret_visible(Duration::ZERO));
+    assert!(caret_visible(Duration::from_millis(599)));
+    assert!(!caret_visible(Duration::from_millis(600)));
+    assert!(caret_visible(Duration::from_millis(1000)));
+    assert_eq!(caret_next_change(Duration::from_millis(100)), Duration::from_millis(500));
+    assert_eq!(caret_next_change(Duration::from_millis(700)), Duration::from_millis(300));
+}
+
+#[test]
+fn a_new_text_box_starts_empty_at_the_reference_width() {
+    let text = create(Tool::Text, (0., 100.));
+    assert_eq!(text.text.as_deref(), Some(""));
+    assert!((text.width - 100.).abs() < 1e-9);
+}
+
+#[test]
+fn the_pen_cursors_follow_the_width() {
+    assert_eq!(pen_cursor_size(Tool::Draw, 7., 1.), Some((9., 9.)));
+    assert_eq!(pen_cursor_size(Tool::Draw, 25., 1.), Some((27., 27.)));
+    assert_eq!(pen_cursor_size(Tool::Highlighter, 7., 1.), Some((9., 16.)));
+    assert_eq!(pen_cursor_size(Tool::Highlighter, 25., 1.), Some((27., 52.)));
+    assert_eq!(pen_cursor_size(Tool::Rectangle, 7., 1.), None);
 }

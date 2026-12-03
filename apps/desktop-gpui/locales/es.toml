@@ -1837,7 +1837,6 @@ zoom_in = "Acercar"
 zoom_out = "Alejar"
 
 [screenshot_editor.annotation]
-default_text = "Texto"
 done = "Listo"
 fill = "Relleno"
 intensity = "Intensidad"
@@ -5172,6 +5171,7 @@ redact_style = "Estilo de ocultación"
 size_label = "Tamaño"
 spotlight_shape = "Forma del foco"
 text_style = "Estilo de texto"
+thickness = "Grosor"
 
 [screenshot_tools.counter]
 size_label = "Tamaño:"
