@@ -4864,7 +4864,7 @@ magnifier_label = "拡大鏡を表示"
 magnifier_description = "拡大鏡を有効にするには、先に十字線を有効にする必要があります。"
 
 [screenshot_card]
-annotate_tooltip = "エディタで開く"
+annotate_tooltip = "注釈ツールを開く"
 close_tooltip = "閉じる"
 copy = "コピー"
 copy_tooltip = "クリップボードにコピー"
@@ -4872,22 +4872,24 @@ pin_tooltip = "画面にピン留め"
 save = "保存"
 save_tooltip = "書き出し先に保存"
 show_tooltip = "スクリーンショットを表示"
-upload_tooltip = "アップロードしてリンクをコピー"
+upload_tooltip = "クラウドにアップロード"
 uploading = "アップロード中"
 nothing_to_restore = "復元できるものはありません"
 nothing_to_restore_body = "最近閉じたキャプチャが見つかりませんでした。"
+sign_in_to_upload = "スクリーンショットをアップロードするにはサインインしてください"
 
 [screenshot_card.menu]
 close = "閉じる"
 hide = "一時的に隠す"
-open_editor = "エディタで開く"
+open_editor = "注釈ツールを開く…"
 pin = "画面にピン留め"
 quick_look = "クイックルック"
 save_as = "別名で保存…"
 show_in_explorer = "エクスプローラーに表示"
 show_in_finder = "Finderに表示"
 show_in_folder = "フォルダに表示"
-upload = "アップロードしてリンクをコピー"
+upload = "クラウドにアップロード"
+extract_text = "テキストを抽出"
 
 [screenshot_card.after_capture]
 open = "変更"
@@ -4927,6 +4929,41 @@ save_to_export_location = "書き出し先に保存"
 seconds = { other = "{count}秒" }
 card_size = "カードのサイズ"
 title = "スクリーンショットカード"
+
+[screenshot_card.close_all]
+title = "すべてのオーバーレイを閉じますか？"
+body = "保存していないメディアは失われます。"
+accept = "すべて閉じる"
+cancel = "キャンセル"
+dont_ask = "今後確認しない"
+
+
+[screenshot_card.actions]
+group = "クイックアクセスオーバーレイ"
+hide_overlays = "オーバーレイを隠す"
+show_overlays = "オーバーレイを表示"
+toggle_label = "オーバーレイを隠す/表示"
+save_all = "すべてのオーバーレイを保存"
+close_all = "すべてのオーバーレイを閉じる"
+toggle_effect = "スクリーンショットカードを隠すか表示する"
+toggle_sentence = "スクリーンショットカードを隠すか表示します。"
+save_all_effect = "すべてのスクリーンショットカードを書き出し先に保存する"
+save_all_sentence = "すべてのスクリーンショットカードを書き出し先に保存します。"
+close_all_effect = "すべてのスクリーンショットカードを閉じる"
+close_all_sentence = "すべてのスクリーンショットカードを閉じます。"
+
+
+[screenshot_card.tips]
+first_title = "やった、初めてのスクリーンショットです！🙌"
+first_body = "サムネイルにポインタを合わせると機能が見つかります。そのまま好きなアプリに**ドラッグ＆ドロップ**することもできます！"
+quick_tip = "ヒント ⚡"
+swipe_down = "オーバーレイが画面のじゃまなときは、**下にスワイプ ↓** すると一時的に隠せます。"
+right_click = "キャプチャをもっと活用しましょう！オーバーレイを**右クリック**するとコンテキストメニューが開きます。"
+space = "**スペース**キーで撮ったスクリーンショットをプレビューできます。"
+double_click = "オーバーレイを**ダブルクリック**すると注釈ツールが開きます。"
+pin = "**ピンのアイコン**を押すと画面上に表示したままにできます。"
+history = "閉じたファイルを戻すには、Cap メニューから**キャプチャ履歴...**を選びます。"
+got_it = "了解"
 
 [capture_output]
 background = "背景"

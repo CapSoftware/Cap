@@ -43,6 +43,7 @@ enum MenuAction {
     SaveAs,
     Annotate,
     Pin,
+    ExtractText,
     Upload,
     Preview,
     Reveal,
@@ -52,7 +53,7 @@ enum MenuAction {
 
 /// The right-click menu, in the order and with the key hints of the market
 /// leader's card, keeping the rows Cap can do.
-fn menu() -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
+fn menu(extract_text: bool) -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
     let mut rows = vec![Some((
         MenuAction::Annotate,
         tr::screenshot_card::menu::open_editor(),
@@ -60,6 +61,13 @@ fn menu() -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
     ))];
     if settings::PIN_AVAILABLE {
         rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
+    }
+    if extract_text {
+        rows.push(Some((
+            MenuAction::ExtractText,
+            tr::screenshot_card::menu::extract_text(),
+            None,
+        )));
     }
     rows.extend([
         None,
@@ -116,6 +124,9 @@ pub struct CardView {
     swiping: Option<u64>,
     /// Redraws while anything moves (see `anim::tick_while`).
     ticker: Option<gpui::Task<()>>,
+    /// Replaced by a new window (stack to tab or back): keeps its last frame
+    /// until it closes.
+    retired: bool,
     _observe: Subscription,
 }
 
@@ -123,7 +134,11 @@ impl CardView {
     pub fn new(model: Entity<Stack>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
-        let observe = cx.observe(&model, |_, _, cx| cx.notify());
+        let observe = cx.observe(&model, |this: &mut Self, _, cx| {
+            if !this.retired {
+                cx.notify();
+            }
+        });
         Self {
             model,
             theme,
@@ -132,8 +147,16 @@ impl CardView {
             held: None,
             swiping: None,
             ticker: None,
+            retired: false,
             _observe: observe,
         }
+    }
+
+    /// Stops drawing: the window keeps showing its last frame until it is
+    /// closed, while its replacement opens.
+    pub fn retire(&mut self) {
+        self.retired = true;
+        self.ticker = None;
     }
 
     fn update_stack(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Stack, &mut Context<Stack>)) {
@@ -154,21 +177,27 @@ impl CardView {
     }
 
     fn save_as(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let extension = crate::screenshot_output::OutputSettings::load()
-            .file_format
-            .extension();
-        let Some((name, bundle)) = self
+        let Some((bundle, stem)) = self
             .model
             .read(cx)
             .card(id)
-            .map(|card| (format!("{}.{extension}", card.stem), card.bundle.clone()))
+            .map(|card| (card.bundle.clone(), card.stem.clone()))
         else {
             return;
         };
+        // Starts where Save writes, with the name Save would give it.
+        let (dir, name) = match super::hooks(cx).save_as {
+            Some(defaults) => defaults(&bundle),
+            None => (settings::export_dir(), format!("{stem}.png")),
+        };
+        let extension = std::path::Path::new(&name)
+            .extension()
+            .map(|extension| extension.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "png".into());
         self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
         let model = self.model.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let chosen = crate::recordings_overlay::choose_save_path(&name, extension, cx).await;
+            let chosen = native::choose_save_path_in(&dir, &name, &extension, cx).await;
             let card_open = model.update(cx, |stack, cx| {
                 stack.set_choosing(id, false, cx);
                 stack.card(id).is_some()
@@ -197,7 +226,7 @@ impl CardView {
     }
 
     fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = menu();
+        let entries = menu(super::hooks(cx).extract_text.is_some());
         let rows: Vec<MenuRow> = entries
             .iter()
             .map(|entry| entry.map(|(_, label, key)| (label.to_string(), key)))
@@ -233,6 +262,13 @@ impl CardView {
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
+            MenuAction::ExtractText => {
+                let recognize = super::hooks(cx).extract_text;
+                let image = self.model.read(cx).card(id).map(|card| card.content().to_path_buf());
+                if let (Some(recognize), Some(image)) = (recognize, image) {
+                    cx.defer(move |cx| recognize(image, cx));
+                }
+            }
             MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
             MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
             MenuAction::Reveal => self.update_stack(cx, |stack, cx| stack.reveal(id, cx)),
@@ -630,14 +666,24 @@ impl CardView {
             .left(px(offset))
             .top(px(stack_y + drop))
             .rounded(px(RADIUS))
-            .border_1()
-            .border_color(gpui::black().opacity(0.2))
             .bg(self.theme.gray_12)
             .shadow_lg()
             .opacity(appear * opacity)
             .child(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
+            // The edge is drawn over the image, never over the card's own
+            // dark backing, so it reads as ~20% black on what the capture
+            // shows there: white -> 204, as measured on the reference. The
+            // image's own edge pixels already darken it a little, hence 17%.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(gpui::black().opacity(0.17)),
+            )
             .when(outline > 0., |this| {
                 this.child(
                     div()
@@ -823,7 +869,11 @@ impl Render for CardView {
             self.ticker = None;
             return div().size_full().into_any_element();
         }
-        if folded {
+        // A retired window keeps drawing what it showed before its
+        // replacement: the tab while the stack comes back, or the stack slid
+        // all the way down while the tab takes over.
+        let frozen_down = self.retired && folded;
+        if (folded && !self.retired) || (self.retired && !folded) {
             self.ticker = None;
             return self.render_tab(cx);
         }
@@ -836,7 +886,7 @@ impl Render for CardView {
                 stack.fold_anim,
                 stack.leave_distance(),
                 stack.fold_distance,
-                stack.top_anchor,
+                stack.top_anchor || frozen_down,
                 stack.extend,
             )
         };
@@ -860,6 +910,7 @@ impl Render for CardView {
                     distance * (1. - anim::RESTORE.at(p))
                 }
             }
+            None if frozen_down => distance,
             None => 0.,
         };
         let motion = Motion {

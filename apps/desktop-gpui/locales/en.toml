@@ -4866,30 +4866,32 @@ magnifier_label = "Show magnifier"
 magnifier_description = "To enable magnifier, you must enable Crosshair first."
 
 [screenshot_card]
-annotate_tooltip = "Open in editor"
+annotate_tooltip = "Open Annotate tool"
 close_tooltip = "Close"
 copy = "Copy"
 copy_tooltip = "Copy to clipboard"
-pin_tooltip = "Pin to screen"
+pin_tooltip = "Pin to the screen"
 save = "Save"
 save_tooltip = "Save to export location"
 show_tooltip = "Show screenshots"
-upload_tooltip = "Upload and copy link"
+upload_tooltip = "Upload to Cloud"
 uploading = "Uploading"
 nothing_to_restore = "Nothing to restore"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
+sign_in_to_upload = "Sign in to upload screenshots"
 
 [screenshot_card.menu]
 close = "Close"
 hide = "Temporarily Hide"
-open_editor = "Open in Editor"
-pin = "Pin to Screen"
+open_editor = "Open Annotation Tool…"
+pin = "Pin to the Screen"
 quick_look = "Quick Look"
 save_as = "Save As…"
 show_in_explorer = "Show in Explorer"
 show_in_finder = "Show in Finder"
 show_in_folder = "Show in Folder"
-upload = "Upload and Copy Link"
+upload = "Upload to Cloud"
+extract_text = "Extract text"
 
 [screenshot_card.after_capture]
 open = "Change"
@@ -4929,6 +4931,41 @@ save_to_export_location = "Save to export location"
 seconds = { one = "{count} second", other = "{count} seconds" }
 card_size = "Card size"
 title = "Screenshot card"
+
+[screenshot_card.close_all]
+title = "Do you want to close all overlays?"
+body = "Your media will be lost if you didn't save it."
+accept = "Close All"
+cancel = "Cancel"
+dont_ask = "Don't ask for confirmation"
+
+
+[screenshot_card.actions]
+group = "Quick Access Overlay"
+hide_overlays = "Hide Overlays"
+show_overlays = "Show Overlays"
+toggle_label = "Hide/Show Overlays"
+save_all = "Save All Overlays"
+close_all = "Close All Overlays"
+toggle_effect = { text = "hide or show the screenshot cards", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_sentence = "Hide or show the screenshot cards."
+save_all_effect = { text = "save every screenshot card to your export location", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_sentence = "Save every screenshot card to your export location."
+close_all_effect = { text = "close every screenshot card", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_sentence = "Close every screenshot card."
+
+
+[screenshot_card.tips]
+first_title = "Yay, it's your first screenshot! 🙌"
+first_body = "Hover over these thumbnails to discover more or simply **drag & drop** them into any app!"
+quick_tip = "Quick Tip ⚡"
+swipe_down = "If the overlays are blocking your screen, you can **swipe down ↓** to temporarily hide them."
+right_click = "Do more with your screen captures! **Right-click** on the overlay to open the context menu."
+space = "Press **Space** to preview taken screenshot."
+double_click = "**Double-click** on the overlay to open the Annotate tool."
+pin = "Press the **Pin icon** to keep it on the screen."
+history = "Select **Capture History...** from the Cap menu to restore closed files."
+got_it = "Got it!"
 
 [capture_output]
 background = "Background"

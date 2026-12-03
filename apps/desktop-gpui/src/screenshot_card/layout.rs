@@ -27,6 +27,9 @@ pub const TAB_TUCK: f32 = 7.;
 pub const SWIPE_DISTANCE: f32 = 70.;
 /// A swipe down hides the stack as soon as it has gone this far.
 pub const HIDE_START: f32 = 12.;
+/// A sideways swipe towards the edge closes the card once it has gone this
+/// far; the card then finishes the slide on its own.
+pub const CLOSE_START: f32 = 24.;
 /// How many closed captures Restore Last Capture can bring back.
 pub const HISTORY: usize = 20;
 
@@ -177,6 +180,12 @@ pub fn hides_early(dx: f32, dy: f32) -> bool {
     -dy >= HIDE_START && -dy > dx.abs()
 }
 
+/// Whether a swipe still under way already reads as a close: towards the
+/// screen edge, mostly sideways, and far enough.
+pub fn closes_early(dx: f32, dy: f32, side: Side) -> bool {
+    closing_distance(dx, side) >= CLOSE_START && dx.abs() > dy.abs()
+}
+
 /// How far the card has slid towards the screen edge while a closing swipe
 /// is under way.
 pub fn swipe_offset(dx: f32, side: Side) -> f32 {
@@ -219,19 +228,6 @@ impl Closed {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
-
-/// A file name that does not clash with what is already in `dir`:
-/// `name.png`, then `name 2.png`, `name 3.png`, ...
-pub fn unique_path(dir: &std::path::Path, stem: &str, extension: &str, exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
-    let first = dir.join(format!("{stem}.{extension}"));
-    if !exists(&first) {
-        return first;
-    }
-    (2..)
-        .map(|n| dir.join(format!("{stem} {n}.{extension}")))
-        .find(|candidate| !exists(candidate))
-        .unwrap_or(first)
 }
 
 #[cfg(test)]
@@ -339,6 +335,25 @@ mod tests {
     }
 
     #[test]
+    fn a_swipe_down_hides_as_soon_as_it_reads_as_one() {
+        assert!(!hides_early(0., -8.));
+        assert!(hides_early(0., -12.));
+        assert!(hides_early(5., -15.));
+        assert!(!hides_early(20., -15.));
+        assert!(!hides_early(0., 30.));
+    }
+
+    #[test]
+    fn a_sideways_swipe_closes_once_it_has_gone_far_enough_towards_the_edge() {
+        assert!(!closes_early(20., 0., Side::Left));
+        assert!(closes_early(24., 0., Side::Left));
+        assert!(closes_early(30., 10., Side::Left));
+        assert!(!closes_early(-30., 0., Side::Left));
+        assert!(closes_early(-30., 0., Side::Right));
+        assert!(!closes_early(30., 40., Side::Left));
+    }
+
+    #[test]
     fn overflow_drops_the_oldest_idle_cards() {
         assert_eq!(overflow(&[false, false, false], 2), vec![2]);
         assert_eq!(overflow(&[false, false, true], 2), vec![1]);
@@ -387,20 +402,6 @@ mod tests {
         assert_eq!(
             closed.pop(&[], |_| true),
             Some(PathBuf::from(format!("/{}.png", HISTORY + 3)))
-        );
-    }
-
-    #[test]
-    fn saved_files_never_overwrite() {
-        let dir = std::path::Path::new("/out");
-        let taken = ["/out/Shot.png", "/out/Shot 2.png"];
-        let path = unique_path(dir, "Shot", "png", |path| {
-            taken.iter().any(|taken| std::path::Path::new(taken) == path)
-        });
-        assert_eq!(path, PathBuf::from("/out/Shot 3.png"));
-        assert_eq!(
-            unique_path(dir, "New", "png", |_| false),
-            PathBuf::from("/out/New.png")
         );
     }
 }

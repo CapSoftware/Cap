@@ -4864,7 +4864,7 @@ magnifier_label = "Mostrar lupa"
 magnifier_description = "Para activar la lupa, primero debes activar la cruz."
 
 [screenshot_card]
-annotate_tooltip = "Abrir en el editor"
+annotate_tooltip = "Abrir la herramienta de anotación"
 close_tooltip = "Cerrar"
 copy = "Copiar"
 copy_tooltip = "Copiar al portapapeles"
@@ -4872,22 +4872,24 @@ pin_tooltip = "Fijar en la pantalla"
 save = "Guardar"
 save_tooltip = "Guardar en la ubicación de exportación"
 show_tooltip = "Mostrar capturas"
-upload_tooltip = "Subir y copiar enlace"
+upload_tooltip = "Subir a la nube"
 uploading = "Subiendo"
 nothing_to_restore = "Nada que restaurar"
 nothing_to_restore_body = "Cap no encontró ninguna captura cerrada recientemente para restaurar."
+sign_in_to_upload = "Inicia sesión para subir capturas de pantalla"
 
 [screenshot_card.menu]
 close = "Cerrar"
 hide = "Ocultar por ahora"
-open_editor = "Abrir en el editor"
+open_editor = "Abrir herramienta de anotación…"
 pin = "Fijar en la pantalla"
 quick_look = "Vista rápida"
 save_as = "Guardar como…"
 show_in_explorer = "Mostrar en el Explorador"
 show_in_finder = "Mostrar en el Finder"
 show_in_folder = "Mostrar en la carpeta"
-upload = "Subir y copiar enlace"
+upload = "Subir a la nube"
+extract_text = "Extraer texto"
 
 [screenshot_card.after_capture]
 open = "Cambiar"
@@ -4927,6 +4929,41 @@ save_to_export_location = "Guardar en la ubicación de exportación"
 seconds = { one = "{count} segundo", many = "{count} de segundos", other = "{count} segundos" }
 card_size = "Tamaño de la tarjeta"
 title = "Tarjeta de captura"
+
+[screenshot_card.close_all]
+title = "¿Quieres cerrar todas las superposiciones?"
+body = "Perderás tus archivos si no los has guardado."
+accept = "Cerrar todas"
+cancel = "Cancelar"
+dont_ask = "No volver a preguntar"
+
+
+[screenshot_card.actions]
+group = "Superposición de acceso rápido"
+hide_overlays = "Ocultar superposiciones"
+show_overlays = "Mostrar superposiciones"
+toggle_label = "Ocultar/Mostrar superposiciones"
+save_all = "Guardar todas las superposiciones"
+close_all = "Cerrar todas las superposiciones"
+toggle_effect = "ocultar o mostrar las tarjetas de captura"
+toggle_sentence = "Oculta o muestra las tarjetas de captura."
+save_all_effect = "guardar cada tarjeta de captura en tu ubicación de exportación"
+save_all_sentence = "Guarda cada tarjeta de captura en tu ubicación de exportación."
+close_all_effect = "cerrar cada tarjeta de captura"
+close_all_sentence = "Cierra cada tarjeta de captura."
+
+
+[screenshot_card.tips]
+first_title = "¡Bien, tu primera captura de pantalla! 🙌"
+first_body = "Pasa el puntero sobre estas miniaturas para descubrir más, ¡o simplemente **arrástralas y suéltalas** en cualquier app!"
+quick_tip = "Consejo rápido ⚡"
+swipe_down = "Si las superposiciones te tapan la pantalla, puedes **deslizar hacia abajo ↓** para ocultarlas por un momento."
+right_click = "¡Haz más con tus capturas! Haz **clic derecho** en la superposición para abrir el menú contextual."
+space = "Pulsa **Espacio** para ver la captura en vista previa."
+double_click = "Haz **doble clic** en la superposición para abrir la herramienta de anotación."
+pin = "Pulsa el **icono de fijar** para mantenerla en la pantalla."
+history = "Elige **Historial de capturas...** en el menú de Cap para recuperar archivos cerrados."
+got_it = "Entendido"
 
 [capture_output]
 background = "Fondo"

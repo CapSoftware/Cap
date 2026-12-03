@@ -35,6 +35,12 @@ const LEGACY_EXPORT_LOCATION: &str = "exportLocation";
 /// Save writes to. Absent means the Desktop.
 const OUTPUT_SECTION: &str = "screenshot_output";
 const OUTPUT_EXPORT_PATH: &str = "exportPath";
+/// Close All Overlays' "Don't ask for confirmation".
+const SKIP_CLOSE_ALL_CONFIRM: &str = "skipCloseAllConfirm";
+/// The first-use tips already shown, by key.
+const TIPS_SHOWN: &str = "tipsShown";
+/// The tip that greets a first screenshot; existing installs never see it.
+pub const FIRST_CAPTURE_TIP: &str = "firstCapture";
 
 /// The card sizes, smallest first, as card widths in points, with the
 /// matching heights in [`SIZE_HEIGHTS`]: 140 x 100 up to 350 x 250, about
@@ -421,7 +427,51 @@ pub fn migrated_section(
     }
     let mut next = section.clone();
     first_choice(legacy_choice(general), keeps_older_behaviour(general)).write(&mut next);
+    if existing_install(general) && !next.contains_key(TIPS_SHOWN) {
+        // "Your first screenshot" would not be true for them.
+        next.insert(TIPS_SHOWN.into(), Value::from(vec![FIRST_CAPTURE_TIP]));
+    }
     Some(next)
+}
+
+pub fn skip_close_all_confirm() -> bool {
+    store::store_section(SECTION)
+        .get(SKIP_CLOSE_ALL_CONFIRM)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn set_skip_close_all_confirm(skip: bool) -> bool {
+    store::update_store_section(SECTION, |section| {
+        section.insert(SKIP_CLOSE_ALL_CONFIRM.into(), Value::from(skip));
+        true
+    })
+}
+
+/// The tips already shown, from `section`.
+pub fn tips_shown_in(section: &Map<String, Value>) -> Vec<String> {
+    section
+        .get(TIPS_SHOWN)
+        .and_then(Value::as_array)
+        .map(|keys| keys.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn tips_shown() -> Vec<String> {
+    tips_shown_in(&store::store_section(SECTION))
+}
+
+/// Remembers that a tip was shown, so it never shows again.
+pub fn mark_tip_shown(key: &str) -> bool {
+    store::update_store_section(SECTION, |section| {
+        let mut shown = tips_shown_in(section);
+        if shown.iter().any(|existing| existing == key) {
+            return false;
+        }
+        shown.push(key.to_string());
+        section.insert(TIPS_SHOWN.into(), Value::from(shown));
+        true
+    })
 }
 
 /// Run at launch, before anything on a fresh install completes startup.
@@ -580,6 +630,15 @@ mod tests {
                 ..AfterCapture::NONE
             }
         );
+    }
+
+    #[test]
+    fn existing_installs_skip_the_first_screenshot_tip_and_new_ones_get_it() {
+        let existing = map(json!({ "hasCompletedStartup": true }));
+        let section = migrated_section(&Map::new(), &existing).expect("written");
+        assert_eq!(tips_shown_in(&section), [FIRST_CAPTURE_TIP]);
+        let section = migrated_section(&Map::new(), &Map::new()).expect("written");
+        assert!(tips_shown_in(&section).is_empty());
     }
 
     #[test]

@@ -4864,7 +4864,7 @@ magnifier_label = "显示放大镜"
 magnifier_description = "要启用放大镜，必须先启用十字线。"
 
 [screenshot_card]
-annotate_tooltip = "在编辑器中打开"
+annotate_tooltip = "打开标注工具"
 close_tooltip = "关闭"
 copy = "复制"
 copy_tooltip = "复制到剪贴板"
@@ -4872,22 +4872,24 @@ pin_tooltip = "固定到屏幕"
 save = "保存"
 save_tooltip = "保存到导出位置"
 show_tooltip = "显示截图"
-upload_tooltip = "上传并复制链接"
+upload_tooltip = "上传到云端"
 uploading = "正在上传"
 nothing_to_restore = "没有可恢复的内容"
 nothing_to_restore_body = "Cap 没有找到最近关闭的截图。"
+sign_in_to_upload = "登录后即可上传截图"
 
 [screenshot_card.menu]
 close = "关闭"
 hide = "暂时隐藏"
-open_editor = "在编辑器中打开"
+open_editor = "打开标注工具…"
 pin = "固定到屏幕"
 quick_look = "快速查看"
 save_as = "另存为…"
 show_in_explorer = "在资源管理器中显示"
 show_in_finder = "在 Finder 中显示"
 show_in_folder = "在文件夹中显示"
-upload = "上传并复制链接"
+upload = "上传到云端"
+extract_text = "提取文字"
 
 [screenshot_card.after_capture]
 open = "更改"
@@ -4927,6 +4929,41 @@ save_to_export_location = "保存到导出位置"
 seconds = { other = "{count} 秒" }
 card_size = "卡片大小"
 title = "截图卡片"
+
+[screenshot_card.close_all]
+title = "要关闭所有浮层吗？"
+body = "如果你还没保存，这些媒体将会丢失。"
+accept = "全部关闭"
+cancel = "取消"
+dont_ask = "不再询问"
+
+
+[screenshot_card.actions]
+group = "快速访问浮层"
+hide_overlays = "隐藏浮层"
+show_overlays = "显示浮层"
+toggle_label = "隐藏/显示浮层"
+save_all = "保存所有浮层"
+close_all = "关闭所有浮层"
+toggle_effect = "隐藏或显示截图卡片"
+toggle_sentence = "隐藏或显示截图卡片。"
+save_all_effect = "将每张截图卡片保存到导出位置"
+save_all_sentence = "将每张截图卡片保存到导出位置。"
+close_all_effect = "关闭每张截图卡片"
+close_all_sentence = "关闭每张截图卡片。"
+
+
+[screenshot_card.tips]
+first_title = "太棒了，这是你的第一张截图！🙌"
+first_body = "将指针悬停在缩略图上了解更多功能，或者直接把它们**拖放**到任意应用中！"
+quick_tip = "小提示 ⚡"
+swipe_down = "如果浮层挡住了屏幕，可以**向下轻扫 ↓** 暂时隐藏它们。"
+right_click = "让截图发挥更多作用！在浮层上**右键点按**即可打开快捷菜单。"
+space = "按**空格键**预览刚截的图。"
+double_click = "**双击**浮层即可打开标注工具。"
+pin = "点按**图钉图标**可让它一直显示在屏幕上。"
+history = "从 Cap 菜单中选择**截取历史...**即可找回已关闭的文件。"
+got_it = "知道了"
 
 [capture_output]
 background = "背景"
