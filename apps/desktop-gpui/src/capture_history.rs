@@ -2036,24 +2036,27 @@ impl HistoryView {
                 .hover(|button| button.bg(rgba(palette.button_pressed)))
                 .child(label)
         };
-        let (title, body, accept): (SharedString, &'static str, &'static str) = match remove {
-            Some(slot) => (
-                tr::capture_history::remove_title(
-                    self.item_at(slot)
-                        .map(|item| item.shown_name())
-                        .unwrap_or_default(),
-                )
-                .into(),
+        let (title, body, accept) = match remove {
+            Some(_) => (
+                tr::capture_history::remove_title(),
                 tr::capture_history::remove_body(),
                 tr::capture_history::remove_confirm(),
             ),
             None => (
-                tr::capture_history::clear_title().into(),
+                tr::capture_history::clear_title(),
                 tr::capture_history::clear_body(),
                 tr::capture_history::clear_all(),
             ),
         };
-        let dialog_height = if remove.is_some() { 232. } else { 214. };
+        // The capture's name gets a line of its own, cut in the middle when
+        // long, so the title stays short and nothing else is cut off.
+        let name: Option<SharedString> = remove.map(|slot| {
+            self.item_at(slot)
+                .map(|item| item.shown_name())
+                .unwrap_or_default()
+                .into()
+        });
+        let dialog_height = if remove.is_some() { 192. } else { 214. };
         let dont_ask = self.dont_ask;
         div()
             .absolute()
@@ -2084,18 +2087,30 @@ impl HistoryView {
                         48.
                     })))
                     .child(
-                        // One line, so a long capture name cannot push the
-                        // buttons out of the band.
                         div()
-                            .w_full()
-                            .truncate()
                             .text_size(px(13.))
+                            .line_height(px(16.))
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
+                    .when_some(name, |dialog, name| {
+                        dialog.child(
+                            div()
+                                .id("history-remove-name")
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .text_size(px(12.))
+                                .line_height(px(15.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(12.))
+                            .line_height(px(15.))
                             .text_color(rgba(palette.dialog_body))
                             .child(body),
                     )
@@ -3250,10 +3265,7 @@ mod tests {
         for (translated, literal) in pairs {
             assert_eq!(translated, literal);
         }
-        assert_eq!(
-            tr::capture_history::remove_title("Shot 1"),
-            "Are you sure you want to remove \"Shot 1\" from history?"
-        );
+        assert_eq!(tr::capture_history::remove_title(), "Remove from history?");
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
     }

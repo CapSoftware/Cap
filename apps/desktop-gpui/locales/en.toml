@@ -5043,7 +5043,7 @@ clear_title = "Clear capture history?"
 copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
 disabled = "Capture History is disabled."
-dont_ask = "Don't ask for confirmation"
+dont_ask = { text = "Don't ask for confirmation", max_px = 202, size = 12 }
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
 keep_history = "Keep History"
@@ -5054,9 +5054,9 @@ pin = "Pin to the Screen"
 preview = "Preview"
 recordings = "Recordings"
 remove = "Remove from History"
-remove_body = "It stays in your library."
-remove_confirm = "Remove"
-remove_title = { text = "Are you sure you want to remove \"{name}\" from history?", context = "Confirm before hiding one capture from history. {name} is the capture name, for example Cap 2026-12-02 at 23.40.35." }
+remove_body = { text = "It stays in your library.", max_px = 222, size = 12 }
+remove_confirm = { text = "Remove", max_px = 100, size = 13 }
+remove_title = { text = "Remove from history?", context = "Title of the confirm before hiding one capture from history. The capture's name shows on the next line.", max_px = 222, size = 13 }
 restore = "Restore"
 screenshots = "Screenshots"
 shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
