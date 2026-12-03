@@ -107,6 +107,7 @@ pub enum Step {
     Full,
 }
 
+#[derive(Clone)]
 struct Signature {
     hashes: Vec<u64>,
     profiles: Vec<[u8; PROFILE_BINS]>,
@@ -595,6 +596,9 @@ pub struct Stitcher {
     repaired: bool,
     /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
     trace: Option<Option<String>>,
+    /// The last frame pushed, whatever became of it.
+    latest: Option<Signature>,
+    too_fast: bool,
 }
 
 impl Stitcher {
@@ -615,6 +619,8 @@ impl Stitcher {
             frames: 0,
             repaired: false,
             trace: None,
+            latest: None,
+            too_fast: false,
         }
     }
 
@@ -627,6 +633,12 @@ impl Stitcher {
     }
 
     /// Whether lines already stitched were redrawn since the last call.
+    /// The last frame was lost because the content moved too far since the
+    /// one before it, rather than being away from where the capture is.
+    pub fn too_fast(&self) -> bool {
+        self.too_fast
+    }
+
     /// Keeps why each lost frame found no shift, for [`Stitcher::take_trace`].
     pub fn trace(&mut self) {
         self.trace = Some(None);
@@ -664,6 +676,8 @@ impl Stitcher {
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
         self.frames = self.frames.saturating_add(1);
+        let latest = self.latest.replace(signature.clone());
+        self.too_fast = false;
 
         let Some((prev, prev_signature)) = &self.prev else {
             self.prev = Some((frame, signature));
@@ -696,6 +710,23 @@ impl Stitcher {
             if let Some(trace) = self.trace.as_mut() {
                 *trace = Some(search.explain(self.last_shift));
             }
+            // Lost against the last placed frame. Too fast only while this
+            // frame cannot be followed from the one before it either: once
+            // the content stops or slows down, it can, even before it is
+            // back within reach of the capture.
+            self.too_fast = latest.is_none_or(|latest| {
+                let (top, bottom) = fixed_bands(&latest, &signature);
+                let still = top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES;
+                !still
+                    && Search {
+                        prev: &latest,
+                        cur: &signature,
+                        start: header,
+                        end: lines - footer,
+                    }
+                    .find(self.last_shift)
+                    .is_none()
+            });
             return Step::Lost;
         };
         if shift == 0 {
@@ -970,6 +1001,10 @@ impl AnyDirection {
 
     pub fn take_repaired(&mut self) -> bool {
         self.primary.take_repaired()
+    }
+
+    pub fn too_fast(&self) -> bool {
+        self.primary.too_fast()
     }
 
     pub fn trace(&mut self) {
@@ -1566,6 +1601,47 @@ mod tests {
             stitcher.push(viewport.frame(placed + 60)),
             Step::Moved { shift: 60, .. }
         ));
+    }
+
+    /// After a fling past the region the capture stays lost until the
+    /// content comes back within reach, but it is only too fast while the
+    /// content moves too far between frames.
+    #[test]
+    fn too_fast_ends_when_the_content_slows_down() {
+        let page = Page::new(100, 8000, 21);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        stitcher.push(viewport.frame(0));
+        assert!(matches!(
+            stitcher.push(viewport.frame(100)),
+            Step::Moved { .. }
+        ));
+        assert!(!stitcher.too_fast());
+        // The fling: far past the region in one frame.
+        assert_eq!(stitcher.push(viewport.frame(2500)), Step::Lost);
+        assert!(stitcher.too_fast());
+        // Stopped there: still lost, no longer too fast.
+        assert_eq!(stitcher.push(viewport.frame(2500)), Step::Lost);
+        assert!(!stitcher.too_fast());
+        // Scrolling back slowly, still out of reach.
+        for at in [2480, 2460, 2440] {
+            assert_eq!(stitcher.push(viewport.frame(at)), Step::Lost);
+            assert!(!stitcher.too_fast(), "at {at}");
+        }
+        // Another jump is too fast again.
+        assert_eq!(stitcher.push(viewport.frame(1200)), Step::Lost);
+        assert!(stitcher.too_fast());
+        // Back within reach: found again.
+        assert!(matches!(
+            stitcher.push(viewport.frame(300)),
+            Step::Moved { shift: 200, .. }
+        ));
+        assert!(!stitcher.too_fast());
     }
 
     /// Identical rows told apart only by a narrow number strip, like the

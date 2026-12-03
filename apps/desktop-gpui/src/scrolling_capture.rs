@@ -40,6 +40,8 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
+/// Frames in a row that can be followed before "Please slow down" goes.
+const CALM_FRAMES: u32 = 3;
 /// Done leaves everything on screen this long, then clears it in one frame,
 /// as the reference does (about 160 ms after the mouse-up).
 const DONE_HOLD: Duration = Duration::from_millis(95);
@@ -815,6 +817,7 @@ fn run_capture(
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
     let mut failed_grabs = 0u32;
+    let mut calm_frames = 0u32;
     let mut waited = false;
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
@@ -916,8 +919,17 @@ fn run_capture(
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
-            if step == Step::Lost {
+            // "Please slow down" holds while frames come too fast to follow,
+            // and goes once a few in a row can be followed again, even while
+            // the capture still waits for the content to come back.
+            if step == Step::Lost && stitcher.too_fast() {
+                calm_frames = 0;
                 report.lost_at = Some(Instant::now());
+            } else {
+                calm_frames = calm_frames.saturating_add(1);
+                if calm_frames >= CALM_FRAMES {
+                    report.lost_at = None;
+                }
             }
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
