@@ -125,6 +125,19 @@ pub fn supported_languages() -> Vec<String> {
     })
 }
 
+pub fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+    use objc2::msg_send;
+    use objc2_foundation::NSString;
+
+    objc2::rc::autoreleasepool(|_| {
+        let a = NSString::from_str(a);
+        let b = NSString::from_str(b);
+        // SAFETY: both are live NSStrings and the method returns an NSComparisonResult.
+        let result: isize = unsafe { msg_send![&*a, localizedStandardCompare: &*b] };
+        result.cmp(&0)
+    })
+}
+
 pub fn language_name(code: &str, ui_locale: &str) -> Option<String> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;

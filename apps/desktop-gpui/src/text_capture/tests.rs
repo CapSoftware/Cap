@@ -318,6 +318,82 @@ fn a_code_that_is_not_a_link_copies_as_text() {
 }
 
 #[test]
+fn a_language_the_locale_database_cannot_name_falls_back_to_its_language() {
+    let echoes_the_code = |code: &str| match code {
+        "vi" => Some("Vietnamese".to_string()),
+        other => Some(other.to_string()),
+    };
+    assert_eq!(
+        resolve_language_name("vi-VT", echoes_the_code),
+        "Vietnamese"
+    );
+
+    let keeps_the_bare_region = |code: &str| match code {
+        "vi" => Some("Vietnamese".to_string()),
+        _ => Some("Vietnamese (VT)".to_string()),
+    };
+    assert_eq!(
+        resolve_language_name("vi-VT", keeps_the_bare_region),
+        "Vietnamese"
+    );
+
+    assert_eq!(resolve_language_name("vi-VT", |_| None), "Vietnamese");
+    assert_eq!(
+        resolve_language_name("zh-Hant", |_| Some(String::new())),
+        "Chinese"
+    );
+}
+
+#[test]
+fn a_language_the_locale_database_names_keeps_that_name() {
+    let names = |code: &str| match code {
+        "en-US" => Some("English (United States)".to_string()),
+        "zh-Hans" => Some("Chinese, Simplified".to_string()),
+        "ars-SA" => Some("Arabic, Najdi (Saudi Arabia)".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_language_name("en-US", names),
+        "English (United States)"
+    );
+    assert_eq!(
+        resolve_language_name("zh-Hans", names),
+        "Chinese, Simplified"
+    );
+    assert_eq!(
+        resolve_language_name("ars-SA", names),
+        "Arabic, Najdi (Saudi Arabia)"
+    );
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn every_recognition_language_shows_a_name_in_alphabetical_order() {
+    let options = language_options();
+    for (code, name) in &options {
+        assert!(names_the_code(code, name), "{code} is listed as {name:?}");
+        assert!(
+            fixed_language_name(primary_subtag(code)).is_some(),
+            "{code} has no fixed name to fall back to"
+        );
+    }
+    for pair in options.windows(2) {
+        assert_ne!(
+            compare_names(&pair[0].1, &pair[1].1),
+            std::cmp::Ordering::Greater,
+            "{:?} is listed before {:?}",
+            pair[0].1,
+            pair[1].1
+        );
+    }
+    let mut codes: Vec<&str> = options.iter().map(|(code, _)| code.as_str()).collect();
+    codes.sort_unstable();
+    let mut listed: Vec<&str> = language_codes().iter().map(String::as_str).collect();
+    listed.sort_unstable();
+    assert_eq!(codes, listed);
+}
+
+#[test]
 fn settings_default_to_joined_lines_detected_links_and_any_language() {
     let defaults = Settings::default();
     assert!(!defaults.keep_line_breaks);

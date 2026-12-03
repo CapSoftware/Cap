@@ -605,15 +605,117 @@ pub fn language_codes() -> &'static [String] {
     })
 }
 
+/// The recognition languages as `(code, name)`, alphabetical by name.
+pub fn language_options() -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = language_codes()
+        .iter()
+        .map(|code| (code.clone(), language_name(code)))
+        .collect();
+    options.sort_by(|a, b| compare_names(&a.1, &b.1));
+    options
+}
+
 pub fn language_name(code: &str) -> String {
     #[cfg(any(target_os = "macos", windows))]
     {
-        engine::language_name(code, crate::i18n::current().code())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| code.to_string())
+        let ui_locale = crate::i18n::current().code();
+        resolve_language_name(code, |code| engine::language_name(code, ui_locale))
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        code.to_string()
+        resolve_language_name(code, |_| None)
+    }
+}
+
+/// Vision lists codes the locale database cannot name (`vi-VT`, with a region
+/// that does not exist), and the lookup then answers with the code itself or
+/// with the bare subtag in the name. Those fall back to the language alone,
+/// then to a fixed English name.
+fn resolve_language_name(code: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(name) = lookup(code).filter(|name| names_the_code(code, name)) {
+        return name;
+    }
+    let language = primary_subtag(code);
+    if language != code
+        && let Some(name) = lookup(language).filter(|name| names_the_code(language, name))
+    {
+        return name;
+    }
+    fixed_language_name(language)
+        .map(str::to_string)
+        .unwrap_or_else(|| code.to_string())
+}
+
+fn primary_subtag(code: &str) -> &str {
+    code.split(['-', '_']).next().unwrap_or(code)
+}
+
+fn names_the_code(code: &str, name: &str) -> bool {
+    let name = name.trim();
+    let looks_like_a_code = !name.contains(char::is_whitespace) && name.contains(['-', '_']);
+    if name.is_empty() || name.eq_ignore_ascii_case(code) || looks_like_a_code {
+        return false;
+    }
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    !code
+        .split(['-', '_'])
+        .skip(1)
+        .filter(|subtag| subtag.len() <= 3)
+        .any(|subtag| words.contains(&subtag))
+}
+
+fn fixed_language_name(language: &str) -> Option<&'static str> {
+    Some(match language.to_ascii_lowercase().as_str() {
+        "ar" => "Arabic",
+        "ars" => "Arabic, Najdi",
+        "bg" => "Bulgarian",
+        "ca" => "Catalan",
+        "cs" => "Czech",
+        "da" => "Danish",
+        "de" => "German",
+        "el" => "Greek",
+        "en" => "English",
+        "es" => "Spanish",
+        "fi" => "Finnish",
+        "fr" => "French",
+        "he" => "Hebrew",
+        "hi" => "Hindi",
+        "hr" => "Croatian",
+        "hu" => "Hungarian",
+        "id" => "Indonesian",
+        "it" => "Italian",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "ms" => "Malay",
+        "nb" => "Norwegian Bokmål",
+        "nl" => "Dutch",
+        "nn" => "Norwegian Nynorsk",
+        "no" => "Norwegian",
+        "pl" => "Polish",
+        "pt" => "Portuguese",
+        "ro" => "Romanian",
+        "ru" => "Russian",
+        "sk" => "Slovak",
+        "sl" => "Slovenian",
+        "sr" => "Serbian",
+        "sv" => "Swedish",
+        "th" => "Thai",
+        "tr" => "Turkish",
+        "uk" => "Ukrainian",
+        "vi" => "Vietnamese",
+        "yue" => "Cantonese",
+        "zh" => "Chinese",
+        _ => return None,
+    })
+}
+
+fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+    #[cfg(target_os = "macos")]
+    {
+        engine::compare_names(a, b)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        a.to_lowercase().cmp(&b.to_lowercase())
     }
 }
