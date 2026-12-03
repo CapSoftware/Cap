@@ -383,6 +383,49 @@ impl Search<'_> {
         votes
     }
 
+    /// The numbers [`Search::find`] decided on, for a lost frame's trace.
+    fn explain(&self, hint: i32) -> String {
+        let Some(max_shift) = self.max_shift() else {
+            return format!("moving {} lines: too few to search", self.moving());
+        };
+        let shifts = self.unique_shifts();
+        let mut counts: Vec<(i64, usize)> = Vec::new();
+        for &shift in &shifts {
+            match counts.iter_mut().find(|(at, _)| *at == shift) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((shift, 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        let unique: Vec<String> = counts
+            .iter()
+            .take(4)
+            .map(|(shift, count)| format!("{shift}x{count}"))
+            .collect();
+        let candidates: Vec<String> = Self::votes(&shifts, max_shift)
+            .iter()
+            .take(3)
+            .map(|&(shift, _)| shift)
+            .chain(std::iter::once(hint))
+            .map(|shift| {
+                format!(
+                    "{shift}: exact {:.2} lines {:.2} profile {:.1}",
+                    self.exact_share(shift),
+                    self.line_share(shift),
+                    self.profile_error(shift, 1)
+                )
+            })
+            .collect();
+        format!(
+            "moving {}..{} max {max_shift} hint {hint} unique {} [{}] | {}",
+            self.start,
+            self.end,
+            shifts.len(),
+            unique.join(" "),
+            candidates.join(" | ")
+        )
+    }
+
     fn find(&self, hint: i32) -> Option<i32> {
         let max_shift = self.max_shift()?;
         let shifts = self.unique_shifts();
@@ -550,6 +593,8 @@ pub struct Stitcher {
     full: bool,
     frames: u32,
     repaired: bool,
+    /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
+    trace: Option<Option<String>>,
 }
 
 impl Stitcher {
@@ -569,6 +614,7 @@ impl Stitcher {
             full: false,
             frames: 0,
             repaired: false,
+            trace: None,
         }
     }
 
@@ -581,6 +627,15 @@ impl Stitcher {
     }
 
     /// Whether lines already stitched were redrawn since the last call.
+    /// Keeps why each lost frame found no shift, for [`Stitcher::take_trace`].
+    pub fn trace(&mut self) {
+        self.trace = Some(None);
+    }
+
+    pub fn take_trace(&mut self) -> Option<String> {
+        self.trace.as_mut()?.take()
+    }
+
     pub fn take_repaired(&mut self) -> bool {
         std::mem::take(&mut self.repaired)
     }
@@ -638,6 +693,9 @@ impl Stitcher {
             end: lines - footer,
         };
         let Some(shift) = search.find(self.last_shift) else {
+            if let Some(trace) = self.trace.as_mut() {
+                *trace = Some(search.explain(self.last_shift));
+            }
             return Step::Lost;
         };
         if shift == 0 {
@@ -912,6 +970,17 @@ impl AnyDirection {
 
     pub fn take_repaired(&mut self) -> bool {
         self.primary.take_repaired()
+    }
+
+    pub fn trace(&mut self) {
+        self.primary.trace();
+        if let Some(horizontal) = self.horizontal.as_mut() {
+            horizontal.trace();
+        }
+    }
+
+    pub fn take_trace(&mut self) -> Option<String> {
+        self.primary.take_trace()
     }
 
     pub fn length(&self) -> usize {

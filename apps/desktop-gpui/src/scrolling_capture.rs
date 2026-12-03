@@ -799,6 +799,14 @@ fn run_capture(
     mut first: Option<Frame>,
 ) -> AnyDirection {
     let mut stitcher = AnyDirection::new(MAX_BYTES);
+    // `CAP_GPUI_SCROLL_TRACE=<file>`: every frame's step, and for a lost frame
+    // the numbers the match decided on.
+    let mut trace = std::env::var_os("CAP_GPUI_SCROLL_TRACE")
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map(std::io::BufWriter::new);
+    if trace.is_some() {
+        stitcher.trace();
+    }
     let mut timings = Timings::default();
     let mut auto = AutoScroll::default();
     let mut last_preview: Option<Instant> = None;
@@ -839,6 +847,14 @@ fn run_capture(
         failed_grabs = 0;
         let step = stitcher.push(frame);
         let stitched = tick.elapsed().saturating_sub(grabbed);
+        if let Some(trace) = trace.as_mut() {
+            use std::io::Write as _;
+            let at = timings
+                .started
+                .map_or(0, |started| started.elapsed().as_millis());
+            let why = stitcher.take_trace().unwrap_or_default();
+            let _ = writeln!(trace, "{at} {step:?} {why}");
+        }
         timings.frames += 1;
         match step {
             Step::Moved { .. } => timings.moved += 1,
