@@ -486,7 +486,7 @@ jobs:
             "$RUNNER_TEMP/out/gnome-wayland-shots" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080"
           cat "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
           for line in displays=2 distinct_monitors=2 fullscreen0=pixels-match fullscreen1=pixels-match \
-            area0=pixels-match area1=pixels-match previous_area=pixels-match window_size=640x400 \
+            area0=pixels-match area1=pixels-match previous_area=pixels-match window_size=640x400 window_shutter_after_frame=yes \
             shortcut_approved=yes shortcut_capture=yes shortcut_after_relaunch=yes capture_failed=0 panics=0; do
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
           done

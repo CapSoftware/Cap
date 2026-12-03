@@ -369,6 +369,11 @@ if wait_log "screenshot captured" 30 "$before"; then
   result window_size "$(sed -n 's/^size=\([0-9x]*\).*/\1/p' <<<"$diff")"
   result window_expected_size "$(cut -d, -f3,4 <<<"$target_rect" | tr , x)"
   result window "$diff"
+  # The shutter sounds when the window's frame arrives, not when the picker
+  # opens: every shutter line in this launch comes after the frame.
+  frame_line=$(grep -an "window frame received" "$log" | head -1 | cut -d: -f1)
+  first_shutter=$(grep -an "screenshot sound plays cue=Shutter" "$log" | head -1 | cut -d: -f1)
+  result window_shutter_after_frame "$([[ -n $frame_line && -n $first_shutter && $first_shutter -gt $frame_line ]] && echo yes || echo "no (frame ${frame_line:-none}, shutter ${first_shutter:-none})")"
 else
   result window "no-capture"
   note "window: $(grep -a 'screenshot capture failed\|window picker\|window frame\|window picked' "$log" | tail -3)"

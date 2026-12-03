@@ -157,8 +157,19 @@ fn capture_without_overlays(
 ) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     // As the overlays leave, not after the capture: the shutter follows the
-    // picker's exit by a frame or two, before the settle pause below.
-    crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);
+    // picker's exit by a frame or two, before the settle pause below. A
+    // Wayland window is still to be picked in the desktop's own picker, so
+    // there the shutter waits for the capture.
+    #[cfg(target_os = "linux")]
+    let shutter_on_capture = cap_recording::screenshot::uses_wayland_portal()
+        && matches!(target, ScreenCaptureTarget::Window { .. });
+    #[cfg(not(target_os = "linux"))]
+    let shutter_on_capture = false;
+    if !shutter_on_capture {
+        crate::screenshot_output::play_screenshot_sound(
+            crate::screenshot_output::ScreenshotSound::Shutter,
+        );
+    }
     let automation_target = crate::automation::screenshot_target(&target);
     if options.remember_area {
         crate::capture_overlay::remember_previous_area(&target);
@@ -188,7 +199,13 @@ fn capture_without_overlays(
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        capture_and_write(target, frozen, cursor, window_shot).await
+        let png = capture_and_write(target, frozen, cursor, window_shot).await?;
+        if shutter_on_capture {
+            crate::screenshot_output::play_screenshot_sound(
+                crate::screenshot_output::ScreenshotSound::Shutter,
+            );
+        }
+        Ok(png)
     });
     deliver(
         task,
