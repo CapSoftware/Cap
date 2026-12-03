@@ -117,12 +117,14 @@ pub fn start(cx: &mut App) {
     choose_area(cx);
 }
 
-/// The picker's fade starts once its window is on screen: it draws its
-/// first frame while still hidden.
+/// The picker's fade starts on its first frame drawn on screen: it draws
+/// one while still hidden.
 #[derive(Clone, Copy)]
 enum FadeClock {
     /// Armed; holds the first frame drawn, if any.
     Waiting(Option<Instant>),
+    /// On screen; the next frame starts the fade.
+    Placed,
     Since(Instant),
 }
 
@@ -140,7 +142,7 @@ pub(crate) fn picker_placed() {
     if let Ok(mut clock) = FADE_CLOCK.lock()
         && matches!(*clock, Some(FadeClock::Waiting(_)))
     {
-        *clock = Some(FadeClock::Since(Instant::now()));
+        *clock = Some(FadeClock::Placed);
     }
 }
 
@@ -234,6 +236,10 @@ pub(crate) fn picker_dim_progress() -> Option<f32> {
         let now = Instant::now();
         match *state {
             FadeClock::Since(since) => since,
+            FadeClock::Placed => {
+                *state = FadeClock::Since(now);
+                now
+            }
             FadeClock::Waiting(first) => {
                 let first = first.unwrap_or(now);
                 if now.duration_since(first) < PICKER_PLACEMENT {
@@ -1796,9 +1802,9 @@ impl Backdrop {
 
 impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The picker's dim stays until this one has been on screen a frame.
+        // The picker's dim goes as this one draws its first frame on screen.
         if HANDING_OFF.load(Ordering::Acquire) && platform::window_is_visible(window) {
-            window.on_next_frame(|_, cx| cx.defer(end_handoff));
+            cx.defer(end_handoff);
         }
         let session = self.session.read(cx);
         let display = session.region.display_bounds;
@@ -2950,6 +2956,11 @@ mod tests {
         *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
         assert_eq!(picker_dim_progress(), Some(0.));
         picker_placed();
+        assert!(matches!(
+            *FADE_CLOCK.lock().unwrap(),
+            Some(FadeClock::Placed)
+        ));
+        assert!(picker_dim_progress().is_some_and(|progress| progress < 0.05));
         assert!(matches!(
             *FADE_CLOCK.lock().unwrap(),
             Some(FadeClock::Since(_))
