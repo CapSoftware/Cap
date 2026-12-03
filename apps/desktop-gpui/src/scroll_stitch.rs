@@ -387,26 +387,20 @@ impl Search<'_> {
         let max_shift = self.max_shift()?;
         let shifts = self.unique_shifts();
         let votes = Self::votes(&shifts, max_shift);
-        // Lines found once in both frames place the content. A shift most of
-        // them contradict is repeated content lining up in the wrong place,
-        // as when a jump past the search range lands cards on other cards.
-        // Without such a line, only the lines that differ between repeated
-        // cards tell them apart, so every painted line has to agree.
-        let placed = |shift: i32| {
-            let agree = shifts
-                .iter()
-                .filter(|&&moved| moved == shift as i64)
-                .count();
-            2 * agree >= shifts.len() && (agree > 0 || self.painted_lines_agree(shift))
-        };
-
         let mut candidates: Vec<i32> = votes.iter().take(4).map(|(shift, _)| *shift).collect();
-        if hint.unsigned_abs() as usize <= max_shift && !candidates.contains(&hint) {
+        // The last scroll is a candidate no line unique to both frames backs.
+        // Repeated cards line up on other cards there after a jump past the
+        // search range, so it needs no such line moved elsewhere, and every
+        // line painted in both frames to agree.
+        if hint.unsigned_abs() as usize <= max_shift
+            && !candidates.contains(&hint)
+            && shifts.is_empty()
+            && self.painted_lines_agree(hint)
+        {
             candidates.push(hint);
         }
         let best = candidates
             .iter()
-            .filter(|&&shift| placed(shift))
             .map(|&shift| (shift, self.exact_share(shift)))
             .filter(|(_, share)| *share >= MIN_EXACT_SHARE)
             .max_by(|a, b| {
@@ -432,7 +426,6 @@ impl Search<'_> {
             .iter()
             .take(8)
             .filter(|(_, error)| *error <= lowest + PROFILE_TOLERANCE)
-            .filter(|(shift, _)| placed(*shift))
             .filter(|(shift, _)| self.detailed_lines(*shift) >= MIN_DETAILED_LINES)
             .map(|&(shift, _)| (shift, self.profile_error(shift, 1)))
             .filter(|(_, error)| *error <= PROFILE_TOLERANCE)
