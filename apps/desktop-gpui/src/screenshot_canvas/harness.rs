@@ -178,21 +178,18 @@ impl ScreenshotEditorWindow {
                 if !self.canvas.background_open {
                     self.toggle_background_panel(window, cx);
                 }
-                if let Some((from, to)) = crate::editor_sidebar::GRADIENT_PRESETS.first().copied() {
-                    self.edit_project(
-                        move |project| {
-                            project.background.source = cap_project::BackgroundSource::Gradient {
-                                from,
-                                to,
-                                angle: 90,
-                                noise_intensity: None,
-                                noise_scale: None,
-                                animated: None,
-                                animation_speed: None,
-                            };
-                            Self::ensure_padding_for_background(project);
-                            true
+                if let Some((from, to)) = super::background::GRADIENTS.first().copied() {
+                    self.pick_source(
+                        cap_project::BackgroundSource::Gradient {
+                            from,
+                            to,
+                            angle: 90,
+                            noise_intensity: None,
+                            noise_scale: None,
+                            animated: None,
+                            animation_speed: None,
                         },
+                        None,
                         window,
                         cx,
                     );

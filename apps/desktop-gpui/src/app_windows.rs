@@ -252,6 +252,31 @@ fn opening_window_placement(
     (bounds, display_id)
 }
 
+/// The screenshot editor opens centred across and a little above centre: its
+/// top sits 44% of the way down the free height, as the reference places it
+/// (399 of 907 pt free on its display).
+fn screenshot_editor_placement(
+    preferred: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = gpui_display_id(target.as_ref(), cx);
+    let bounds = match display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let free = (available.size.height - preferred.height).max(px(0.));
+            let origin = point(
+                available.origin.x + (available.size.width - preferred.width) / 2.,
+                available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE,
+            );
+            fit_window_bounds(Bounds { origin, size: preferred }, inset_work_area(available))
+        }
+        None => Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
+const SCREENSHOT_EDITOR_TOP_SHARE: f32 = 0.44;
+
 fn fitted_window_min_size(preferred: Size<Pixels>, bounds: Bounds<Pixels>) -> Size<Pixels> {
     size(
         preferred.width.min(bounds.size.width),
@@ -8249,7 +8274,7 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         return;
     }
 
-    let (bounds, display_id) = opening_window_placement(
+    let (bounds, display_id) = screenshot_editor_placement(
         crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
             size(
                 px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),

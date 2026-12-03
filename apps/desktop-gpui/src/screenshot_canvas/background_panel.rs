@@ -28,7 +28,9 @@ const PANEL_CLOSE_CURVE: (f64, f64, f64, f64) = (0., 0.407, 0.739, 1.);
 /// The reference's first pick on a bare image: about 88 pt a side for a
 /// 600 x 300 shot (padding is a share of the longer side x 0.4), with a low
 /// shadow and small corners.
-const FIRST_PICK_PADDING: f64 = 36.7;
+/// Even padding: every side gets this share of the shorter side, so a
+/// 600 x 300 shot gets 88 pt all round (776 x 476), as in the reference.
+const FIRST_PICK_PADDING: f64 = 29.34;
 const FIRST_PICK_SHADOW: f32 = 20.;
 const FIRST_PICK_ROUNDING: f64 = 8.;
 
@@ -36,6 +38,7 @@ fn seed_first_background(project: &mut ProjectConfiguration) {
     let background = &mut project.background;
     if background.padding == 0. {
         background.padding = FIRST_PICK_PADDING;
+        background.padding_mode = cap_project::PaddingMode::Even;
         if background.shadow == 0. {
             background.shadow = FIRST_PICK_SHADOW;
         }
@@ -211,7 +214,7 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    fn pick_source(&mut self, source: BackgroundSource, blur: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pick_source(&mut self, source: BackgroundSource, blur: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_project(
             move |project| {
                 project.background.source = source;
@@ -1221,8 +1224,14 @@ mod tests {
         project.background.shadow = 0.;
         project.background.rounding = 0.;
         seed_first_background(&mut project);
-        let side = 600. * project.background.padding / 100. * 0.4;
-        assert!((side - 88.).abs() < 1., "{side}");
+        assert_eq!(project.background.padding_mode, cap_project::PaddingMode::Even);
+        let options = RenderOptions {
+            screen_size: XY::new(600, 300),
+            camera_size: None,
+            preserve_screen_alpha: true,
+        };
+        let (width, height) = ProjectUniforms::get_base_size(&options, &project);
+        assert!(width.abs_diff(776) <= 2 && height.abs_diff(476) <= 2, "{width} x {height}");
         assert!(project.background.shadow > 0. && project.background.shadow < 40.);
         let mut padded = project.clone();
         padded.background.padding = 12.;
