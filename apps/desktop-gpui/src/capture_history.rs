@@ -108,7 +108,7 @@ pub fn settings_help() -> &'static str {
     }
 }
 
-/// Reset All Warning Dialogs: the remove confirm asks again.
+/// Reset all warning dialogs: the remove confirm asks again.
 pub fn reset_warning_dialogs() -> bool {
     set_skip_remove_confirm(false)
 }
@@ -3253,7 +3253,7 @@ mod tests {
                 tr::capture_history::shortcut_sentence(),
                 "Open your recent screenshots and recordings.",
             ),
-            (tr::settings::capture_history::title(), "Capture History"),
+            (tr::settings::capture_history::title(), "Capture history"),
             (tr::settings::capture_history::keep_label(), "Keep history"),
             (
                 tr::settings::capture_history::keep_description(),
@@ -3266,7 +3266,7 @@ mod tests {
             (tr::settings::capture_history::other_title(), "Other"),
             (
                 tr::settings::capture_history::reset_warnings(),
-                "Reset All Warning Dialogs",
+                "Reset all warning dialogs",
             ),
         ];
         for (translated, literal) in pairs {

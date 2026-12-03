@@ -5254,7 +5254,7 @@ impl SettingsWindow {
         )
     }
 
-    /// "Other": Reset All Warning Dialogs turns the confirms that were set
+    /// "Other": Reset all warning dialogs turns the confirms that were set
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
