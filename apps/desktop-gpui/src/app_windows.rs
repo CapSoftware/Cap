@@ -1146,14 +1146,11 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
-    hide_main_window_then(cx, |_| {});
+    hide_main_window_then(cx, || {});
 }
 
 /// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
-pub(crate) fn hide_main_window_then(
-    cx: &mut App,
-    then: impl FnOnce(&mut gpui::AsyncApp) + 'static,
-) {
+pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1178,7 +1175,7 @@ pub(crate) fn hide_main_window_then(
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
-        then(cx);
+        then();
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
