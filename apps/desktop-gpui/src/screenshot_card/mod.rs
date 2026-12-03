@@ -929,16 +929,17 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
         return false;
     };
     let visible = model.read(cx).window.is_some();
-    let (handle, preview) = model.update(cx, |stack, cx| {
+    let (handle, preview, note) = model.update(cx, |stack, cx| {
         stack.set_hidden(capture, true, cx);
         stack.close_tip_now(cx);
         stack.release_keys(cx);
         stack.shape = None;
         stack.drop_preview_watch(cx);
-        if let Some((note, _)) = stack.note_window.take() {
-            cx.defer(move |cx| tips::close(note, cx));
-        }
-        (stack.window.take(), stack.preview.take())
+        (
+            stack.window.take(),
+            stack.preview.take(),
+            stack.note_window.take(),
+        )
     });
     if let Some(handle) = handle {
         close_window(handle, cx);
@@ -946,7 +947,30 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     if let Some((_, preview)) = preview {
         preview::close(preview, cx);
     }
+    // In the same turn as the rest: a grab right after must not find it.
+    if let Some((note, _)) = note {
+        tips::close(note, cx);
+    }
     visible
+}
+
+/// Every window the cards have on screen now (the stack or its tab, the
+/// tooltip and any still fading out, the preview, the first-use tip), for a
+/// capture to leave out.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let Some(model) = existing_model(cx) else {
+        return Vec::new();
+    };
+    let stack = model.read(cx);
+    stack
+        .window
+        .map(Into::into)
+        .into_iter()
+        .chain(stack.tip_window.map(Into::into))
+        .chain(stack.tip_fading.iter().map(|&handle| handle.into()))
+        .chain(stack.preview.map(|(_, preview)| preview.into()))
+        .chain(stack.note_window.map(|(note, _)| note.into()))
+        .collect()
 }
 
 pub fn show_after(capture: Capture, cx: &mut App) {
@@ -1115,7 +1139,7 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
             let height = stack.note_height.unwrap_or(tips::HEIGHT);
             Some((
                 tip,
-                tips::bounds_above(card, placed.work_area, height),
+                tips::bounds_above(card, placed.work_area, height, stack.prefs.side),
                 placed.display_id,
             ))
         });
@@ -1310,18 +1334,26 @@ const SWAP_OVERLAP: Duration = Duration::from_millis(400);
 /// `kCGPopUpMenuWindowLevel`: where macOS puts every pop-up menu.
 pub(crate) const POP_UP_MENU_LEVEL: isize = 101;
 
-/// A capture picker (Cap's target overlay) is on screen.
-static UNDER_PICKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Cap windows the cards step under while they are open, one bit each: a
+/// capture picker (Cap's target overlay) and the History band.
+static UNDER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const UNDER_PICKER: u8 = 1;
+const UNDER_HISTORY: u8 = 2;
 
 /// On macOS the cards sit two levels above pop-up menus, as the reference's
 /// do, so other apps' floating panels never cover them. While one of Cap's
-/// capture pickers is up they sit just under it instead, so the picker gets
-/// every click; a screenshot takes them down entirely. A card also steps
-/// under the menu level while its own menu is up.
+/// capture pickers or the History band is up they sit just under it
+/// instead, so it gets every click and nothing of it is covered; a
+/// screenshot takes them down entirely. A card also steps under the menu
+/// level while its own menu is up.
 pub(crate) fn overlay_level() -> isize {
+    level_for(UNDER.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn level_for(under: u8) -> isize {
     if !cfg!(target_os = "macos") {
         platform::recording_area_level()
-    } else if UNDER_PICKER.load(std::sync::atomic::Ordering::Relaxed) {
+    } else if under != 0 {
         platform::target_overlay_level() - 1
     } else {
         POP_UP_MENU_LEVEL + 2
@@ -1331,8 +1363,28 @@ pub(crate) fn overlay_level() -> isize {
 /// A capture picker opened or closed: every card window moves under it, or
 /// back above pop-up menus.
 pub fn set_picker_open(open: bool, cx: &mut App) {
-    let was = UNDER_PICKER.swap(open, std::sync::atomic::Ordering::Relaxed);
-    if was == open || !cfg!(target_os = "macos") {
+    set_under(UNDER_PICKER, open, cx);
+}
+
+/// The History band opened or closed: the cards step under it while it is
+/// up, so they never cover its items.
+pub fn set_history_open(open: bool, cx: &mut App) {
+    set_under(UNDER_HISTORY, open, cx);
+}
+
+fn set_under(reason: u8, open: bool, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    let before = if open {
+        UNDER.fetch_or(reason, Ordering::Relaxed)
+    } else {
+        UNDER.fetch_and(!reason, Ordering::Relaxed)
+    };
+    let after = if open {
+        before | reason
+    } else {
+        before & !reason
+    };
+    if level_for(before) == level_for(after) || !cfg!(target_os = "macos") {
         return;
     }
     let Some(model) = existing_model(cx) else {
@@ -3035,6 +3087,27 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn cards_step_under_a_picker_or_history_and_come_back() {
+        let free = level_for(0);
+        assert!(level_for(UNDER_PICKER) <= free);
+        assert_eq!(level_for(UNDER_PICKER), level_for(UNDER_HISTORY));
+        assert_eq!(
+            level_for(UNDER_PICKER | UNDER_HISTORY),
+            level_for(UNDER_PICKER)
+        );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(free, POP_UP_MENU_LEVEL + 2);
+            assert!(level_for(UNDER_HISTORY) < platform::target_overlay_level());
+        }
+    }
 }
 
 #[cfg(test)]
