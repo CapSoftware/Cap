@@ -2,17 +2,20 @@
 //! prompt. Another app can drive Cap through `cap-desktop://action` URLs; the
 //! first such command asks whether external apps may control Cap, and
 //! "Don't Allow" turns the API off until the switch is turned back on.
-//! Sign-in callbacks are not actions and never reach this gate.
+//! Installs that used Cap before this switch existed count as already
+//! allowed, so their scripts and integrations keep working; only new installs
+//! are asked. Sign-in callbacks are not actions and never reach this gate.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::i18n::tr;
 use crate::store::{self, GENERAL_SETTINGS};
 
 const ALLOW_KEY: &str = "allowUrlSchemeApi";
 const ASKED_KEY: &str = "didAskAboutUrlSchemeApi";
+const SEEDED_KEY: &str = "urlSchemeApiSeeded";
 
 /// A denial holds for the rest of the session even if saving it failed, so
 /// a failed write can never leave the API open.
@@ -45,6 +48,45 @@ pub fn allowed() -> bool {
 
 pub fn current_gate() -> Gate {
     gate(allowed(), flag(ASKED_KEY).unwrap_or(false))
+}
+
+/// The same signal as `store::is_existing_install` on the combined branch
+/// (B and D use it for their existing users): startup or onboarding done.
+fn is_existing_install(general: &Map<String, Value>) -> bool {
+    let done = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    done("hasCompletedStartup") || done("hasCompletedOnboarding")
+}
+
+/// The general section after the one-time seeding, or `None` once seeded.
+/// An install from before the switch is marked as already asked (the API
+/// stays on); a new install is left to be asked. Values already stored win.
+pub fn seeded_section(general: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if general.get(SEEDED_KEY).and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let mut next = general.clone();
+    if is_existing_install(general) {
+        next.entry(ASKED_KEY.to_string()).or_insert(Value::Bool(true));
+    }
+    next.insert(SEEDED_KEY.to_string(), Value::Bool(true));
+    Some(next)
+}
+
+/// Run once at launch, before onboarding can mark this install as started
+/// and before any URL action is handled.
+pub fn seed_install_state() {
+    let seeded = store::update_store_section(GENERAL_SETTINGS, |section| {
+        match seeded_section(section) {
+            Some(next) => {
+                *section = next;
+                true
+            }
+            None => false,
+        }
+    });
+    if seeded {
+        tracing::info!("URL scheme API install state seeded");
+    }
 }
 
 pub fn set_allowed(on: bool) -> bool {
@@ -121,6 +163,70 @@ fn explicitly_allowed(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn section(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn gate_for(general: &Map<String, Value>) -> Gate {
+        let asked = general.get(ASKED_KEY).and_then(Value::as_bool).unwrap_or(false);
+        let allowed = general.get(ALLOW_KEY).and_then(Value::as_bool).unwrap_or(true);
+        gate(allowed, asked)
+    }
+
+    /// The same three profiles the other screenshot migrations test.
+    #[test]
+    fn existing_installs_keep_running_commands_and_new_installs_are_asked() {
+        for (name, general, existing) in [
+            ("fresh", Map::new(), false),
+            (
+                "onboarded",
+                section(serde_json::json!({
+                    "hasCompletedStartup": true,
+                    "hasCompletedOnboarding": true
+                })),
+                true,
+            ),
+            (
+                "started, not onboarded",
+                section(serde_json::json!({
+                    "hasCompletedStartup": true,
+                    "hasCompletedOnboarding": false
+                })),
+                true,
+            ),
+        ] {
+            let seeded = seeded_section(&general).expect(name);
+            assert_eq!(
+                gate_for(&seeded),
+                if existing { Gate::Run } else { Gate::Ask },
+                "{name}"
+            );
+            assert_eq!(seeded_section(&seeded), None, "{name} seeds once");
+        }
+    }
+
+    /// A new install that finishes onboarding later is still asked: the
+    /// seeding ran at its first launch, before those flags existed.
+    #[test]
+    fn a_new_install_stays_asked_after_onboarding() {
+        let mut general = seeded_section(&Map::new()).unwrap();
+        general.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+        general.insert("hasCompletedStartup".into(), Value::Bool(true));
+        assert_eq!(seeded_section(&general), None);
+        assert_eq!(gate_for(&general), Gate::Ask);
+    }
+
+    #[test]
+    fn a_stored_answer_is_never_overwritten() {
+        let general = section(serde_json::json!({
+            "hasCompletedStartup": true,
+            "didAskAboutUrlSchemeApi": true,
+            "allowUrlSchemeApi": false
+        }));
+        let seeded = seeded_section(&general).unwrap();
+        assert_eq!(gate_for(&seeded), Gate::Drop);
+    }
 
     #[test]
     fn the_first_command_is_asked_about_and_off_drops_everything() {
