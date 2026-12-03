@@ -126,22 +126,26 @@ impl OverlayWindow {
         !mode.uses_hook() || all_in_one::hook(mode, cx).is_some()
     }
 
-    fn hud_pick(&mut self, mode: HudMode, cx: &mut Context<Self>) {
+    /// `modifiers` are the keys held with the click or key that picked:
+    /// ⌃ copies and ⇧ skips the background preset, as in the area picker.
+    fn hud_pick(&mut self, mode: HudMode, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
         self.hints.dismiss();
         self.hud.ratio_menu = None;
         self.hud_commit_edit(cx);
         let area = self.target(cx);
         match mode {
+            // The picker's own capture path: held keys, the frozen frame,
+            // and Capture Previous Area for an area.
             HudMode::Area => {
                 let Some(target) = area else { return };
                 self.hud_remember();
-                cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
+                self.capture_screenshot(target, modifiers, cx);
             }
             HudMode::Fullscreen => {
                 let target = ScreenCaptureTarget::Display {
                     id: self.display_id.clone(),
                 };
-                cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
+                self.capture_screenshot(target, modifiers, cx);
             }
             HudMode::Window => cx.defer(all_in_one::open_window_picker),
             HudMode::Scrolling | HudMode::Timer | HudMode::Text => {
@@ -353,10 +357,10 @@ impl OverlayWindow {
             };
         match all_in_one::key_action(key, modifiers.secondary(), other) {
             Some(HudKey::CopySelection) => self.hud_copy(cx),
-            Some(HudKey::Capture) => self.hud_pick(HudMode::Area, cx),
+            Some(HudKey::Capture) => self.hud_pick(HudMode::Area, *modifiers, cx),
             Some(HudKey::Mode(mode)) => {
                 if self.hud_mode_enabled(mode, cx) {
-                    self.hud_pick(mode, cx);
+                    self.hud_pick(mode, *modifiers, cx);
                 }
             }
             None => return false,
@@ -517,9 +521,9 @@ impl OverlayWindow {
                             .rounded(px(12.))
                             .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
                     )
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.hud_pick(mode, cx);
+                            this.hud_pick(mode, event.modifiers(), cx);
                         }))
                 })
                 .when(!ready, |button| button.opacity(0.4))
