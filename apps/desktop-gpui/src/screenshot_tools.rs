@@ -806,6 +806,23 @@ pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
     labels
 }
 
+/// A new badge continues the sequence already on the canvas; undo can leave the
+/// saved counter choices out of step with it.
+pub fn continue_counters(counter: &mut Annotation, existing: &[Annotation]) {
+    let Some(last) = existing
+        .iter()
+        .rev()
+        .find(|annotation| is_kind(annotation, AnnotationKind::Counter))
+        .and_then(|annotation| annotation.style.as_ref())
+    else {
+        return;
+    };
+    let (style, start) = (last.counter_style, last.counter_start);
+    let entry = counter.style.get_or_insert_with(AnnotationStyle::default);
+    entry.counter_style = style.or(entry.counter_style);
+    entry.counter_start = start.or(entry.counter_start);
+}
+
 pub fn restyle_counters(annotations: &mut [Annotation], style: CounterStyle, start: i64) -> bool {
     let mut changed = false;
     for annotation in annotations {

@@ -1774,7 +1774,7 @@ impl ScreenshotEditorWindow {
         } else {
             point
         };
-        let Some(annotation) = crate::screenshot_tools::new_annotation(
+        let Some(mut annotation) = crate::screenshot_tools::new_annotation(
             tool,
             &self.annotation_state.tools,
             point,
@@ -1782,6 +1782,9 @@ impl ScreenshotEditorWindow {
         ) else {
             return;
         };
+        if tool == Tool::Counter {
+            crate::screenshot_tools::continue_counters(&mut annotation, &self.project.annotations);
+        }
 
         if is_mask {
             self.project.annotations.push(annotation.clone());

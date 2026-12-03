@@ -835,3 +835,18 @@ fn an_editor_saves_only_the_choices_it_changed() {
     assert_eq!(saved.get(keys::COLOR), Some(&json!("#007AFF")));
     assert!(settings.save_changes(&mut saved).is_empty());
 }
+
+#[test]
+fn a_new_badge_continues_the_counters_on_the_canvas() {
+    let mut first = counter("a");
+    let entry = first.style.as_mut().unwrap();
+    entry.counter_start = Some(1);
+    entry.counter_style = Some(CounterStyle::Numbers);
+    let mut settings = settings();
+    settings.counter_start = 10;
+    settings.counter_style = CounterStyle::Roman;
+    let mut next = new_annotation(Tool::Counter, &settings, (40., 40.), "b".into()).unwrap();
+    continue_counters(&mut next, std::slice::from_ref(&first));
+    let labels = counter_labels(&[first, next]);
+    assert_eq!(labels["b"], "2");
+}
