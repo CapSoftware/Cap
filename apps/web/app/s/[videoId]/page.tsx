@@ -764,7 +764,7 @@ async function AuthorizedContent({
 		!video.bucket &&
 		!video.storageIntegrationId &&
 		initialPlaybackSourcePromise &&
-		canStartPlaybackInHtml((await headers()).get("user-agent"))
+		canStartPlaybackInHtml((await headers()).get("user-agent"), video)
 			? resolveWithin(initialPlaybackSourcePromise, SERVER_PLAYBACK_WAIT_MS)
 			: Promise.resolve(null);
 
