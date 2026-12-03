@@ -1198,9 +1198,9 @@ pub fn readout(pointer: (f32, f32), display: (f32, f32), label: String) -> impl 
 /// (53,54,57) over a dark window.
 const PILL_FILL: gpui::Rgba = gpui::Rgba {
     r: 58. / 255.,
-    g: 58. / 255.,
-    b: 60. / 255.,
-    a: 0.8,
+    g: 59. / 255.,
+    b: 62. / 255.,
+    a: 0.81,
 };
 
 fn pill(label: String) -> gpui::Div {
