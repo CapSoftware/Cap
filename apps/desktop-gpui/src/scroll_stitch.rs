@@ -107,6 +107,7 @@ pub enum Step {
     Full,
 }
 
+#[derive(Clone)]
 struct Signature {
     hashes: Vec<u64>,
     profiles: Vec<[u8; PROFILE_BINS]>,
@@ -383,6 +384,49 @@ impl Search<'_> {
         votes
     }
 
+    /// The numbers [`Search::find`] decided on, for a lost frame's trace.
+    fn explain(&self, hint: i32) -> String {
+        let Some(max_shift) = self.max_shift() else {
+            return format!("moving {} lines: too few to search", self.moving());
+        };
+        let shifts = self.unique_shifts();
+        let mut counts: Vec<(i64, usize)> = Vec::new();
+        for &shift in &shifts {
+            match counts.iter_mut().find(|(at, _)| *at == shift) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((shift, 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        let unique: Vec<String> = counts
+            .iter()
+            .take(4)
+            .map(|(shift, count)| format!("{shift}x{count}"))
+            .collect();
+        let candidates: Vec<String> = Self::votes(&shifts, max_shift)
+            .iter()
+            .take(3)
+            .map(|&(shift, _)| shift)
+            .chain(std::iter::once(hint))
+            .map(|shift| {
+                format!(
+                    "{shift}: exact {:.2} lines {:.2} profile {:.1}",
+                    self.exact_share(shift),
+                    self.line_share(shift),
+                    self.profile_error(shift, 1)
+                )
+            })
+            .collect();
+        format!(
+            "moving {}..{} max {max_shift} hint {hint} unique {} [{}] | {}",
+            self.start,
+            self.end,
+            shifts.len(),
+            unique.join(" "),
+            candidates.join(" | ")
+        )
+    }
+
     fn find(&self, hint: i32) -> Option<i32> {
         let max_shift = self.max_shift()?;
         let shifts = self.unique_shifts();
@@ -446,6 +490,9 @@ struct Canvas {
     above: Vec<u8>,
     below_stamps: Vec<u32>,
     above_stamps: Vec<u32>,
+    /// Seen unchanged in a later frame: the content there is drawn.
+    below_stable: Vec<bool>,
+    above_stable: Vec<bool>,
     anchor: i64,
 }
 
@@ -457,6 +504,8 @@ impl Canvas {
             above: Vec::new(),
             below_stamps: Vec::new(),
             above_stamps: Vec::new(),
+            below_stable: Vec::new(),
+            above_stable: Vec::new(),
             anchor,
         }
     }
@@ -476,26 +525,30 @@ impl Canvas {
     fn push_below(&mut self, line: &[u8], stamp: u32) {
         push_rgb(&mut self.below, line);
         self.below_stamps.push(stamp);
+        self.below_stable.push(false);
     }
 
     fn push_above(&mut self, line: &[u8], stamp: u32) {
         push_rgb(&mut self.above, line);
         self.above_stamps.push(stamp);
+        self.above_stable.push(false);
     }
 
     /// Rewrites the line at content position `at` if it was stitched at or
     /// after frame `since`.
     fn refresh(&mut self, at: i64, line: &[u8], since: u32) -> bool {
-        let (pixels, stamps, index) = if at >= self.anchor {
+        let (pixels, stamps, stable, index) = if at >= self.anchor {
             (
                 &mut self.below,
                 &self.below_stamps,
+                &mut self.below_stable,
                 (at - self.anchor) as usize,
             )
         } else {
             (
                 &mut self.above,
                 &self.above_stamps,
+                &mut self.above_stable,
                 (self.anchor - 1 - at) as usize,
             )
         };
@@ -510,7 +563,22 @@ impl Canvas {
                 changed = true;
             }
         }
+        stable[index] = !changed;
         changed
+    }
+
+    /// Line `index` (top to bottom) was seen unchanged in a later frame, or
+    /// is past the frames that may still repaint it.
+    fn settled(&self, index: usize, since: u32) -> bool {
+        let above = self.above_stamps.len();
+        let (stamp, stable) = if index < above {
+            let i = above - 1 - index;
+            (self.above_stamps[i], self.above_stable[i])
+        } else {
+            let i = index - above;
+            (self.below_stamps[i], self.below_stable[i])
+        };
+        stable || stamp < since
     }
 
     fn line(&self, index: usize) -> &[u8] {
@@ -550,6 +618,11 @@ pub struct Stitcher {
     full: bool,
     frames: u32,
     repaired: bool,
+    /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
+    trace: Option<Option<String>>,
+    /// The last frame pushed, whatever became of it.
+    latest: Option<Signature>,
+    too_fast: bool,
 }
 
 impl Stitcher {
@@ -569,6 +642,9 @@ impl Stitcher {
             full: false,
             frames: 0,
             repaired: false,
+            trace: None,
+            latest: None,
+            too_fast: false,
         }
     }
 
@@ -581,6 +657,21 @@ impl Stitcher {
     }
 
     /// Whether lines already stitched were redrawn since the last call.
+    /// The last frame was lost because the content moved too far since the
+    /// one before it, rather than being away from where the capture is.
+    pub fn too_fast(&self) -> bool {
+        self.too_fast
+    }
+
+    /// Keeps why each lost frame found no shift, for [`Stitcher::take_trace`].
+    pub fn trace(&mut self) {
+        self.trace = Some(None);
+    }
+
+    pub fn take_trace(&mut self) -> Option<String> {
+        self.trace.as_mut()?.take()
+    }
+
     pub fn take_repaired(&mut self) -> bool {
         std::mem::take(&mut self.repaired)
     }
@@ -609,14 +700,19 @@ impl Stitcher {
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
         self.frames = self.frames.saturating_add(1);
+        self.too_fast = false;
 
         let Some((prev, prev_signature)) = &self.prev else {
+            self.latest = Some(signature.clone());
             self.prev = Some((frame, signature));
             return Step::Started;
         };
+        // A frame of another size is never kept: later frames are searched
+        // against the latest one, line for line.
         if prev.width != frame.width || prev.height != frame.height {
             return Step::Lost;
         }
+        let latest = self.latest.replace(signature.clone());
 
         let lines = frame.height as usize;
         let (top, bottom) = fixed_bands(prev_signature, &signature);
@@ -638,6 +734,29 @@ impl Stitcher {
             end: lines - footer,
         };
         let Some(shift) = search.find(self.last_shift) else {
+            if let Some(trace) = self.trace.as_mut() {
+                *trace = Some(search.explain(self.last_shift));
+            }
+            // Lost against the last placed frame. Too fast only while this
+            // frame cannot be followed from the one before it either: once
+            // the content stops or slows down, it can, even before it is
+            // back within reach of the capture.
+            self.too_fast = latest.is_none_or(|latest| {
+                if latest.len() != signature.len() {
+                    return true;
+                }
+                let (top, bottom) = fixed_bands(&latest, &signature);
+                let still = top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES;
+                !still
+                    && Search {
+                        prev: &latest,
+                        cur: &signature,
+                        start: header,
+                        end: lines - footer,
+                    }
+                    .find(self.last_shift)
+                    .is_none()
+            });
             return Step::Lost;
         };
         if shift == 0 {
@@ -773,19 +892,38 @@ impl Stitcher {
             }
             return;
         };
+        // The outermost frames give only their fixed header and footer: a
+        // capture that filled up mid-frame never stitched the rest of them.
+        let (header_band, footer_band) = self.bands.unwrap_or((0, 0));
         if let Some(top) = &self.topmost {
-            let header = (canvas.top() - top.position).clamp(0, top.frame.height as i64) as usize;
+            let header = (canvas.top() - top.position)
+                .clamp(0, top.frame.height as i64)
+                .min(header_band as i64) as usize;
             for i in 0..header {
                 visit(LineRef::Rgba(top.frame.line(i)));
             }
         }
-        for i in 0..canvas.lines() {
+        // Once full, frames stop adding lines, so lines at either end that no
+        // later frame has shown unchanged may be half drawn: a browser paints
+        // new content a few frames late. They are left out.
+        let (mut first, mut last) = (0, canvas.lines());
+        if self.full {
+            let since = self.frames.saturating_sub(PROVISIONAL_FRAMES);
+            while last > first && !canvas.settled(last - 1, since) {
+                last -= 1;
+            }
+            while first < last && !canvas.settled(first, since) {
+                first += 1;
+            }
+        }
+        for i in first..last {
             visit(LineRef::Rgb(canvas.line(i)));
         }
         if let Some(deep) = &self.deepest {
-            let from =
-                (canvas.bottom() - deep.position).clamp(0, deep.frame.height as i64) as usize;
-            for i in from..deep.frame.height as usize {
+            let height = deep.frame.height as usize;
+            let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
+                .max(height.saturating_sub(footer_band));
+            for i in from..height {
                 visit(LineRef::Rgba(deep.frame.line(i)));
             }
         }
@@ -912,6 +1050,21 @@ impl AnyDirection {
 
     pub fn take_repaired(&mut self) -> bool {
         self.primary.take_repaired()
+    }
+
+    pub fn too_fast(&self) -> bool {
+        self.primary.too_fast()
+    }
+
+    pub fn trace(&mut self) {
+        self.primary.trace();
+        if let Some(horizontal) = self.horizontal.as_mut() {
+            horizontal.trace();
+        }
+    }
+
+    pub fn take_trace(&mut self) -> Option<String> {
+        self.primary.take_trace()
     }
 
     pub fn length(&self) -> usize {
@@ -1499,6 +1652,95 @@ mod tests {
         ));
     }
 
+    /// The frame that fills a capture up can still show blank, unpainted
+    /// tiles for content that just scrolled in; none of them reach the image.
+    #[test]
+    fn a_capture_full_mid_frame_keeps_only_drawn_lines() {
+        let width = 100;
+        let page = Page::new(width, 8000, 61);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let unpainted = |at: usize| {
+            let mut frame = viewport.frame(at);
+            for y in 300..400 {
+                frame.rgba[y * width * 4..(y + 1) * width * 4].fill(255);
+            }
+            frame
+        };
+        // Fills up 50 lines into the third frame, whose last 100 are blank.
+        let mut stitcher = Stitcher::new(Axis::Vertical, width * 3 * 950);
+        stitcher.push(viewport.frame(0));
+        let mut at = 0;
+        loop {
+            at += 100;
+            assert!(at < 3000, "never filled up");
+            let step = stitcher.push(unpainted(at));
+            if step == Step::Full {
+                break;
+            }
+            assert!(matches!(step, Step::Moved { .. }), "at {at}: {step:?}");
+            assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+        }
+        let result = stitcher.finish().unwrap();
+        let expected = viewport.expected(0, at);
+        let row = width * 3;
+        let rows = result.rgb.len() / row;
+        assert!(rows >= 400, "kept {rows} lines");
+        // Every saved line is the page's own, in order, with no blank tail.
+        assert_eq!(result.rgb[..], expected.rgb[..rows * row]);
+        // Frames after the limit show the drawn version; those lines return.
+        assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+        assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+        let later = stitcher.finish().unwrap();
+        assert!(later.rgb.len() >= result.rgb.len());
+        assert_eq!(later.rgb[..], expected.rgb[..later.rgb.len()]);
+    }
+
+    /// After a fling past the region the capture stays lost until the
+    /// content comes back within reach, but it is only too fast while the
+    /// content moves too far between frames.
+    #[test]
+    fn too_fast_ends_when_the_content_slows_down() {
+        let page = Page::new(100, 8000, 21);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        stitcher.push(viewport.frame(0));
+        assert!(matches!(
+            stitcher.push(viewport.frame(100)),
+            Step::Moved { .. }
+        ));
+        assert!(!stitcher.too_fast());
+        // The fling: far past the region in one frame.
+        assert_eq!(stitcher.push(viewport.frame(2500)), Step::Lost);
+        assert!(stitcher.too_fast());
+        // Stopped there: still lost, no longer too fast.
+        assert_eq!(stitcher.push(viewport.frame(2500)), Step::Lost);
+        assert!(!stitcher.too_fast());
+        // Scrolling back slowly, still out of reach.
+        for at in [2480, 2460, 2440] {
+            assert_eq!(stitcher.push(viewport.frame(at)), Step::Lost);
+            assert!(!stitcher.too_fast(), "at {at}");
+        }
+        // Another jump is too fast again.
+        assert_eq!(stitcher.push(viewport.frame(1200)), Step::Lost);
+        assert!(stitcher.too_fast());
+        // Back within reach: found again.
+        assert!(matches!(
+            stitcher.push(viewport.frame(300)),
+            Step::Moved { shift: 200, .. }
+        ));
+        assert!(!stitcher.too_fast());
+    }
+
     /// Identical rows told apart only by a narrow number strip, like the
     /// proof page: a fling past the region must not snap to a wrong row.
     #[test]
@@ -1602,6 +1844,13 @@ mod tests {
             stitcher.push(viewport.frame(50)),
             Step::Moved { shift: 50, .. }
         ));
+        // A shorter frame, then one lost the ordinary way: the latest frame
+        // searched against is still a full-height one.
+        let short = Frame::new(80, 200, vec![0; 80 * 200 * 4]).unwrap();
+        assert_eq!(stitcher.push(short), Step::Lost);
+        assert!(!stitcher.too_fast());
+        assert_eq!(stitcher.push(viewport.frame(1500)), Step::Lost);
+        assert!(stitcher.too_fast());
     }
 
     #[test]

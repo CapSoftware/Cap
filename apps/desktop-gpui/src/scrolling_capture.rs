@@ -40,6 +40,7 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
+const CALM_FRAMES: u32 = 3;
 /// Done leaves everything on screen this long, then clears it in one frame,
 /// as the reference does (about 160 ms after the mouse-up).
 const DONE_HOLD: Duration = Duration::from_millis(95);
@@ -62,10 +63,7 @@ const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
 pub(crate) const OVERLAY_EASE: (f32, f32, f32, f32) = (0.42, 0., 0.58, 1.);
-/// The longest the picker stays up after Start Capture when the session's
-/// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
-/// The longest the fade waits for the picker to be placed on screen.
 const PICKER_PLACEMENT: Duration = Duration::from_millis(150);
 /// The preview fades in on the curve fitted to the reference clip.
 const PREVIEW_FADE: Duration = Duration::from_millis(387);
@@ -782,10 +780,61 @@ struct AutoScroll {
     posted_at: Option<Instant>,
     moved_since_post: bool,
     stuck: u32,
+    lost_since: Option<Instant>,
 }
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
+/// Auto-Scroll gives up when the capture cannot find its place for this long.
+const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
+
+impl AutoScroll {
+    fn see(&mut self, step: Step, now: Instant) {
+        match step {
+            Step::Moved { .. } => {
+                self.moved_since_post = true;
+                self.stuck = 0;
+                self.lost_since = None;
+            }
+            Step::Still => {
+                if self.moved_since_post {
+                    self.posted_at = None;
+                }
+                self.lost_since = None;
+            }
+            Step::Lost => {
+                self.lost_since.get_or_insert(now);
+            }
+            Step::Started | Step::Full => self.lost_since = None,
+        }
+        if let Some(posted) = self.posted_at
+            && now.duration_since(posted) >= AUTO_SETTLE
+        {
+            if !self.moved_since_post {
+                self.stuck += 1;
+            }
+            self.posted_at = None;
+        }
+    }
+
+    fn ended(&self, now: Instant) -> bool {
+        self.stuck >= AUTO_END_AFTER
+            || self
+                .lost_since
+                .is_some_and(|lost| now.duration_since(lost) >= AUTO_LOST_LIMIT)
+    }
+
+    /// Never while the capture is lost: a browser drawing late shows blank
+    /// frames, and scrolling on would carry the page past the capture's reach.
+    fn may_post(&self) -> bool {
+        self.posted_at.is_none() && self.lost_since.is_none()
+    }
+
+    fn posted(&mut self, now: Instant) {
+        self.posted_at = Some(now);
+        self.moved_since_post = false;
+    }
+}
 
 /// Cap's own frames start once the backdrop is on screen and the picker
 /// has gone, a frame later for the window server to catch up.
@@ -808,7 +857,21 @@ fn run_capture(
     preview_pixels: (u32, u32),
     mut first: Option<Frame>,
 ) -> AnyDirection {
-    let mut stitcher = AnyDirection::new(MAX_BYTES);
+    // `CAP_GPUI_SCROLL_MAX_BYTES`: a smaller size limit, for testing the full
+    // capture without minutes of scrolling.
+    let max_bytes = std::env::var("CAP_GPUI_SCROLL_MAX_BYTES")
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or(MAX_BYTES);
+    let mut stitcher = AnyDirection::new(max_bytes);
+    // `CAP_GPUI_SCROLL_TRACE=<file>`: every frame's step, and for a lost frame
+    // the numbers the match decided on.
+    let mut trace = std::env::var_os("CAP_GPUI_SCROLL_TRACE")
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map(std::io::BufWriter::new);
+    if trace.is_some() {
+        stitcher.trace();
+    }
     let mut timings = Timings::default();
     let mut auto = AutoScroll::default();
     let mut last_preview: Option<Instant> = None;
@@ -817,6 +880,7 @@ fn run_capture(
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
     let mut failed_grabs = 0u32;
+    let mut calm_frames = 0u32;
     let mut waited = false;
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
@@ -849,6 +913,14 @@ fn run_capture(
         failed_grabs = 0;
         let step = stitcher.push(frame);
         let stitched = tick.elapsed().saturating_sub(grabbed);
+        if let Some(trace) = trace.as_mut() {
+            use std::io::Write as _;
+            let at = timings
+                .started
+                .map_or(0, |started| started.elapsed().as_millis());
+            let why = stitcher.take_trace().unwrap_or_default();
+            let _ = writeln!(trace, "{at} {step:?} {why}");
+        }
         timings.frames += 1;
         match step {
             Step::Moved { .. } => timings.moved += 1,
@@ -863,31 +935,16 @@ fn run_capture(
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
             cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
-            match step {
-                Step::Moved { .. } => {
-                    auto.moved_since_post = true;
-                    auto.stuck = 0;
-                }
-                Step::Still if auto.moved_since_post => auto.posted_at = None,
-                _ => {}
-            }
-            if let Some(posted) = auto.posted_at
-                && posted.elapsed() >= AUTO_SETTLE
-            {
-                if !auto.moved_since_post {
-                    auto.stuck += 1;
-                }
-                auto.posted_at = None;
-            }
-            if auto.stuck >= AUTO_END_AFTER || stitcher.is_full() {
+            let now = Instant::now();
+            auto.see(step, now);
+            if auto.ended(now) || stitcher.is_full() {
                 shared.auto.store(false, Ordering::Release);
                 auto = AutoScroll::default();
                 auto_ended = true;
-            } else if auto.posted_at.is_none() && !cursor_outside {
+            } else if auto.may_post() && !cursor_outside {
                 let center = (global.x + global.width / 2., global.y + global.height / 2.);
                 if post_scroll(center, scroll_step) {
-                    auto.posted_at = Some(Instant::now());
-                    auto.moved_since_post = false;
+                    auto.posted(now);
                 }
             }
         }
@@ -910,8 +967,17 @@ fn run_capture(
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
-            if step == Step::Lost {
+            // "Please slow down" holds while frames come too fast to follow,
+            // and goes once a few in a row can be followed again, even while
+            // the capture still waits for the content to come back.
+            if step == Step::Lost && stitcher.too_fast() {
+                calm_frames = 0;
                 report.lost_at = Some(Instant::now());
+            } else {
+                calm_frames = calm_frames.saturating_add(1);
+                if calm_frames >= CALM_FRAMES {
+                    report.lost_at = None;
+                }
             }
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
@@ -3100,6 +3166,46 @@ mod tests {
         );
         assert_eq!(HarnessPlan::parse("1,2,3"), None);
         assert_eq!(HarnessPlan::parse("1,2,3,4,sideways"), None);
+    }
+
+    #[test]
+    fn auto_scroll_waits_while_the_capture_is_lost() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut auto = AutoScroll::default();
+        assert!(auto.may_post());
+        auto.posted(at(0));
+        auto.see(
+            Step::Moved {
+                shift: 210,
+                added: 210,
+            },
+            at(30),
+        );
+        auto.see(Step::Still, at(60));
+        assert!(auto.may_post());
+        auto.posted(at(60));
+        // A blank frame while the browser draws: no more scrolling.
+        auto.see(Step::Lost, at(80));
+        assert!(!auto.may_post());
+        auto.see(Step::Lost, at(900));
+        assert!(!auto.may_post() && !auto.ended(at(900)));
+        // Found again: carries on.
+        auto.see(
+            Step::Moved {
+                shift: 210,
+                added: 210,
+            },
+            at(950),
+        );
+        auto.see(Step::Still, at(980));
+        assert!(auto.may_post() && !auto.ended(at(980)));
+        // Lost for good: gives up after the limit.
+        auto.posted(at(1000));
+        auto.see(Step::Lost, at(1010));
+        assert!(!auto.ended(at(2900)));
+        auto.see(Step::Lost, at(3020));
+        assert!(auto.ended(at(3020)));
     }
 
     #[gpui::test]
