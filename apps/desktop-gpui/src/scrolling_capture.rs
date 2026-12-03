@@ -242,17 +242,28 @@ fn end_handoff(cx: &mut App) {
     if !HANDING_OFF.swap(false, Ordering::AcqRel) {
         return;
     }
-    // The capture's dim shows and the picker's goes in one turn, so the
+    // The capture's panels show and the picker goes in one turn, so the
     // window server swaps them on the same refresh.
-    if let Some(backdrop) = cx
+    let shown = cx
         .try_global::<SessionWindows>()
-        .and_then(|windows| windows.backdrop)
-        && let Some(native) = backdrop
-            .update(cx, |_, window, _| platform::native_window(window))
-            .ok()
-            .flatten()
-    {
-        platform::set_panel_clear(&native, false);
+        .map(|windows| windows.clear_until_handoff.clone())
+        .unwrap_or_default();
+    let pickers: Vec<gpui::AnyWindowHandle> = cx
+        .global::<app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| (*handle).into())
+        .collect();
+    for (handles, clear) in [(shown, false), (pickers, true)] {
+        for handle in handles {
+            if let Some(native) = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten()
+            {
+                platform::set_panel_clear(&native, clear);
+            }
+        }
     }
     app_windows::prepare_for_screenshot_capture(cx);
     // Closing the picker released Escape, which the session needs.
@@ -1457,7 +1468,9 @@ impl ScrollSession {
 struct SessionWindows {
     session: gpui::Entity<ScrollSession>,
     windows: Vec<gpui::AnyWindowHandle>,
-    backdrop: Option<gpui::AnyWindowHandle>,
+    /// Ordered in clear while the picker is still up; shown by
+    /// [`end_handoff`].
+    clear_until_handoff: Vec<gpui::AnyWindowHandle>,
 }
 
 impl Global for SessionWindows {}
@@ -1544,13 +1557,13 @@ fn open(
     });
 
     let mut windows = Vec::new();
-    let mut backdrop = None;
+    let mut clear_until_handoff = Vec::new();
     let level = platform::target_overlay_level();
     if let Some(handle) = open_panel(display, false, true, level, cx, {
         let session = session.clone();
         move |_, cx| Backdrop::new(session, cx)
     }) {
-        backdrop = Some(handle.into());
+        clear_until_handoff.push(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
             .ok()
@@ -1569,17 +1582,20 @@ fn open(
     {
         windows.push(handle.into());
     }
-    match open_panel(controls.offset(display), true, false, level, cx, {
+    match open_panel(controls.offset(display), true, true, level, cx, {
         let session = session.clone();
         move |_, cx| Bar::new(session, cx)
     }) {
-        Some(handle) => windows.push(handle.into()),
+        Some(handle) => {
+            windows.push(handle.into());
+            clear_until_handoff.push(handle.into());
+        }
         None => {
             tracing::error!("scrolling capture bar failed to open");
             cx.set_global(SessionWindows {
                 session,
                 windows,
-                backdrop,
+                clear_until_handoff,
             });
             cancel(cx);
             return;
@@ -1589,7 +1605,7 @@ fn open(
     cx.set_global(SessionWindows {
         session: session.clone(),
         windows,
-        backdrop,
+        clear_until_handoff,
     });
     tracing::info!(
         x = region.local.x,
@@ -1663,7 +1679,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     let level = platform::target_overlay_level();
     let mut opened = Vec::new();
     if let Some(frame) = indicator_frame(region.local)
-        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
+        && let Some(handle) = open_panel(frame.offset(display), false, true, level, cx, {
             let session = session.clone();
             move |_, cx| Indicator::new(session, cx)
         })
@@ -1674,7 +1690,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
         .then(|| chip_frame(region.local))
         .flatten()
         .and_then(|frame| {
-            open_panel(frame.offset(display), true, false, level, cx, {
+            open_panel(frame.offset(display), true, true, level, cx, {
                 let session = session.clone();
                 move |_, cx| Chip::new(session, cx)
             })
@@ -1697,7 +1713,9 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     if let Ok(mut panels) = session.read(cx).shared.panels.lock() {
         *panels = numbers;
     }
-    cx.global_mut::<SessionWindows>().windows.extend(opened);
+    let windows = cx.global_mut::<SessionWindows>();
+    windows.clear_until_handoff.extend(opened.iter().copied());
+    windows.windows.extend(opened);
 }
 
 /// `clear_while_handing_off` orders the panel in fully clear while the
