@@ -264,11 +264,22 @@ fn screenshot_editor_placement(
     let bounds = match display_work_area(target.as_ref(), cx) {
         Some(available) => {
             let free = (available.size.height - preferred.height).max(px(0.));
+            // Whole points: AppKit rounds each edge of a fractional frame on
+            // its own, which can add a point to the height.
             let origin = point(
-                available.origin.x + (available.size.width - preferred.width) / 2.,
-                available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE,
+                px(
+                    f32::from(available.origin.x + (available.size.width - preferred.width) / 2.)
+                        .round(),
+                ),
+                px(f32::from(available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE).round()),
             );
-            fit_window_bounds(Bounds { origin, size: preferred }, inset_work_area(available))
+            fit_window_bounds(
+                Bounds {
+                    origin,
+                    size: preferred,
+                },
+                inset_work_area(available),
+            )
         }
         None => Bounds::centered(display_id, preferred, cx),
     };
