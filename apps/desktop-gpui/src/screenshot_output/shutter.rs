@@ -454,13 +454,13 @@ mod tests {
     fn lead_in_trimming_keeps_two_ms_and_whole_frames() {
         let mut pcm = vec![0.001f32; 2 * 1000];
         pcm.extend([0.5, -0.5, 0.25, -0.25]);
-        let clip = without_lead_in(Clip {
+        let trimmed = without_lead_in(Clip {
             channels: 2,
             rate: 1000,
             samples: pcm,
         });
-        assert_eq!(clip.samples.len(), 4 + 2 * 2);
-        assert_eq!(&clip.samples[4..], &[0.5, -0.5, 0.25, -0.25]);
+        assert_eq!(trimmed.samples.len(), 4 + 2 * 2);
+        assert_eq!(&trimmed.samples[4..], &[0.5, -0.5, 0.25, -0.25]);
         let silent = without_lead_in(Clip {
             channels: 1,
             rate: 1000,
