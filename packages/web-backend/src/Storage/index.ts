@@ -53,6 +53,7 @@ type UploadTargetInput = {
 };
 
 type StorageObjectHead = RecordingObjectHead & {
+	CacheControl?: string;
 	ContentLength?: number;
 	ContentType?: string;
 	Metadata?: Record<string, string | undefined>;
@@ -489,6 +490,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 		mapStorageError(s3.headObject(key)).pipe(
 			Effect.map(
 				(result): StorageObjectHead => ({
+					CacheControl: result.CacheControl,
 					ContentLength: result.ContentLength,
 					ContentType: result.ContentType,
 					Metadata: result.Metadata,
