@@ -5027,7 +5027,7 @@ error_save = "Cap 无法保存这张截图。"
 error_title = "无法固定截图"
 error_unreadable = "Cap 无法打开这张图片。"
 zoom_badge = "{percent}%"
-tooltip_lock = "锁定：指针移到上面时变淡，并让点击穿透"
+tooltip_lock = "锁定并在鼠标悬停时隐藏截图"
 tooltip_unlock = "解锁"
 
 [pinned_screenshots.menu]

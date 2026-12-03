@@ -5027,7 +5027,7 @@ error_save = "Cap यह स्क्रीनशॉट सेव नहीं �
 error_title = "स्क्रीनशॉट पिन नहीं हो सका"
 error_unreadable = "Cap यह इमेज नहीं खोल सका।"
 zoom_badge = "{percent}%"
-tooltip_lock = "लॉक करें: पॉइंटर ऊपर होने पर धुंधला होता है और क्लिक आर-पार जाने देता है"
+tooltip_lock = "लॉक करें और माउस ऊपर आने पर स्क्रीनशॉट छिपाएँ"
 tooltip_unlock = "अनलॉक करें"
 
 [pinned_screenshots.menu]

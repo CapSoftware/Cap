@@ -5027,7 +5027,7 @@ error_save = "Capはこのスクリーンショットを保存できませんで
 error_title = "スクリーンショットを固定できませんでした"
 error_unreadable = "Capはこの画像を開けませんでした。"
 zoom_badge = "{percent}%"
-tooltip_lock = "ロック：ポインタが重なると薄くなり、クリックを下に通します"
+tooltip_lock = "ロックしてマウスを重ねたときにスクリーンショットを隠す"
 tooltip_unlock = "ロックを解除"
 
 [pinned_screenshots.menu]

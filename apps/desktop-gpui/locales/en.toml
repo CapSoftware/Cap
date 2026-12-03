@@ -5029,7 +5029,7 @@ error_save = "Cap couldn't save this screenshot."
 error_title = "Couldn't pin the screenshot"
 error_unreadable = "Cap couldn't open this image."
 zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
-tooltip_lock = "Lock: fades and lets clicks through when the pointer is over it"
+tooltip_lock = "Lock and hide screenshot on mouse over"
 tooltip_unlock = "Unlock"
 
 [pinned_screenshots.menu]
@@ -5050,7 +5050,7 @@ border = "Border"
 description = "How screenshots you pin to the screen look."
 rounded_corners = "Rounded corners"
 shadow = "Shadow"
-title = "Pinned Screenshots"
+title = "Pinned screenshots"
 
 [pinned_screenshots.shortcuts]
 close_all = "Close All Pins"

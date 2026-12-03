@@ -5027,7 +5027,7 @@ error_save = "Cap n'a pas pu enregistrer cette capture."
 error_title = "Impossible d'épingler la capture"
 error_unreadable = "Cap n'a pas pu ouvrir cette image."
 zoom_badge = "{percent} %"
-tooltip_lock = "Verrouiller : s'estompe et laisse passer les clics sous le pointeur"
+tooltip_lock = "Verrouiller et masquer la capture au survol"
 tooltip_unlock = "Déverrouiller"
 
 [pinned_screenshots.menu]
