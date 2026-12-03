@@ -586,6 +586,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if key == "escape" {
+            self.end_picker_drag(cx);
             if self.annotation_state.tool_popover.take().is_some() {
                 self.annotation_state.popover_fade = None;
                 cx.notify();
@@ -1377,6 +1378,7 @@ impl ScreenshotEditorWindow {
     pub(crate) fn dismiss_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
         self.annotation_state.favorite_menu = None;
+        self.end_picker_drag(cx);
         self.annotation_state.popover_fade = None;
         if self.annotation_state.tool_popover.take().is_some() {
             cx.notify();
@@ -1390,6 +1392,7 @@ impl ScreenshotEditorWindow {
     pub(super) fn fade_out_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
         self.annotation_state.favorite_menu = None;
+        self.end_picker_drag(cx);
         if let Some(popover) = self.annotation_state.tool_popover.take() {
             self.annotation_state.popover_fade = Some((popover, std::time::Instant::now()));
         }
@@ -1913,7 +1916,7 @@ impl ScreenshotEditorWindow {
         self.sync_hex_field(cx);
     }
 
-    fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
         if self.annotation_state.picker_drag.take().is_some() {
             self.history.resume(&self.project);
         }

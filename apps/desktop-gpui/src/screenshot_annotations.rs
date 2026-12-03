@@ -2164,6 +2164,7 @@ impl ScreenshotEditorWindow {
     ) {
         self.end_annotation_slider(cx);
         self.end_tool_slider(cx);
+        self.end_picker_drag(cx);
         self.finish_annotation_gesture(false, window, cx);
         self.finish_reorder(window, cx);
     }
