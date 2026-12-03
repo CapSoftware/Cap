@@ -84,7 +84,7 @@ screenshot_area = "Screenshot Area"
 screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
-settings = "Settings"
+settings = "Settings..."
 streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
 tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
@@ -4777,3 +4777,14 @@ two = "2.  Open **Keyboard** panel and click on **Keyboard Shortcuts...** button
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
 set_up = { text = "Set Up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Set Cap as your screenshot tool?"
+
+[url_api.prompt]
+allow = "Launch & Allow"
+deny = "Don't Allow"
+message = { text = "Cap has received a command request from an external app:\n\n“{command}”\n\nDo you want to allow third-party apps to execute commands and access your screen?", context = "{command} is the command another app sent, shown as it arrived." }
+title = "An external application wants to control Cap"
+
+[url_api.settings]
+description = "Disable this option to prevent external apps from controlling Cap via URL scheme API."
+label = "Allow URL scheme API"
+title = "API"

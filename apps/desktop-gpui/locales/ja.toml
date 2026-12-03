@@ -84,7 +84,7 @@ screenshot_area = "範囲のスクリーンショット"
 screenshot_display = "ディスプレイのスクリーンショット"
 screenshot_window = "ウィンドウのスクリーンショット"
 select_mode = "モードを選択"
-settings = "設定"
+settings = "設定..."
 streaming_mode = "配信モード"
 take_screenshot = "スクリーンショットを撮る"
 tooltip_recording = "Cap - 録画を停止"
@@ -4775,3 +4775,14 @@ two = "2.  「**キーボード**」パネルを開き、「**キーボードシ
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
 set_up = "設定する"
 title = "Capをスクリーンショットツールにしますか？"
+
+[url_api.prompt]
+allow = "起動して許可"
+deny = "許可しない"
+message = "Capは外部アプリからコマンドの要求を受け取りました:\n\n「{command}」\n\nサードパーティアプリにコマンドの実行と画面へのアクセスを許可しますか？"
+title = "外部アプリがCapを操作しようとしています"
+
+[url_api.settings]
+description = "外部アプリがURLスキームAPIでCapを操作できないようにするには、このオプションをオフにします。"
+label = "URLスキームAPIを許可"
+title = "API"

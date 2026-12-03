@@ -84,7 +84,7 @@ screenshot_area = "截取区域"
 screenshot_display = "截取屏幕"
 screenshot_window = "截取窗口"
 select_mode = "选择模式"
-settings = "设置"
+settings = "设置..."
 streaming_mode = "直播模式"
 take_screenshot = "截图"
 tooltip_recording = "Cap - 停止录制"
@@ -4775,3 +4775,14 @@ two = "2.  打开“**键盘**”面板，点击“**键盘快捷键…**”按�
 description = "用 ⇧⌘3 和 ⇧⌘4 进行 Cap 截图，代替 macOS 自带截图。"
 set_up = "设置"
 title = "将 Cap 设为你的截图工具？"
+
+[url_api.prompt]
+allow = "启动并允许"
+deny = "不允许"
+message = "Cap 收到了来自外部应用的命令请求：\n\n“{command}”\n\n要允许第三方应用执行命令并访问你的屏幕吗？"
+title = "外部应用想要控制 Cap"
+
+[url_api.settings]
+description = "关闭此选项可阻止外部应用通过 URL Scheme API 控制 Cap。"
+label = "允许 URL Scheme API"
+title = "API"
