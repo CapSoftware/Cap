@@ -16,7 +16,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,8 +47,24 @@ class CapPlayer(
     private var pendingStart: Double?,
     private val onFailed: () -> Unit,
 ) {
+    private val failedDecoders = FailedDecoderTracker()
+
+    private val mediaCodecSelector =
+        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            failedDecoders.filter(
+                MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder,
+                )
+            )
+        }
+
     val player: ExoPlayer =
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(
+                context,
+                DefaultRenderersFactory(context).setMediaCodecSelector(mediaCodecSelector),
+            )
             .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(client)))
             .setSeekBackIncrementMs(SKIP_MILLIS)
             .setSeekForwardIncrementMs(SKIP_MILLIS)
@@ -128,6 +146,15 @@ class CapPlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED &&
+                            failedDecoders.excludeFailedDecoder(error)
+                    ) {
+                        val at = player.currentPosition
+                        player.prepare()
+                        player.seekTo(at)
+                        return
+                    }
                     onFailed()
                 }
 
