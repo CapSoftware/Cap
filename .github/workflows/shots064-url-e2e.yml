@@ -1,0 +1,75 @@
+name: shots064 probe URL screenshot E2E
+
+on:
+  push:
+    branches:
+      - "shots064-probe/url-shots-e2e"
+
+jobs:
+  e2e:
+    name: URL E2E (${{ matrix.os.name }})
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - { name: Windows, target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { name: Linux X11, target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.os.runner }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - name: Window manager and tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -qq openbox mesa-vulkan-drivers libvulkan1 imagemagick xdotool x11-utils xterm python3-pil xdg-utils desktop-file-utils
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.os.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.os.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.os.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build the app
+        shell: bash
+        run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.os.target }} --bin cap-gpui
+      - name: Display size
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Python Pillow
+        if: runner.os == 'Windows'
+        run: python -m pip install --quiet pillow
+      - name: URL E2E (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          ./perf-harness/e2e/url-windows.ps1 -Bin "$env:GITHUB_WORKSPACE\apps\desktop-gpui\target\${{ matrix.os.target }}\debug\cap-gpui.exe" -Out "$env:RUNNER_TEMP\e2e"
+      - name: URL E2E (Linux X11)
+        if: runner.os == 'Linux'
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Xvfb :99 -screen 0 1920x1080x24 -noreset & export DISPLAY=:99; sleep 1; openbox & sleep 1
+          bash perf-harness/e2e/url-linux.sh "$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.os.target }}/debug/cap-gpui" "$RUNNER_TEMP/e2e"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: url-e2e-${{ runner.os }}
+          path: ${{ runner.temp }}/e2e
+          retention-days: 7
