@@ -193,20 +193,53 @@ impl Render for TipNoteView {
 }
 
 /// Where a note `height` tall goes for a top card at `card` (screen
-/// bounds): its width, just above it. Its top never goes above the work
-/// area, so on a stack too tall for the note to fit above, it comes down
-/// over the top card and stays whole on screen.
+/// bounds): its width, just above it. On a stack too tall for it to fit
+/// above, it goes beside the top card instead, on the side away from the
+/// screen edge, so it never covers a card; either way it stays whole on
+/// screen.
 pub fn bounds_above(
     card: Bounds<Pixels>,
     work_area: Bounds<Pixels>,
     height: f32,
+    side: super::settings::Side,
 ) -> Bounds<Pixels> {
-    let above = card.origin.y - px(super::layout::GAP) - px(height);
+    let gap = px(super::layout::GAP);
+    let above = card.origin.y - gap - px(height);
+    if above >= work_area.origin.y {
+        return Bounds {
+            origin: point(card.origin.x, above),
+            size: size(card.size.width, px(height)),
+        };
+    }
+    // Beside the stack, as wide as the card or the room there, whichever is
+    // less; with too little room for a readable note it comes down over the
+    // top card, still whole on screen.
+    let room = match side {
+        super::settings::Side::Left => {
+            work_area.origin.x + work_area.size.width - (card.origin.x + card.size.width + gap)
+        }
+        super::settings::Side::Right => card.origin.x - gap - work_area.origin.x,
+    };
+    let width = card.size.width.min(room);
+    if width < px(MIN_BESIDE_WIDTH) {
+        return Bounds {
+            origin: point(card.origin.x, work_area.origin.y),
+            size: size(card.size.width, px(height)),
+        };
+    }
+    let x = match side {
+        super::settings::Side::Left => card.origin.x + card.size.width + gap,
+        super::settings::Side::Right => card.origin.x - gap - width,
+    };
+    let lowest = work_area.origin.y + work_area.size.height - px(height);
     Bounds {
-        origin: point(card.origin.x, above.max(work_area.origin.y)),
-        size: size(card.size.width, px(height)),
+        origin: point(x, card.origin.y.min(lowest).max(work_area.origin.y)),
+        size: size(width, px(height)),
     }
 }
+
+/// The narrowest a note beside the stack may be and still read well.
+const MIN_BESIDE_WIDTH: f32 = 140.;
 
 pub fn open(
     tip: Tip,
@@ -278,6 +311,7 @@ pub fn close(handle: WindowHandle<TipNoteView>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::settings::Side;
     use super::*;
 
     fn shown(keys: &[&str]) -> Vec<String> {
@@ -330,14 +364,15 @@ mod tests {
             origin: point(px(0.), px(25.)),
             size: size(px(1440.), px(875.)),
         };
-        let note = bounds_above(card(649., 210., 150.), work_area, 140.);
+        let note = bounds_above(card(649., 210., 150.), work_area, 140., Side::Left);
         assert_eq!(note.origin, point(px(40.), px(649. - 10. - 140.)));
         assert_eq!(note.size, size(px(210.), px(140.)));
     }
 
-    /// Every card size, every stack height up to a full stack, and notes as
-    /// tall as long translations make them: the note is always whole on
-    /// screen.
+    /// Every card size, every stack height up to a full stack (a 1440 pt
+    /// ultrawide among them), both sides, and notes as tall as long
+    /// translations make them: the note is always whole on screen and never
+    /// covers a card.
     #[test]
     fn the_note_stays_on_screen_over_a_full_stack() {
         use super::super::{layout, settings};
@@ -347,6 +382,7 @@ mod tests {
             (900., 25., 70.),
             (1080., 25., 0.),
             (1117., 37., 0.),
+            (1440., 25., 0.),
         ] {
             let work_area = Bounds {
                 origin: point(px(0.), px(menu_bar)),
@@ -360,8 +396,32 @@ mod tests {
                 for cards in 1..=limit {
                     let top = first_top - (cards - 1) as f32 * (height + layout::GAP);
                     assert!(top >= menu_bar, "{cards} cards of {height} on {screen}");
-                    for note in [100., HEIGHT, 230., 320.] {
-                        let bounds = bounds_above(card(top, *width, height), work_area, note);
+                    for (note, side) in [100., HEIGHT, 230., 320.]
+                        .into_iter()
+                        .flat_map(|note| [(note, Side::Left), (note, Side::Right)])
+                    {
+                        let left = match side {
+                            Side::Left => 40.,
+                            Side::Right => 1440. - 40. - width,
+                        };
+                        let top_card = Bounds {
+                            origin: point(px(left), px(top)),
+                            size: size(px(*width), px(height)),
+                        };
+                        let bounds = bounds_above(top_card, work_area, note, side);
+                        // No card of the stack (all in the top card's column,
+                        // from its top down) is under the note.
+                        let column = Bounds {
+                            origin: top_card.origin,
+                            size: size(px(*width), px(screen) - px(top)),
+                        };
+                        assert!(!bounds.intersects(&column), "{note} covers {cards} cards");
+                        assert!(
+                            bounds.origin.x >= work_area.origin.x
+                                && bounds.origin.x + bounds.size.width
+                                    <= work_area.origin.x + work_area.size.width,
+                            "{note} off screen sideways"
+                        );
                         assert!(
                             bounds.origin.y >= work_area.origin.y,
                             "{note} over {cards} cards"
@@ -374,6 +434,40 @@ mod tests {
                         assert_eq!(bounds.size.height, px(note));
                     }
                 }
+            }
+        }
+    }
+
+    /// A narrow screen with big cards: the note beside a full stack narrows to
+    /// the room there and never leaves the screen; with no room at all it
+    /// stays whole on screen over the top card.
+    #[test]
+    fn the_note_beside_a_full_stack_fits_a_narrow_screen() {
+        for (screen_width, card_width) in [(720., 350.), (600., 350.), (560., 350.)] {
+            let work_area = Bounds {
+                origin: point(px(0.), px(25.)),
+                size: size(px(screen_width), px(875.)),
+            };
+            for side in [Side::Left, Side::Right] {
+                let left = match side {
+                    Side::Left => 40.,
+                    Side::Right => screen_width - 40. - card_width,
+                };
+                let top_card = Bounds {
+                    origin: point(px(left), px(30.)),
+                    size: size(px(card_width), px(250.)),
+                };
+                let bounds = bounds_above(top_card, work_area, HEIGHT, side);
+                assert!(
+                    bounds.origin.x >= work_area.origin.x,
+                    "{screen_width} {side:?}"
+                );
+                assert!(
+                    bounds.origin.x + bounds.size.width
+                        <= work_area.origin.x + work_area.size.width,
+                    "{screen_width} {side:?}"
+                );
+                assert!(bounds.origin.y >= work_area.origin.y);
             }
         }
     }

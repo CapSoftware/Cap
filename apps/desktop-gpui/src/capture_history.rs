@@ -649,6 +649,7 @@ pub fn close(cx: &mut App) {
     let Some(handle) = cx.global_mut::<HistoryWindows>().band.take() else {
         return;
     };
+    crate::screenshot_card::set_history_open(false, cx);
     #[cfg(target_os = "macos")]
     if !crate::meetings_ui::documents::style::reduce_motion()
         && let Some(ns_window) = handle
@@ -711,6 +712,7 @@ pub fn close_now(cx: &mut App) -> bool {
         return false;
     };
     cx.global_mut::<HistoryWindows>().band = None;
+    crate::screenshot_card::set_history_open(false, cx);
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();
@@ -933,6 +935,8 @@ pub fn open(cx: &mut App) {
         return;
     };
     cx.default_global::<HistoryWindows>().band = Some(handle);
+    // The screenshot cards step under the band while it is up.
+    crate::screenshot_card::set_history_open(true, cx);
     tracing::info!("capture history opened");
     cx.spawn(async move |cx| {
         handle
