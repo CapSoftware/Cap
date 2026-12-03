@@ -83,6 +83,8 @@ mod meetings;
 mod meetings_ui;
 mod menus;
 mod mode_select_window;
+#[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
+mod motion;
 mod notifications;
 mod onboarding_audio;
 mod onboarding_doodles;
