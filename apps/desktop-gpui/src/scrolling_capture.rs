@@ -779,33 +779,41 @@ struct AutoScroll {
     stuck: u32,
     lost_since: Option<Instant>,
     calm_since: Option<Instant>,
+    /// The last step brought in blank rows or the page redrew since: wait
+    /// for it to finish drawing.
+    drawing: bool,
 }
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
 /// Auto-Scroll gives up when the capture cannot find its place for this long.
 const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
-/// The next step waits until nothing has moved or been redrawn for this long:
-/// pages draw content that scrolled in a few frames late.
+/// After a step that brought in blank rows, the next waits until nothing has
+/// moved or been redrawn for this long: pages draw content that scrolled in
+/// a few frames late.
 const AUTO_QUIET: Duration = Duration::from_millis(250);
 
 impl AutoScroll {
-    fn see(&mut self, step: Step, repainted: bool, now: Instant) {
+    fn see(&mut self, step: Step, repainted: bool, drew_blank: bool, now: Instant) {
         match step {
             Step::Moved { .. } => {
                 self.moved_since_post = true;
                 self.stuck = 0;
                 self.lost_since = None;
                 self.calm_since = None;
+                self.drawing |= drew_blank;
             }
             Step::Still => {
                 self.lost_since = None;
+                self.drawing |= repainted;
                 let calm = if repainted {
                     *self.calm_since.insert(now)
                 } else {
                     *self.calm_since.get_or_insert(now)
                 };
-                if self.moved_since_post && now.duration_since(calm) >= AUTO_QUIET {
+                if self.moved_since_post
+                    && (!self.drawing || now.duration_since(calm) >= AUTO_QUIET)
+                {
                     self.posted_at = None;
                 }
             }
@@ -841,6 +849,7 @@ impl AutoScroll {
     fn posted(&mut self, now: Instant) {
         self.posted_at = Some(now);
         self.moved_since_post = false;
+        self.drawing = false;
     }
 }
 
@@ -944,7 +953,7 @@ fn run_capture(
         if shared.auto.load(Ordering::Acquire) {
             cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
             let now = Instant::now();
-            auto.see(step, stitcher.repainted(), now);
+            auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
                 shared.auto.store(false, Ordering::Release);
                 auto = AutoScroll::default();
@@ -3154,51 +3163,59 @@ mod tests {
         let mut auto = AutoScroll::default();
         assert!(auto.may_post());
         auto.posted(at(0));
-        auto.see(moved, false, at(30));
-        auto.see(Step::Still, false, at(60));
-        assert!(!auto.may_post());
-        auto.see(Step::Still, false, at(320));
+        auto.see(moved, false, false, at(30));
+        // Fully drawn: the next step goes as soon as the content stops.
+        auto.see(Step::Still, false, false, at(45));
         assert!(auto.may_post());
-        auto.posted(at(320));
+        auto.posted(at(45));
         // A blank frame while the browser draws: no more scrolling.
-        auto.see(Step::Lost, false, at(340));
+        auto.see(Step::Lost, false, false, at(60));
         assert!(!auto.may_post());
-        auto.see(Step::Lost, false, at(1100));
-        assert!(!auto.may_post() && !auto.ended(at(1100)));
-        // Found again: carries on once it is quiet.
-        auto.see(moved, false, at(1150));
-        auto.see(Step::Still, false, at(1180));
-        auto.see(Step::Still, false, at(1440));
-        assert!(auto.may_post() && !auto.ended(at(1440)));
+        auto.see(Step::Lost, false, false, at(900));
+        assert!(!auto.may_post() && !auto.ended(at(900)));
+        // Found again: carries on.
+        auto.see(moved, false, false, at(950));
+        auto.see(Step::Still, false, false, at(980));
+        assert!(auto.may_post() && !auto.ended(at(980)));
         // Lost for good: gives up after the limit.
-        auto.posted(at(1450));
-        auto.see(Step::Lost, false, at(1460));
-        assert!(!auto.ended(at(3400)));
-        auto.see(Step::Lost, false, at(3470));
-        assert!(auto.ended(at(3470)));
+        auto.posted(at(1000));
+        auto.see(Step::Lost, false, false, at(1010));
+        assert!(!auto.ended(at(2900)));
+        auto.see(Step::Lost, false, false, at(3020));
+        assert!(auto.ended(at(3020)));
     }
 
-    /// Rows that scrolled in are drawn a little later; the next step waits
-    /// until they are.
+    /// Rows that scrolled in blank are drawn a little later; the next step
+    /// waits until they are, and then for that page only.
     #[test]
     fn auto_scroll_waits_for_the_page_to_finish_drawing() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
+        let moved = Step::Moved {
+            shift: 210,
+            added: 210,
+        };
         let mut auto = AutoScroll::default();
         auto.posted(at(0));
-        auto.see(
-            Step::Moved {
-                shift: 210,
-                added: 210,
-            },
-            false,
-            at(20),
-        );
-        auto.see(Step::Still, false, at(40));
-        auto.see(Step::Still, true, at(160));
-        auto.see(Step::Still, false, at(300));
+        auto.see(moved, false, true, at(20));
+        auto.see(Step::Still, false, false, at(40));
         assert!(!auto.may_post());
-        auto.see(Step::Still, false, at(420));
+        auto.see(Step::Still, true, false, at(160));
+        auto.see(Step::Still, false, false, at(300));
+        assert!(!auto.may_post());
+        auto.see(Step::Still, false, false, at(420));
+        assert!(auto.may_post());
+        // A step that brought in drawn rows goes at once again.
+        auto.posted(at(420));
+        auto.see(moved, false, false, at(440));
+        auto.see(Step::Still, false, false, at(460));
+        assert!(auto.may_post());
+        // A redraw once the content stops makes it wait as well.
+        auto.posted(at(460));
+        auto.see(moved, false, false, at(480));
+        auto.see(Step::Still, true, false, at(500));
+        assert!(!auto.may_post());
+        auto.see(Step::Still, false, false, at(760));
         assert!(auto.may_post());
     }
 

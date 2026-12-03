@@ -646,6 +646,7 @@ pub struct Stitcher {
     lost: bool,
     repaired: bool,
     repainted: bool,
+    drew_blank: bool,
     /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
     trace: Option<Option<String>>,
     /// The last frame pushed, whatever became of it.
@@ -673,6 +674,7 @@ impl Stitcher {
             lost: false,
             repaired: false,
             repainted: false,
+            drew_blank: false,
             trace: None,
             latest: None,
             too_fast: false,
@@ -712,6 +714,12 @@ impl Stitcher {
         self.repainted
     }
 
+    /// Most of the lines the last frame added are one blank run: content a
+    /// browser has not drawn yet, rather than the gaps of a page.
+    pub fn drew_blank(&self) -> bool {
+        self.drew_blank
+    }
+
     pub fn length(&self) -> usize {
         let mut length = 0;
         self.for_each_line(|_| length += 1);
@@ -730,6 +738,7 @@ impl Stitcher {
 
     pub fn push(&mut self, frame: Frame) -> Step {
         self.repainted = false;
+        self.drew_blank = false;
         let step = self.place(frame);
         self.lost = step == Step::Lost;
         if !self.lost {
@@ -833,6 +842,20 @@ impl Stitcher {
 
         self.refresh(&frame, header, lines - footer);
         let added = self.extend(&frame, header, lines - footer);
+        let end = lines - footer;
+        let new_lines = if shift > 0 {
+            end.saturating_sub(added).max(header)..end
+        } else {
+            header..(header + added).min(end)
+        };
+        let blank_run = new_lines
+            .map(|i| !signature.detailed[i])
+            .fold((0usize, 0usize), |(run, best), blank| {
+                let run = if blank { run + 1 } else { 0 };
+                (run, best.max(run))
+            })
+            .1;
+        self.drew_blank = added >= MIN_MOVING_LINES && blank_run * 2 >= added;
         self.prev = Some((frame, signature));
         if self.full {
             return Step::Full;
@@ -1113,6 +1136,10 @@ impl AnyDirection {
 
     pub fn repainted(&self) -> bool {
         self.primary.repainted()
+    }
+
+    pub fn drew_blank(&self) -> bool {
+        self.primary.drew_blank()
     }
 
     pub fn too_fast(&self) -> bool {
@@ -1739,6 +1766,7 @@ mod tests {
             stitcher.push(blank_from(250, 150)),
             Step::Moved { shift: 250, .. }
         ));
+        assert!(stitcher.drew_blank());
         assert_eq!(stitcher.push(blank_from(250, 150)), Step::Still);
         assert!(!stitcher.repainted());
         // Most of the view paints at once.
@@ -1748,6 +1776,7 @@ mod tests {
             stitcher.push(viewport.frame(500)),
             Step::Moved { shift: 250, .. }
         ));
+        assert!(!stitcher.drew_blank());
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 500));
     }
 
