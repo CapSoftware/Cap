@@ -929,12 +929,7 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.favorite_hover = None;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
-                // Another editor may have changed the saved colours since this one loaded them.
-                self.annotation_state.tools.favorites = ToolSettings::stored_favorites();
-                self.annotation_state.tools_saved.insert(
-                    tools::keys::FAVORITES.into(),
-                    serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
-                );
+                self.sync_favorites();
                 if popover == ToolPopover::Color
                     && let Some(input) = self.annotation_state.hex_input.clone()
                 {
@@ -1939,7 +1934,18 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    // Another editor may have changed the saved colours since this one loaded them.
+    fn sync_favorites(&mut self) {
+        self.annotation_state.tools.favorites = ToolSettings::stored_favorites();
+        self.annotation_state.tools_saved.insert(
+            tools::keys::FAVORITES.into(),
+            serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
+        );
+    }
+
     fn add_current_to_favorites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The limit counts the shared list, so a colour accepted here is never dropped on save.
+        self.sync_favorites();
         let color = self.current_color();
         let favorites = &mut self.annotation_state.tools.favorites;
         if tools::add_favorite(favorites, &color).is_ok() {
