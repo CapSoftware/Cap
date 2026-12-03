@@ -2265,6 +2265,12 @@ impl Bar {
     }
 }
 
+/// The arrow and check glyphs fill less of their box than the cross, so
+/// they draw larger to match the reference's measured glyphs.
+fn icon_size(icon: &str) -> f32 {
+    if icon == "icons/x.svg" { 10. } else { 13. }
+}
+
 fn bar_button(
     id: &'static str,
     icon: &'static str,
@@ -2294,12 +2300,12 @@ fn bar_button(
         .bg(bg)
         .hover(move |style| style.bg(hover))
         .cursor_pointer()
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .font_family(crate::theme::UI_FONT)
         .locale_font()
-        .child(svg().path(icon).size(px(10.)).text_color(fg))
+        .child(svg().path(icon).size(px(icon_size(icon))).text_color(fg))
         .child(text)
 }
 
