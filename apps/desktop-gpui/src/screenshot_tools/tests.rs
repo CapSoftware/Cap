@@ -892,3 +892,15 @@ fn a_bowed_arrow_is_not_hit_on_its_chord() {
     arrow.style.as_mut().unwrap().bend = Some(0.5);
     assert_eq!(hit_styled(&arrow, (100., 0.), 2.), Some(false));
 }
+
+#[test]
+fn saved_colours_from_two_editors_merge() {
+    let stored = vec!["#111111".to_string()];
+    let ops = favorite_ops(&[], &["#222222".to_string()]);
+    let mut list = stored.clone();
+    apply_favorite_ops(&mut list, &ops);
+    assert_eq!(list, ["#222222", "#111111"]);
+    let removal = favorite_ops(&list, &["#111111".to_string()]);
+    apply_favorite_ops(&mut list, &removal);
+    assert_eq!(list, ["#111111"]);
+}

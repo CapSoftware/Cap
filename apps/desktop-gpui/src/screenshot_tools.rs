@@ -302,7 +302,50 @@ pub mod keys {
     pub const SHOW_COLOR_NAMES: &str = "showColorNames";
 }
 
-static SAVE_PENDING: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
+type PendingSave = (Map<String, Value>, Vec<FavoriteOp>);
+static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FavoriteOp {
+    Add(String),
+    Remove(String),
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn favorite_ops(before: &[String], after: &[String]) -> Vec<FavoriteOp> {
+    let mut ops: Vec<FavoriteOp> = before
+        .iter()
+        .filter(|color| !after.contains(color))
+        .map(|color| FavoriteOp::Remove(color.clone()))
+        .collect();
+    ops.extend(
+        after
+            .iter()
+            .rev()
+            .filter(|color| !before.contains(color))
+            .map(|color| FavoriteOp::Add(color.clone())),
+    );
+    ops
+}
+
+pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
+    for op in ops {
+        match op {
+            FavoriteOp::Remove(color) => list.retain(|entry| entry != color),
+            FavoriteOp::Add(color) => {
+                if !list.contains(color) && list.len() < FAVORITES_LIMIT {
+                    list.insert(0, color.clone());
+                }
+            }
+        }
+    }
+}
 static SAVE_WRITER: Mutex<()> = Mutex::new(());
 
 pub const SETTINGS_KEYS: [&str; 4] = [
@@ -426,9 +469,18 @@ impl ToolSettings {
         for key in SETTINGS_KEYS {
             map.remove(key);
         }
+        // Saved colours go out as additions and removals against the stored
+        // list, so two open editors cannot drop each other's colours.
+        map.remove(keys::FAVORITES);
+        let before = string_list(saved.get(keys::FAVORITES));
+        let ops = favorite_ops(&before, &self.favorites);
         map.retain(|key, value| saved.get(key) != Some(value));
-        let written: Vec<String> = map.keys().cloned().collect();
-        if map.is_empty() {
+        let mut written: Vec<String> = map.keys().cloned().collect();
+        if !ops.is_empty() {
+            written.push(keys::FAVORITES.to_string());
+            saved.insert(keys::FAVORITES.into(), Value::from(self.favorites.clone()));
+        }
+        if written.is_empty() {
             return written;
         }
         for (key, value) in &map {
@@ -441,19 +493,26 @@ impl ToolSettings {
         // Changes queue in order and the writer drains the queue, so a slow
         // write never puts an older value back over a newer one.
         if let Ok(mut pending) = SAVE_PENDING.lock() {
-            let queued = pending.get_or_insert_with(Map::new);
+            let (queued, queued_ops) = pending.get_or_insert_with(Default::default);
             for (key, value) in map {
                 queued.insert(key, value);
             }
+            queued_ops.extend(ops);
         }
         std::thread::spawn(|| {
             let _writer = SAVE_WRITER.lock();
-            let Some(map) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take()) else {
+            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take())
+            else {
                 return;
             };
             crate::store::update_store_section(SECTION, |section| {
                 for (key, value) in map {
                     section.insert(key, value);
+                }
+                if !ops.is_empty() {
+                    let mut list = string_list(section.get(keys::FAVORITES));
+                    apply_favorite_ops(&mut list, &ops);
+                    section.insert(keys::FAVORITES.into(), Value::from(list));
                 }
                 true
             });
