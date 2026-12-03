@@ -387,6 +387,38 @@ pub fn compose(
     canvas
 }
 
+/// The desktop clicked in the window picker, placed the way a window
+/// screenshot is: the same padding rule, a drawn shadow (the desktop has no
+/// system one) and the chosen background, at the display's scale.
+pub fn compose_desktop(
+    desktop: DynamicImage,
+    display: Option<&scap_targets::DisplayId>,
+    settings: Settings,
+    wallpaper: &crate::capture_wallpaper::Source,
+) -> DynamicImage {
+    let desktop = desktop.into_rgba8();
+    let scale = display
+        .and_then(scap_targets::Display::from_id)
+        .and_then(|display| {
+            let physical = display.physical_size()?.width();
+            let logical = display.logical_size()?.width();
+            (logical > 0.).then(|| (physical / logical) as f32)
+        })
+        .unwrap_or(1.);
+    let wallpaper = (settings.background == Background::Wallpaper)
+        .then(|| crate::capture_wallpaper::image(wallpaper, display))
+        .flatten();
+    let frame = desktop.dimensions();
+    DynamicImage::ImageRgba8(compose(
+        &desktop,
+        false,
+        frame,
+        scale,
+        settings,
+        wallpaper.as_ref(),
+    ))
+}
+
 pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     let (source_w, source_h) = image.dimensions();
     if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
@@ -616,6 +648,51 @@ pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop clicked in the window picker gets the window shot's margin:
+    /// the padding share of its shorter side plus the drawn shadow, with the
+    /// desktop itself placed inside unchanged.
+    #[test]
+    fn a_desktop_shot_is_padded_like_a_window_shot() {
+        let mut desktop = RgbaImage::new(400, 300);
+        desktop.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let settings = Settings {
+            background: Background::Transparent,
+            padding: DEFAULT_PADDING,
+            shadow: true,
+        };
+        let composed = compose_desktop(
+            DynamicImage::ImageRgba8(desktop),
+            None,
+            settings,
+            &crate::capture_wallpaper::Source::Color([0, 0, 0]),
+        )
+        .into_rgba8();
+        let expected = layout(
+            (400, 300),
+            padding_px(DEFAULT_PADDING, (400, 300)),
+            Some(ShadowStyle::POINTS),
+        );
+        assert_eq!(composed.dimensions(), (expected.width, expected.height));
+        assert!(expected.width > 400 + 2 * padding_px(DEFAULT_PADDING, (400, 300)));
+        assert_eq!(
+            composed.get_pixel(expected.window_x, expected.window_y),
+            &image::Rgba([255, 0, 0, 255])
+        );
+
+        let bare = Settings {
+            background: Background::Transparent,
+            padding: 0,
+            shadow: false,
+        };
+        let untouched = compose_desktop(
+            DynamicImage::ImageRgba8(RgbaImage::new(400, 300)),
+            None,
+            bare,
+            &crate::capture_wallpaper::Source::Color([0, 0, 0]),
+        );
+        assert_eq!((untouched.width(), untouched.height()), (400, 300));
+    }
 
     /// Fresh, onboarded, started but not onboarded: the shared
     /// existing-install test decides who keeps the bare window.

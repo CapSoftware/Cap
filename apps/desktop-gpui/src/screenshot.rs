@@ -53,7 +53,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
     #[cfg(not(target_os = "linux"))]
     let _ = armed_for;
     // Read now, while the keys that picked the window are still down.
-    let window_shot = window_shot_plan(&target);
+    let window_shot = window_shot_plan(&target, options.desktop);
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()
@@ -94,8 +94,8 @@ struct WindowShotPlan {
     wallpaper: crate::capture_wallpaper::Source,
 }
 
-fn window_shot_plan(target: &ScreenCaptureTarget) -> Option<WindowShotPlan> {
-    matches!(target, ScreenCaptureTarget::Window { .. }).then(|| WindowShotPlan {
+fn window_shot_plan(target: &ScreenCaptureTarget, desktop: bool) -> Option<WindowShotPlan> {
+    (desktop || matches!(target, ScreenCaptureTarget::Window { .. })).then(|| WindowShotPlan {
         settings: crate::window_shot::Settings::load()
             .with_modifiers(crate::window_shot::held_keys()),
         wallpaper: crate::capture_wallpaper::Settings::load().source,
@@ -281,6 +281,33 @@ async fn capture_and_write(
     window_shot: Option<WindowShotPlan>,
 ) -> anyhow::Result<PathBuf> {
     let (image, bare_window) = match (window_shot, frozen) {
+        // The desktop clicked in the window picker: the wallpaper and icons,
+        // placed with the window screenshot's padding, shadow and background.
+        (Some(plan), frozen) if matches!(target, ScreenCaptureTarget::Display { .. }) => {
+            let desktop = match frozen {
+                Some(frozen) => tokio::task::spawn_blocking(move || {
+                    crate::capture_overlay::crop_frozen(&frozen)
+                })
+                .await
+                .context("the frozen crop task died")?
+                .context("cutting the desktop from the frozen screen")?,
+                None => cap_recording::screenshot::capture_screenshot(target.clone())
+                    .await
+                    .context("capturing the desktop")?,
+            };
+            let display = target.display().map(|display| display.id());
+            let composed = tokio::task::spawn_blocking(move || {
+                crate::window_shot::compose_desktop(
+                    desktop,
+                    display.as_ref(),
+                    plan.settings,
+                    &plan.wallpaper,
+                )
+            })
+            .await
+            .context("the desktop placement task died")?;
+            (composed, None)
+        }
         // A window screenshot grabs the window alone, for its background and
         // shadow, even when the picker froze the screen.
         (Some(plan), _) => {

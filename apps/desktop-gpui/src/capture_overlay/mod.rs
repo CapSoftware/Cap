@@ -292,6 +292,9 @@ pub struct CaptureOptions {
     pub frozen: Option<FrozenCrop>,
     /// Remember this area for Capture Previous Area.
     pub remember_area: bool,
+    /// The desktop clicked in the window picker: placed like a window
+    /// screenshot, with its padding, shadow and background.
+    pub desktop: bool,
 }
 
 impl CaptureOptions {
@@ -1153,6 +1156,7 @@ pub fn capture_desktop(display: DisplayId, mut options: CaptureOptions, cx: &mut
     let target = ScreenCaptureTarget::Display {
         id: display.clone(),
     };
+    options.desktop = true;
     if let Some(frozen) = cx
         .try_global::<CaptureState>()
         .and_then(|state| state.frozen_desktop.get(&display.to_string()).cloned())
