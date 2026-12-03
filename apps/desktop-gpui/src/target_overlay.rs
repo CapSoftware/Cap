@@ -2405,7 +2405,12 @@ impl Render for OverlayWindow {
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`).
             .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
-            .children(self.frozen_frame(cx).map(crate::capture_overlay::frozen_layer))
+            // On macOS the still has its own window under this one.
+            .children(
+                self.frozen_frame(cx)
+                    .filter(|_| !crate::capture_overlay::still::SEPARATE)
+                    .map(crate::capture_overlay::frozen_layer),
+            )
             .child(self.backdrop.layer());
 
         let root = if self.recording_area {

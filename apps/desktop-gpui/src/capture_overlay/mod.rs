@@ -26,6 +26,7 @@ use crate::main_window::{Mode, TargetType};
 
 pub mod cursor;
 pub mod cursors;
+pub mod still;
 #[cfg(debug_assertions)]
 pub mod demo;
 #[cfg(test)]
@@ -388,6 +389,8 @@ struct CaptureState {
     /// glass and magnifier start from it, so the overlay never has to step
     /// out of captures to take its first one.
     backdrop: HashMap<String, Arc<RenderImage>>,
+    /// macOS: the frozen stills' own windows, under the picker.
+    stills: Vec<gpui::WindowHandle<still::StillWindow>>,
     freezing: bool,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
@@ -469,6 +472,7 @@ pub fn picker_closed(cx: &mut App) {
     if !cx.has_global::<CaptureState>() {
         return;
     }
+    still::close(cx);
     let current = state(cx);
     current.frozen.clear();
     current.backdrop.clear();
@@ -575,6 +579,9 @@ pub fn freeze_first(
                 OpeningGrab::Freeze => current.frozen = frozen,
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
+            if grab == OpeningGrab::Freeze {
+                still::open(cx);
+            }
             reopen(cx);
         });
     })
@@ -634,6 +641,8 @@ pub fn start_countdown(
         seconds,
         _tick: Arc::new(tick),
     });
+    // The countdown runs over the live screen.
+    still::close(cx);
     set_overlays_click_through(true, cx);
     crate::app_windows::refresh_target_overlays(cx);
 }
