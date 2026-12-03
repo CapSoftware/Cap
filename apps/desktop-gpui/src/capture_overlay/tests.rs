@@ -22,7 +22,7 @@ fn nothing_saved_means_freeze_on_everything_else_off_and_a_five_second_timer() {
     assert!(!settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 5);
     assert!(!settings.magnifier_enabled());
-    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
+    assert_eq!(settings.freeze_enabled(), freeze_supported());
     assert!(!settings.cursor_enabled());
 }
 
@@ -40,8 +40,8 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
     assert!(settings.magnifier && settings.freeze && settings.show_cursor);
     assert!(settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 12);
-    assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
-    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
+    assert_eq!(settings.magnifier_enabled(), magnifier_supported());
+    assert_eq!(settings.freeze_enabled(), freeze_supported());
     assert_eq!(settings.cursor_enabled(), CURSOR_SUPPORTED);
 
     let bad = CaptureSettings::from_section(&section(json!({
@@ -109,7 +109,7 @@ fn the_magnifier_needs_the_crosshair() {
             crosshair,
             ..settings
         };
-        assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+        assert_eq!(settings.magnifier_enabled(), magnifier_supported());
     }
 }
 
@@ -331,6 +331,34 @@ fn only_screenshot_pickers_grab_the_screen_before_opening() {
     // Recording pickers never wait.
     assert_eq!(opening_grab(TargetType::Area, Mode::Studio, true), None);
     assert_eq!(opening_grab(TargetType::Window, Mode::Instant, false), None);
+}
+
+#[test]
+fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
+    // A freeze is always grabbed.
+    assert!(opening_grab_needed(OpeningGrab::Freeze, false));
+    assert!(opening_grab_needed(OpeningGrab::Freeze, true));
+    // With the glass (macOS, Windows) the still feeds it; without (Linux)
+    // only the magnifier reads it.
+    assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
+    assert_eq!(
+        opening_grab_needed(OpeningGrab::Backdrop, false),
+        crate::overlay_backdrop::SUPPORTED
+    );
+}
+
+#[test]
+fn freeze_and_magnifier_follow_the_still_grab() {
+    let on = CaptureSettings {
+        crosshair: CrosshairMode::Always,
+        ..CaptureSettings::default()
+    };
+    assert_eq!(on.freeze_enabled(), crate::overlay_backdrop::still_supported());
+    assert_eq!(on.magnifier_enabled(), crate::overlay_backdrop::still_supported());
+    // macOS and Windows keep both whatever the session.
+    if cfg!(any(target_os = "macos", windows)) {
+        assert!(on.freeze_enabled() && on.magnifier_enabled());
+    }
 }
 
 #[test]
@@ -893,3 +921,30 @@ fn capture_defaults_follow_the_shared_install_test() {
     }
 }
 
+
+#[cfg(target_os = "linux")]
+#[test]
+fn keys_held_on_x11_reach_the_capture() {
+    use crate::x11_query::Held;
+    let none = with_held_keys(Modifiers::default(), Some(flags_of(Held::default())));
+    assert_eq!(none, Modifiers::default());
+    let held = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            control: true,
+            shift: true,
+            alt: false,
+        })),
+    );
+    let options = CaptureOptions::from_modifiers(&held);
+    assert!(options.copy_to_clipboard && options.skip_preset);
+    assert!(!held.alt);
+    let alt = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            alt: true,
+            ..Held::default()
+        })),
+    );
+    assert!(alt.alt && !alt.control && !alt.shift);
+}

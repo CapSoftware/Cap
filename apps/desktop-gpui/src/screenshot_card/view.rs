@@ -59,7 +59,7 @@ fn menu(extract_text: bool) -> Vec<Option<(MenuAction, &'static str, Option<Key>
         tr::screenshot_card::menu::open_editor(),
         Some(Key::Annotate),
     ))];
-    if settings::PIN_AVAILABLE {
+    if settings::pin_available() {
         rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
     }
     if extract_text {
@@ -562,7 +562,7 @@ impl CardView {
                         }),
                     )),
             )
-            .when(settings::PIN_AVAILABLE, |this| {
+            .when(settings::pin_available(), |this| {
                 this.child(
                     div()
                         .absolute()

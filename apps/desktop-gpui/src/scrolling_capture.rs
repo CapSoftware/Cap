@@ -97,12 +97,29 @@ static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 /// Set while a started session's dim replaces the picker's.
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
 
+/// Linux needs panels the mouse goes through and a region the backdrop
+/// leaves open, which X11 shapes give and Wayland has no way to ask for.
 pub fn supported() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
 }
 
+/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11.
 fn auto_scroll_supported() -> bool {
-    cfg!(target_os = "macos")
+    #[cfg(target_os = "linux")]
+    {
+        supported()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 pub fn start(cx: &mut App) {
@@ -188,6 +205,24 @@ fn close_other_picker(cx: &mut App) {
     }
 }
 
+/// The target's pixels per point: X11 capture bounds are physical pixels,
+/// at the scale the pickers read from the main window. 1 elsewhere.
+fn target_scale(cx: &mut App) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let main = cx.global::<app_windows::AppWindows>().main;
+        main.update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        1.
+    }
+}
+
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
     begin_in(target, Phase::Capturing, cx);
 }
@@ -196,9 +231,13 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     disarm_picker();
     let region = match &target {
         ScreenCaptureTarget::Area { screen, bounds } if supported() => {
-            Region::resolve(screen, bounds)
+            Region::resolve(screen, bounds, target_scale(cx))
         }
         _ => None,
+    };
+    let target = match &region {
+        Some(region) if region.scale != 1. => region.snapped(target),
+        _ => target,
     };
     if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
@@ -552,6 +591,9 @@ struct Region {
     display: DisplayId,
     display_bounds: Rect,
     local: Rect,
+    /// The target's pixels per point: X11 targets are in physical pixels
+    /// (its capture scale), everywhere else 1.
+    scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -585,26 +627,55 @@ impl Rect {
 }
 
 impl Region {
-    fn resolve(display: &DisplayId, bounds: &scap_targets::bounds::LogicalBounds) -> Option<Self> {
+    /// `scale` is the target's pixels per point (see [`Region::scale`]);
+    /// the region itself is kept in points, where the panels are placed.
+    fn resolve(
+        display: &DisplayId,
+        bounds: &scap_targets::bounds::LogicalBounds,
+        scale: f64,
+    ) -> Option<Self> {
         let found = scap_targets::Display::from_id(display)?;
         let logical = found.raw_handle().logical_bounds()?;
+        let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         let display_bounds = Rect {
-            x: logical.position().x(),
-            y: logical.position().y(),
-            width: logical.size().width(),
-            height: logical.size().height(),
+            x: logical.position().x() / scale,
+            y: logical.position().y() / scale,
+            width: logical.size().width() / scale,
+            height: logical.size().height() / scale,
         };
         let local = Rect {
-            x: bounds.position().x().round(),
-            y: bounds.position().y().round(),
-            width: bounds.size().width().round(),
-            height: bounds.size().height().round(),
+            x: (bounds.position().x() / scale).round(),
+            y: (bounds.position().y() / scale).round(),
+            width: (bounds.size().width() / scale).round(),
+            height: (bounds.size().height() / scale).round(),
         };
         (local.width >= MIN_SIDE && local.height >= MIN_SIDE).then(|| Self {
             display: display.clone(),
             display_bounds,
             local,
+            scale,
         })
+    }
+
+    /// `target` on the region's whole points, so a scaled capture grabs
+    /// exactly what the backdrop leaves open and no edge of its dim.
+    fn snapped(&self, target: ScreenCaptureTarget) -> ScreenCaptureTarget {
+        match target {
+            ScreenCaptureTarget::Area { screen, .. } => ScreenCaptureTarget::Area {
+                screen,
+                bounds: scap_targets::bounds::LogicalBounds::new(
+                    scap_targets::bounds::LogicalPosition::new(
+                        self.local.x * self.scale,
+                        self.local.y * self.scale,
+                    ),
+                    scap_targets::bounds::LogicalSize::new(
+                        self.local.width * self.scale,
+                        self.local.height * self.scale,
+                    ),
+                ),
+            },
+            other => other,
+        }
     }
 
     fn global(&self) -> Rect {
@@ -969,7 +1040,9 @@ fn run_capture(
         let mut cursor_outside = false;
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
-            cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
+            cursor_outside = cursor_position()
+                .map(|(x, y)| (x / region.scale, y / region.scale))
+                .is_some_and(|(x, y)| !global.contains(x, y));
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
@@ -1019,7 +1092,8 @@ fn run_capture(
             report.auto_ended |= auto_ended;
             report.grab_failed = false;
             if step == Step::Lost {
-                report.pointer = cursor_position();
+                report.pointer =
+                    cursor_position().map(|(x, y)| (x / region.scale, y / region.scale));
             }
         }
 
@@ -1043,7 +1117,7 @@ fn run_capture(
 }
 
 struct Grabber {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     runtime: tokio::runtime::Handle,
 }
 
@@ -1051,7 +1125,7 @@ impl Grabber {
     fn new(cx: &App) -> Self {
         let _ = cx;
         Self {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             runtime: gpui_tokio::Tokio::handle(cx),
         }
     }
@@ -1071,8 +1145,9 @@ impl Grabber {
     }
 
     /// The shared screenshot path, one capture per frame: slower than
-    /// macOS's, so fast scrolling asks to slow down sooner.
-    #[cfg(target_os = "windows")]
+    /// macOS's, so fast scrolling asks to slow down sooner. On X11 the
+    /// backdrop leaves the region open, so the grab sees the app beneath.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn grab(
         &self,
         _region: &Region,
@@ -1092,7 +1167,7 @@ impl Grabber {
         Frame::new(width, height, image.into_raw())
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn grab(
         &self,
         _region: &Region,
@@ -1109,7 +1184,11 @@ fn cursor_position() -> Option<(f64, f64)> {
     {
         mac::cursor_position()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::pointer()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -1120,7 +1199,14 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
     {
         mac::post_scroll(at, points)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // XTest wheel clicks land where the pointer is, which the loop has
+        // checked is inside the region.
+        let _ = at;
+        x11::post_scroll(points)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (at, points);
         false
@@ -1148,9 +1234,72 @@ fn scroll_events_allowed() -> bool {
     {
         mac::post_events_allowed()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        x11::post_events_allowed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         false
+    }
+}
+
+/// Wheel events through XTest. One wheel click scrolls a few lines, which
+/// apps size differently; a post of `points` sends about one click per
+/// 60 points, at least one.
+#[cfg(target_os = "linux")]
+mod x11 {
+    use x11rb::connection::{Connection as _, RequestConnection as _};
+    use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    const POINTS_PER_CLICK: i32 = 60;
+    const MAX_CLICKS: i32 = 6;
+
+    /// Wheel clicks for a scroll of `points`, and the button: 5 scrolls the
+    /// content up (the wheel turned towards the user), 4 down.
+    pub(super) fn clicks_for(points: i32) -> (u8, i32) {
+        let button = if points >= 0 { 5 } else { 4 };
+        let clicks = (points.abs() + POINTS_PER_CLICK / 2) / POINTS_PER_CLICK;
+        (button, clicks.clamp(1, MAX_CLICKS))
+    }
+
+    pub(super) fn post_scroll(points: i32) -> bool {
+        let (button, clicks) = clicks_for(points);
+        let posted = || -> anyhow::Result<()> {
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection
+                .setup()
+                .roots
+                .get(screen)
+                .ok_or_else(|| anyhow::anyhow!("no X11 screen"))?
+                .root;
+            for _ in 0..clicks {
+                for kind in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+                    connection.xtest_fake_input(kind, button, 0, root, 0, 0, 0)?;
+                }
+            }
+            connection.flush()?;
+            connection.sync()?;
+            Ok(())
+        };
+        posted()
+            .inspect_err(|error| tracing::debug!(%error, "scrolling capture could not post a scroll"))
+            .is_ok()
+    }
+
+    /// The X server has the XTest extension: every common one does.
+    pub(super) fn post_events_allowed() -> bool {
+        x11rb::connect(None)
+            .ok()
+            .and_then(|(connection, _)| {
+                connection
+                    .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+                    .ok()
+                    .flatten()
+            })
+            .is_some()
     }
 }
 
@@ -1698,6 +1847,15 @@ fn open(
         let session = session.clone();
         move |_, cx| Backdrop::new(session, cx)
     }) {
+        #[cfg(target_os = "linux")]
+        handle
+            .update(cx, |_, window, _| {
+                platform::set_x11_shape_hole(
+                    window,
+                    (selection.x, selection.y, selection.width, selection.height),
+                )
+            })
+            .ok();
         clear_until_handoff.push(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
@@ -1774,7 +1932,10 @@ fn keep_controls_out(
             screen,
             bounds: scap_targets::bounds::LogicalBounds::new(
                 bounds.position(),
-                scap_targets::bounds::LogicalSize::new(bounds.size().width(), height),
+                scap_targets::bounds::LogicalSize::new(
+                    bounds.size().width(),
+                    height * region.scale,
+                ),
             ),
         },
         other => other,
@@ -1883,6 +2044,49 @@ fn open_panel<V: Render + 'static>(
         )
         .inspect_err(|error| tracing::warn!("scrolling capture panel failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (frame, clear_while_handing_off, level);
+        show_x11_panel(handle, takes_mouse, cx)
+    }
+    #[cfg(not(target_os = "linux"))]
+    place_native_panel(handle, frame, takes_mouse, clear_while_handing_off, level, cx)
+}
+
+/// gpui has placed the panel already (an override-redirect window); it
+/// shows once the mouse can go through it, where it must.
+#[cfg(target_os = "linux")]
+fn show_x11_panel<V: Render + 'static>(
+    handle: WindowHandle<V>,
+    takes_mouse: bool,
+    cx: &mut App,
+) -> Option<WindowHandle<V>> {
+    let shown = handle
+        .update(cx, |_, window, _| {
+            let ready = takes_mouse || platform::set_x11_click_through(window, true);
+            if ready {
+                window.activate_window();
+            } else {
+                window.remove_window();
+            }
+            ready
+        })
+        .unwrap_or(false);
+    if !shown {
+        tracing::warn!("scrolling capture panel could not let the mouse through");
+    }
+    shown.then_some(handle)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn place_native_panel<V: Render + 'static>(
+    handle: WindowHandle<V>,
+    frame: Rect,
+    takes_mouse: bool,
+    clear_while_handing_off: bool,
+    level: isize,
+    cx: &mut App,
+) -> Option<WindowHandle<V>> {
     let close = |cx: &mut App| {
         handle
             .update(cx, |_, window, _| window.remove_window())
@@ -2180,7 +2384,20 @@ impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The picker's dim hands over once this one's first frame on screen
         // has been presented.
-        if platform::window_is_visible(window) {
+        let shown_before = self
+            .session
+            .read(cx)
+            .shared
+            .backdrop_shown
+            .load(Ordering::Acquire);
+        #[cfg(target_os = "linux")]
+        let visible = shown_before || platform::x11_window_viewable(window);
+        #[cfg(not(target_os = "linux"))]
+        let visible = {
+            let _ = shown_before;
+            platform::window_is_visible(window)
+        };
+        if visible {
             let shared = &self.session.read(cx).shared;
             shared.backdrop_shown.store(true, Ordering::Release);
             if HANDING_OFF.load(Ordering::Acquire) {
@@ -2930,6 +3147,44 @@ impl HarnessPlan {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scroll_posts_about_one_wheel_click_per_sixty_points() {
+        assert_eq!(x11::clicks_for(40), (5, 1));
+        assert_eq!(x11::clicks_for(90), (5, 2));
+        assert_eq!(x11::clicks_for(300), (5, 5));
+        assert_eq!(x11::clicks_for(10_000), (5, 6));
+        assert_eq!(x11::clicks_for(-120), (4, 2));
+        // At least one click, whatever the size.
+        assert_eq!(x11::clicks_for(0), (5, 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_backdrop_shape_is_the_window_less_the_region() {
+        let area = |rects: &[x11rb::protocol::xproto::Rectangle]| -> i64 {
+            rects
+                .iter()
+                .map(|rect| i64::from(rect.width) * i64::from(rect.height))
+                .sum()
+        };
+        let rects = crate::platform::rects_around((1920, 1080), (600, 300, 400, 300));
+        assert_eq!(rects.len(), 4);
+        assert_eq!(area(&rects), 1920 * 1080 - 400 * 300);
+        // No rectangle covers any pixel of the hole.
+        for rect in &rects {
+            let (x0, y0) = (i32::from(rect.x), i32::from(rect.y));
+            let (x1, y1) = (x0 + i32::from(rect.width), y0 + i32::from(rect.height));
+            assert!(x1 <= 600 || x0 >= 1000 || y1 <= 300 || y0 >= 600, "{rect:?}");
+        }
+        // A hole at an edge leaves no empty bands; one past the window is clipped.
+        let rects = crate::platform::rects_around((1920, 1080), (0, 0, 1920, 500));
+        assert_eq!(rects.len(), 1);
+        assert_eq!(area(&rects), 1920 * 580);
+        let rects = crate::platform::rects_around((800, 600), (700, 500, 400, 400));
+        assert_eq!(area(&rects), 800 * 600 - 100 * 100);
+    }
+
     const DISPLAY: Rect = Rect {
         x: 0.,
         y: 0.,
@@ -3111,6 +3366,61 @@ mod tests {
         let roomy = rect(300., 100., 600., 500.);
         let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
         assert_eq!(trimmed_height(roomy, below), None);
+    }
+
+    #[test]
+    fn a_trimmed_region_trims_its_target_in_the_target_pixels() {
+        // X11 at 2x: the region is in points, the target in physical pixels.
+        let full = rect(0., 0., 1440., 900.);
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: full,
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(0., 0.),
+                scap_targets::bounds::LogicalSize::new(2880., 1800.),
+            ),
+        };
+        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let (region, target) = keep_controls_out(region, target, controls);
+        let ScreenCaptureTarget::Area { bounds, .. } = target else {
+            panic!("an area stays an area");
+        };
+        if IN_REGION_PANELS {
+            assert_eq!(bounds.size().height(), 1800.);
+        } else {
+            assert!(region.local.height < 900.);
+            assert_eq!(bounds.size().height(), region.local.height * 2.);
+            assert_eq!(bounds.size().width(), 2880.);
+        }
+    }
+
+    #[test]
+    fn a_scaled_target_lands_on_the_regions_whole_points() {
+        // 2x, an area from odd pixels: the region rounds to whole points and
+        // the target follows it, so the backdrop's hole and the grab match.
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: rect(151., 100., 300., 201.),
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(301., 200.),
+                scap_targets::bounds::LogicalSize::new(600., 401.),
+            ),
+        };
+        let ScreenCaptureTarget::Area { bounds, .. } = region.snapped(target) else {
+            panic!("an area stays an area");
+        };
+        assert_eq!((bounds.position().x(), bounds.position().y()), (302., 200.));
+        assert_eq!((bounds.size().width(), bounds.size().height()), (600., 402.));
     }
 
     #[test]

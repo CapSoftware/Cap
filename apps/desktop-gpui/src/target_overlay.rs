@@ -1809,7 +1809,9 @@ impl OverlayWindow {
             .logical_bounds()
             .map(|bounds| (bounds.position().x(), bounds.position().y()));
         let pointer = display_origin
-            .and_then(|origin| crate::capture_overlay::pointer_on_display(origin, logical));
+            .and_then(|origin| {
+                crate::capture_overlay::pointer_on_display(origin, logical, f64::from(capture_scale))
+            });
         let locked_area = locked_area_for(
             &area_screen,
             logical,
@@ -5557,7 +5559,7 @@ impl OverlayWindow {
                         .child(self.render_start_button(target, disabled, mode, cx))
                         .when(
                             mode != Mode::Screenshot
-                                || crate::capture_overlay::SELF_TIMER_SUPPORTED,
+                                || crate::capture_overlay::self_timer_supported(),
                             |row| row.child(
                             self.hinted(
                                 self.glass_button(36.).id("overlay-countdown"),
@@ -6383,6 +6385,14 @@ impl OverlayWindow {
         }
     }
 
+    /// Linux has no glass to lend the still grabbed as the picker opened, so
+    /// the magnifier reads it here. Elsewhere the glass holds it.
+    fn opening_still(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        (!crate::overlay_backdrop::SUPPORTED)
+            .then(|| crate::capture_overlay::opening_backdrop(&self.display_id, cx))
+            .flatten()
+    }
+
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         (self.select.read(cx).recording_mode == Mode::Screenshot)
             .then(|| crate::capture_overlay::frozen_frame(&self.display_id, cx))
@@ -6442,7 +6452,11 @@ impl OverlayWindow {
             _ => pointer,
         };
         let loupe = (crosshair && settings.magnifier_enabled())
-            .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
+            .then(|| {
+                self.frozen_frame(cx)
+                    .or_else(|| self.backdrop.image())
+                    .or_else(|| self.opening_still(cx))
+            })
             .flatten()
             .and_then(|image| {
                 crate::capture_overlay::loupe(pointer, display, &image, label.clone())

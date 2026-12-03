@@ -981,12 +981,14 @@ const PIN_CARD_ORDER: [&str; 3] = [
     crate::pinned_screenshots::PIN_LAST_HOTKEY,
 ];
 
-/// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
-const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
-    &crate::pinned_screenshots::HOTKEYS
-} else {
-    &[]
-};
+/// Pins exist only where [`crate::pinned_screenshots::available`] holds.
+fn pin_shortcuts() -> &'static [&'static str] {
+    if crate::pinned_screenshots::available() {
+        &crate::pinned_screenshots::HOTKEYS
+    } else {
+        &[]
+    }
+}
 
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -997,7 +999,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
         .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-        .chain(PIN_SHORTCUTS.iter())
+        .chain(pin_shortcuts().iter())
         .copied()
         .chain(new_screenshot_shortcuts())
 }
@@ -1033,7 +1035,7 @@ fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static 
             PIN_CARD_ORDER
                 .iter()
                 .copied()
-                .filter(|key| PIN_SHORTCUTS.contains(key)),
+                .filter(|key| pin_shortcuts().contains(key)),
         );
     }
     keys
@@ -9018,12 +9020,12 @@ mod tests {
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-            .chain(PIN_SHORTCUTS.iter())
+            .chain(pin_shortcuts().iter())
             .copied()
             .collect();
         assert_eq!(
             shown.len(),
-            20 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+            20 + usize::from(crate::live_draw::SUPPORTED) + pin_shortcuts().len()
         );
         let settings = store::GeneralSettings::default();
         for action in &shown {

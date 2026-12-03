@@ -12,7 +12,7 @@
 //! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin to the
 //! Screen..." and "Pin Last Screenshot", their shortcuts, and any capture flow
 //! that wants a pin. Pins need a window manager that lets a window float and
-//! move itself, so they run on macOS and Windows only ([`SUPPORTED`]).
+//! move itself: macOS, Windows and X11 ([`available`]), not Wayland.
 
 use std::{
     cell::Cell,
@@ -42,10 +42,25 @@ mod tint;
 #[cfg(target_os = "windows")]
 mod win;
 
-/// Pins float, move and resize their own windows, which Wayland does not
-/// allow and the Linux build has not been proven on, so they are macOS and
-/// Windows only. Everywhere else the entry points are hidden.
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+/// Pins float, move and resize their own windows: built for macOS, Windows
+/// and Linux, where X11 allows it and Wayland does not ([`available`]).
+pub const SUPPORTED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+));
+
+/// Whether pins work in this session. Where not, the entry points are hidden.
+pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        SUPPORTED
+    }
+}
 
 /// Dragging an image out into another app is an AppKit drag session.
 const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
@@ -530,7 +545,7 @@ pub fn pin_screenshot(path: PathBuf, cx: &mut App) {
 /// Pin `path` with its top-left at `origin` (global points, for example the
 /// captured area's own position), or centred on the pointer's display.
 pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         tracing::info!("pinned screenshots are not available on this platform");
         return;
     }
@@ -559,7 +574,7 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
 }
 
 pub fn pin_last_screenshot(cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         return;
     }
     let remembered = pins(cx)
@@ -588,7 +603,7 @@ pub fn pin_last_screenshot(cx: &mut App) {
 
 /// "Pin to the Screen...": choose an image file, then pin it.
 pub fn choose_and_pin(cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -689,6 +704,22 @@ pub fn unlock_all(cx: &mut App) {
 }
 
 fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        handle
+            .update(cx, |_, window, _| {
+                if let Err(error) = platform::set_x11_window_visible(window, visible) {
+                    tracing::debug!(%error, "pin could not be shown or hidden");
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    set_native_visible(handle, visible, cx);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_native_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App) {
     let native = handle
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
@@ -1252,6 +1283,9 @@ pub struct PinView {
     /// Where a press on the image started, until it travels far enough to
     /// move the window.
     pending_move: Option<(f32, f32)>,
+    /// X11: a move under way, as the pointer's offset from the pin's origin.
+    #[cfg(target_os = "linux")]
+    moving: Option<(f32, f32)>,
     focus: FocusHandle,
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
@@ -1336,6 +1370,8 @@ impl PinView {
             applied: Rc::new(Cell::new(0)),
             corner_drag: None,
             pending_move: None,
+            #[cfg(target_os = "linux")]
+            moving: None,
             focus: {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
@@ -1450,7 +1486,17 @@ impl PinView {
             origin: point(px(origin.0), px(origin.1)),
             size: size(px(width), px(height)),
         };
-        let Some(native) = platform::native_window(window) else {
+        // X11 moves the window here and now; elsewhere it moves on a fresh
+        // turn, below.
+        #[cfg(target_os = "linux")]
+        let native: Option<platform::NativeWindow> = {
+            platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
+            cx.notify();
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let native = platform::native_window(window);
+        let Some(native) = native else {
             return;
         };
         let generation = self.generation.get() + 1;
@@ -1839,6 +1885,12 @@ impl PinView {
             return;
         }
         self.click_through = through;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = cx;
+            platform::set_x11_click_through(window, through);
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(native) = platform::native_window(window) {
             // Restyling re-enters gpui's window callbacks: no borrow held.
             cx.spawn(async move |_, _| {
@@ -1992,6 +2044,10 @@ impl PinView {
     /// A held pointer moving: resize from a corner, or move the window once
     /// a press on the image has travelled past the threshold.
     fn pointer_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.follow_pointer(event, window, cx) {
+            return;
+        }
         if self.corner_drag.is_some() {
             self.corner_drag_move(event, window, cx);
             return;
@@ -2007,9 +2063,53 @@ impl PinView {
         let now = screen_point(event.position, window);
         if (now.0 - start.0).hypot(now.1 - start.1) > MOVE_THRESHOLD {
             self.pending_move = None;
+            #[cfg(target_os = "linux")]
+            {
+                let origin = self.origin();
+                self.moving = Some((start.0 - origin.0, start.1 - origin.1));
+            }
+            #[cfg(not(target_os = "linux"))]
             window.start_window_move();
             cx.notify();
         }
+    }
+
+    /// X11: the pin follows the pointer, held where it was grabbed. The
+    /// pointer comes from the X server: the window's own origin trails it
+    /// while the window moves.
+    #[cfg(target_os = "linux")]
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(grab) = self.moving else {
+            return false;
+        };
+        if !event.dragging() {
+            self.end_move(cx);
+            return false;
+        }
+        let now = global_pointer(window).unwrap_or_else(|| screen_point(event.position, window));
+        self.set_frame((now.0 - grab.0, now.1 - grab.1), window, cx);
+        true
+    }
+
+    /// A pin moving itself (X11), which keeps the drag's pointer listeners.
+    fn moving_itself(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.moving.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn end_move(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.moving.take().is_some() {
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
     }
 
     fn end_corner_drag(&mut self, cx: &mut Context<Self>) {
@@ -2149,7 +2249,12 @@ fn global_pointer(window: &Window) -> Option<(f32, f32)> {
     {
         win::pointer(window.scale_factor())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let scale = window.scale_factor();
+        crate::x11_query::pointer().map(|(x, y)| (x as f32 / scale, y as f32 / scale))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = window;
         None
@@ -2390,7 +2495,7 @@ impl Render for PinView {
                     .w(px(stage.2))
                     .h(px(stage.3))
                     .child(image)
-            .when(dragging_corner || self.pending_move.is_some(), |this| {
+            .when(dragging_corner || self.pending_move.is_some() || self.moving_itself(), |this| {
                 let move_view = cx.entity().downgrade();
                 let up_view = cx.entity().downgrade();
                 this.child(gpui::canvas(
@@ -2413,6 +2518,7 @@ impl Render for PinView {
                             }
                             view.update(cx, |this, cx| {
                                 this.pending_move = None;
+                                this.end_move(cx);
                                 this.end_corner_drag(cx);
                             })
                             .ok();

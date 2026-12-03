@@ -51,20 +51,34 @@ pub const TIMER_CHOICES: [u32; 4] = [2, 5, 10, 15];
 
 /// Freezing grabs the display before the picker covers it, which needs a
 /// capture the overlay is not in yet: the same capture the picker's glass
-/// reads on macOS and Windows. Linux has no such capture.
-pub const FREEZE_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+/// reads on macOS and Windows, and an X11 grab on Linux. Not on Wayland.
+pub fn freeze_supported() -> bool {
+    crate::overlay_backdrop::still_supported()
+}
 
 /// The cursor is drawn into the image from the system's own cursor, which
 /// only macOS hands over here.
 pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
 
 /// The magnifier reads the same still of the desktop as the picker's glass,
-/// or the frozen frame.
-pub const MAGNIFIER_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+/// or the frozen frame. Linux has no glass: it reads the frozen frame, or
+/// the still grabbed as the picker opened.
+pub fn magnifier_supported() -> bool {
+    crate::overlay_backdrop::still_supported()
+}
 
 /// The countdown overlay has to let clicks through so the user can set up
-/// the shot, which Linux overlays cannot do.
-pub const SELF_TIMER_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// the shot: an X11 input shape on Linux, which Wayland overlays cannot do.
+pub fn self_timer_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "macos", windows))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrosshairMode {
@@ -171,11 +185,11 @@ impl CaptureSettings {
 
     /// The magnifier needs the crosshair, the way the setting says.
     pub fn magnifier_enabled(&self) -> bool {
-        MAGNIFIER_SUPPORTED && self.magnifier && self.crosshair != CrosshairMode::Disabled
+        magnifier_supported() && self.magnifier && self.crosshair != CrosshairMode::Disabled
     }
 
     pub fn freeze_enabled(&self) -> bool {
-        FREEZE_SUPPORTED && self.freeze
+        freeze_supported() && self.freeze
     }
 
     pub fn cursor_enabled(&self) -> bool {
@@ -470,7 +484,7 @@ pub fn armed_timer(cx: &App) -> Option<u32> {
 
 pub fn arm_timer(seconds: Option<u32>, cx: &mut App) {
     state(cx).timer = seconds
-        .filter(|seconds| SELF_TIMER_SUPPORTED && *seconds > 0)
+        .filter(|seconds| self_timer_supported() && *seconds > 0)
         .map(clamp_timer);
 }
 
@@ -620,6 +634,12 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
     }
 }
 
+/// Whether a picker needs `grab` taken: where there is no glass (Linux) the
+/// still under a live picker only feeds the magnifier.
+pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
+    grab == OpeningGrab::Freeze || crate::overlay_backdrop::SUPPORTED || magnifier
+}
+
 /// Grab the screen before a Screenshot picker opens over it: to freeze it
 /// when the setting asks, and otherwise for the area picker's glass. True
 /// when a grab is under way: the picker opens once it is done, through
@@ -635,8 +655,10 @@ pub fn freeze_first(
 ) -> bool {
     let first = armed_timer(cx).is_none()
         && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty();
-    let Some(grab) = opening_grab(mode, recording_mode, CaptureSettings::load().freeze_enabled())
+    let settings = CaptureSettings::load();
+    let Some(grab) = opening_grab(mode, recording_mode, settings.freeze_enabled())
         .filter(|_| first)
+        .filter(|grab| opening_grab_needed(*grab, settings.magnifier_enabled()))
     else {
         return false;
     };
@@ -655,7 +677,8 @@ pub fn freeze_first(
     entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.
-    if settle && grab == OpeningGrab::Backdrop {
+    // Linux has no such capture, so its magnifier's still waits too.
+    if settle && grab == OpeningGrab::Backdrop && crate::overlay_backdrop::SUPPORTED {
         state(cx).freezing = false;
         return false;
     }
@@ -814,7 +837,13 @@ fn escape_held() -> bool {
     (unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } as u16 & 0x8000) != 0
 }
 
-#[cfg(not(windows))]
+/// The same on X11, where the keyboard may be with another app's window.
+#[cfg(target_os = "linux")]
+fn escape_held() -> bool {
+    crate::x11_query::escape_held()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn escape_held() -> bool {
     false
 }
@@ -828,17 +857,30 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
         .collect();
     cx.defer(move |cx| {
         for handle in handles {
-            let native = handle
-                .update(cx, |_, window, _| crate::platform::native_window(window))
-                .ok()
-                .flatten();
-            if let Some(native) = native
-                && !crate::platform::set_window_click_through(&native, click_through)
-            {
+            if !set_click_through(handle.into(), click_through, cx) {
                 tracing::debug!("this platform keeps the countdown overlay clickable");
             }
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+    handle
+        .update(cx, |_, window, _| {
+            crate::platform::set_x11_click_through(window, click_through)
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+    let native = handle
+        .update(cx, |_, window, _| crate::platform::native_window(window))
+        .ok()
+        .flatten();
+    // A window gone already has nothing to let through.
+    native.is_none_or(|native| crate::platform::set_window_click_through(&native, click_through))
 }
 
 // -- Entry points: hotkeys and the tray ---------------------------------------
@@ -846,7 +888,7 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
 /// The Self-Timer hotkey and tray item: select an area, then the countdown
 /// runs. The interval comes from the setting.
 pub fn start_self_timer(cx: &mut App) {
-    if !SELF_TIMER_SUPPORTED {
+    if !self_timer_supported() {
         tracing::info!("the self-timer is not available on this platform");
         return;
     }
@@ -1130,10 +1172,22 @@ fn held_modifier_flags() -> Option<u64> {
         // can show in one before the other.
         Some(unsafe { CGEventSourceFlagsState(0) | CGEventSourceFlagsState(1) })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held().map(flags_of)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
+}
+
+/// X11's held modifiers as the window server flags above.
+#[cfg(target_os = "linux")]
+fn flags_of(held: crate::x11_query::Held) -> u64 {
+    (if held.shift { FLAG_SHIFT } else { 0 })
+        | (if held.control { FLAG_CONTROL } else { 0 })
+        | (if held.alt { FLAG_ALTERNATE } else { 0 })
 }
 
 const FLAG_SHIFT: u64 = 0x0002_0000;
@@ -1189,16 +1243,23 @@ pub fn with_control(modifiers: gpui::Modifiers) -> gpui::Modifiers {
     }
 }
 
-/// Where the pointer is on a display whose top-left is at `origin` (global
-/// points), when it is on it: the crosshair and magnifier show from the
-/// moment the picker opens, before the pointer moves.
-pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+/// Where the pointer is on a display whose top-left is at `origin`, when it
+/// is on it, in the points `size` is in: the crosshair and magnifier show
+/// from the moment the picker opens, before the pointer moves.
+///
+/// `scale` is the display's pixels per point in `origin`'s space: X11 gives
+/// the pointer and `origin` in physical pixels (its capture scale), macOS
+/// in points (1).
+pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32), scale: f64) -> Option<(f32, f32)> {
     #[cfg(target_os = "macos")]
     let global = pointer_location();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let global = crate::x11_query::pointer();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let global: Option<(f64, f64)> = None;
     let (x, y) = global?;
-    let local = ((x - origin.0) as f32, (y - origin.1) as f32);
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    let local = (((x - origin.0) / scale) as f32, ((y - origin.1) / scale) as f32);
     (local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1).then_some(local)
 }
 

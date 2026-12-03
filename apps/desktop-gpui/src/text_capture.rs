@@ -17,6 +17,12 @@ mod engine;
 #[cfg(windows)]
 #[path = "text_capture/engine_windows.rs"]
 mod engine;
+#[cfg(target_os = "linux")]
+#[path = "text_capture/engine_linux.rs"]
+mod engine;
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+mod qr;
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +42,7 @@ use crate::store;
 
 pub use format::{Clip, Recognized, clip_for};
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
 pub const STORE_SECTION: &str = "text_recognition";
 pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
@@ -544,7 +550,7 @@ fn release_freed_frames() {
     tracing::debug!(released, "text capture returned freed memory");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn recognize_image(
     image: image::DynamicImage,
     language: Option<&str>,
@@ -552,7 +558,7 @@ fn recognize_image(
     engine::recognize(image.into_rgba8(), language)
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn recognize_image(
     _image: image::DynamicImage,
     _language: Option<&str>,
@@ -560,7 +566,7 @@ fn recognize_image(
     Err(unsupported())
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn unsupported() -> String {
     "Recognizing text is not available on this platform".to_string()
 }
@@ -571,11 +577,11 @@ pub fn clip_from_file(path: &Path) -> Result<Option<Clip>, String> {
 }
 
 pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Option<Clip>, String> {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
         let found = recognize_path(path, settings.language.as_deref(), false)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let found = engine::recognize_file(path, settings.language.as_deref())?;
         Ok(clip_for(
             &found,
@@ -583,7 +589,7 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
             settings.detect_links,
         ))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = (path, settings);
         Err(unsupported())
@@ -628,13 +634,13 @@ fn write_link(link: &str) -> Result<(), String> {
 pub fn language_codes() -> &'static [String] {
     static CODES: OnceLock<Vec<String>> = OnceLock::new();
     CODES.get_or_init(|| {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         {
             let mut codes = engine::supported_languages();
             codes.dedup();
             codes
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
             Vec::new()
         }
@@ -652,12 +658,12 @@ pub fn language_options() -> Vec<(String, String)> {
 }
 
 pub fn language_name(code: &str) -> String {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
         let ui_locale = crate::i18n::current().code();
         resolve_language_name(code, |code| engine::language_name(code, ui_locale))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         resolve_language_name(code, |_| None)
     }

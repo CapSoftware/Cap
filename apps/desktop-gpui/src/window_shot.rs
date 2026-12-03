@@ -164,8 +164,8 @@ pub struct HeldKeys {
 }
 
 /// What is held right now, read from the system rather than from an event so
-/// every way into a window capture sees the same keys. Linux reports nothing
-/// held.
+/// every way into a window capture sees the same keys. Alt is ⌥ on Linux and
+/// Windows; Wayland reports nothing held.
 pub fn held_keys() -> HeldKeys {
     #[cfg(debug_assertions)]
     if let Some(keys) = *HARNESS_KEYS
@@ -201,7 +201,16 @@ pub fn held_keys() -> HeldKeys {
             option: down(VK_MENU),
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held()
+            .map(|held| HeldKeys {
+                shift: held.shift,
+                option: held.alt,
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         HeldKeys::default()
     }

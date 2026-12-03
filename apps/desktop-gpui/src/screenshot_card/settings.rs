@@ -57,7 +57,9 @@ pub const DEFAULT_AUTO_CLOSE_SECONDS: u32 = 30;
 
 /// Whether this platform can pin; its checkbox, button and menu item stay
 /// hidden where it cannot.
-pub const PIN_AVAILABLE: bool = crate::pinned_screenshots::SUPPORTED;
+pub fn pin_available() -> bool {
+    crate::pinned_screenshots::available()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -91,7 +93,7 @@ impl Action {
     }
 
     pub fn available(self) -> bool {
-        self != Self::Pin || PIN_AVAILABLE
+        self != Self::Pin || pin_available()
     }
 }
 
@@ -792,7 +794,7 @@ mod tests {
             pin: true,
             ..AfterCapture::NONE
         };
-        assert_eq!(pin_only.any(), PIN_AVAILABLE);
+        assert_eq!(pin_only.any(), pin_available());
     }
 
     #[test]

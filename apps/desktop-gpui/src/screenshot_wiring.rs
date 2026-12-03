@@ -13,7 +13,7 @@ pub fn init(cx: &mut App) {
     register_history(cx);
     register_all_in_one(cx);
     register_card_hooks(cx);
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         crate::pinned_screenshots::register_save_as(save_as_defaults, cx);
     }
 }
@@ -93,7 +93,7 @@ fn register_entry_points(cx: &mut App) {
         },
         cx,
     );
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         screenshot_entry::register(
             ShotAction::SelfTimer,
             Hook::new(crate::capture_overlay::start_self_timer),
@@ -126,7 +126,7 @@ fn register_entry_points(cx: &mut App) {
             cx,
         );
     }
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         screenshot_entry::register(
             ShotAction::PinImage,
             Hook::new(crate::pinned_screenshots::choose_and_pin),
@@ -176,7 +176,7 @@ fn register_history(cx: &mut App) {
         },
         cx,
     );
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         crate::capture_history::set_pin_handler(
             |item, cx| {
                 if item.kind == crate::capture_history::Kind::Screenshot {
@@ -190,7 +190,7 @@ fn register_history(cx: &mut App) {
 
 fn register_all_in_one(cx: &mut App) {
     use crate::all_in_one::{HudMode, register_hook};
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         register_hook(HudMode::Timer, start_timer, cx);
     }
     if crate::scrolling_capture::supported() {
@@ -306,7 +306,11 @@ fn held_control_shift() -> (bool, bool) {
         };
         (down(VK_CONTROL), down(VK_SHIFT))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held().map_or((false, false), |held| (held.control, held.shift))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         (false, false)
     }

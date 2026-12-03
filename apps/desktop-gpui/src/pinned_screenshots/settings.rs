@@ -33,7 +33,7 @@ impl Field {
 
 /// The section, or nothing where pins are not available.
 pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
-    if !super::SUPPORTED {
+    if !super::available() {
         return None;
     }
     let current = super::settings(cx);

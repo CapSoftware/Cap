@@ -65,7 +65,23 @@ pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(
         let _ = cx;
         windows::write_file_and_image(path, png)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        // One item, so a paste gets the file (text/uri-list) where files are
+        // taken and the PNG where images are.
+        let path = crate::platform::clipboard_file_path(path)?;
+        cx.try_write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![
+                gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())),
+                gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png.to_vec(),
+                )),
+            ],
+        })
+        .map_err(crate::i18n::tr::dialog::clipboard::copy_file)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = path;
         let image = crate::platform::prepare_clipboard_image(png.to_vec())?;
