@@ -2205,27 +2205,87 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     }
     let reopen = request.clone();
     let screenshot = request.recording_mode == Mode::Screenshot;
-    // Before the freeze grab and the overlays: cards and the history band
-    // would otherwise be in the frozen frame and under the picker. Pins stay.
-    let cleared = screenshot && clear_captures_for_picker(cx);
+    let prepared = if screenshot {
+        prepare_screen_for_picker(cx)
+    } else {
+        PreparedScreen::default()
+    };
     if crate::capture_overlay::freeze_first(
         request.mode,
         request.recording_mode,
-        move |cx| hide_main_for_picker(cx) | cleared,
+        move |cx| {
+            (
+                hide_main_for_picker(cx) | prepared.cleared,
+                prepared.icons_painted,
+            )
+        },
         move |cx| open_target_overlays(reopen, cx),
         cx,
     ) {
         return;
     }
-    if !open_overlays_core(request, cx) {
+    let opened = open_overlays_core(request, cx);
+    if screenshot {
+        if opened {
+            crate::desktop_icons::picker_opened(cx);
+        }
+        picker_screen_ready(cx);
+    }
+    if !opened {
         reject_unavailable_window(cx);
         return;
     }
-    if screenshot {
-        crate::desktop_icons::picker_opened(cx);
-    }
     hide_main_for_picker(cx);
 }
+
+/// What [`prepare_screen_for_picker`] did, for the freeze grab.
+#[derive(Default)]
+struct PreparedScreen {
+    /// Something was on screen and went away: let the compositor catch up.
+    cleared: bool,
+    /// Resolves once the desktop icons are covered.
+    icons_painted: Option<flume::Receiver<()>>,
+}
+
+/// The one ordered step before any screenshot picker shows or freezes the
+/// screen: screenshot cards, the Studio stack and the history band go away,
+/// and the desktop icons hide when "while capturing" is on. The icons are
+/// held as a capture until the overlays are up ([`picker_screen_ready`]),
+/// so they stay hidden through the freeze grab. Pins stay. A picker that
+/// re-enters after its freeze finds this already done.
+fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
+    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+        return PreparedScreen::default();
+    }
+    let cleared = clear_captures_for_picker(cx);
+    let hides_icons = crate::desktop_icons::hide_while_capturing();
+    let icons_painted = if hides_icons {
+        cx.default_global::<PickerIconsHeld>().0 = true;
+        crate::desktop_icons::begin_capture(cx)
+    } else {
+        None
+    };
+    PreparedScreen {
+        cleared: cleared || icons_painted.is_some(),
+        icons_painted,
+    }
+}
+
+/// The picker is up (or could not open): it now keeps the icons hidden on
+/// its own, so the hold [`prepare_screen_for_picker`] took is let go.
+fn picker_screen_ready(cx: &mut App) {
+    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+        cx.global_mut::<PickerIconsHeld>().0 = false;
+        crate::desktop_icons::end_capture(cx);
+    }
+}
+
+/// Whether [`prepare_screen_for_picker`] is holding the desktop icons hidden
+/// for a picker that has not opened yet.
+#[derive(Default)]
+struct PickerIconsHeld(bool);
+
+impl Global for PickerIconsHeld {}
 
 /// Whether the screenshot picker took the capture history band down, so a
 /// cancel can bring it back.
@@ -2487,6 +2547,7 @@ pub fn dismiss_target_overlays(cx: &mut App) {
         return;
     }
     close_target_overlays(cx);
+    picker_screen_ready(cx);
     restore_captures_after_cancel(cx);
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {

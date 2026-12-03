@@ -473,7 +473,7 @@ pub fn picker_closed(cx: &mut App) {
 pub fn freeze_first(
     mode: TargetType,
     recording_mode: Mode,
-    clear_screen: impl FnOnce(&mut App) -> bool,
+    clear_screen: impl FnOnce(&mut App) -> (bool, Option<flume::Receiver<()>>),
     reopen: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) -> bool {
@@ -494,10 +494,22 @@ pub fn freeze_first(
     }
     current.freezing = true;
     current.freeze_tried = true;
-    let settle = clear_screen(cx);
+    // What clears the screen first, and a signal for anything that paints
+    // over it (the desktop icon covers) before the grab.
+    let (settle, covered) = clear_screen(cx);
     let displays = scap_targets::Display::list();
     let started = Instant::now();
     cx.spawn(async move |cx| {
+        if let Some(covered) = covered {
+            let deadline = Instant::now() + crate::desktop_icons::COVER_TIMEOUT;
+            while matches!(covered.try_recv(), Err(flume::TryRecvError::Empty))
+                && Instant::now() < deadline
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        }
         if settle {
             cx.background_executor()
                 .timer(Duration::from_millis(150))

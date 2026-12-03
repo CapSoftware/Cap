@@ -161,6 +161,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         Some(region) => {
             open(region, target, phase, cx);
             app_windows::prepare_for_screenshot_capture(cx);
+            hold_desktop_icons(cx);
             // Closing the picker released Escape, which the session needs.
             if cx.has_global::<SessionWindows>() {
                 platform::register_escape_hotkey();
@@ -1561,10 +1562,27 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
     Some(session)
 }
 
+/// Whether this capture holds the desktop icons hidden ("while capturing"),
+/// from the session opening until it is done or cancelled.
+static ICONS_HELD: AtomicBool = AtomicBool::new(false);
+
+fn hold_desktop_icons(cx: &mut App) {
+    if crate::desktop_icons::hide_while_capturing() && !ICONS_HELD.swap(true, Ordering::AcqRel) {
+        let _ = crate::desktop_icons::begin_capture(cx);
+    }
+}
+
+fn release_desktop_icons(cx: &mut App) {
+    if ICONS_HELD.swap(false, Ordering::AcqRel) {
+        crate::desktop_icons::end_capture(cx);
+    }
+}
+
 fn cancel(cx: &mut App) {
     let Some(session) = close_windows(cx) else {
         return;
     };
+    release_desktop_icons(cx);
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
         session.worker.take();
@@ -1610,6 +1628,7 @@ fn done(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let image = task.await;
+        cx.update(|cx| release_desktop_icons(cx));
         cx.update(|cx| match image {
             Some(image) => crate::screenshot::save_captured(image, target, cx),
             None => {
