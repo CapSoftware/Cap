@@ -240,7 +240,10 @@ impl OutputSettings {
             scale_retina_to_1x: bool_at(map, SCALE_RETINA_TO_1X, defaults.scale_retina_to_1x),
             add_border: bool_at(map, ADD_BORDER, defaults.add_border),
             background_preset: str_at(map, BACKGROUND_PRESET)
-                .filter(|id| super::presets::BackgroundPreset::from_id(id).is_some())
+                .filter(|id| {
+                    super::presets::BackgroundPreset::from_id(id).is_some()
+                        || super::presets::saved_name(id).is_some()
+                })
                 .map(str::to_string),
             file_name_template: str_at(map, FILE_NAME_TEMPLATE)
                 .filter(|template| !template.trim().is_empty())

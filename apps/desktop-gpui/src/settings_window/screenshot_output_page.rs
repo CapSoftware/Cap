@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{MenuKind, SettingsWindow};
 use crate::i18n::tr;
 use crate::screenshot_output::naming::{self, Token};
-use crate::screenshot_output::presets::BackgroundPreset;
+use crate::screenshot_output::presets;
 use crate::screenshot_output::template_edit::{Piece, TemplateEdit, pieces};
 use crate::screenshot_output::settings::{
     self as keys, ClipboardFormat, FileFormat, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY, OutputSettings,
@@ -554,15 +554,27 @@ impl SettingsWindow {
                 .map(|sound| ui::MenuItem::new(shutter_label(*sound), *sound == settings.shutter_sound))
                 .collect(),
             OutputMenu::BackgroundPreset => {
-                let current = self.output.settings.background_preset.as_deref();
-                std::iter::once(ui::MenuItem::new(
-                    tr::screenshot_output::output::none(),
-                    current.is_none(),
-                ))
-                .chain(BackgroundPreset::all().into_iter().map(|preset| {
-                    ui::MenuItem::new(preset.label(), current == Some(preset.id().as_str()))
-                }))
-                .collect()
+                let saved = presets::saved_presets();
+                let current = self
+                    .output
+                    .settings
+                    .background_preset
+                    .as_deref()
+                    .and_then(|id| presets::resolve(id, &saved))
+                    .map(|chosen| chosen.id());
+                presets::menu_choices(&saved)
+                    .into_iter()
+                    .map(|choice| match choice {
+                        None => ui::MenuItem::new(
+                            tr::screenshot_output::output::none(),
+                            current.is_none(),
+                        ),
+                        Some(chosen) => {
+                            let checked = current.as_deref() == Some(chosen.id().as_str());
+                            ui::MenuItem::new(chosen.label(), checked)
+                        }
+                    })
+                    .collect()
             }
         }
     }
@@ -586,12 +598,10 @@ impl SettingsWindow {
                 }
             }
             OutputMenu::BackgroundPreset => {
-                let value = match index.checked_sub(1) {
-                    None => Value::Null,
-                    Some(index) => match BackgroundPreset::all().get(index) {
-                        Some(preset) => Value::from(preset.id()),
-                        None => return,
-                    },
+                let value = match presets::menu_choices(&presets::saved_presets()).get(index) {
+                    Some(None) => Value::Null,
+                    Some(Some(chosen)) => Value::from(chosen.id()),
+                    None => return,
                 };
                 self.write_output(keys::BACKGROUND_PRESET, value, cx);
             }
@@ -680,8 +690,8 @@ impl SettingsWindow {
         let preset_label: SharedString = settings
             .background_preset
             .as_deref()
-            .and_then(BackgroundPreset::from_id)
-            .map(|preset| preset.label().into())
+            .and_then(|id| presets::resolve(id, &presets::saved_presets()))
+            .map(|chosen| chosen.label().into())
             .unwrap_or_else(|| tr::screenshot_output::output::none().into());
         let preset_row = self.setting_row(
             tr::screenshot_output::output::background(),
