@@ -32,12 +32,14 @@ pub enum ShotAction {
     AreaPin,
     ToggleDesktopIcons,
     OpenFile,
+    OpenFromClipboard,
+    AnnotateLast,
     PinImage,
     CaptureHistory,
     RestoreLastCapture,
 }
 
-pub const ALL: [ShotAction; 17] = [
+pub const ALL: [ShotAction; 19] = [
     ShotAction::AllInOne,
     ShotAction::Area,
     ShotAction::PreviousArea,
@@ -52,6 +54,8 @@ pub const ALL: [ShotAction; 17] = [
     ShotAction::AreaPin,
     ShotAction::ToggleDesktopIcons,
     ShotAction::OpenFile,
+    ShotAction::OpenFromClipboard,
+    ShotAction::AnnotateLast,
     ShotAction::PinImage,
     ShotAction::CaptureHistory,
     ShotAction::RestoreLastCapture,
@@ -106,7 +110,11 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 4] = [
     },
     SettingsGroup {
         title: tr::shot_entry::sections::annotate,
-        cards: &[&[ShotAction::OpenFile]],
+        cards: &[&[
+            ShotAction::OpenFile,
+            ShotAction::OpenFromClipboard,
+            ShotAction::AnnotateLast,
+        ]],
     },
 ];
 
@@ -185,6 +193,8 @@ impl ShotAction {
             Self::AreaPin => "screenshotAreaPin",
             Self::ToggleDesktopIcons => "toggleDesktopIcons",
             Self::OpenFile => "screenshotOpenFile",
+            Self::OpenFromClipboard => "screenshotOpenFromClipboard",
+            Self::AnnotateLast => "screenshotAnnotateLast",
             Self::PinImage => "screenshotPinImage",
             Self::CaptureHistory => "openCaptureHistory",
             Self::RestoreLastCapture => "restoreLastCapture",
@@ -232,6 +242,8 @@ impl ShotAction {
             | Self::AreaSave
             | Self::AreaAnnotate
             | Self::AreaPin
+            | Self::OpenFromClipboard
+            | Self::AnnotateLast
             | Self::RestoreLastCapture => self.settings_label(),
         }
     }
@@ -252,6 +264,8 @@ impl ShotAction {
             Self::AreaPin => tr::shot_entry::label::area_pin(),
             Self::ToggleDesktopIcons => tr::shot_entry::label::desktop_icons(),
             Self::OpenFile => tr::shot_entry::label::open_file(),
+            Self::OpenFromClipboard => tr::shot_entry::label::open_clipboard(),
+            Self::AnnotateLast => tr::shot_entry::label::annotate_last(),
             Self::PinImage => tr::shot_entry::label::pin_image(),
             Self::CaptureHistory => tr::shot_entry::label::history(),
             Self::RestoreLastCapture => tr::shot_entry::label::restore_last(),
@@ -306,6 +320,14 @@ impl ShotAction {
             Self::OpenFile => (
                 tr::shot_entry::effect::open_file,
                 tr::shot_entry::sentence::open_file,
+            ),
+            Self::OpenFromClipboard => (
+                tr::shot_entry::effect::open_clipboard,
+                tr::shot_entry::sentence::open_clipboard,
+            ),
+            Self::AnnotateLast => (
+                tr::shot_entry::effect::annotate_last,
+                tr::shot_entry::sentence::annotate_last,
             ),
             Self::PinImage => (
                 tr::shot_entry::effect::pin_image,

@@ -78,6 +78,12 @@ fn register_entry_points(cx: &mut App) {
     }
     screenshot_entry::register(ShotAction::OpenFile, Hook::new(open_file), cx);
     screenshot_entry::register(
+        ShotAction::OpenFromClipboard,
+        Hook::new(open_from_clipboard),
+        cx,
+    );
+    screenshot_entry::register(ShotAction::AnnotateLast, Hook::new(annotate_last), cx);
+    screenshot_entry::register(
         ShotAction::CaptureHistory,
         Hook::new(crate::capture_history::toggle),
         cx,
@@ -260,9 +266,109 @@ fn open_file(cx: &mut App) {
     .detach();
 }
 
+/// Open From Clipboard: the clipboard's image becomes a new screenshot and
+/// opens in the editor, the way Open File imports a file. Without an image
+/// nothing happens.
+fn open_from_clipboard(cx: &mut App) {
+    let Some(image) = clipboard_image(cx.read_from_clipboard()) else {
+        tracing::info!("no image on the clipboard to open");
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let written = cx
+            .background_executor()
+            .spawn(async move { write_clipboard_png(&image) })
+            .await;
+        match written {
+            Ok(path) => {
+                cx.update(|cx| crate::import::import_image_from_path(path, cx));
+            }
+            Err(error) => tracing::warn!(%error, "could not open the clipboard image"),
+        }
+    })
+    .detach();
+}
+
+/// The first image on the clipboard that decodes.
+fn clipboard_image(item: Option<gpui::ClipboardItem>) -> Option<image::DynamicImage> {
+    item?.entries().iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => image::load_from_memory(&image.bytes).ok(),
+        _ => None,
+    })
+}
+
+/// A PNG of `image` in its own temporary folder, named so the imported
+/// screenshot reads "Clipboard <date>".
+fn write_clipboard_png(image: &image::DynamicImage) -> anyhow::Result<std::path::PathBuf> {
+    let dir = tempfile::Builder::new()
+        .prefix("cap-clipboard-")
+        .tempdir()?
+        .keep();
+    let path = dir.join("Clipboard.png");
+    image.save_with_format(&path, image::ImageFormat::Png)?;
+    Ok(path)
+}
+
+/// Annotate Last Screenshot: the newest screenshot in the library, the list
+/// the capture history shows, opens in the editor.
+fn annotate_last(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let last = cx
+            .background_executor()
+            .spawn(async { crate::library::list_screenshots_limited(1).into_iter().next() })
+            .await;
+        match last {
+            Some(item) => {
+                cx.update(|cx| crate::app_windows::open_screenshot_editor(item.bundle, cx));
+            }
+            None => tracing::info!("no screenshot to annotate"),
+        }
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Open From Clipboard takes an image and ignores text.
+    #[test]
+    fn open_from_clipboard_takes_only_an_image() {
+        assert!(clipboard_image(None).is_none());
+        assert!(clipboard_image(Some(gpui::ClipboardItem::new_string("hello".into()))).is_none());
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(3, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let item = gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                png,
+            ))],
+        };
+        let image = clipboard_image(Some(item)).expect("the image");
+        assert_eq!((image.width(), image.height()), (3, 2));
+        let path = write_clipboard_png(&image).unwrap();
+        assert_eq!(path.file_name().unwrap(), "Clipboard.png");
+        assert_eq!(image::open(&path).unwrap().width(), 3);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The Annotate slots run through hooks, so the menu and the shortcuts
+    /// reach the editor.
+    #[gpui::test]
+    fn the_annotate_slots_are_wired(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            register_entry_points(cx);
+            for action in [
+                ShotAction::OpenFile,
+                ShotAction::OpenFromClipboard,
+                ShotAction::AnnotateLast,
+            ] {
+                assert!(screenshot_entry::available(action, cx), "{action:?}");
+            }
+        });
+    }
 
     /// The keys noted when the menu item fired win over the keys held when
     /// the capture starts, once.

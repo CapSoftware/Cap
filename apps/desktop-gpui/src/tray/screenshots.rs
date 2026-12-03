@@ -64,7 +64,8 @@ pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
         ShotAction::Text => "textformat",
         ShotAction::ToggleDesktopIcons if desktop_icons_hidden => "eye",
         ShotAction::ToggleDesktopIcons => "eye.slash",
-        ShotAction::OpenFile => "pencil",
+        ShotAction::OpenFile | ShotAction::AnnotateLast => "pencil",
+        ShotAction::OpenFromClipboard => "doc.on.clipboard",
         ShotAction::PinImage => "pin",
         ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => {
             "clock.arrow.circlepath"

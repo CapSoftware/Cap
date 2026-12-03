@@ -437,3 +437,20 @@ fn small_pins_drop_the_controls_that_do_not_fit() {
     let narrow = controls_fit((70., 200.));
     assert!(narrow.buttons && !narrow.badge && !narrow.handle);
 }
+
+/// Done after a crop in the editor: the pin takes the cropped image's size,
+/// at the zoom it had.
+#[test]
+fn a_cropped_edit_resizes_the_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(400, 300).save(&original).unwrap();
+    image::RgbaImage::new(200, 100).save(&edited).unwrap();
+    let before = image_base(&original, 2.).unwrap();
+    let after = image_base(&edited, 2.).unwrap();
+    assert_eq!(before, (200., 150.));
+    assert_eq!(after, (100., 50.));
+    assert_eq!(scaled(after, 1.5), (150., 75.));
+    assert!(image_base(&dir.path().join("missing.png"), 2.).is_none());
+}

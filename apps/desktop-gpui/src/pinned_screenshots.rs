@@ -212,6 +212,12 @@ pub fn scaled(base: (f32, f32), zoom: f32) -> (f32, f32) {
     ((base.0 * zoom).round(), (base.1 * zoom).round())
 }
 
+/// A pin's unzoomed size for the image at `png`: an edit that crops it
+/// makes the pin the crop's size.
+fn image_base(png: &Path, scale: f32) -> Option<(f32, f32)> {
+    image::image_dimensions(png).ok().map(|pixels| point_size(pixels, scale))
+}
+
 /// The image's size in points on a display with `scale` pixels per point.
 pub fn point_size(pixels: (u32, u32), scale: f32) -> (f32, f32) {
     let scale = if scale.is_finite() && scale > 0. {
@@ -1321,14 +1327,13 @@ impl PinView {
     /// from its pixels at the current zoom.
     fn show_image(&mut self, png: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.png = png;
-        if let Ok(pixels) = image::image_dimensions(&self.png) {
-            let base = point_size(pixels, window.scale_factor());
-            if base != self.base {
-                self.sync_frame(window);
-                self.base = base;
-                let origin = self.origin();
-                self.set_frame(origin, window, cx);
-            }
+        if let Some(base) = image_base(&self.png, window.scale_factor())
+            && base != self.base
+        {
+            self.sync_frame(window);
+            self.base = base;
+            let origin = self.origin();
+            self.set_frame(origin, window, cx);
         }
         cx.notify();
     }
