@@ -1728,10 +1728,30 @@ fn crop_area_if_needed(
         #[cfg(target_os = "linux")]
         let scale = 1.0;
 
-        let x = (bounds.position().x() * scale) as u32;
-        let y = (bounds.position().y() * scale) as u32;
-        let width = (bounds.size().width() * scale) as u32;
-        let height = (bounds.size().height() * scale) as u32;
+        // At 125% or 150% an area in points can end a hair short of a pixel
+        // (266.67 pt is 399.99998 px): Windows rounds the edges so the area
+        // keeps its whole pixels.
+        #[cfg(target_os = "windows")]
+        let (x, y, width, height) = {
+            let left = (bounds.position().x() * scale).round().max(0.0);
+            let top = (bounds.position().y() * scale).round().max(0.0);
+            let right = ((bounds.position().x() + bounds.size().width()) * scale).round();
+            let bottom = ((bounds.position().y() + bounds.size().height()) * scale).round();
+            (
+                left as u32,
+                top as u32,
+                (right - left).max(0.0) as u32,
+                (bottom - top).max(0.0) as u32,
+            )
+        };
+
+        #[cfg(not(target_os = "windows"))]
+        let (x, y, width, height) = (
+            (bounds.position().x() * scale) as u32,
+            (bounds.position().y() * scale) as u32,
+            (bounds.size().width() * scale) as u32,
+            (bounds.size().height() * scale) as u32,
+        );
 
         let img_width = image.width();
         let img_height = image.height();
