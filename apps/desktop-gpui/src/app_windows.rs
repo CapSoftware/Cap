@@ -3389,19 +3389,25 @@ fn open_overlay(
                             window.activate_window();
                         }
                         window.refresh();
-                        // GNOME at times puts a new fullscreen window on the
-                        // output already in use: once it is up, each overlay
-                        // asks again for the output it was opened for.
-                        #[cfg(target_os = "linux")]
-                        if uses_wayland() {
-                            window.on_next_frame(|window, _| {
-                                if window.fullscreen_on_preferred_output() {
-                                    tracing::debug!("picker overlay asked again for its output");
-                                }
-                            });
-                        }
                     })
                     .ok();
+                // GNOME at times puts a new fullscreen window on the output
+                // already in use: once the overlay knows which output it is
+                // on, one on the wrong one moves to its own.
+                #[cfg(target_os = "linux")]
+                if uses_wayland() {
+                    for wait in [150, 350] {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(wait))
+                            .await;
+                        let moved = handle
+                            .update(cx, |_, window, _| window.fullscreen_on_preferred_output())
+                            .unwrap_or(false);
+                        if moved {
+                            tracing::info!("picker overlay moved to its own output");
+                        }
+                    }
+                }
                 raise_camera_above_overlays(cx);
             })
             .detach();

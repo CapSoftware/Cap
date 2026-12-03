@@ -46,7 +46,7 @@ diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2143,6 +2143,31 @@ impl PlatformWindow for WaylandWindow {
+@@ -2143,6 +2143,38 @@ impl PlatformWindow for WaylandWindow {
          self.activate();
      }
  
@@ -71,6 +71,13 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        let Some(output) = state.fullscreen_output() else {
 +            return false;
 +        };
++        // Only once the surface is on an output, and not on its own: a
++        // compositor leaves a fullscreen window where it is when asked for
++        // fullscreen again, so it leaves fullscreen and comes back on it.
++        if state.outputs.is_empty() || state.outputs.contains_key(&output.id()) {
++            return false;
++        }
++        toplevel.unset_fullscreen();
 +        toplevel.set_fullscreen(Some(output));
 +        true
 +    }
