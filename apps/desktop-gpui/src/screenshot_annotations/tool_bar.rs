@@ -1218,7 +1218,7 @@ impl ScreenshotEditorWindow {
             );
             layers.push(self.popover_panel(popover, 1., window, cx));
             if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
-                layers.extend(self.render_counter_size_menu(1., cx));
+                layers.extend(self.render_counter_size_menu(1., window, cx));
             }
         } else if let Some((popover, started)) = self.annotation_state.popover_fade {
             let opacity = tools::popover_fade_opacity(started.elapsed());
@@ -1226,7 +1226,7 @@ impl ScreenshotEditorWindow {
                 window.request_animation_frame();
                 layers.push(self.popover_panel(popover, opacity, window, cx));
                 if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
-                    layers.extend(self.render_counter_size_menu(opacity, cx));
+                    layers.extend(self.render_counter_size_menu(opacity, window, cx));
                 }
             }
         }
@@ -2084,7 +2084,12 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    fn render_counter_size_menu(&self, opacity: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_counter_size_menu(
+        &self,
+        opacity: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let row = self.annotation_state.counter_size_row.get()?;
         let theme = self.theme;
         let current = self
@@ -2120,7 +2125,14 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-tool-counter-sizes")
                 .occlude()
                 .absolute()
-                .left(row.origin.x + row.size.width + px(10.))
+                .left({
+                    let right = row.origin.x + row.size.width + px(10.);
+                    if right + px(76. + 8.) > window.viewport_size().width {
+                        row.origin.x - px(10. + 76.)
+                    } else {
+                        right
+                    }
+                })
                 .top(row.origin.y - px(4.))
                 .w(px(76.))
                 .p(px(POPOVER_INSET))

@@ -1400,13 +1400,34 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
             let samples: Vec<(f64, f64)> = (0..=24)
                 .map(|step| quad_point(start, control, end, f64::from(step) / 24.))
                 .collect();
-            Some(
-                samples
-                    .windows(2)
-                    .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach),
-            )
+            let on_shaft = samples
+                .windows(2)
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach);
+            Some(on_shaft || near_stroke_paths(&shape_ops(annotation, 1.), point, tolerance))
         }
     }
+}
+
+fn near_stroke_paths(ops: &[Op], point: (f64, f64), tolerance: f64) -> bool {
+    ops.iter().any(|op| {
+        let Op::Stroke { path, width, .. } = op else {
+            return false;
+        };
+        let reach = tolerance.max(width / 2.);
+        let mut at = (0., 0.);
+        path.iter().any(|cmd| match *cmd {
+            Cmd::Move(x, y) => {
+                at = (x, y);
+                false
+            }
+            Cmd::Line(x, y) | Cmd::Quad(_, _, x, y) | Cmd::Cubic(_, _, _, _, x, y) => {
+                let hit = distance_to_segment(point, at, (x, y)) <= reach;
+                at = (x, y);
+                hit
+            }
+            Cmd::Close => false,
+        })
+    })
 }
 
 fn outline_distance(annotation: &Annotation, point: (f64, f64)) -> f64 {

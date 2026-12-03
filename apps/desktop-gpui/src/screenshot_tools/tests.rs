@@ -850,3 +850,25 @@ fn a_new_badge_continues_the_counters_on_the_canvas() {
     let labels = counter_labels(&[first, next]);
     assert_eq!(labels["b"], "2");
 }
+
+#[test]
+fn a_thin_curved_arrow_is_hit_on_its_head() {
+    let mut settings = settings();
+    settings.arrow_style = ArrowStyle::Curved;
+    settings.stroke_width = 1.;
+    let mut arrow = new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
+    arrow.width = 200.;
+    arrow.stroke_width = 1.;
+    let head: Vec<(f64, f64)> = shape_ops(&arrow, 1.)
+        .iter()
+        .skip(1)
+        .flat_map(|op| op.path().iter())
+        .filter_map(|cmd| match *cmd {
+            Cmd::Move(x, y) | Cmd::Line(x, y) => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    let tip = head.iter().copied().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+    assert!(tip.1.abs() > 3., "{tip:?}");
+    assert_eq!(hit_styled(&arrow, tip, 2.), Some(true));
+}
