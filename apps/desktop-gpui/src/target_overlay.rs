@@ -700,7 +700,11 @@ impl TargetSelect {
                         let microphone_fill = crate::ui::MicrophoneLevel::capture_fill(cx);
                         // The mic level stays out of `changed`: only the overlays
                         // drawing the meter repaint for it, below.
+                        // The first window probe is a change on its own: it lets
+                        // the window picker draw the desktop's tint.
+                        let first_probe = want_window && !this.window_probed;
                         let changed = pinned_moved
+                            || first_probe
                             || this.cursor_display != display
                             || this.hovered_window != window;
                         let microphone_changed = this.microphone_fill != microphone_fill;
