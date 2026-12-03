@@ -958,8 +958,9 @@ fn held_modifier_flags() -> Option<u64> {
         unsafe extern "C" {
             fn CGEventSourceFlagsState(state: i32) -> u64;
         }
-        // kCGEventSourceStateCombinedSessionState
-        Some(unsafe { CGEventSourceFlagsState(0) })
+        // kCGEventSourceStateCombinedSessionState and HIDSystemState: a key
+        // can show in one before the other.
+        Some(unsafe { CGEventSourceFlagsState(0) | CGEventSourceFlagsState(1) })
     }
     #[cfg(not(target_os = "macos"))]
     {
