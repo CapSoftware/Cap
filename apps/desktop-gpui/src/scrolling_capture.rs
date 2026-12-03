@@ -167,7 +167,7 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
     // controls, which stay visible to screen captures on macOS.
     if cx.has_global::<SessionWindows>() {
         tracing::info!("screenshot refused while a scrolling capture runs");
-        app_windows::prepare_for_screenshot_capture(cx);
+        close_other_picker(cx);
         return true;
     }
     if !PICKER_ARMED.swap(false, Ordering::AcqRel) {
@@ -178,6 +178,14 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
     }
     begin_in(target.clone(), Phase::Capturing, cx);
     true
+}
+
+/// Closing a picker gives up the global Escape, which the running capture
+/// still needs.
+fn close_other_picker(cx: &mut App) {
+    if app_windows::prepare_for_screenshot_capture(cx) {
+        platform::register_escape_hotkey();
+    }
 }
 
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
@@ -194,7 +202,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     };
     if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
-        app_windows::prepare_for_screenshot_capture(cx);
+        close_other_picker(cx);
         return;
     }
     match region {
