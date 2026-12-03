@@ -872,3 +872,23 @@ fn a_thin_curved_arrow_is_hit_on_its_head() {
     assert!(tip.1.abs() > 3., "{tip:?}");
     assert_eq!(hit_styled(&arrow, tip, 2.), Some(true));
 }
+
+#[test]
+fn the_counter_menu_reads_the_canvas() {
+    let mut roman = counter("a");
+    let entry = roman.style.as_mut().unwrap();
+    entry.counter_style = Some(CounterStyle::Roman);
+    entry.counter_start = Some(10);
+    assert_eq!(counter_sequence(&[roman]), Some((CounterStyle::Roman, 10)));
+    assert_eq!(counter_sequence(&[create(Tool::Rectangle, (0., 0.))]), None);
+}
+
+#[test]
+fn a_bowed_arrow_is_not_hit_on_its_chord() {
+    let mut settings = settings();
+    settings.arrow_style = ArrowStyle::Curved;
+    let mut arrow = new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
+    arrow.width = 200.;
+    arrow.style.as_mut().unwrap().bend = Some(0.5);
+    assert_eq!(hit_styled(&arrow, (100., 0.), 2.), Some(false));
+}

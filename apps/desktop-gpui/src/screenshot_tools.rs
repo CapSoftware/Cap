@@ -809,6 +809,19 @@ pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
 
 /// A new badge continues the sequence already on the canvas; undo can leave the
 /// saved counter choices out of step with it.
+pub fn counter_sequence(annotations: &[Annotation]) -> Option<(CounterStyle, i64)> {
+    let style = annotations
+        .iter()
+        .rev()
+        .find(|annotation| is_kind(annotation, AnnotationKind::Counter))?
+        .style
+        .as_ref()?;
+    Some((
+        style.counter_style.unwrap_or(CounterStyle::Numbers),
+        style.counter_start.unwrap_or(1),
+    ))
+}
+
 pub fn continue_counters(counter: &mut Annotation, existing: &[Annotation]) {
     let Some(last) = existing
         .iter()
@@ -1420,10 +1433,15 @@ fn near_stroke_paths(ops: &[Op], point: (f64, f64), tolerance: f64) -> bool {
                 at = (x, y);
                 false
             }
-            Cmd::Line(x, y) | Cmd::Quad(_, _, x, y) | Cmd::Cubic(_, _, _, _, x, y) => {
+            Cmd::Line(x, y) => {
                 let hit = distance_to_segment(point, at, (x, y)) <= reach;
                 at = (x, y);
                 hit
+            }
+            // Curves are the shaft, which the caller already checks along the curve.
+            Cmd::Quad(_, _, x, y) | Cmd::Cubic(_, _, _, _, x, y) => {
+                at = (x, y);
+                false
             }
             Cmd::Close => false,
         })

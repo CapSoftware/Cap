@@ -438,6 +438,14 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    /// The counters on the canvas decide the menu; saved choices only seed an
+    /// empty canvas.
+    fn counter_choice(&self) -> (CounterStyle, i64) {
+        let settings = &self.annotation_state.tools;
+        tools::counter_sequence(&self.project.annotations)
+            .unwrap_or((settings.counter_style, settings.counter_start))
+    }
+
     fn set_counter_style(
         &mut self,
         style: CounterStyle,
@@ -1954,8 +1962,7 @@ impl ScreenshotEditorWindow {
     fn render_counter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let size_row = self.annotation_state.counter_size_row.clone();
-        let style = self.annotation_state.tools.counter_style;
-        let start = self.annotation_state.tools.counter_start;
+        let (style, start) = self.counter_choice();
         let mut column = div().flex().flex_col();
         for entry in COUNTER_STYLES {
             let selected = entry == style;
@@ -1972,7 +1979,7 @@ impl ScreenshotEditorWindow {
                     .child(counter_style_sample(entry))
                     .into_any_element(),
                 move |this, window, cx| {
-                    let start = this.annotation_state.tools.counter_start;
+                    let (_, start) = this.counter_choice();
                     this.set_counter_style(entry, start, window, cx);
                 },
                 cx,
@@ -1991,9 +1998,8 @@ impl ScreenshotEditorWindow {
                 .child(svg().path(icon).size(px(10.)).text_color(theme.gray_12))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    let tools = &this.annotation_state.tools;
-                    let (style, start) = (tools.counter_style, tools.counter_start + delta);
-                    this.set_counter_style(style, start, window, cx);
+                    let (style, start) = this.counter_choice();
+                    this.set_counter_style(style, start + delta, window, cx);
                 }))
         };
         column = column
