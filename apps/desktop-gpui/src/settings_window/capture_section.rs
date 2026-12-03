@@ -126,23 +126,21 @@ impl SettingsWindow {
             crosshair.into_any_element(),
         )];
         if capture::MAGNIFIER_SUPPORTED {
-            let needs_crosshair = settings.crosshair == CrosshairMode::Disabled;
+            // The stored choice, live whatever the crosshair: the magnifier
+            // only shows with the crosshair on, which the help line says.
             crosshair_rows.push(self.setting_row(
                 tr::capture_overlay::settings::magnifier_label(),
                 Some(tr::capture_overlay::settings::magnifier_description()),
                 self.toggle(
                     "screenshot-show-magnifier",
                     tr::capture_overlay::settings::magnifier_label(),
-                    settings.magnifier && !needs_crosshair,
+                    settings.magnifier,
                     cx,
                     move |_, cx| {
-                        if !needs_crosshair {
-                            capture::set_magnifier(!settings.magnifier);
-                            cx.notify();
-                        }
+                        capture::set_magnifier(!settings.magnifier);
+                        cx.notify();
                     },
                 )
-                .disabled(&self.theme, needs_crosshair)
                 .into_any_element(),
             ));
         }
