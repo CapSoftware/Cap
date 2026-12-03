@@ -14,6 +14,13 @@ pub fn init(cx: &mut App) {
     register_all_in_one(cx);
 }
 
+/// The editor's Done: an open card and any open pin of the capture show
+/// the edit. Registered as the editor's card hook in `main.rs`.
+pub fn editor_done(original: &std::path::Path, edited: &std::path::Path, cx: &mut App) {
+    crate::screenshot_card::edited(original, edited, cx);
+    crate::pinned_screenshots::edited(original, edited, cx);
+}
+
 fn register_entry_points(cx: &mut App) {
     screenshot_entry::register(
         ShotAction::AllInOne,

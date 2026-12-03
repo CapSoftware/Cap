@@ -614,8 +614,8 @@ fn main() {
         screenshot_wiring::init(cx);
         screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
         screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
-        // The editor's Done: an open card keeps its place and shows the edit.
-        crate::screenshot_canvas::output::register_card_hook(crate::screenshot_card::edited, cx);
+        // The editor's Done: an open card or pin of the capture shows the edit.
+        crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
