@@ -6022,8 +6022,10 @@ impl OverlayWindow {
         };
         self.snap_guides.clear();
         // Measured from the pointer, not the crop: snapping can stretch a
-        // stationary click into a few points of selection.
+        // stationary click into a few points of selection. The screenshot
+        // picker sizes its selections below instead.
         let clicked = match drag {
+            _ if self.screenshot_aids(cx) => false,
             AreaDrag::Draw { anchor, .. } => {
                 (f32::from(position.x) - anchor.0).abs() < 3.
                     && (f32::from(position.y) - anchor.1).abs() < 3.
@@ -6031,11 +6033,11 @@ impl OverlayWindow {
             _ => false,
         };
         // In the screenshot picker a click, or a selection too small to
-        // take, closes the picker with nothing taken.
+        // take, closes the picker with nothing taken. A click draws nothing,
+        // so the size alone tells them apart, ⌥'s doubling included.
         if let AreaDrag::Draw { anchor, .. } = drag
             && self.screenshot_aids(cx)
-            && (clicked
-                || !self.pointer_drew_enough(anchor, position)
+            && (!self.pointer_drew_enough(anchor, position)
                 || self.crop.is_none_or(|crop| {
                     !crate::capture_overlay::big_enough_to_capture(crop.width, crop.height)
                 }))
