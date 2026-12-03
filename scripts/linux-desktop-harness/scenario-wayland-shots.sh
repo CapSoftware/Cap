@@ -27,7 +27,7 @@ kde=no
 
 # A string from GNOME Shell's Eval: the script returns JSON.
 shell_json() {
-  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+  gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
     --method org.gnome.Shell.Eval "JSON.stringify($1)" 2>/dev/null | python3 -c '
 import ast, json, sys
 text = sys.stdin.read().strip().replace("(true,", "(True,", 1).replace("(false,", "(False,", 1)
@@ -111,7 +111,7 @@ for attempt in $(seq 8); do
   sleep 2
   [[ $kde == no ]] && gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
     --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
-  python3 "$here/portal-shot.py" "$out/settle.png" 2>>"$out/actions.log" || continue
+  timeout 30 python3 "$here/portal-shot.py" "$out/settle.png" 2>>"$out/actions.log" || continue
   current=$(sha256sum <"$out/settle.png")
   [[ $current == "$previous" ]] && break
   previous=$current
@@ -199,7 +199,7 @@ no_overview() {
 }
 reference() { # reference <file>: the whole desktop through the portal
   no_overview
-  python3 "$here/portal-shot.py" "$1" 2>>"$out/actions.log"
+  timeout 30 python3 "$here/portal-shot.py" "$1" 2>>"$out/actions.log"
 }
 
 # compare <name> <png> <reference> <logical x,y,w,h> <cap windows json>:
@@ -335,18 +335,18 @@ for how in select focus pointer; do
     select)
       # Plasma lists each window as a button that shares it.
       if [[ $kde == yes ]]; then
-        python3 "$here/atspi-press.py" "$dialog" "^Harness target$" 20 >>"$out/actions.log" 2>&1
+        timeout 60 python3 "$here/atspi-press.py" "$dialog" "^Harness target$" 20 >>"$out/actions.log" 2>&1
       else
-        python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 select >>"$out/actions.log" 2>&1
+        timeout 60 python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 select >>"$out/actions.log" 2>&1
       fi
       ;;
     focus)
-      python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 focus >>"$out/actions.log" 2>&1
-      [[ $kde == no ]] && python3 "$here/mutter-keys.py" space >>"$out/actions.log" 2>&1
+      timeout 60 python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 focus >>"$out/actions.log" 2>&1
+      [[ $kde == no ]] && timeout 20 python3 "$here/mutter-keys.py" space >>"$out/actions.log" 2>&1
       ;;
     pointer)
       [[ $kde == yes || -z ${POINTER_PID:-} ]] && continue
-      read -r cx cy ww wh < <(python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 locate)
+      read -r cx cy ww wh < <(timeout 60 python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 locate)
       if [[ -n ${wh:-} && $wh != 0 ]]; then
         echo "click ^Share.Screen\$ $(python3 -c "print($cx / $ww, $cy / $wh)")" >&"${POINTER[1]}"
         read -r -t 5 reply <&"${POINTER[0]}" && note "pointer: $reply"
@@ -354,8 +354,8 @@ for how in select focus pointer; do
       ;;
   esac
   sleep 1
-  python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog-$how.txt" 2>&1
-  python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 5 >>"$out/actions.log" 2>&1
+  timeout 60 python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog-$how.txt" 2>&1
+  timeout 60 python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 5 >>"$out/actions.log" 2>&1
   if wait_log "window picked for a screenshot" 5; then
     picked_by=$how
     break
@@ -374,7 +374,7 @@ else
   note "window: $(grep -a 'screenshot capture failed\|window picker\|window frame\|window picked' "$log" | tail -3)"
 fi
 # A dialog left open would keep the keyboard from the shortcuts below.
-python3 "$here/atspi-press.py" "$dialog" "^Cancel$" 2 >>"$out/actions.log" 2>&1
+timeout 60 python3 "$here/atspi-press.py" "$dialog" "^Cancel$" 2 >>"$out/actions.log" 2>&1
 stop
 kill "$target" 2>/dev/null
 
@@ -394,15 +394,15 @@ press_shortcut() {
     gdbus call --session --dest org.kde.kglobalaccel --object-path "$component" \
       --method org.kde.kglobalaccel.Component.invokeShortcut screenshotDisplay >>"$out/actions.log" 2>&1
   else
-    python3 "$here/mutter-keys.py" Control_L+Shift_L+3 >>"$out/actions.log" 2>&1
+    timeout 20 python3 "$here/mutter-keys.py" Control_L+Shift_L+3 >>"$out/actions.log" 2>&1
   fi
 }
 if wait_log "registering screenshot shortcuts" 30; then
   if [[ $kde == yes ]]; then
-    python3 "$here/atspi-select.py" --dump "xdg-desktop-portal-kde" >"$out/shortcut-dialog.txt" 2>&1
-    python3 "$here/atspi-press.py" "xdg-desktop-portal-kde" "^(OK|Allow|Accept|Save)$" 15 >>"$out/actions.log" 2>&1
+    timeout 60 python3 "$here/atspi-select.py" --dump "xdg-desktop-portal-kde" >"$out/shortcut-dialog.txt" 2>&1
+    timeout 60 python3 "$here/atspi-press.py" "xdg-desktop-portal-kde" "^(OK|Allow|Accept|Save)$" 15 >>"$out/actions.log" 2>&1
   else
-    python3 "$here/atspi-press.py" "Add Keyboard Shortcuts" "^Add$" 30 >>"$out/actions.log" 2>&1
+    timeout 60 python3 "$here/atspi-press.py" "Add Keyboard Shortcuts" "^Add$" 30 >>"$out/actions.log" 2>&1
   fi
 fi
 result shortcut_approved "$(wait_log "screenshot shortcuts approved by the desktop" 30 && echo yes || echo no)"
@@ -431,6 +431,7 @@ done
 result shortcut_after_relaunch "$(wait_log "screenshot captured" 30 "$before" && echo yes || echo no)"
 stop
 
+[[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
 result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
 cat "$out/result.txt"

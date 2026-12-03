@@ -3,7 +3,7 @@
 // blocks that each have their own colour. Usage: gjs -m target-window.js
 import Gtk from "gi://Gtk?version=4.0";
 
-const app = new Gtk.Application({ application_id: "so.cap.HarnessTarget" });
+const app = new Gtk.Application({ application_id: "org.harness.Target" });
 app.connect("activate", () => {
 	const window = new Gtk.ApplicationWindow({
 		application: app,
