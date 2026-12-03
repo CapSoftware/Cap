@@ -258,7 +258,10 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
         TrayItem::OpenSettings => Some("gear"),
-        TrayItem::Shot(action) => Some(screenshots::symbol(*action, false)),
+        TrayItem::Shot(action) => Some(screenshots::symbol(
+            *action,
+            screenshots::desktop_icons_hidden(),
+        )),
         TrayItem::PinLastScreenshot => Some("pin"),
         _ => None,
     }

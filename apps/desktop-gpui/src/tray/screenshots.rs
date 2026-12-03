@@ -131,6 +131,16 @@ pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
     entries.splice(at..at, block);
 }
 
+/// Whether the desktop icons were hidden when the menu was last built, for
+/// the Show/Hide Desktop Icons row's glyph, which is drawn without `cx`.
+static DESKTOP_ICONS_HIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn desktop_icons_hidden() -> bool {
+    DESKTOP_ICONS_HIDDEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn state(cx: &App) -> ShotMenu {
     let all = MENU_CAPTURE
         .iter()
@@ -144,7 +154,11 @@ pub fn state(cx: &App) -> ShotMenu {
         available: all
             .filter(|action| screenshot_entry::available(*action, cx))
             .collect(),
-        desktop_icons_hidden: screenshot_entry::active(ShotAction::ToggleDesktopIcons, cx),
+        desktop_icons_hidden: {
+            let hidden = screenshot_entry::active(ShotAction::ToggleDesktopIcons, cx);
+            DESKTOP_ICONS_HIDDEN.store(hidden, std::sync::atomic::Ordering::Release);
+            hidden
+        },
     }
 }
 
