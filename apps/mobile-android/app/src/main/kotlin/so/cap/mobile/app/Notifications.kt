@@ -105,7 +105,9 @@ class Notifications(private val context: Context) {
             .setAutoCancel(true)
             .build()
 
-    fun studioSaved(): Notification =
+    fun studioSaved(
+        detail: String = context.getString(R.string.studio_recording_saved_detail)
+    ): Notification =
         builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -116,7 +118,7 @@ class Notifications(private val context: Context) {
                 )
             )
             .setSmallIcon(R.drawable.ic_check_circle)
-            .setContentText(context.getString(R.string.studio_recording_saved_detail))
+            .setContentText(detail)
             .setAutoCancel(true)
             .build()
 

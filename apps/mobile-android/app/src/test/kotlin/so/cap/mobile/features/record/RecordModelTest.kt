@@ -29,6 +29,7 @@ import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.media.CameraCapture.Facing
+import so.cap.media.SegmentWriterException
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.ModelClock
@@ -239,6 +240,28 @@ class RecordModelTest {
             world.session.toasts.current.value?.message,
         )
         world.model.recordingFinished(Result.failure(IllegalStateException()))
+        assertEquals(3.5, world.recordings.job(job.id)?.durationSeconds)
+    }
+
+    @Test
+    fun anEncoderThatNeverFinishesSavesWhatWasKeptAndSaysSo() {
+        val world = world()
+        val job = world.record()
+        world.recordings.add(RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 10), job.id)
+        world.recordings.add(RecordedSegment(RecordingTrack.VIDEO, 2, 1.5, 10), job.id)
+        world.model.stop()
+
+        world.model.recordingFinished(
+            Result.failure(
+                SegmentWriterException(SegmentWriterException.Reason.UNFINISHED, keptSeconds = 3.5)
+            )
+        )
+
+        assertEquals(RecordPhase.Ready, world.model.phase)
+        assertEquals(
+            "Couldn't finish saving, 3 s kept",
+            world.session.toasts.current.value?.message,
+        )
         assertEquals(3.5, world.recordings.job(job.id)?.durationSeconds)
     }
 

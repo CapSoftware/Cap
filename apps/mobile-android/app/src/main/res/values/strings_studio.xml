@@ -57,6 +57,7 @@
     <string name="export_rendering">Rendering your video</string>
     <string name="export_percent">%1$d%%</string>
     <string name="export_cancel">Cancel</string>
+    <string name="studio_recording_kept">Couldn\'t finish saving, %1$d s kept</string>
     <string name="studio_recording_failed">Cap couldn\'t save your Studio recording.</string>
     <string name="studio_recording_unfinished">Cap couldn\'t finish saving your Studio recording. Free up some space, then open Cap to finish it.</string>
     <string name="studio_save_failed">Cap couldn\'t save your changes.</string>
