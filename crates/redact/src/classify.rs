@@ -616,6 +616,29 @@ fn frame_cut(line: &LineContext<'_>) -> Option<Finding> {
     })
 }
 
+/// Whether `text` holds a valid IPv4 address (every group 0 to 255).
+pub fn valid_ipv4(text: &str) -> bool {
+    IPV4.is_match(text)
+}
+
+/// Whether `piece` is a phone number by its own shape alone: a North
+/// American number, or '+' and an international one. A trunk number, or one
+/// found only through its context or runner-up characters, is not.
+pub fn strong_phone(piece: &str) -> bool {
+    let piece = piece.trim();
+    NANP.is_match(piece) || (piece.starts_with('+') && INTERNATIONAL.is_match(piece))
+}
+
+/// Whether `text` is shaped like an IPv4 address, as a misread of one is:
+/// four groups of one to three digits joined by dots.
+pub fn looks_like_dotted_address(text: &str) -> bool {
+    let groups = text.trim().split('.').collect::<Vec<_>>();
+    groups.len() == 4
+        && groups
+            .iter()
+            .all(|g| (1..=3).contains(&g.len()) && g.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Whether a card `finding` on `line` may be spread to other readings as a
 /// known value: when the line's own read (`own`) finds a card there, or the
 /// line runs out of the frame with the visible part of one. A card made only
@@ -804,6 +827,11 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
                     if !starts_phone_prefix(upper_piece) && !starts_phone_prefix(lower_piece) {
                         continue;
                     }
+                    // An IPv4 address (or its start, on a line cut short) is
+                    // a value of its own, never the rest of a phone number.
+                    if dotted_quad_piece(upper_piece) || dotted_quad_piece(lower_piece) {
+                        continue;
+                    }
                 }
                 let already = |found: &[Finding], start: usize, end: usize| {
                     found
@@ -832,6 +860,21 @@ fn join_wrapped_lines(lines: &[LineContext<'_>], results: &mut [Vec<Finding>]) {
     for found in results.iter_mut() {
         *found = resolve_overlaps(std::mem::take(found));
     }
+}
+
+/// Whether `piece` is, between spaces, digits in groups of one to three
+/// joined by dots, two groups at least: an IPv4 address or the start of one.
+fn dotted_quad_piece(piece: &[char]) -> bool {
+    let text = piece.iter().collect::<String>();
+    let groups = text
+        .trim()
+        .trim_end_matches('.')
+        .split('.')
+        .collect::<Vec<_>>();
+    groups.len() >= 2
+        && groups
+            .iter()
+            .all(|g| (1..=3).contains(&g.len()) && g.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether `piece` starts, after spaces, with '+' or '('.

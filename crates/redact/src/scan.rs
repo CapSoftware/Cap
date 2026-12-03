@@ -145,6 +145,11 @@ const NEW_TEXT_CONFIDENCE: f32 = 0.9;
 const NEW_TEXT_MIN_CHARS: usize = 4;
 /// Share of a known string a run from its middle must cover to match.
 const KNOWN_MOST: f32 = 0.6;
+/// A phone read for at most this long, seconds, over characters the same
+/// line shows as a valid IPv4 address for at least [`ADDRESS_MIN`], is a
+/// misread of the address (a line read mid-scroll or as it leaves).
+const MISREAD_MAX: f64 = 0.25;
+const ADDRESS_MIN: f64 = 1.0;
 /// Frame pixels from the left or right edge within which a line is cut by it.
 const EDGE: f32 = 3.0;
 /// Characters of a known string that a line cut by the frame's edge must show
@@ -1096,17 +1101,119 @@ impl Scan {
         }
     }
 
+    /// The phone findings on `identity`'s reads, as (reading, start, end),
+    /// that the line's other reads contradict: a brief read (a line read
+    /// mid-scroll or as it leaves) that is not a phone by its own shape, over
+    /// characters the line shows for much longer as a valid IPv4 address.
+    fn phones_read_over_addresses(
+        &self,
+        identity: &Identity,
+        frame: f64,
+    ) -> HashSet<(u32, usize, usize)> {
+        let mut shown = HashMap::<u32, f64>::new();
+        for run in &identity.runs {
+            *shown.entry(run.reading).or_default() += run.t1 - run.t0 + frame;
+        }
+        let readings = shown.keys().copied().collect::<Vec<_>>();
+        let span_of = |reading: u32, f: &Finding| {
+            let spans = &self.readings[reading as usize].spans;
+            let end = f.end.min(spans.len());
+            (end > f.start).then(|| (spans[f.start].0, spans[end - 1].1))
+        };
+        let text_of = |reading: u32, f: &Finding| {
+            self.readings[reading as usize]
+                .text
+                .chars()
+                .skip(f.start)
+                .take(f.end.saturating_sub(f.start))
+                .collect::<String>()
+        };
+        let mut addresses = Vec::new();
+        for &reading in &readings {
+            for f in self.findings_of(identity, reading) {
+                if f.category == RedactCategory::Ip
+                    && crate::classify::valid_ipv4(&text_of(reading, f))
+                    && let Some(span) = span_of(reading, f)
+                {
+                    addresses.push((reading, span));
+                }
+            }
+        }
+        let mut dropped = HashSet::new();
+        if addresses.is_empty() {
+            return dropped;
+        }
+        // A line its own reads show as a phone by its shape keeps every phone
+        // read: a weaker read of it is the same number read worse.
+        let strong = readings.iter().any(|&reading| {
+            self.readings[reading as usize].own.iter().any(|f| {
+                f.category == RedactCategory::Phone
+                    && crate::classify::strong_phone(&text_of(reading, f))
+            })
+        });
+        if strong {
+            return dropped;
+        }
+        let mut weak = Vec::new();
+        for &reading in &readings {
+            for f in self.findings_of(identity, reading) {
+                if f.category == RedactCategory::Phone
+                    && !crate::classify::strong_phone(&text_of(reading, f))
+                    && crate::classify::looks_like_dotted_address(&text_of(reading, f))
+                    && let Some(span) = span_of(reading, f)
+                {
+                    weak.push((reading, *f, span));
+                }
+            }
+        }
+        let over = |(a, b): (f32, f32), (c, d): (f32, f32)| {
+            b.min(d) - a.max(c) >= (b - a).max(f32::EPSILON) * 0.6
+        };
+        for &(reading, f, span) in &weak {
+            let phone_time = weak
+                .iter()
+                .filter(|&&(_, _, other)| over(span, other))
+                .map(|&(r, _, _)| r)
+                .collect::<HashSet<_>>()
+                .iter()
+                .map(|r| shown[r])
+                .sum::<f64>();
+            let address_time = addresses
+                .iter()
+                .filter(|&&(r, other)| r != reading && over(span, other))
+                .map(|&(r, _)| r)
+                .collect::<HashSet<_>>()
+                .iter()
+                .map(|r| shown[r])
+                .sum::<f64>();
+            if phone_time <= MISREAD_MAX && address_time >= ADDRESS_MIN {
+                dropped.insert((reading, f.start, f.end));
+            }
+        }
+        dropped
+    }
+
     /// Where `category` is hidden on `run`: the sensitive spans of its
     /// reading padded by about a character, or the whole line when this
     /// reading of a sensitive line shows no span of its own (typing,
     /// scrolled half into view, behind another window).
-    fn mask_rect(&self, identity: &Identity, run: &Run, category: RedactCategory) -> Option<Rect> {
+    fn mask_rect(
+        &self,
+        identity: &Identity,
+        run: &Run,
+        category: RedactCategory,
+        dropped: &HashSet<(u32, usize, usize)>,
+    ) -> Option<Rect> {
         let r = run.rect;
         let reading = &self.readings[run.reading as usize];
         let len = reading.spans.len();
         let own = self
             .findings_of(identity, run.reading)
             .filter(|f| f.category == category)
+            .filter(|f| {
+                f.category != RedactCategory::Phone
+                    || !dropped.contains(&(run.reading, f.start, f.end))
+            })
             .filter_map(|f| {
                 let end = f.end.min(len);
                 (end > f.start).then_some((f.start, end))
@@ -1169,13 +1276,22 @@ impl Scan {
                 }
                 owned.resize(regions.len(), false);
             }
+            let dropped = self.phones_read_over_addresses(identity, frame);
             let mut categories = identity
                 .runs
                 .iter()
                 .map(|run| run.reading)
                 .collect::<HashSet<_>>()
                 .into_iter()
-                .flat_map(|reading| self.findings_of(identity, reading).map(|f| f.category))
+                .flat_map(|reading| {
+                    self.findings_of(identity, reading)
+                        .filter(|f| {
+                            f.category != RedactCategory::Phone
+                                || !dropped.contains(&(reading, f.start, f.end))
+                        })
+                        .map(|f| f.category)
+                        .collect::<Vec<_>>()
+                })
                 .collect::<Vec<_>>();
             if categories.is_empty() {
                 continue;
@@ -1213,7 +1329,7 @@ impl Scan {
                 };
                 let mut last_end: Option<f64> = None;
                 for run in &identity.runs {
-                    let Some(rect) = self.mask_rect(identity, run, category) else {
+                    let Some(rect) = self.mask_rect(identity, run, category, &dropped) else {
                         flush(&mut keys);
                         last_end = None;
                         continue;
@@ -3192,6 +3308,147 @@ mod tests {
             whole_words(&chars("Jane Roebuck"), &chars("jane roe")),
             None
         );
+    }
+
+    #[test]
+    fn a_line_settles_phone_against_its_address_reads() {
+        // Each line is read for a while, then another way. A misread of one
+        // frame (mid-scroll) on a line shown for seconds as a valid IPv4
+        // address does not make it a phone; a phone by its own shape, or a
+        // phone shown for seconds before an address takes its place (a table
+        // slot scrolling), stays one.
+        let frame = 1.0 / 30.0;
+        let cases: [(&[(&str, f64)], bool); 7] = [
+            (
+                &[
+                    ("198.51.100.41", 5.0),
+                    ("00.01.800.79", frame),
+                    ("198.51.100.41", 3.0),
+                ],
+                false,
+            ),
+            (&[("198.51.100.69", 5.0), ("00.01.800.00", frame)], false),
+            (&[("02.123.45.67", 4.0)], true),
+            (&[("020.7946.0123", 4.0)], true),
+            (&[("415.555.0132", 4.0)], true),
+            (
+                &[
+                    ("415.555.0132", 3.0),
+                    ("41.55.50.132", frame),
+                    ("415.555.0132", 3.0),
+                ],
+                true,
+            ),
+            (&[("01632 960123", 3.0), ("198.51.100.41", 3.0)], true),
+        ];
+        for (reads, phone) in cases {
+            let mut scan = Scan::new(0, 1000, 500, 960);
+            scan.fps_estimate = 30.0;
+            let end = reads.iter().map(|(_, seconds)| seconds).sum::<f64>();
+            scan.end_time = Some(end);
+            scan.frame_times = (0..(end * 30.0).ceil() as usize + 1)
+                .map(|i| i as f64 / 30.0)
+                .collect();
+            let mut identity = Identity::default();
+            let mut t0 = 0.0;
+            for (index, (text, seconds)) in reads.iter().enumerate() {
+                let own = classify_line(text);
+                let chars = text.chars().count();
+                scan.readings.push(Reading {
+                    text: (*text).into(),
+                    spans: (0..chars)
+                        .map(|i| (i as f32 / chars as f32, (i + 1) as f32 / chars as f32))
+                        .collect(),
+                    own: own.clone(),
+                    cut_left: false,
+                    cut_right: false,
+                    confidence: 0.95,
+                });
+                identity.findings.insert(index as u32, own);
+                identity.runs.push(Run {
+                    t0,
+                    t1: t0 + seconds - frame,
+                    rect: Rect::new(100.0, 100.0, 120.0, 20.0),
+                    reading: index as u32,
+                });
+                t0 += seconds;
+            }
+            scan.identities.push(identity);
+            let found = scan
+                .regions()
+                .iter()
+                .any(|r| r.category == RedactCategory::Phone);
+            assert_eq!(found, phone, "{reads:?}");
+        }
+    }
+
+    /// Whether a phone mask covers time `t` on one line read as `reads`
+    /// (text, seconds shown) one after another.
+    fn settled_phone_at(reads: &[(&str, f64)], t: f64) -> bool {
+        let frame = 1.0 / 30.0;
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.fps_estimate = 30.0;
+        let end = reads.iter().map(|(_, seconds)| seconds).sum::<f64>();
+        scan.end_time = Some(end);
+        scan.frame_times = (0..(end * 30.0).ceil() as usize + 1)
+            .map(|i| i as f64 / 30.0)
+            .collect();
+        let mut identity = Identity::default();
+        let mut t0 = 0.0;
+        for (index, (text, seconds)) in reads.iter().enumerate() {
+            let own = classify_line(text);
+            let chars = text.chars().count();
+            scan.readings.push(Reading {
+                text: (*text).into(),
+                spans: (0..chars)
+                    .map(|i| (i as f32 / chars as f32, (i + 1) as f32 / chars as f32))
+                    .collect(),
+                own: own.clone(),
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            });
+            identity.findings.insert(index as u32, own);
+            identity.runs.push(Run {
+                t0,
+                t1: t0 + seconds - frame,
+                rect: Rect::new(100.0, 100.0, 120.0, 20.0),
+                reading: index as u32,
+            });
+            t0 += seconds;
+        }
+        scan.identities.push(identity);
+        scan.regions()
+            .iter()
+            .filter(|r| r.category == RedactCategory::Phone)
+            .any(|r| r.rect_at(t).is_some())
+    }
+
+    #[test]
+    fn a_brief_weak_read_on_a_line_read_as_a_phone_stays_masked() {
+        // A line read as "415-555-0132" for two seconds, once (one frame) as
+        // a weaker phone, then as an address for two seconds: the weak frame
+        // stays masked as a phone.
+        let frame = 1.0 / 30.0;
+        let reads = [
+            ("415-555-0132", 2.0),
+            ("0415 555 0132", frame),
+            ("198.51.100.41", 2.0),
+        ];
+        assert!(settled_phone_at(&reads, 2.0 + frame / 2.0));
+    }
+
+    #[test]
+    fn a_phone_shown_briefly_in_a_slot_that_shows_an_address_stays_phone() {
+        // A slot that cycles values (a feed, a fast scroll) shows a phone for
+        // one frame between reads of an address: the phone stays masked.
+        let frame = 1.0 / 30.0;
+        let reads = [
+            ("198.51.100.41", 0.75),
+            ("020 7946 0958", frame),
+            ("198.51.100.41", 0.75),
+        ];
+        assert!(settled_phone_at(&reads, 0.75 + frame / 2.0));
     }
 
     #[test]
