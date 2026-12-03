@@ -1809,7 +1809,9 @@ impl OverlayWindow {
             .logical_bounds()
             .map(|bounds| (bounds.position().x(), bounds.position().y()));
         let pointer = display_origin
-            .and_then(|origin| crate::capture_overlay::pointer_on_display(origin, logical));
+            .and_then(|origin| {
+                crate::capture_overlay::pointer_on_display(origin, logical, f64::from(capture_scale))
+            });
         let locked_area = locked_area_for(
             &area_screen,
             logical,

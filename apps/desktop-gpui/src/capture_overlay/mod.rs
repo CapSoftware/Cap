@@ -1243,10 +1243,14 @@ pub fn with_control(modifiers: gpui::Modifiers) -> gpui::Modifiers {
     }
 }
 
-/// Where the pointer is on a display whose top-left is at `origin` (global
-/// points), when it is on it: the crosshair and magnifier show from the
-/// moment the picker opens, before the pointer moves.
-pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+/// Where the pointer is on a display whose top-left is at `origin`, when it
+/// is on it, in the points `size` is in: the crosshair and magnifier show
+/// from the moment the picker opens, before the pointer moves.
+///
+/// `scale` is the display's pixels per point in `origin`'s space: X11 gives
+/// the pointer and `origin` in physical pixels (its capture scale), macOS
+/// in points (1).
+pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32), scale: f64) -> Option<(f32, f32)> {
     #[cfg(target_os = "macos")]
     let global = pointer_location();
     #[cfg(target_os = "linux")]
@@ -1254,7 +1258,8 @@ pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let global: Option<(f64, f64)> = None;
     let (x, y) = global?;
-    let local = ((x - origin.0) as f32, (y - origin.1) as f32);
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    let local = (((x - origin.0) / scale) as f32, ((y - origin.1) / scale) as f32);
     (local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1).then_some(local)
 }
 
