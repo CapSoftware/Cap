@@ -2671,7 +2671,7 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         static SAMPLER: std::cell::RefCell<Option<objc2::rc::Retained<AnyObject>>> =
             const { std::cell::RefCell::new(None) };
     }
-    // One sampler per thread, reused for every pick rather than one per pick.
+    // The sampler must outlive this call while its loupe is on screen; keeping one avoids leaking one per pick.
     SAMPLER.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
