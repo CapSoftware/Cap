@@ -4728,6 +4728,8 @@ save_to_export_location = "Save to \"Export location\""
 seconds = { one = "{count} second", other = "{count} seconds" }
 card_size = "Card size"
 save_button_description_alt = "Press with Alt to choose the destination."
+save_button_description_ask = "Press with ⌥ (option) to save to the export location."
+save_button_description_ask_alt = "Press with Alt to save to the export location."
 appearance_title = "Overlay Appearance"
 behavior_title = "Overlay Behavior"
 

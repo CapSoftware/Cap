@@ -4726,6 +4726,8 @@ save_to_export_location = "Am „Speicherort“ sichern"
 seconds = { one = "{count} Sekunde", other = "{count} Sekunden" }
 card_size = "Kartengröße"
 save_button_description_alt = "Mit Alt klicken, um das Ziel zu wählen."
+save_button_description_ask = "Mit ⌥ (Wahltaste) klicken, um am Speicherort zu sichern."
+save_button_description_ask_alt = "Mit Alt klicken, um am Speicherort zu sichern."
 appearance_title = "Overlay-Darstellung"
 behavior_title = "Overlay-Verhalten"
 

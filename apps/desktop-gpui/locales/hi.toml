@@ -4726,6 +4726,8 @@ save_to_export_location = "\"एक्सपोर्ट लोकेशन\" �
 seconds = { one = "{count} सेकंड", other = "{count} सेकंड" }
 card_size = "कार्ड का आकार"
 save_button_description_alt = "जगह चुनने के लिए Alt के साथ दबाएँ।"
+save_button_description_ask = "एक्सपोर्ट लोकेशन पर सेव करने के लिए ⌥ (option) के साथ दबाएँ।"
+save_button_description_ask_alt = "एक्सपोर्ट लोकेशन पर सेव करने के लिए Alt के साथ दबाएँ।"
 appearance_title = "ओवरले का रूप"
 behavior_title = "ओवरले का व्यवहार"
 
