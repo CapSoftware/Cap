@@ -48,6 +48,7 @@ vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/free-plan-measure-probe", () => ({
 	firstViewDecision: async () => "play",
+	measureFreePlanObjectIfNeeded: vi.fn(),
 }));
 vi.mock("@/lib/share-playback", () => ({
 	canStartPlaybackInHtml: () => false,

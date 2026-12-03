@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	getSharePlaybackSource: vi.fn(),
 	getCustomThumbnailUrl: vi.fn(),
 	firstViewDecision: vi.fn(),
+	measureFreePlanObjectIfNeeded: vi.fn(),
 	after: vi.fn(),
 }));
 
@@ -98,6 +99,7 @@ vi.mock("@/lib/loom-deferred-processing", () => ({
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: mocks.transcribe }));
 vi.mock("@/lib/free-plan-measure-probe", () => ({
 	firstViewDecision: mocks.firstViewDecision,
+	measureFreePlanObjectIfNeeded: mocks.measureFreePlanObjectIfNeeded,
 }));
 vi.mock("@/lib/share-playback", () => ({
 	canStartPlaybackInHtml: mocks.canStartPlaybackInHtml,
@@ -245,6 +247,7 @@ beforeEach(() => {
 			async (_video: unknown, key: string) => `https://cdn.example.com/${key}`,
 		);
 	mocks.firstViewDecision.mockReset().mockResolvedValue("play");
+	mocks.measureFreePlanObjectIfNeeded.mockReset();
 	mocks.after.mockReset();
 });
 

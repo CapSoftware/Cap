@@ -36,7 +36,10 @@ import { cache } from "react";
 import { preconnect, preload } from "react-dom";
 import { type EmbedOptions, parseEmbedOptions } from "@/lib/embed-options";
 import { isVideoOverFreePlanDuration } from "@/lib/free-plan-measure";
-import { firstViewDecision } from "@/lib/free-plan-measure-probe";
+import {
+	firstViewDecision,
+	measureFreePlanObjectIfNeeded,
+} from "@/lib/free-plan-measure-probe";
 import {
 	getPendingLoomProcessing,
 	startDeferredLoomProcessing,
@@ -472,7 +475,18 @@ async function EmbedContent({
 	const initialPlaybackSourcePromise =
 		!video.hasActiveUpload &&
 		(video.source.type === "desktopMP4" || video.source.type === "webMP4")
-			? getSharePlaybackSource(playbackVideo)
+			? getSharePlaybackSource(playbackVideo).then((source) => {
+					if (source && !ownerIsProUser)
+						measureFreePlanObjectIfNeeded(
+							{
+								id: video.id,
+								createdAt: video.createdAt,
+								metadata: video.metadata,
+							},
+							source.key,
+						);
+					return source;
+				})
 			: undefined;
 	const initialPlaybackUrlPromise = initialPlaybackSourcePromise?.then(
 		(source) => source?.url ?? null,
