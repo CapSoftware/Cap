@@ -796,7 +796,13 @@ fn run_capture(
     preview_pixels: (u32, u32),
     mut first: Option<Frame>,
 ) -> AnyDirection {
-    let mut stitcher = AnyDirection::new(MAX_BYTES);
+    // `CAP_GPUI_SCROLL_MAX_BYTES`: a smaller size limit, for testing the full
+    // capture without minutes of scrolling.
+    let max_bytes = std::env::var("CAP_GPUI_SCROLL_MAX_BYTES")
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or(MAX_BYTES);
+    let mut stitcher = AnyDirection::new(max_bytes);
     // `CAP_GPUI_SCROLL_TRACE=<file>`: every frame's step, and for a lost frame
     // the numbers the match decided on.
     let mut trace = std::env::var_os("CAP_GPUI_SCROLL_TRACE")
