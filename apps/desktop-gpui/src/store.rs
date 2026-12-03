@@ -120,7 +120,7 @@ pub struct PersistedState {
     /// shared store reads as a device.
     #[serde(default)]
     pub camera_picture: Option<CameraPictureChoice>,
-    /// Settings > General > Pinned Screenshots. Absent means the defaults.
+    /// Settings > General > Pinned screenshots. Absent means the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_screenshots: Option<crate::pinned_screenshots::PinSettings>,
 }

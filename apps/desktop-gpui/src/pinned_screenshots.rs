@@ -140,7 +140,7 @@ fn pin_level() -> isize {
     1
 }
 
-/// Settings > General > Pinned Screenshots. Kept in `gpui-state.json`
+/// Settings > General > Pinned screenshots. Kept in `gpui-state.json`
 /// under `pinned_screenshots`; a file without it reads as these defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
