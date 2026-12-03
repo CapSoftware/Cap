@@ -921,3 +921,30 @@ fn capture_defaults_follow_the_shared_install_test() {
     }
 }
 
+
+#[cfg(target_os = "linux")]
+#[test]
+fn keys_held_on_x11_reach_the_capture() {
+    use crate::x11_query::Held;
+    let none = with_held_keys(Modifiers::default(), Some(flags_of(Held::default())));
+    assert_eq!(none, Modifiers::default());
+    let held = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            control: true,
+            shift: true,
+            alt: false,
+        })),
+    );
+    let options = CaptureOptions::from_modifiers(&held);
+    assert!(options.copy_to_clipboard && options.skip_preset);
+    assert!(!held.alt);
+    let alt = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            alt: true,
+            ..Held::default()
+        })),
+    );
+    assert!(alt.alt && !alt.control && !alt.shift);
+}

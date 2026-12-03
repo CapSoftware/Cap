@@ -1172,10 +1172,22 @@ fn held_modifier_flags() -> Option<u64> {
         // can show in one before the other.
         Some(unsafe { CGEventSourceFlagsState(0) | CGEventSourceFlagsState(1) })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held().map(flags_of)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
+}
+
+/// X11's held modifiers as the window server flags above.
+#[cfg(target_os = "linux")]
+fn flags_of(held: crate::x11_query::Held) -> u64 {
+    (if held.shift { FLAG_SHIFT } else { 0 })
+        | (if held.control { FLAG_CONTROL } else { 0 })
+        | (if held.alt { FLAG_ALTERNATE } else { 0 })
 }
 
 const FLAG_SHIFT: u64 = 0x0002_0000;

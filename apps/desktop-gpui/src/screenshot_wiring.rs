@@ -306,7 +306,11 @@ fn held_control_shift() -> (bool, bool) {
         };
         (down(VK_CONTROL), down(VK_SHIFT))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held().map_or((false, false), |held| (held.control, held.shift))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         (false, false)
     }
