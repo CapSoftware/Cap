@@ -676,16 +676,19 @@ impl Stitcher {
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
         self.frames = self.frames.saturating_add(1);
-        let latest = self.latest.replace(signature.clone());
         self.too_fast = false;
 
         let Some((prev, prev_signature)) = &self.prev else {
+            self.latest = Some(signature.clone());
             self.prev = Some((frame, signature));
             return Step::Started;
         };
+        // A frame of another size is never kept: later frames are searched
+        // against the latest one, line for line.
         if prev.width != frame.width || prev.height != frame.height {
             return Step::Lost;
         }
+        let latest = self.latest.replace(signature.clone());
 
         let lines = frame.height as usize;
         let (top, bottom) = fixed_bands(prev_signature, &signature);
@@ -715,6 +718,9 @@ impl Stitcher {
             // the content stops or slows down, it can, even before it is
             // back within reach of the capture.
             self.too_fast = latest.is_none_or(|latest| {
+                if latest.len() != signature.len() {
+                    return true;
+                }
                 let (top, bottom) = fixed_bands(&latest, &signature);
                 let still = top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES;
                 !still
@@ -1747,6 +1753,13 @@ mod tests {
             stitcher.push(viewport.frame(50)),
             Step::Moved { shift: 50, .. }
         ));
+        // A shorter frame, then one lost the ordinary way: the latest frame
+        // searched against is still a full-height one.
+        let short = Frame::new(80, 200, vec![0; 80 * 200 * 4]).unwrap();
+        assert_eq!(stitcher.push(short), Step::Lost);
+        assert!(!stitcher.too_fast());
+        assert_eq!(stitcher.push(viewport.frame(1500)), Step::Lost);
+        assert!(stitcher.too_fast());
     }
 
     #[test]
