@@ -2204,16 +2204,19 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         return;
     }
     let reopen = request.clone();
+    let screenshot = request.recording_mode == Mode::Screenshot;
+    // Before the freeze grab and the overlays: cards and the history band
+    // would otherwise be in the frozen frame and under the picker. Pins stay.
+    let cleared = screenshot && clear_captures_for_picker(cx);
     if crate::capture_overlay::freeze_first(
         request.mode,
         request.recording_mode,
-        hide_main_for_picker,
+        move |cx| hide_main_for_picker(cx) | cleared,
         move |cx| open_target_overlays(reopen, cx),
         cx,
     ) {
         return;
     }
-    let screenshot = request.recording_mode == Mode::Screenshot;
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
@@ -2222,6 +2225,40 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         crate::desktop_icons::picker_opened(cx);
     }
     hide_main_for_picker(cx);
+}
+
+/// Whether the screenshot picker took the capture history band down, so a
+/// cancel can bring it back.
+#[derive(Default)]
+struct PickerClearedHistory(bool);
+
+impl Global for PickerClearedHistory {}
+
+/// Hides the screenshot cards, the Studio stack and the capture history band
+/// for a screenshot picker. True when something was on screen.
+fn clear_captures_for_picker(cx: &mut App) -> bool {
+    let studio =
+        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+    let cards = crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx);
+    let history = crate::capture_history::close_now(cx);
+    if history {
+        cx.default_global::<PickerClearedHistory>().0 = true;
+    }
+    studio || cards || history
+}
+
+/// A cancelled screenshot picker puts back what it cleared.
+fn restore_captures_after_cancel(cx: &mut App) {
+    crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    if take_picker_cleared_history(cx) {
+        crate::capture_history::open(cx);
+    }
+}
+
+fn take_picker_cleared_history(cx: &mut App) -> bool {
+    cx.try_global::<PickerClearedHistory>().is_some_and(|cleared| cleared.0)
+        && std::mem::take(&mut cx.global_mut::<PickerClearedHistory>().0)
 }
 
 /// `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
@@ -2450,6 +2487,7 @@ pub fn dismiss_target_overlays(cx: &mut App) {
         return;
     }
     close_target_overlays(cx);
+    restore_captures_after_cancel(cx);
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         view.cancel_deep_link_start();
@@ -8141,6 +8179,7 @@ pub fn screenshot_finished(
         "screenshot finished"
     );
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    take_picker_cleared_history(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         return;
     }

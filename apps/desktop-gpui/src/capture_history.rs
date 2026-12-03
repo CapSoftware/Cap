@@ -617,6 +617,23 @@ pub fn close(cx: &mut App) {
         .ok();
 }
 
+/// Takes the band down at once, without its animation: the screenshot
+/// picker grabs the screen right after. True when it was open.
+pub fn close_now(cx: &mut App) -> bool {
+    close_preview(cx);
+    let Some(handle) = cx
+        .try_global::<HistoryWindows>()
+        .and_then(|windows| windows.band)
+    else {
+        return false;
+    };
+    cx.global_mut::<HistoryWindows>().band = None;
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .ok();
+    true
+}
+
 fn close_preview(cx: &mut App) {
     if !cx.has_global::<HistoryWindows>() {
         return;
