@@ -684,7 +684,7 @@ describe("desktop reupload completion", () => {
 						ETag: "upload",
 						ContentLength: 100,
 						ContentType: storedType,
-						CacheControl: "max-age=60",
+						CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
 						Metadata: { userid: "owner", source: "cap-multipart-upload" },
 					});
 					return { ETag: "upload" };

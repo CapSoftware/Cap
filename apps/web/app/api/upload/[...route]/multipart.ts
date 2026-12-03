@@ -1001,16 +1001,18 @@ app.post(
 						fileKey,
 						storedContentType,
 					);
+					const finishedCacheControl = cacheControlForFinishedUpload(fileKey);
 					if (
 						bucket.provider === "s3" &&
-						storedContentType !== completedContentType
+						(storedContentType !== completedContentType ||
+							(finishedCacheControl !== undefined &&
+								storedCacheControl !== finishedCacheControl))
 					) {
 						console.log(
 							"Performing metadata fix by copying the object to itself...",
 						);
 
-						const cacheControl =
-							cacheControlForFinishedUpload(fileKey) ?? storedCacheControl;
+						const cacheControl = finishedCacheControl ?? storedCacheControl;
 						yield* bucket
 							.copyObject(`${bucket.bucketName}/${fileKey}`, fileKey, {
 								ContentType: completedContentType,
