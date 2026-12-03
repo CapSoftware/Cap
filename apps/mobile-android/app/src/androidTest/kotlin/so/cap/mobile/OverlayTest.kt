@@ -660,8 +660,16 @@ class OverlayTest {
                 BubbleSpot(OverlaySide.RIGHT, 0.0, BubbleSpot.DEFAULT.size)
             )
         }
+        val withoutTall = builtInCutout()
         shell("cmd overlay enable $TALL_CUTOUT")
         try {
+            await { builtInCutout() != withoutTall }
+            // Android 10 applies an overlay change to the window manager straight after posting
+            // it to the display thread, so the window manager can read the old cutout and keep
+            // it. Turning the screen once the display service has the new cutout makes the
+            // window manager read it again.
+            device.setOrientationLeft()
+            device.setOrientationNatural()
             val display = app.getSystemService(DisplayManager::class.java).getDisplay(0)
             await { display.cutout != null }
             startInstant()
@@ -744,6 +752,13 @@ class OverlayTest {
         DISPLAY.find(shell("dumpsys window displays").substringAfter("mDisplayId=0"))!!
             .destructured
             .let { (width, height) -> width.toInt() to height.toInt() }
+
+    private fun builtInCutout(): String =
+        shell("dumpsys display")
+            .lineSequence()
+            .first { it.contains("DisplayDeviceInfo{\"Built-in Screen\"") }
+            .substringAfter(", cutout ", "")
+            .substringBefore(", touch ")
 
     private fun notificationManager(): NotificationManager =
         app.getSystemService(NotificationManager::class.java)
