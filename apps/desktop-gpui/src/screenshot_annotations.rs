@@ -1340,6 +1340,8 @@ pub struct AnnotationState {
     custom_open: bool,
     counter_size_open: bool,
     counter_size_row: BoundsCell,
+    /// One of the editor's own cursors is showing over gpui's.
+    custom_cursor: bool,
     caret_task: Option<gpui::Task<()>>,
 }
 
@@ -1876,19 +1878,10 @@ impl ScreenshotEditorWindow {
                 }
                 creating.samples.push([point.0, point.1]);
             }
-            let points = match (pen, creating.leg_from) {
-                (true, Some(from)) => {
-                    let mut points = crate::screenshot_tools::pen_curve(
-                        &crate::screenshot_tools::pen_samples(&creating.samples[..=from]),
-                    );
-                    points.push(creating.samples[from]);
-                    points.extend(creating.samples.last().copied());
-                    points
-                }
-                (true, None) => crate::screenshot_tools::pen_curve(
-                    &crate::screenshot_tools::pen_samples(&creating.samples),
-                ),
-                (false, _) => creating.samples.clone(),
+            let points = if pen {
+                crate::screenshot_tools::pen_points(&creating.samples, creating.leg_from, true)
+            } else {
+                creating.samples.clone()
             };
             temp.points = Some(points);
             let points = temp.points.as_deref().unwrap_or_default();
@@ -2198,7 +2191,14 @@ impl ScreenshotEditorWindow {
         let styled = annotation.style.is_some();
 
         if annotation.annotation_type == AnnotationType::Draw {
-            let mut raw = annotation.points.clone().unwrap_or_default();
+            let pen = styled
+                && crate::screenshot_tools::kind_of(&annotation).is_none()
+                && self.annotation_state.tools.smooth_drawing;
+            let mut raw = if pen {
+                crate::screenshot_tools::pen_points(&creating.samples, creating.leg_from, false)
+            } else {
+                annotation.points.clone().unwrap_or_default()
+            };
             // A tap is not a stroke (`:443-448`).
             if raw.len() < 2 {
                 cx.notify();
@@ -2213,6 +2213,8 @@ impl ScreenshotEditorWindow {
             } else {
                 if styled && highlighter && self.annotation_state.tools.smooth_drawing {
                     raw = crate::screenshot_tools::smooth_stroke(&raw);
+                }
+                if pen || (styled && highlighter && self.annotation_state.tools.smooth_drawing) {
                     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
                     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
                     for [x, y] in &raw {
@@ -2426,25 +2428,29 @@ impl ScreenshotEditorWindow {
         let handle_size = self.handle_size();
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
-        let cursor = if self
+        let on_grip = self
             .selected()
-            .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some())
-        {
-            Some(CursorStyle::Arrow)
-        } else if !locked
+            .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some());
+        let on_object = !on_grip
+            && !locked
             && (self.press_on_selection(point, window)
-                || self.hit_test_measured(point, handle_size, window).is_some())
-        {
+                || self.hit_test_measured(point, handle_size, window).is_some());
+        // On macOS the grip keeps gpui's own style, so gpui never resets the
+        // badge cursor set over it; elsewhere the nearest system cursor is the arrow.
+        let cursor = if on_object {
             Some(CursorStyle::OpenHand)
+        } else if on_grip && !cfg!(target_os = "macos") {
+            Some(CursorStyle::Arrow)
         } else {
             None
         };
-        match cursor {
-            None => self.show_pen_cursor(),
-            Some(CursorStyle::Arrow) => {
-                tool_bar::set_editor_cursor(tool_bar::EditorCursor::Grip);
-            }
-            Some(_) => {}
+        if on_grip {
+            tool_bar::set_editor_cursor(tool_bar::EditorCursor::Grip);
+            self.annotation_state.custom_cursor = true;
+        } else if !on_object && self.show_pen_cursor() {
+            self.annotation_state.custom_cursor = true;
+        } else if std::mem::take(&mut self.annotation_state.custom_cursor) && !on_object {
+            tool_bar::set_system_cursor(!matches!(self.tool, Tool::Select | Tool::Counter));
         }
         let changed = self.annotation_state.hover.take().is_some()
             || cursor != self.annotation_state.hover_cursor;

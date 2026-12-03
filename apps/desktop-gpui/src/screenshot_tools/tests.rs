@@ -791,3 +791,15 @@ fn shift_snaps_a_pen_leg_to_the_nearest_45_degrees() {
     let (dx, dy) = snap_angle(10., 100.);
     assert!(dx.abs() < 1e-9 && dy > 0.);
 }
+
+#[test]
+fn the_live_pen_reaches_the_pointer_and_the_drawn_one_ends_short() {
+    let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
+    let live = pen_points(&samples, None, true);
+    assert_eq!(live.last(), Some(&[100., 0.]));
+    let drawn = pen_points(&samples, None, false);
+    let end = drawn.last().unwrap();
+    assert!((end[0] - 90.).abs() < 1e-9);
+    let leg = pen_points(&samples, Some(4), false);
+    assert_eq!(leg.last(), Some(&[100., 0.]));
+}

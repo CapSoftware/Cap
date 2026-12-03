@@ -1756,6 +1756,26 @@ pub fn pen_samples(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
     kept
 }
 
+/// The pen's path. Live, it also reaches the newest sample so the stroke keeps
+/// up with the pointer; once drawn it ends on the last kept sample. A ⇧ leg is
+/// straight from where ⇧ was pressed.
+pub fn pen_points(samples: &[[f64; 2]], leg_from: Option<usize>, live: bool) -> Vec<[f64; 2]> {
+    if let Some(from) = leg_from.filter(|from| *from < samples.len()) {
+        let mut points = pen_curve(&pen_samples(&samples[..=from]));
+        points.push(samples[from]);
+        points.extend(samples.last().copied());
+        return points;
+    }
+    let mut points = pen_curve(&pen_samples(samples));
+    if live
+        && let Some(newest) = samples.last()
+        && points.last() != Some(newest)
+    {
+        points.push(*newest);
+    }
+    points
+}
+
 /// A Catmull-Rom curve through the kept samples.
 pub fn pen_curve(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if points.len() < 3 {

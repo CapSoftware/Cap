@@ -211,15 +211,16 @@ fn hex_hsla(value: &str) -> Hsla {
 
 impl ScreenshotEditorWindow {
     /// Puts the pen's own cursor up while Draw or the highlighter is over bare canvas.
-    pub(super) fn show_pen_cursor(&self) {
+    pub(super) fn show_pen_cursor(&self) -> bool {
         let Some((width, height)) = tools::pen_cursor_size(
             self.tool,
             self.annotation_state.tools.stroke_width,
             f64::from(self.annotation_scale().unwrap_or(1.)),
         ) else {
-            return;
+            return false;
         };
         set_editor_cursor(EditorCursor::Pen(width, height));
+        cfg!(target_os = "macos")
     }
 
     pub(super) fn init_tool_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2294,6 +2295,27 @@ pub(super) fn set_editor_cursor(cursor: EditorCursor) {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn set_editor_cursor(_cursor: EditorCursor) {}
+
+/// Puts the canvas's own system cursor back once an editor cursor is no
+/// longer wanted where gpui's style did not change.
+#[cfg(target_os = "macos")]
+pub(super) fn set_system_cursor(crosshair: bool) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        let cursor: *mut AnyObject = if crosshair {
+            msg_send![class!(NSCursor), crosshairCursor]
+        } else {
+            msg_send![class!(NSCursor), arrowCursor]
+        };
+        if !cursor.is_null() {
+            let _: () = msg_send![cursor, set];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn set_system_cursor(_crosshair: bool) {}
 
 /// Cap's own cursor art as SVG: its size in points and the hot spot.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
