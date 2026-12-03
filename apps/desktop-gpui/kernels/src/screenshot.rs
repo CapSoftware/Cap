@@ -662,16 +662,16 @@ fn noisy_pixelate(
                 let row = (y0 + y) as usize * stride;
                 for x in bx..bx + bw {
                     let at = row + (x0 + x) as usize * 4;
-                    for channel in 0..4 {
-                        sum[channel] += u64::from(rgba[at + channel]);
+                    for (total, value) in sum.iter_mut().zip(&rgba[at..at + 4]) {
+                        *total += u64::from(*value);
                     }
                 }
             }
             let count = u64::from(bw * bh).max(1);
             let mut color = [0u8; 4];
-            for channel in 0..4 {
-                let average = (sum[channel] / count) as i32;
-                color[channel] = if channel == 3 {
+            for (channel, (slot, total)) in color.iter_mut().zip(sum).enumerate() {
+                let average = (total / count) as i32;
+                *slot = if channel == 3 {
                     average as u8
                 } else {
                     // Red and blue share their noise, so BGRA (preview) and RGBA
@@ -761,14 +761,13 @@ mod tests {
             for y in by..by + 8 {
                 for x in bx..bx + 8 {
                     let at = (((2 + y) * 40 + 4 + x) * 4) as usize;
-                    for channel in 0..3 {
-                        sum[channel] += i32::from(rgba[at + channel]);
+                    for (total, value) in sum.iter_mut().zip(&rgba[at..at + 3]) {
+                        *total += i32::from(*value);
                     }
                 }
             }
-            for channel in 0..3 {
-                let average = sum[channel] / 64;
-                let delta = i32::from(first[channel]) - average;
+            for (total, value) in sum.iter().zip(first.0.iter()) {
+                let delta = i32::from(*value) - total / 64;
                 assert!(delta.abs() <= REDACT_NOISE, "{delta}");
             }
             assert_eq!(first[3], 255);

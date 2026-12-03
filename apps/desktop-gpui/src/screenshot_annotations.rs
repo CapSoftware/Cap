@@ -1402,7 +1402,13 @@ pub struct AnnotationState {
     held_tool: Option<(Tool, bool)>,
     held_task: Option<gpui::Task<()>>,
     hex_input: Option<Entity<ui::TextInputState>>,
-    favorites_full: bool,
+    picker_hsv: Option<(f32, f32, f32)>,
+    picker_drag: Option<tool_bar::PickerPart>,
+    picker_sv: BoundsCell,
+    picker_hue: BoundsCell,
+    favorite_menu: Option<(String, Point<Pixels>)>,
+    favorite_hover: Option<String>,
+    color_alert: bool,
     picking: bool,
     tool_slider: Option<tool_bar::ToolSlider>,
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
@@ -1900,7 +1906,7 @@ impl ScreenshotEditorWindow {
         };
         // `handleMouseMove` reads `e.shiftKey` off the event; gpui's drag layer
         // hands the position only, so the modifier comes off the window.
-        let shift = window.modifiers().shift;
+        let shift = tool_bar::shift_held(window);
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
@@ -2242,6 +2248,7 @@ impl ScreenshotEditorWindow {
     ) {
         self.end_annotation_slider(cx);
         self.end_tool_slider(cx);
+        self.end_picker_drag(cx);
         self.finish_annotation_gesture(false, window, cx);
         self.finish_reorder(window, cx);
     }

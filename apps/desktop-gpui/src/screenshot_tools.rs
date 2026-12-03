@@ -302,7 +302,50 @@ pub mod keys {
     pub const SHOW_COLOR_NAMES: &str = "showColorNames";
 }
 
-static SAVE_PENDING: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
+type PendingSave = (Map<String, Value>, Vec<FavoriteOp>);
+static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FavoriteOp {
+    Add(String),
+    Remove(String),
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn favorite_ops(before: &[String], after: &[String]) -> Vec<FavoriteOp> {
+    let mut ops: Vec<FavoriteOp> = before
+        .iter()
+        .filter(|color| !after.contains(color))
+        .map(|color| FavoriteOp::Remove(color.clone()))
+        .collect();
+    ops.extend(
+        after
+            .iter()
+            .rev()
+            .filter(|color| !before.contains(color))
+            .map(|color| FavoriteOp::Add(color.clone())),
+    );
+    ops
+}
+
+pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
+    for op in ops {
+        match op {
+            FavoriteOp::Remove(color) => list.retain(|entry| entry != color),
+            FavoriteOp::Add(color) => {
+                if !list.contains(color) && list.len() < FAVORITES_LIMIT {
+                    list.insert(0, color.clone());
+                }
+            }
+        }
+    }
+}
 static SAVE_WRITER: Mutex<()> = Mutex::new(());
 
 pub const SETTINGS_KEYS: [&str; 4] = [
@@ -426,9 +469,18 @@ impl ToolSettings {
         for key in SETTINGS_KEYS {
             map.remove(key);
         }
+        // Saved colours go out as additions and removals against the stored
+        // list, so two open editors cannot drop each other's colours.
+        map.remove(keys::FAVORITES);
+        let before = string_list(saved.get(keys::FAVORITES));
+        let ops = favorite_ops(&before, &self.favorites);
         map.retain(|key, value| saved.get(key) != Some(value));
-        let written: Vec<String> = map.keys().cloned().collect();
-        if map.is_empty() {
+        let mut written: Vec<String> = map.keys().cloned().collect();
+        if !ops.is_empty() {
+            written.push(keys::FAVORITES.to_string());
+            saved.insert(keys::FAVORITES.into(), Value::from(self.favorites.clone()));
+        }
+        if written.is_empty() {
             return written;
         }
         for (key, value) in &map {
@@ -441,19 +493,26 @@ impl ToolSettings {
         // Changes queue in order and the writer drains the queue, so a slow
         // write never puts an older value back over a newer one.
         if let Ok(mut pending) = SAVE_PENDING.lock() {
-            let queued = pending.get_or_insert_with(Map::new);
+            let (queued, queued_ops) = pending.get_or_insert_with(Default::default);
             for (key, value) in map {
                 queued.insert(key, value);
             }
+            queued_ops.extend(ops);
         }
         std::thread::spawn(|| {
             let _writer = SAVE_WRITER.lock();
-            let Some(map) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take()) else {
+            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take())
+            else {
                 return;
             };
             crate::store::update_store_section(SECTION, |section| {
                 for (key, value) in map {
                     section.insert(key, value);
+                }
+                if !ops.is_empty() {
+                    let mut list = string_list(section.get(keys::FAVORITES));
+                    apply_favorite_ops(&mut list, &ops);
+                    section.insert(keys::FAVORITES.into(), Value::from(list));
                 }
                 true
             });
@@ -515,8 +574,7 @@ pub fn size_of(annotation: &Annotation) -> Option<f64> {
     }
 }
 
-/// Snaps a pen leg keeping its length: to a diagonal within 15° of one,
-/// otherwise to the nearest axis (a −27° leg goes flat).
+// The reference flattens a −27° leg, so only legs near a diagonal stay diagonal.
 pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
     let raw = dy.atan2(dx);
@@ -809,6 +867,19 @@ pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
 
 /// A new badge continues the sequence already on the canvas; undo can leave the
 /// saved counter choices out of step with it.
+pub fn counter_sequence(annotations: &[Annotation]) -> Option<(CounterStyle, i64)> {
+    let style = annotations
+        .iter()
+        .rev()
+        .find(|annotation| is_kind(annotation, AnnotationKind::Counter))?
+        .style
+        .as_ref()?;
+    Some((
+        style.counter_style.unwrap_or(CounterStyle::Numbers),
+        style.counter_start.unwrap_or(1),
+    ))
+}
+
 pub fn continue_counters(counter: &mut Annotation, existing: &[Annotation]) {
     let Some(last) = existing
         .iter()
@@ -1400,13 +1471,39 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
             let samples: Vec<(f64, f64)> = (0..=24)
                 .map(|step| quad_point(start, control, end, f64::from(step) / 24.))
                 .collect();
-            Some(
-                samples
-                    .windows(2)
-                    .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach),
-            )
+            let on_shaft = samples
+                .windows(2)
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach);
+            Some(on_shaft || near_stroke_paths(&shape_ops(annotation, 1.), point, tolerance))
         }
     }
+}
+
+fn near_stroke_paths(ops: &[Op], point: (f64, f64), tolerance: f64) -> bool {
+    ops.iter().any(|op| {
+        let Op::Stroke { path, width, .. } = op else {
+            return false;
+        };
+        let reach = tolerance.max(width / 2.);
+        let mut at = (0., 0.);
+        path.iter().any(|cmd| match *cmd {
+            Cmd::Move(x, y) => {
+                at = (x, y);
+                false
+            }
+            Cmd::Line(x, y) => {
+                let hit = distance_to_segment(point, at, (x, y)) <= reach;
+                at = (x, y);
+                hit
+            }
+            // Curves are the shaft, which the caller already checks along the curve.
+            Cmd::Quad(_, _, x, y) | Cmd::Cubic(_, _, _, _, x, y) => {
+                at = (x, y);
+                false
+            }
+            Cmd::Close => false,
+        })
+    })
 }
 
 fn outline_distance(annotation: &Annotation, point: (f64, f64)) -> f64 {
@@ -1794,16 +1891,21 @@ pub const PEN_SAMPLE_STEP: usize = 3;
 const PEN_CURVE_STEPS: usize = 6;
 
 pub fn pen_samples(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let kept: Vec<[f64; 2]> = samples.iter().step_by(PEN_SAMPLE_STEP).copied().collect();
+    // The press, then the first move and every third move after it: a
+    // 30-move stroke ends on move 28, two samples short, as the reference does.
+    let kept: Vec<[f64; 2]> = samples
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index == 0 || index % PEN_SAMPLE_STEP == 1)
+        .map(|(_, sample)| *sample)
+        .collect();
     if kept.len() < 2 && samples.len() >= 2 {
         return vec![samples[0], samples[samples.len() - 1]];
     }
     kept
 }
 
-/// The pen's path. Live, it also reaches the newest sample so the stroke keeps
-/// up with the pointer; once drawn it ends on the last kept sample. A ⇧ leg is
-/// straight from where ⇧ was pressed.
+// The live tail covers Cap's input-to-frame latency; the reference's stroke trails by less.
 pub fn pen_points(samples: &[[f64; 2]], leg_from: Option<usize>, live: bool) -> Vec<[f64; 2]> {
     if let Some(from) = leg_from.filter(|from| *from < samples.len()) {
         let mut points = pen_curve(&pen_samples(&samples[..=from]));
@@ -1886,8 +1988,8 @@ pub const POPOVER_FADE: std::time::Duration = std::time::Duration::from_millis(2
 pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(115);
 pub const POPOVER_FADE_CURVE: (f64, f64, f64, f64) = (0.25, 0.42, 0.35, 0.94);
 // The reference shows a tool's tooltip about 1.59 s after the pointer rests; Cap's hover-to-frame
-// path adds about 60 ms on top of the timer.
-pub const TOOL_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(1530);
+// path adds about 130-170 ms on top of the timer (1622-1636 ms measured at 1460 ms).
+pub const TOOL_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(1420);
 
 pub fn nudge(key: &str, shift: bool) -> Option<(f64, f64)> {
     let step = if shift { 10. } else { 1. };

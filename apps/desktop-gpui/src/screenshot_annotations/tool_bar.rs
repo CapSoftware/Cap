@@ -30,6 +30,15 @@ impl ToolPopover {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PickerPart {
+    Field,
+    Hue,
+}
+
+const PICKER_WIDTH: f32 = 220.;
+const PICKER_FIELD: f32 = 158.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolSlider {
     Intensity,
     Dim,
@@ -192,7 +201,8 @@ fn icon_px(tool: Tool) -> f32 {
         Tool::Circle | Tool::Draw => 13.,
         Tool::Line => 18.,
         Tool::Arrow => 23.,
-        Tool::Mask | Tool::Spotlight => 20.,
+        Tool::Mask => 17.,
+        Tool::Spotlight => 20.,
         Tool::Counter => 14.,
         Tool::Highlighter => 17.,
         Tool::Rectangle | Tool::FilledRectangle | Tool::Text => 15.,
@@ -225,6 +235,12 @@ impl ScreenshotEditorWindow {
         self.tool = settings.tool;
         self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && !this.annotation_state.color_alert {
+                this.dismiss_tool_popover(cx);
+            }
+        })
+        .detach();
         for control in ALL_CONTROLS {
             self.annotation_state
                 .tool_anchors
@@ -376,9 +392,7 @@ impl ScreenshotEditorWindow {
     fn set_text_style(&mut self, style: TextStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.text_style = style;
         self.save_tools();
-        if self.selection_is(Tool::Text)
-            && self.selected().is_some_and(|annotation| annotation.style.is_some())
-        {
+        if self.selection_is(Tool::Text) {
             self.edit_selected_text(
                 move |annotation| {
                     let entry = annotation.style.get_or_insert_with(Default::default);
@@ -427,6 +441,12 @@ impl ScreenshotEditorWindow {
             );
         }
         cx.notify();
+    }
+
+    fn counter_choice(&self) -> (CounterStyle, i64) {
+        let settings = &self.annotation_state.tools;
+        tools::counter_sequence(&self.project.annotations)
+            .unwrap_or((settings.counter_style, settings.counter_start))
     }
 
     fn set_counter_style(
@@ -565,6 +585,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if key == "escape" {
+            self.end_picker_drag(cx);
             if self.annotation_state.tool_popover.take().is_some() {
                 self.annotation_state.popover_fade = None;
                 cx.notify();
@@ -886,9 +907,17 @@ impl ScreenshotEditorWindow {
                 self.dismiss_chrome_popups();
                 self.annotation_state.popover_fade = None;
                 self.annotation_state.own_button_close = false;
-                self.annotation_state.favorites_full = false;
+                self.annotation_state.picker_hsv = None;
+                self.annotation_state.favorite_menu = None;
+                self.annotation_state.favorite_hover = None;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
+                // Another editor may have changed the saved colours since this one loaded them.
+                self.annotation_state.tools.favorites = ToolSettings::load().favorites;
+                self.annotation_state.tools_saved.insert(
+                    tools::keys::FAVORITES.into(),
+                    serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
+                );
                 if popover == ToolPopover::Color
                     && let Some(input) = self.annotation_state.hex_input.clone()
                 {
@@ -1210,7 +1239,24 @@ impl ScreenshotEditorWindow {
             );
             layers.push(self.popover_panel(popover, 1., window, cx));
             if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
-                layers.extend(self.render_counter_size_menu(1., cx));
+                layers.extend(self.render_counter_size_menu(1., window, cx));
+            }
+            if popover == ToolPopover::Color {
+                layers.extend(self.render_favorite_menu(cx));
+            }
+            if let Some(part) = self.annotation_state.picker_drag {
+                layers.push(
+                    ui::Slider::drag_layer(
+                        "screenshot-tool-picker-drag",
+                        cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                            this.apply_picker(part, event.position, window, cx);
+                        }),
+                        cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                            this.end_picker_drag(cx);
+                        }),
+                    )
+                    .into_any_element(),
+                );
             }
         } else if let Some((popover, started)) = self.annotation_state.popover_fade {
             let opacity = tools::popover_fade_opacity(started.elapsed());
@@ -1218,7 +1264,7 @@ impl ScreenshotEditorWindow {
                 window.request_animation_frame();
                 layers.push(self.popover_panel(popover, opacity, window, cx));
                 if popover == ToolPopover::CounterStyle && self.annotation_state.counter_size_open {
-                    layers.extend(self.render_counter_size_menu(opacity, cx));
+                    layers.extend(self.render_counter_size_menu(opacity, window, cx));
                 }
             }
         }
@@ -1331,6 +1377,8 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn dismiss_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
+        self.annotation_state.favorite_menu = None;
+        self.end_picker_drag(cx);
         self.annotation_state.popover_fade = None;
         if self.annotation_state.tool_popover.take().is_some() {
             cx.notify();
@@ -1349,6 +1397,8 @@ impl ScreenshotEditorWindow {
 
     pub(super) fn fade_out_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
+        self.annotation_state.favorite_menu = None;
+        self.end_picker_drag(cx);
         if let Some(popover) = self.annotation_state.tool_popover.take() {
             self.annotation_state.popover_fade = Some((popover, std::time::Instant::now()));
         }
@@ -1358,10 +1408,15 @@ impl ScreenshotEditorWindow {
     fn popover_layout(&self, popover: ToolPopover) -> (f32, Placement) {
         match popover {
             ToolPopover::Color => (
-                if self.annotation_state.tools.show_color_names || self.annotation_state.custom_open {
-                    196.
-                } else {
-                    52.
+                match (
+                    self.annotation_state.tools.show_color_names,
+                    self.annotation_state.custom_open,
+                ) {
+                    (names, true) => {
+                        (if names { 186. } else { 40. }) + 32. + PICKER_WIDTH + 16. + 12.
+                    }
+                    (true, false) => 196.,
+                    (false, false) => 52.,
                 },
                 Placement::Below,
             ),
@@ -1507,6 +1562,224 @@ impl ScreenshotEditorWindow {
         }
 
         let favorites = self.annotation_state.tools.favorites.clone();
+        let hovered = self.annotation_state.favorite_hover.clone();
+        let mut saved = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(SWATCH_PITCH - SWATCH))
+            .pt(px(7.))
+            .pb(px(8.))
+            .px(px(4.));
+        for slot in 0..tools::FAVORITES_LIMIT {
+            let Some(color) = favorites.get(slot).cloned() else {
+                saved = saved.child(
+                    div()
+                        .size(px(SWATCH))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme.gray_7),
+                );
+                continue;
+            };
+            let selected = current.eq_ignore_ascii_case(&color);
+            let (pick, menu, hover, remove) =
+                (color.clone(), color.clone(), color.clone(), color.clone());
+            let show_badge = hovered.as_deref() == Some(color.as_str());
+            saved = saved.child(
+                div()
+                    .id(SharedString::from(format!("screenshot-tool-favorite-{slot}")))
+                    .relative()
+                    .child(swatch(&color, selected))
+                    .when(show_badge, |this| {
+                        this.child(
+                            div()
+                                .id(SharedString::from(format!("screenshot-tool-favorite-x-{slot}")))
+                                .absolute()
+                                .left(px(-4.))
+                                .top(px(-4.))
+                                .size(px(13.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_1()
+                                .border_color(gpui::white())
+                                .bg(gpui::rgb(0x3a3a3c))
+                                .child(svg().path("icons/x.svg").size(px(7.)).text_color(gpui::white()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_favorite(&remove, cx);
+                                })),
+                        )
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        let state = &mut this.annotation_state;
+                        if *hovered {
+                            state.favorite_hover = Some(hover.clone());
+                        } else if state.favorite_hover.as_deref() == Some(hover.as_str()) {
+                            state.favorite_hover = None;
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.annotation_state.favorite_menu = Some((menu.clone(), event.position));
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.annotation_state.picker_hsv = None;
+                        this.set_tool_color(pick.clone(), window, cx);
+                        this.sync_hex_field(cx);
+                    })),
+            );
+        }
+        let collapse = div()
+            .id("screenshot-tool-picker-collapse")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(SWATCH))
+            .rounded_full()
+            .bg(theme.gray_4)
+            .hover(|style| style.bg(theme.gray_5))
+            .child(svg().path("icons/chevron-left.svg").size(px(12.)).text_color(theme.gray_12))
+            .on_click(cx.listener(|this, _, _window, cx| {
+                cx.stop_propagation();
+                this.annotation_state.custom_open = false;
+                cx.notify();
+            }));
+        let saved = saved.child(
+            div()
+                .h(px(1.))
+                .w(px(SWATCH + 2.))
+                .mt(px(8. - (SWATCH_PITCH - SWATCH)))
+                .mb(px(9. - (SWATCH_PITCH - SWATCH)))
+                .bg(theme.gray_5),
+        );
+        div()
+            .flex()
+            .flex_row()
+            .child(column)
+            .child(saved.child(collapse))
+            .child(self.render_picker_pane(&current, cx))
+            .into_any_element()
+    }
+
+    fn picker_hsv(&self, current: &str) -> (f32, f32, f32) {
+        self.annotation_state.picker_hsv.unwrap_or_else(|| {
+            let rgb = hex_to_rgb(current).map_or([0, 0, 0], |rgba| [rgba[0], rgba[1], rgba[2]]);
+            ui::rgb_to_hsv(rgb)
+        })
+    }
+
+    fn render_picker_pane(&self, current: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (hue, sat, val) = self.picker_hsv(current);
+        let rgb = ui::hsv_to_rgb(hue, sat, val);
+        let hue_rgb = ui::hsv_to_rgb(hue, 1., 1.);
+        let color = |rgb: [u8; 3]| -> Hsla { gpui::rgb(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])).into() };
+        let sv_cell = self.annotation_state.picker_sv.clone();
+        let hue_cell = self.annotation_state.picker_hue.clone();
+        const HUE_LEGS: [([u8; 3], [u8; 3]); 6] = [
+            ([255, 0, 0], [255, 255, 0]),
+            ([255, 255, 0], [0, 255, 0]),
+            ([0, 255, 0], [0, 255, 255]),
+            ([0, 255, 255], [0, 0, 255]),
+            ([0, 0, 255], [255, 0, 255]),
+            ([255, 0, 255], [255, 0, 0]),
+        ];
+        let field = div()
+            .id("screenshot-tool-picker-sv")
+            .relative()
+            .w(px(PICKER_WIDTH))
+            .h(px(PICKER_FIELD))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .bg(gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(gpui::white(), 0.),
+                gpui::linear_color_stop(color(hue_rgb), 1.),
+            ))
+            .child(
+                canvas(move |bounds, _, _| sv_cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(div().size_full().bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::transparent_black(), 0.),
+                gpui::linear_color_stop(gpui::black(), 1.),
+            )))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(sat * PICKER_WIDTH - 7.))
+                    .top(px((1. - val) * PICKER_FIELD - 7.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(gpui::white())
+                    .bg(color(rgb)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_picker_drag(PickerPart::Field, event.position, window, cx);
+                }),
+            );
+        let rail = div()
+            .id("screenshot-tool-picker-hue")
+            .relative()
+            .flex_1()
+            .h(px(10.))
+            .child(
+                canvas(move |bounds, _, _| hue_cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .size_full()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .children(HUE_LEGS.iter().map(|(from, to)| {
+                        div().flex_1().h_full().bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(color(*from), 0.),
+                            gpui::linear_color_stop(color(*to), 1.),
+                        ))
+                    })),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(gpui::relative(hue / 360.))
+                    .ml(px(-7.))
+                    .top(px(-2.))
+                    .size(px(14.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(gpui::white())
+                    .bg(color(hue_rgb)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_picker_drag(PickerPart::Hue, event.position, window, cx);
+                }),
+            );
         let icon_button = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
@@ -1515,26 +1788,43 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .size(px(26.))
                 .rounded(px(6.))
-                .bg(theme.gray_3)
                 .hover(|style| style.bg(theme.gray_4))
                 .child(svg().path(icon).size(px(14.)).text_color(theme.gray_12))
         };
-        let mut custom = div()
+        div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(8.))
-            .pb(px(8.))
+            .gap(px(14.))
+            .p(px(8.))
+            .w(px(PICKER_WIDTH + 16.))
+            .child(field)
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(10.))
+                    .child(rail)
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(ui::preview_ring(rgb))
+                            .bg(color(rgb)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
                     .children(self.annotation_state.hex_input.as_ref().map(|input| {
-                        div().w(px(96.)).child(
+                        div().flex_1().child(
                             ui::TextInput::plain(&theme, "screenshot-tool-hex", input)
-                                .height(px(26.))
+                                .height(px(24.))
                                 .text_size(px(12.)),
                         )
                     }))
@@ -1548,70 +1838,188 @@ impl ScreenshotEditorWindow {
                                 cx.stop_propagation();
                                 this.start_eyedropper(window, cx);
                             })),
-                    )
-                    .child(
-                        icon_button("screenshot-tool-favorite-add", "icons/plus.svg")
-                            .tooltip(move |_window, cx| {
-                                ui::Tooltip::new(&theme, tr::screenshot_tools::color::save_color())
-                                    .view(cx)
-                            })
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                cx.stop_propagation();
-                                let color = this.current_color();
-                                let settings = &mut this.annotation_state.tools;
-                                this.annotation_state.favorites_full =
-                                    tools::add_favorite(&mut settings.favorites, &color).is_err();
-                                this.save_tools();
-                                cx.notify();
-                            })),
                     ),
-            );
-        if !favorites.is_empty() {
-            let mut row = div().flex().flex_row().flex_wrap().gap(px(6.));
-            for color in favorites {
-                let selected = current.eq_ignore_ascii_case(&color);
-                let pick = color.clone();
-                let remove = color.clone();
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("screenshot-tool-favorite-{color}")))
-                        .child(swatch(&color, selected))
-                        .tooltip(move |_window, cx| {
-                            ui::Tooltip::new(&theme, tr::screenshot_tools::color::remove_hint())
-                                .view(cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if window.modifiers().alt {
-                                this.annotation_state
-                                    .tools
-                                    .favorites
-                                    .retain(|entry| *entry != remove);
-                                this.annotation_state.favorites_full = false;
-                                this.save_tools();
-                                cx.notify();
-                                return;
-                            }
-                            this.set_tool_color(pick.clone(), window, cx);
-                        })),
-                );
-            }
-            custom = custom.child(row);
-        }
-        if self.annotation_state.favorites_full {
-            custom = custom.child(
+            )
+            .child(div().h(px(1.)).w_full().bg(theme.gray_5))
+            .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(theme.gray_11)
-                    .child(tr::screenshot_tools::color::favorites_full()),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .child(column)
-            .child(custom)
+                    .id("screenshot-tool-favorite-add")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .h(px(32.))
+                    .rounded_full()
+                    .bg(theme.blue_9)
+                    .hover(|style| style.bg(theme.blue_10))
+                    .text_size(px(13.))
+                    .text_color(gpui::white())
+                    .child(svg().path("icons/plus.svg").size(px(12.)).text_color(gpui::white()))
+                    .child(tr::screenshot_tools::color::add_to_my_colors())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.add_current_to_favorites(window, cx);
+                    })),
+            )
             .into_any_element()
+    }
+
+    fn sync_hex_field(&mut self, cx: &mut Context<Self>) {
+        if let Some(input) = self.annotation_state.hex_input.clone() {
+            let color = self.current_color();
+            input.update(cx, |input, cx| input.set_text(color, cx));
+            self.annotation_state.hex_edited = false;
+        }
+    }
+
+    fn begin_picker_drag(
+        &mut self,
+        part: PickerPart,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotation_state.picker_drag.is_none() {
+            self.history.pause();
+        }
+        self.annotation_state.picker_drag = Some(part);
+        self.apply_picker(part, position, window, cx);
+    }
+
+    fn apply_picker(
+        &mut self,
+        part: PickerPart,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.current_color();
+        let (mut hue, mut sat, mut val) = self.picker_hsv(&current);
+        let cell = match part {
+            PickerPart::Field => &self.annotation_state.picker_sv,
+            PickerPart::Hue => &self.annotation_state.picker_hue,
+        };
+        let Some(bounds) = cell.get() else {
+            return;
+        };
+        let fx = ((f32::from(position.x) - f32::from(bounds.origin.x))
+            / f32::from(bounds.size.width).max(1.))
+        .clamp(0., 1.);
+        let fy = ((f32::from(position.y) - f32::from(bounds.origin.y))
+            / f32::from(bounds.size.height).max(1.))
+        .clamp(0., 1.);
+        match part {
+            PickerPart::Field => {
+                sat = fx;
+                val = 1. - fy;
+            }
+            PickerPart::Hue => hue = fx * 360.,
+        }
+        self.annotation_state.picker_hsv = Some((hue, sat, val));
+        let hex = tools::hex(ui::hsv_to_rgb(hue, sat, val));
+        self.set_tool_color(hex, window, cx);
+        self.sync_hex_field(cx);
+    }
+
+    pub(super) fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
+        if self.annotation_state.picker_drag.take().is_some() {
+            self.history.resume(&self.project);
+        }
+        cx.notify();
+    }
+
+    fn add_current_to_favorites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let color = self.current_color();
+        let favorites = &mut self.annotation_state.tools.favorites;
+        if tools::add_favorite(favorites, &color).is_ok() {
+            self.save_tools();
+            cx.notify();
+            return;
+        }
+        self.annotation_state.color_alert = true;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            tr::screenshot_tools::color::limit_title(),
+            Some(tr::screenshot_tools::color::limit_message()),
+            &[gpui::PromptButton::ok(tr::common::ok())],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = answer.await;
+            this.update(cx, |this, cx| {
+                this.annotation_state.color_alert = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_favorite(&mut self, color: &str, cx: &mut Context<Self>) {
+        self.annotation_state.tools.favorites.retain(|entry| entry != color);
+        if self.annotation_state.favorite_hover.as_deref() == Some(color) {
+            self.annotation_state.favorite_hover = None;
+        }
+        self.annotation_state.favorite_menu = None;
+        self.save_tools();
+        cx.notify();
+    }
+
+    fn update_favorite(&mut self, color: &str, cx: &mut Context<Self>) {
+        let current = self.current_color();
+        let favorites = &mut self.annotation_state.tools.favorites;
+        if let Some(index) = favorites.iter().position(|entry| entry == color)
+            && !favorites.iter().any(|entry| entry.eq_ignore_ascii_case(&current))
+        {
+            favorites[index] = current;
+        }
+        self.annotation_state.favorite_menu = None;
+        self.save_tools();
+        cx.notify();
+    }
+
+    fn render_favorite_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (color, at) = self.annotation_state.favorite_menu.clone()?;
+        let theme = self.theme;
+        let (update, delete) = (color.clone(), color);
+        Some(
+            div()
+                .id("screenshot-tool-favorite-menu")
+                .occlude()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(px(200.))
+                .p(px(POPOVER_INSET))
+                .rounded(px(POPOVER_RADIUS))
+                .border_1()
+                .border_color(theme.gray_5)
+                .bg(theme.gray_2)
+                .shadow_lg()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(self.popover_row(
+                    SharedString::from("screenshot-tool-favorite-update"),
+                    28.,
+                    div()
+                        .px(px(10.))
+                        .child(tr::screenshot_tools::color::update_with_current())
+                        .into_any_element(),
+                    move |this, _window, cx| this.update_favorite(&update, cx),
+                    cx,
+                ))
+                .child(self.popover_row(
+                    SharedString::from("screenshot-tool-favorite-delete"),
+                    28.,
+                    div()
+                        .px(px(10.))
+                        .child(tr::screenshot_tools::color::delete())
+                        .into_any_element(),
+                    move |this, _window, cx| this.remove_favorite(&delete, cx),
+                    cx,
+                ))
+                .into_any_element(),
+        )
     }
 
     fn on_tool_hex_event(
@@ -1633,6 +2041,7 @@ impl ScreenshotEditorWindow {
                 if std::mem::take(&mut self.annotation_state.hex_edited)
                     && let Some(color) = tools::normalize_hex(&text)
                 {
+                    self.annotation_state.picker_hsv = None;
                     self.set_tool_color(color, window, cx);
                 }
             }
@@ -1650,6 +2059,7 @@ impl ScreenshotEditorWindow {
             cx.spawn_in(window, async move |this, cx| {
                 if let Ok(rgb) = receive.await {
                     this.update_in(cx, |this, window, cx| {
+                        this.annotation_state.picker_hsv = None;
                         this.set_tool_color(tools::hex(rgb), window, cx);
                     })
                     .ok();
@@ -1952,8 +2362,7 @@ impl ScreenshotEditorWindow {
     fn render_counter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let size_row = self.annotation_state.counter_size_row.clone();
-        let style = self.annotation_state.tools.counter_style;
-        let start = self.annotation_state.tools.counter_start;
+        let (style, start) = self.counter_choice();
         let mut column = div().flex().flex_col();
         for entry in COUNTER_STYLES {
             let selected = entry == style;
@@ -1970,7 +2379,7 @@ impl ScreenshotEditorWindow {
                     .child(counter_style_sample(entry))
                     .into_any_element(),
                 move |this, window, cx| {
-                    let start = this.annotation_state.tools.counter_start;
+                    let (_, start) = this.counter_choice();
                     this.set_counter_style(entry, start, window, cx);
                 },
                 cx,
@@ -1989,9 +2398,8 @@ impl ScreenshotEditorWindow {
                 .child(svg().path(icon).size(px(10.)).text_color(theme.gray_12))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    let tools = &this.annotation_state.tools;
-                    let (style, start) = (tools.counter_style, tools.counter_start + delta);
-                    this.set_counter_style(style, start, window, cx);
+                    let (style, start) = this.counter_choice();
+                    this.set_counter_style(style, start + delta, window, cx);
                 }))
         };
         column = column
@@ -2082,7 +2490,12 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    fn render_counter_size_menu(&self, opacity: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_counter_size_menu(
+        &self,
+        opacity: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let row = self.annotation_state.counter_size_row.get()?;
         let theme = self.theme;
         let current = self
@@ -2118,7 +2531,14 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-tool-counter-sizes")
                 .occlude()
                 .absolute()
-                .left(row.origin.x + row.size.width + px(10.))
+                .left({
+                    let right = row.origin.x + row.size.width + px(10.);
+                    if right + px(76. + 8.) > window.viewport_size().width {
+                        row.origin.x - px(10. + 76.)
+                    } else {
+                        right
+                    }
+                })
                 .top(row.origin.y - px(4.))
                 .w(px(76.))
                 .p(px(POPOVER_INSET))
@@ -2231,15 +2651,22 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         };
         let _ = send.send(rgb);
     });
-    unsafe {
-        let sampler: Option<objc2::rc::Retained<AnyObject>> =
-            msg_send![class!(NSColorSampler), new];
-        let Some(sampler) = sampler else {
-            return;
-        };
-        let _: () = msg_send![&*sampler, showSamplerWithSelectionHandler: &*handler];
-        std::mem::forget(sampler);
+    thread_local! {
+        static SAMPLER: std::cell::RefCell<Option<objc2::rc::Retained<AnyObject>>> =
+            const { std::cell::RefCell::new(None) };
     }
+    // One sampler per thread, reused for every pick rather than one per pick.
+    SAMPLER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = unsafe { msg_send![class!(NSColorSampler), new] };
+        }
+        if let Some(sampler) = slot.as_ref() {
+            unsafe {
+                let _: () = msg_send![&**sampler, showSamplerWithSelectionHandler: &*handler];
+            }
+        }
+    });
 }
 
 struct ToolTooltip {
@@ -2342,6 +2769,23 @@ pub(super) fn set_editor_cursor(cursor: EditorCursor) {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn set_editor_cursor(_cursor: EditorCursor) {}
+
+/// ⇧ from the system-wide state as well as the event, so a ⇧ held before the
+/// drag still counts when the drag events themselves carry no flags.
+pub(super) fn shift_held(window: &Window) -> bool {
+    if window.modifiers().shift {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{class, msg_send};
+        const NS_EVENT_MODIFIER_FLAG_SHIFT: usize = 1 << 17;
+        let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+        flags & NS_EVENT_MODIFIER_FLAG_SHIFT != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
 
 /// Puts the canvas's own system cursor back once an editor cursor is no
 /// longer wanted where gpui's style did not change.

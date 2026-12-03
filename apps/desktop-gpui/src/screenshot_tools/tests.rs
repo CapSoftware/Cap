@@ -716,11 +716,14 @@ fn shift_squares_a_shape_to_the_pointer_distance_over_root_two() {
 fn the_pen_keeps_every_third_sample_and_ends_on_the_last_kept() {
     let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
     let kept = pen_samples(&samples);
-    assert_eq!(kept, [[0., 0.], [30., 0.], [60., 0.], [90., 0.]]);
+    assert_eq!(kept, [[0., 0.], [10., 0.], [40., 0.], [70., 0.], [100., 0.]]);
     let curve = pen_curve(&kept);
     assert_eq!(curve.first(), Some(&[0., 0.]));
     let end = curve.last().unwrap();
-    assert!((end[0] - 90.).abs() < 1e-9 && end[1].abs() < 1e-9);
+    assert!((end[0] - 100.).abs() < 1e-9 && end[1].abs() < 1e-9);
+    // 30 moves of 10 pt end on move 28: 20 pt short, about 17 with the round cap.
+    let thirty: Vec<[f64; 2]> = (0..=30).map(|i| [f64::from(i) * 10., 0.]).collect();
+    assert_eq!(pen_samples(&thirty).last(), Some(&[280., 0.]));
     assert_eq!(pen_samples(&samples[..2]), [[0., 0.], [10., 0.]]);
 }
 
@@ -794,14 +797,14 @@ fn shift_snaps_a_pen_leg_to_the_nearest_45_degrees() {
 
 #[test]
 fn the_live_pen_reaches_the_pointer_and_the_drawn_one_ends_short() {
-    let samples: Vec<[f64; 2]> = (0..11).map(|i| [f64::from(i) * 10., 0.]).collect();
+    let samples: Vec<[f64; 2]> = (0..12).map(|i| [f64::from(i) * 10., 0.]).collect();
     let live = pen_points(&samples, None, true);
-    assert_eq!(live.last(), Some(&[100., 0.]));
+    assert_eq!(live.last(), Some(&[110., 0.]));
     let drawn = pen_points(&samples, None, false);
     let end = drawn.last().unwrap();
-    assert!((end[0] - 90.).abs() < 1e-9);
+    assert!((end[0] - 100.).abs() < 1e-9);
     let leg = pen_points(&samples, Some(4), false);
-    assert_eq!(leg.last(), Some(&[100., 0.]));
+    assert_eq!(leg.last(), Some(&[110., 0.]));
 }
 
 #[test]
@@ -849,4 +852,58 @@ fn a_new_badge_continues_the_counters_on_the_canvas() {
     continue_counters(&mut next, std::slice::from_ref(&first));
     let labels = counter_labels(&[first, next]);
     assert_eq!(labels["b"], "2");
+}
+
+#[test]
+fn a_thin_curved_arrow_is_hit_on_its_head() {
+    let mut settings = settings();
+    settings.arrow_style = ArrowStyle::Curved;
+    settings.stroke_width = 1.;
+    let mut arrow = new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
+    arrow.width = 200.;
+    arrow.stroke_width = 1.;
+    let head: Vec<(f64, f64)> = shape_ops(&arrow, 1.)
+        .iter()
+        .skip(1)
+        .flat_map(|op| op.path().iter())
+        .filter_map(|cmd| match *cmd {
+            Cmd::Move(x, y) | Cmd::Line(x, y) => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    let tip = head.iter().copied().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+    assert!(tip.1.abs() > 3., "{tip:?}");
+    assert_eq!(hit_styled(&arrow, tip, 2.), Some(true));
+}
+
+#[test]
+fn the_counter_menu_reads_the_canvas() {
+    let mut roman = counter("a");
+    let entry = roman.style.as_mut().unwrap();
+    entry.counter_style = Some(CounterStyle::Roman);
+    entry.counter_start = Some(10);
+    assert_eq!(counter_sequence(&[roman]), Some((CounterStyle::Roman, 10)));
+    assert_eq!(counter_sequence(&[create(Tool::Rectangle, (0., 0.))]), None);
+}
+
+#[test]
+fn a_bowed_arrow_is_not_hit_on_its_chord() {
+    let mut settings = settings();
+    settings.arrow_style = ArrowStyle::Curved;
+    let mut arrow = new_annotation(Tool::Arrow, &settings, (0., 0.), "a".into()).unwrap();
+    arrow.width = 200.;
+    arrow.style.as_mut().unwrap().bend = Some(0.5);
+    assert_eq!(hit_styled(&arrow, (100., 0.), 2.), Some(false));
+}
+
+#[test]
+fn saved_colours_from_two_editors_merge() {
+    let stored = vec!["#111111".to_string()];
+    let ops = favorite_ops(&[], &["#222222".to_string()]);
+    let mut list = stored.clone();
+    apply_favorite_ops(&mut list, &ops);
+    assert_eq!(list, ["#222222", "#111111"]);
+    let removal = favorite_ops(&list, &["#111111".to_string()]);
+    apply_favorite_ops(&mut list, &removal);
+    assert_eq!(list, ["#111111"]);
 }
