@@ -195,8 +195,7 @@ class OverlayTest {
         val total = SystemClock.elapsedRealtime() - started
 
         assertNull(device.findObject(By.desc(BUBBLE)))
-        val completion =
-            relay.bodies.entries.single { it.key.endsWith("/complete") }.value.let(::JSONObject)
+        val completion = JSONObject(waitFor { relay.completed.await() })
         val recorded = completion.getDouble("durationSeconds")
         assertTrue("paused $paused ms", paused >= AUTO_HIDE_MILLIS)
         assertTrue("recorded $recorded s", recorded > 0.5)

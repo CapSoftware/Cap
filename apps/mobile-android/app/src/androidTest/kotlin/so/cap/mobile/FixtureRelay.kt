@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -57,6 +58,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
     val requests = CopyOnWriteArrayList<String>()
     val bodies = ConcurrentHashMap<String, String>()
     val stored = ConcurrentHashMap<String, ByteArray>()
+    val completed = CompletableDeferred<String>()
 
     @Volatile var pageSize: Int? = null
 
@@ -203,7 +205,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 val targets = JSONObject().put("uploads", uploads).toString()
                 return Reply(200, "application/json", targets.toByteArray())
             }
-            if (target.endsWith("/complete")) return success()
+            if (target.endsWith("/complete")) {
+                completed.complete(String(body))
+                return success()
+            }
         }
         if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
             stored[target.removePrefix("/storage/")] = body
