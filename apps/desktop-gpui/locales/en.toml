@@ -4681,7 +4681,7 @@ title = "Output"
 
 [screenshot_output.export]
 choose = "Choose…"
-description = "Set the default save location used when saving from the quick access overlay, After Capture, and other Save actions across the app."
+description = "Set the default save location used when saving from the Quick access overlay, After capture, and other save actions across the app."
 desktop = "Desktop"
 location = "Export location"
 title = "Export"
