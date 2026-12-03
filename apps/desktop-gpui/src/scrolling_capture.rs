@@ -40,6 +40,9 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
+/// Done leaves everything on screen this long, then clears it in one frame,
+/// as the reference does (about 160 ms after the mouse-up).
+const DONE_HOLD: Duration = Duration::from_millis(95);
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
@@ -1859,6 +1862,13 @@ fn release_desktop_icons(cx: &mut App) {
 }
 
 fn cancel(cx: &mut App) {
+    // Done already took the capture; its panels go once it is held on screen.
+    let finishing = cx
+        .try_global::<SessionWindows>()
+        .is_some_and(|windows| windows.session.read(cx).phase == Phase::Finishing);
+    if finishing {
+        return;
+    }
     let Some(session) = close_windows(cx) else {
         return;
     };
@@ -1894,7 +1904,6 @@ fn done(cx: &mut App) {
         return;
     };
     let target = session.read(cx).target.clone();
-    close_windows(cx);
     let task = cx.background_executor().spawn(async move {
         let stitcher = worker.join().ok()?;
         let stitched = stitcher.finish()?;
@@ -1907,6 +1916,10 @@ fn done(cx: &mut App) {
             .map(image::DynamicImage::ImageRgb8)
     });
     cx.spawn(async move |cx| {
+        cx.background_executor().timer(DONE_HOLD).await;
+        cx.update(|cx| {
+            close_windows(cx);
+        });
         let image = task.await;
         cx.update(|cx| release_desktop_icons(cx));
         cx.update(|cx| match image {
@@ -2295,6 +2308,12 @@ impl Bar {
     }
 }
 
+/// The arrow and check glyphs fill less of their box than the cross, so
+/// they draw larger to match the reference's measured glyphs.
+fn icon_size(icon: &str) -> f32 {
+    if icon == "icons/x.svg" { 10. } else { 13. }
+}
+
 fn bar_button(
     id: &'static str,
     icon: &'static str,
@@ -2324,12 +2343,12 @@ fn bar_button(
         .bg(bg)
         .hover(move |style| style.bg(hover))
         .cursor_pointer()
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .font_family(crate::theme::UI_FONT)
         .locale_font()
-        .child(svg().path(icon).size(px(10.)).text_color(fg))
+        .child(svg().path(icon).size(px(icon_size(icon))).text_color(fg))
         .child(text)
 }
 
@@ -2376,18 +2395,15 @@ impl Render for Bar {
                             cx.defer(|cx| open_guide(GuideThen::StartCapture, None, cx));
                         }),
                 ),
-            Phase::Capturing | Phase::Finishing => row
-                .when(phase == Phase::Finishing, |this| this.opacity(0.6))
-                .child(cancel_button())
-                .child(
-                    bar_button(
-                        "scrolling-capture-done",
-                        "icons/check.svg",
-                        tr::scrolling_capture::done(),
-                        true,
-                    )
-                    .on_click(|_, _, cx| cx.defer(done)),
-                ),
+            Phase::Capturing | Phase::Finishing => row.child(cancel_button()).child(
+                bar_button(
+                    "scrolling-capture-done",
+                    "icons/check.svg",
+                    tr::scrolling_capture::done(),
+                    true,
+                )
+                .on_click(|_, _, cx| cx.defer(done)),
+            ),
         }
     }
 }
