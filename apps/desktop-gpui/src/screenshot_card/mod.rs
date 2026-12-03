@@ -3156,6 +3156,31 @@ mod editor_done_tests {
     use super::*;
     use gpui::AppContext as _;
 
+    /// The recording picker puts the cards away (they sit above its corner)
+    /// and a cancel or the recording's start brings them back.
+    #[gpui::test]
+    fn the_recording_picker_puts_cards_away_and_back(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("original.png");
+        image::RgbaImage::new(4, 4).save(&png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(png.clone(), true, cx));
+            stack
+        });
+        cx.update(crate::app_windows::hide_cards_for_recording_picker);
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| assert!(stack.hidden(), "away under the picker"));
+        cx.update(crate::app_windows::restore_cards_after_recording_picker);
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| assert!(!stack.hidden(), "back after it"));
+        // A second restore does nothing more.
+        cx.update(crate::app_windows::restore_cards_after_recording_picker);
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| assert_eq!(stack.cards.len(), 1));
+    }
+
     /// Annotate, then Done: the editor hands the card its edited image. The
     /// card stays open and shows, copies, saves and drags the edit.
     #[gpui::test]

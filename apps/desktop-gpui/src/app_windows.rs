@@ -695,6 +695,9 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             } else {
                 crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
             }
+            // The cards the recording picker put away come back with the
+            // recording (out of it where windows can be excluded).
+            restore_cards_after_recording_picker(cx);
         }
         if phase == Phase::Idle && last_phase != Phase::Idle {
             #[cfg(target_os = "linux")]
@@ -2281,6 +2284,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     }
     crate::capture_overlay::entry_mark("overlays opening", cx);
     let opened = open_overlays_core(request, cx);
+    if !screenshot && opened {
+        hide_cards_for_recording_picker(cx);
+    }
     if screenshot {
         if opened {
             crate::desktop_icons::picker_opened(cx);
@@ -2427,9 +2433,30 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
 /// A cancelled screenshot picker puts back what it cleared.
 fn restore_captures_after_cancel(cx: &mut App) {
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
+    restore_cards_after_recording_picker(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     if take_picker_cleared_history(cx) {
         crate::capture_history::open(cx);
+    }
+}
+
+/// Whether the recording picker put the screenshot cards away. Cards sit
+/// above pop-up menus, so they would cover a corner of the picker and take
+/// its clicks; a cancel or the recording's start brings them back.
+#[derive(Default)]
+struct RecordingPickerHidCards(bool);
+
+impl Global for RecordingPickerHidCards {}
+
+pub(crate) fn hide_cards_for_recording_picker(cx: &mut App) {
+    crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx);
+    cx.default_global::<RecordingPickerHidCards>().0 = true;
+}
+
+pub(crate) fn restore_cards_after_recording_picker(cx: &mut App) {
+    if cx.try_global::<RecordingPickerHidCards>().is_some_and(|hid| hid.0) {
+        cx.global_mut::<RecordingPickerHidCards>().0 = false;
+        crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     }
 }
 
