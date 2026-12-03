@@ -5003,7 +5003,7 @@ tooltip_unlock = "Desbloquear"
 
 [pinned_screenshots.menu]
 close = "Cerrar"
-copy = "Copiar"
+copy = "Copiar al portapapeles"
 lock = "Bloquear"
 open_in_editor = "Abrir en el editor"
 save = "Guardar como..."

@@ -44,6 +44,12 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
             return None;
         }
         let _: () = msg_send![menu, setAutoenablesItems: false];
+        // A light menu in either appearance, like the reference.
+        let aqua = NSString::from_str("NSAppearanceNameAqua");
+        let appearance: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: &*aqua];
+        if !appearance.is_null() {
+            let _: () = msg_send![menu, setAppearance: appearance];
+        }
         for row in rows {
             let item: *mut AnyObject = match row {
                 MenuRow::Separator => msg_send![class!(NSMenuItem), separatorItem],

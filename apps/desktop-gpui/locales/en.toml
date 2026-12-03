@@ -5005,7 +5005,7 @@ tooltip_unlock = "Unlock"
 
 [pinned_screenshots.menu]
 close = "Close"
-copy = "Copy"
+copy = "Copy to Clipboard"
 lock = "Lock"
 open_in_editor = "Open in Editor"
 save = "Save As..."

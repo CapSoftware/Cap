@@ -53,28 +53,81 @@ fn settings_roundtrip_through_the_state_file() {
 }
 
 #[test]
-fn opacity_stays_between_the_floor_and_solid() {
+fn opacity_steps_per_scroll_event_down_to_the_two_preset() {
     assert!(close(clamp_opacity(2.), 1.));
     assert!(close(clamp_opacity(-1.), MIN_OPACITY));
+    assert!(close(MIN_OPACITY, 0.2));
     assert!(close(clamp_opacity(f32::NAN), 1.));
-    assert!(close(opacity_after_scroll(1., 50.), 1.));
-    assert!(close(opacity_after_scroll(1., -100.), 0.75));
-    assert!(close(opacity_after_scroll(0.5, 100.), 0.75));
-    assert!(close(opacity_after_scroll(0.15, -10_000.), MIN_OPACITY));
+    assert!(close(opacity_after_scroll(1., -3.), 0.95));
+    assert!(close(opacity_after_scroll(1., -300.), 0.95));
+    assert!(close(opacity_after_scroll(0.5, 1.), 0.55));
+    assert!(close(opacity_after_scroll(1., 5.), 1.));
+    assert!(close(opacity_after_scroll(0.22, -1.), MIN_OPACITY));
+    assert!(close(opacity_after_scroll(0.6, 0.), 0.6));
 }
 
 #[test]
-fn zoom_stays_in_range_and_never_below_a_grabbable_size() {
-    let base = (800., 600.);
-    assert!(close(clamp_zoom(100., base), MAX_ZOOM));
-    assert!(close(clamp_zoom(0.0001, base), MIN_ZOOM));
-    assert!(close(clamp_zoom(f32::NAN, base), 1.));
-    let small = (100., 60.);
-    assert!(close(clamp_zoom(0.1, small), MIN_SIDE / 60.));
-    let (_, height) = scaled(small, clamp_zoom(0.1, small));
-    assert!(height >= MIN_SIDE);
-    let tiny = (4., 4.);
-    assert!(close(clamp_zoom(1., tiny), MAX_ZOOM));
+fn zoom_stops_at_the_minimum_size_and_the_usable_height() {
+    let base = (520., 163.);
+    let floor = clamp_zoom(0.01, base, 10.);
+    let (w, h) = scaled(base, floor);
+    assert!((w - 64.).abs() <= 1. && (h - 20.).abs() <= 1.5, "{w}x{h}");
+    let max = max_zoom_for((600., 300.), 1410.);
+    assert!(close(max, 4.7));
+    assert!(close(clamp_zoom(9., (600., 300.), max), 4.7));
+    assert!(close(clamp_zoom(f32::NAN, base, 10.), 1.));
+    assert!(close(max_zoom_for((600., 0.), 1410.), MAX_ZOOM));
+}
+
+#[test]
+fn zoom_keys_step_by_a_fifth() {
+    assert!(close(ZOOM_STEP, 1.2));
+    assert_eq!(scaled((600., 300.), ZOOM_STEP), (720., 360.));
+    assert!(close(1. / ZOOM_STEP, 0.8333));
+}
+
+#[test]
+fn scroll_and_pinch_zoom_both_directions() {
+    let base = (400., 300.);
+    assert!(zoom_after_scroll(1., 300., base, 5.) > 1.99);
+    assert!(zoom_after_scroll(1., -300., base, 5.) < 0.51);
+    assert!(close(zoom_after_pinch(1., 0.1, base, 5.), 1.1));
+    assert!(close(zoom_after_pinch(1., -0.5, base, 5.), 0.5));
+    assert!(close(zoom_after_pinch(4.9, 1., base, 3.), 3.));
+}
+
+#[test]
+fn corner_drags_scale_with_the_aspect_and_hold_the_opposite_corner() {
+    let base = (200., 100.);
+    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (100., 0.), 5.);
+    assert!(close(zoom, 1.5));
+    let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (-50., -50.), 5.);
+    assert!(close(zoom, 1.5));
+    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., -50.), 5.);
+    assert!(close(zoom, 0.5));
+    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., 0.), 5.);
+    assert!(close(zoom, 0.5));
+    let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (0., 30.), 5.);
+    assert!(close(zoom, 0.7));
+    let start = (200., 100.);
+    let next = (300., 150.);
+    assert_eq!(
+        anchored_origin((10., 10.), start, next, Corner::BottomRight),
+        (10., 10.)
+    );
+    assert_eq!(
+        anchored_origin((10., 10.), start, next, Corner::TopLeft),
+        (-90., -40.)
+    );
+    assert_eq!(
+        anchored_origin((10., 10.), start, next, Corner::TopRight),
+        (10., -40.)
+    );
+    assert_eq!(
+        anchored_origin((10., 10.), start, next, Corner::BottomLeft),
+        (-90., 10.)
+    );
+    assert_eq!(centred_origin((10., 10.), start, next), (-40., -15.));
 }
 
 #[test]
@@ -82,16 +135,6 @@ fn zoom_percent_rounds() {
     assert_eq!(zoom_percent(1.), 100);
     assert_eq!(zoom_percent(0.666), 67);
     assert_eq!(zoom_percent(2.5), 250);
-}
-
-#[test]
-fn scroll_and_pinch_zoom_both_directions() {
-    let base = (400., 300.);
-    assert!(zoom_after_scroll(1., 300., base) > 1.99);
-    assert!(zoom_after_scroll(1., -300., base) < 0.51);
-    assert!(close(zoom_after_pinch(1., 0.1, base), 1.1));
-    assert!(close(zoom_after_pinch(1., -0.5, base), 0.5));
-    assert!(close(zoom_after_pinch(4.9, 1., base), MAX_ZOOM));
 }
 
 #[test]
@@ -130,48 +173,6 @@ fn arrow_keys_move_one_point_or_ten_with_shift() {
     assert_eq!(nudge((10., 10.), Arrow::Down, true), (10., 20.));
     assert_eq!(Arrow::from_key("up"), Some(Arrow::Up));
     assert_eq!(Arrow::from_key("a"), None);
-}
-
-#[test]
-fn corner_drags_scale_with_the_aspect_and_hold_the_opposite_corner() {
-    let base = (200., 100.);
-    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (100., 0.));
-    assert!(close(zoom, 1.5));
-    let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (-50., -50.));
-    assert!(close(zoom, 1.5));
-    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., -50.));
-    assert!(close(zoom, 0.5));
-    let zoom = zoom_after_corner_drag(1., base, Corner::BottomRight, (-100., 0.));
-    assert!(close(zoom, 0.5));
-    let zoom = zoom_after_corner_drag(1., base, Corner::TopLeft, (0., 30.));
-    assert!(close(zoom, 0.7));
-    let start = (200., 100.);
-    let next = (300., 150.);
-    assert_eq!(
-        anchored_origin((10., 10.), start, next, Corner::BottomRight),
-        (10., 10.)
-    );
-    assert_eq!(
-        anchored_origin((10., 10.), start, next, Corner::TopLeft),
-        (-90., -40.)
-    );
-    assert_eq!(
-        anchored_origin((10., 10.), start, next, Corner::TopRight),
-        (10., -40.)
-    );
-    assert_eq!(
-        anchored_origin((10., 10.), start, next, Corner::BottomLeft),
-        (-90., 10.)
-    );
-    assert_eq!(centred_origin((10., 10.), start, next), (-40., -15.));
-}
-
-fn state(locked: bool, settings: PinSettings) -> MenuState {
-    MenuState {
-        locked,
-        settings,
-        shadow_option: true,
-    }
 }
 
 #[test]
@@ -262,8 +263,27 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
         shadow: false,
         border: false,
     };
-    assert!(!checked(menu_rows(state(false, plain)), MenuAction::Lock));
-    assert!(checked(menu_rows(state(true, plain)), MenuAction::Lock));
+    let lock_title = |locked| {
+        menu_rows(state(locked, plain))
+            .into_iter()
+            .find_map(|row| match row {
+                MenuRow::Item { id, title, checked, .. }
+                    if MenuAction::from_id(id) == Some(MenuAction::Lock) =>
+                {
+                    Some((title, checked))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        lock_title(false),
+        (tr::pinned_screenshots::menu::lock().to_string(), false)
+    );
+    assert_eq!(
+        lock_title(true),
+        (tr::pinned_screenshots::tooltip_unlock().to_string(), false)
+    );
     for action in [MenuAction::Shadow, MenuAction::RoundedCorners, MenuAction::Border] {
         assert!(!checked(menu_rows(state(false, plain)), action));
         assert!(checked(menu_rows(state(false, PinSettings::default())), action));
