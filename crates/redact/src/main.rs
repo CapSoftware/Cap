@@ -197,6 +197,14 @@ fn analyze(args: &[String]) -> anyhow::Result<()> {
             at(0.99),
             at(1.0)
         );
+        eprintln!(
+            "reread {} added {} vetoed {} enhance {:.2}s recognize {:.2}s",
+            stats.rereads,
+            stats.reread_added,
+            stats.reread_vetoed,
+            stats.enhance.as_secs_f64(),
+            stats.reread_recognize.as_secs_f64()
+        );
         eprintln!("regions {} -> {}", redactions.regions.len(), out.display());
     }
     Ok(())
