@@ -428,15 +428,23 @@ impl Hints {
                     .child(body),
             );
         }
+        let shadow = vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.16),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        }];
         let label = if dark {
             div()
                 .rounded(px(4.))
                 .border_1()
                 .border_color(gpui::rgb(0x1d1d1e))
+                .shadow(shadow)
                 .child(label)
                 .into_any_element()
         } else {
-            label.into_any_element()
+            label.shadow(shadow).into_any_element()
         };
         gpui::anchored()
             .position(point(at.x - px(3.), at.y + px(18.)))
