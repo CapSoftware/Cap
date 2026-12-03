@@ -121,4 +121,16 @@ describe("translation lines", () => {
 			),
 		).toBeNull();
 	});
+
+	it("rejects a reply that repeats a number or adds an unnumbered line", () => {
+		expect(
+			applyTranslatedLines(
+				source,
+				"1: Hola\n2: ¿Qué\n2: tal?\n3: Hasta pronto",
+			),
+		).toBeNull();
+		expect(
+			applyTranslatedLines(source, "1: Hola\n2: ¿Qué\ntal?\n3: Hasta pronto"),
+		).toBeNull();
+	});
 });

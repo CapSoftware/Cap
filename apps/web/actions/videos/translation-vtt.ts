@@ -64,10 +64,12 @@ export function applyTranslatedLines(
 
 	const translated = new Map<number, string>();
 	for (const line of response.replace(/\r\n?/g, "\n").split("\n")) {
+		if (line.trim().length === 0) continue;
 		const match = /^(\d+):\s?(.*)$/.exec(line.trim());
-		if (match?.[1] !== undefined) {
-			translated.set(Number(match[1]), (match[2] ?? "").trim());
-		}
+		if (match?.[1] === undefined) return null;
+		const number = Number(match[1]);
+		if (translated.has(number)) return null;
+		translated.set(number, (match[2] ?? "").trim());
 	}
 
 	let lineNumber = 0;
