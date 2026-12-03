@@ -89,7 +89,15 @@ pub const DRAG_UNDIM: Duration = Duration::from_millis(400);
 /// The source card's opacity while it is dragged.
 pub const DRAGGED: f32 = 0.5;
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(2080);
-pub const TOOLTIP_IN: Duration = Duration::from_millis(95);
+/// Auto-close waits this long past its interval before the card slides
+/// out: a 5 s interval has the card gone about 6.4 s after the capture, and
+/// the same after the pointer leaves.
+pub const AUTO_CLOSE_EXTRA: Duration = Duration::from_millis(1100);
+/// CSS ease over 130 ms: 86 ms from 5 % to 95 %, as measured.
+pub const TOOLTIP_IN: Duration = Duration::from_millis(130);
+/// A tooltip's window opens this much before it starts to show, so the
+/// window's own opening never delays the fade.
+pub const TOOLTIP_OPEN_EARLY: Duration = Duration::from_millis(500);
 
 /// How far through `length` the time since `since` is, 0..=1.
 pub fn progress(since: Instant, now: Instant, length: Duration) -> f32 {

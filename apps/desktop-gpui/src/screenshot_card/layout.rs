@@ -25,6 +25,8 @@ pub const TAB_HEIGHT: f32 = 31.;
 pub const TAB_TUCK: f32 = 7.;
 /// How far a two-finger swipe has to travel before it counts.
 pub const SWIPE_DISTANCE: f32 = 70.;
+/// A swipe down hides the stack as soon as it has gone this far.
+pub const HIDE_START: f32 = 12.;
 /// How many closed captures Restore Last Capture can bring back.
 pub const HISTORY: usize = 20;
 
@@ -167,6 +169,12 @@ pub fn swipe(dx: f32, dy: f32, side: Side) -> Option<Swipe> {
     } else {
         (-dy >= SWIPE_DISTANCE).then_some(Swipe::Hide)
     }
+}
+
+/// Whether a swipe still under way already reads as one down: the stack
+/// hides at once, without waiting for the fingers to lift.
+pub fn hides_early(dx: f32, dy: f32) -> bool {
+    -dy >= HIDE_START && -dy > dx.abs()
 }
 
 /// How far the card has slid towards the screen edge while a closing swipe
