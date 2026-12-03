@@ -57,6 +57,46 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
 }
 
 #[test]
+fn a_drag_onto_another_display_keeps_following_the_pointer_on_the_free_axis() {
+    // The selection a drag from `start` to `end` (global points) draws on the
+    // display it started on.
+    let drawn = |origin: (f64, f64), size: (f32, f32), start: (f64, f64), end: (f64, f64)| {
+        let anchor = ((start.0 - origin.0) as f32, (start.1 - origin.1) as f32);
+        let corner = drag_point_off_display(origin, size, end).expect("off the display");
+        (
+            anchor.0.min(corner.0),
+            anchor.1.min(corner.1),
+            (corner.0 - anchor.0).abs(),
+            (corner.1 - anchor.1).abs(),
+        )
+    };
+    let main = ((0., 0.), (1920., 1080.));
+    // A Retina display to the left of the main one.
+    let left = ((-1512., 0.), (1512., 982.));
+    assert_eq!(
+        drawn(left.0, left.1, (-300., 300.), (300., 600.)),
+        (1212., 300., 300., 300.)
+    );
+    assert_eq!(
+        drawn(main.0, main.1, (300., 600.), (-300., 300.)),
+        (0., 300., 300., 300.)
+    );
+    // A display stacked above the main one.
+    let above = ((0., -1080.), (1920., 1080.));
+    assert_eq!(
+        drawn(above.0, above.1, (300., -300.), (700., 300.)),
+        (300., 780., 400., 300.)
+    );
+    assert_eq!(
+        drawn(main.0, main.1, (700., 300.), (300., -300.)),
+        (300., 0., 400., 300.)
+    );
+    // On the display, its own events place the pointer.
+    assert_eq!(drag_point_off_display(main.0, main.1, (500., 500.)), None);
+    assert_eq!(drag_point_off_display(left.0, left.1, (-1., 981.)), None);
+}
+
+#[test]
 fn the_magnifier_needs_the_crosshair() {
     let settings = CaptureSettings {
         magnifier: true,
