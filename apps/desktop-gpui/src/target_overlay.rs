@@ -1140,6 +1140,7 @@ fn snap_area_to_ratio(
     display_size: (f32, f32),
     held_x: bool,
     held_y: bool,
+    pixels_per_point: f32,
 ) -> Option<(AreaRect, (u32, u32))> {
     if rect.width <= RATIO_SNAP_MIN || rect.height <= RATIO_SNAP_MIN || (held_x && held_y) {
         return None;
@@ -1150,10 +1151,18 @@ fn snap_area_to_ratio(
         crate::editor_crop::RATIO_SNAP_THRESHOLD,
     )?;
     let value = ratio_value(ratio);
-    let (width, height) = if held_x {
-        (rect.width.round(), (rect.width / value).round())
+    // At 125% or 150% whole points are not whole pixels (267 pt is 400.5 px),
+    // so the ratio is kept in pixels there; 1x and 2x round points as before.
+    let step = if pixels_per_point.is_finite() && pixels_per_point > 0. && pixels_per_point.fract() != 0. {
+        pixels_per_point
     } else {
-        ((rect.height * value).round(), rect.height.round())
+        1.
+    };
+    let whole = |points: f32| (points * step).round() / step;
+    let (width, height) = if held_x {
+        (whole(rect.width), whole(rect.width / value))
+    } else {
+        (whole(rect.height * value), whole(rect.height))
     };
     let left_of_anchor = rect.x < anchor.0;
     let above_anchor = rect.y < anchor.1;
@@ -6066,7 +6075,14 @@ impl OverlayWindow {
         let held_y = guides
             .iter()
             .any(|guide| matches!(guide.axis, GuideAxis::H));
-        match snap_area_to_ratio(rect, anchor, self.display_size, held_x, held_y) {
+        match snap_area_to_ratio(
+            rect,
+            anchor,
+            self.display_size,
+            held_x,
+            held_y,
+            self.pixels_per_point(),
+        ) {
             Some((rect, ratio)) => {
                 *snapped = Some(ratio);
                 (rect, guides)
@@ -7169,7 +7185,7 @@ mod snap_to_ratio_tests {
                         for direction in directions {
                             let rect = rect_from(anchor, direction, width, height);
                             let (snapped, landed) =
-                                snap_area_to_ratio(rect, anchor, display, false, false)
+                                snap_area_to_ratio(rect, anchor, display, false, false, 1.)
                                     .unwrap_or_else(|| panic!("{ratio:?} {direction:?} {rect:?}"));
                             assert!((ratio_value(landed) - value).abs() < 1e-6, "{landed:?}");
                             assert_eq!(snapped.height, height);
@@ -7187,6 +7203,27 @@ mod snap_to_ratio_tests {
     }
 
     #[test]
+    fn a_ratio_snap_at_150_percent_lands_on_whole_pixels() {
+        // A 600x400 px drag on a 150% display: 400 x 266.67 pt, already 3:2.
+        let rect = AreaRect {
+            x: 280.,
+            y: 200.,
+            width: 400.,
+            height: 800. / 3.,
+        };
+        let (snapped, ratio) =
+            snap_area_to_ratio(rect, (280., 200.), (1280., 720.), false, false, 1.5).unwrap();
+        assert_eq!(ratio, (3, 2));
+        assert_eq!((snapped.width * 1.5).round(), 600.);
+        assert_eq!((snapped.height * 1.5).round(), 400.);
+        assert!((snapped.height * 1.5 - 400.).abs() < 1e-3);
+        // 1x and 2x keep rounding whole points.
+        let (at_2x, _) =
+            snap_area_to_ratio(rect, (280., 200.), (1280., 720.), false, false, 2.).unwrap();
+        assert_eq!(at_2x.height, 267.);
+    }
+
+    #[test]
     fn a_free_area_far_from_any_ratio_stays_as_drawn() {
         let display = (1920., 1080.);
         let rect = AreaRect {
@@ -7196,7 +7233,7 @@ mod snap_to_ratio_tests {
             height: 600.,
         };
         assert_eq!(
-            snap_area_to_ratio(rect, (100., 100.), display, false, false),
+            snap_area_to_ratio(rect, (100., 100.), display, false, false, 1.),
             None
         );
     }
@@ -7211,7 +7248,7 @@ mod snap_to_ratio_tests {
             height: 30.,
         };
         assert_eq!(
-            snap_area_to_ratio(tiny, (10., 10.), display, false, false),
+            snap_area_to_ratio(tiny, (10., 10.), display, false, false, 1.),
             None
         );
         let just_big_enough = AreaRect {
@@ -7220,7 +7257,7 @@ mod snap_to_ratio_tests {
             ..tiny
         };
         assert_eq!(
-            snap_area_to_ratio(just_big_enough, (10., 10.), display, false, false)
+            snap_area_to_ratio(just_big_enough, (10., 10.), display, false, false, 1.)
                 .map(|(_, ratio)| ratio),
             Some((1, 1))
         );
@@ -7235,12 +7272,12 @@ mod snap_to_ratio_tests {
             width: 640.,
             height: 361.,
         };
-        let (height_led, _) = snap_area_to_ratio(rect, (0., 0.), display, false, false).unwrap();
+        let (height_led, _) = snap_area_to_ratio(rect, (0., 0.), display, false, false, 1.).unwrap();
         assert_eq!((height_led.width, height_led.height), (642., 361.));
-        let (width_held, _) = snap_area_to_ratio(rect, (0., 0.), display, true, false).unwrap();
+        let (width_held, _) = snap_area_to_ratio(rect, (0., 0.), display, true, false, 1.).unwrap();
         assert_eq!((width_held.width, width_held.height), (640., 360.));
         assert_eq!(
-            snap_area_to_ratio(rect, (0., 0.), display, true, true),
+            snap_area_to_ratio(rect, (0., 0.), display, true, true, 1.),
             None
         );
     }
@@ -7255,11 +7292,11 @@ mod snap_to_ratio_tests {
             height: 517.,
         };
         assert_eq!(
-            snap_area_to_ratio(rect, (1002., 100.), display, false, false),
+            snap_area_to_ratio(rect, (1002., 100.), display, false, false, 1.),
             None
         );
         let fits = AreaRect { x: 1000., ..rect };
-        let (snapped, _) = snap_area_to_ratio(fits, (1000., 100.), display, false, false).unwrap();
+        let (snapped, _) = snap_area_to_ratio(fits, (1000., 100.), display, false, false, 1.).unwrap();
         assert!(snapped.right() <= display.0);
     }
 
