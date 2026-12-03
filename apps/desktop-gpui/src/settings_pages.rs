@@ -8933,18 +8933,14 @@ mod tests {
             .find(|group| group.cards[0].contains(&crate::screenshot_entry::ShotAction::Text))
             .expect("an OCR group");
         let keys = shot_card_keys(ocr.cards[0]);
-        if crate::text_capture::SUPPORTED {
-            assert_eq!(
-                keys,
-                [
-                    "screenshotText",
-                    crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
-                    crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
-                ]
-            );
-        } else {
-            assert!(keys.is_empty());
+        let mut expected = Vec::new();
+        if crate::screenshot_entry::ShotAction::Text.supported() {
+            expected.push("screenshotText");
         }
+        if crate::text_capture::SUPPORTED {
+            expected.extend(TEXT_CAPTURE_SHORTCUTS);
+        }
+        assert_eq!(keys, expected);
         let group = screenshot_group_shortcuts();
         for key in ["screenshotText", "captureText"]
             .into_iter()

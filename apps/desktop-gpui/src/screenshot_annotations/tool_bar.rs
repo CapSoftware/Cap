@@ -102,8 +102,6 @@ const TOOL_PITCH: f32 = 36.;
 const TOOL_HEIGHT: f32 = 24.;
 const CONTROL_SIZE: (f32, f32) = (42., 28.);
 
-const CONTROLS_WIDTH: f32 = 220.;
-
 const HOLD_HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
 
 const ARROW_STYLES: [(ArrowStyle, &str); 4] = [
@@ -881,7 +879,8 @@ impl ScreenshotEditorWindow {
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .w(px(CONTROLS_WIDTH))
+            // The header flows from the left, so the controls follow the
+            // tools at their own width and nothing after them moves.
             .flex_shrink_0();
         if controls.is_empty() {
             return Some(row.into_any_element());
