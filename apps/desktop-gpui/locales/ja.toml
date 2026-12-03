@@ -4701,4 +4701,4 @@ coordinates_description = "選択を始める前にポインタの位置を表�
 crosshair_label = "十字線"
 crosshair_description = "範囲を選ぶ間、ポインタを通る線を表示します。"
 magnifier_label = "拡大鏡を表示"
-magnifier_description = "ポインタの下のピクセルを拡大表示します。先に十字線をオンにしてください。"
+magnifier_description = "拡大鏡を有効にするには、先に十字線を有効にする必要があります。"

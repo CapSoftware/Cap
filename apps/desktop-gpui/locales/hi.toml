@@ -4701,4 +4701,4 @@ coordinates_description = "चुनना शुरू करने से प�
 crosshair_label = "क्रॉसहेयर"
 crosshair_description = "क्षेत्र चुनते समय पॉइंटर से गुजरती रेखाएँ।"
 magnifier_label = "मैग्निफ़ायर दिखाएँ"
-magnifier_description = "पॉइंटर के नीचे के पिक्सेल का क्लोज़-अप। पहले क्रॉसहेयर चालू करें।"
+magnifier_description = "मैग्निफ़ायर चालू करने के लिए, आपको पहले क्रॉसहेयर चालू करना होगा।"

@@ -4701,4 +4701,4 @@ coordinates_description = "Affiche la position du pointeur avant de commencer la
 crosshair_label = "Réticule"
 crosshair_description = "Des lignes passant par le pointeur pendant la sélection d’une zone."
 magnifier_label = "Afficher la loupe"
-magnifier_description = "Un gros plan des pixels sous le pointeur. Activez d’abord le réticule."
+magnifier_description = "Pour activer la loupe, vous devez d’abord activer le réticule."
