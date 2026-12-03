@@ -233,9 +233,16 @@ pub fn fade_close(handle: WindowHandle<PreviewView>, cx: &mut App) {
 }
 
 pub fn close(handle: WindowHandle<PreviewView>, cx: &mut App) {
-    handle
-        .update(cx, |_, window, _| window.remove_window())
+    let image = handle
+        .update(cx, |view, window, _| {
+            window.remove_window();
+            view.image.clone()
+        })
         .ok();
+    // The full-size image is only ever drawn here: let it go with the window.
+    if let Some(image) = image {
+        super::evict_images(vec![image], cx);
+    }
 }
 
 #[cfg(test)]
