@@ -4671,6 +4671,7 @@ save = "Save"
 save_tooltip = "Save to export location"
 show_tooltip = "Show screenshots"
 upload_tooltip = "Upload to Cloud"
+uploaded = "Uploaded"
 uploading = "Uploading"
 restore_last_effect = { text = "bring back the last closed screenshot card", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
 restore_last_sentence = "Bring back the last closed screenshot card."

@@ -609,7 +609,14 @@ impl CardView {
         // Copy and Save answer in their pill; only Upload and failures take
         // over the card.
         let quiet = matches!(card.state, CardState::Busy(Job::Copy | Job::Save));
-        let status = card.state.title().filter(|_| !quiet).map(|title| {
+        // An upload that left the copied image on the clipboard says so.
+        let title = match card.state {
+            CardState::Done(Job::Upload) if !card.link_copied => {
+                Some(tr::screenshot_card::uploaded())
+            }
+            _ => card.state.title(),
+        };
+        let status = title.filter(|_| !quiet).map(|title| {
             let failed = match &card.state {
                 CardState::Failed(_, message) => Some(crate::i18n::messages::localize(message)),
                 _ => None,
@@ -1102,6 +1109,7 @@ struct CardSnapshot {
     sharp: Option<std::path::PathBuf>,
     blurred: Option<std::path::PathBuf>,
     state: CardState,
+    link_copied: bool,
     added: std::time::Instant,
     swipe_dx: f32,
 }
@@ -1121,6 +1129,7 @@ impl From<&Card> for CardSnapshot {
             sharp: card.sharp.clone(),
             blurred: card.blurred.clone(),
             state: card.state.clone(),
+            link_copied: card.link_copied,
             added: card.added,
             swipe_dx: card.swipe_dx,
         }

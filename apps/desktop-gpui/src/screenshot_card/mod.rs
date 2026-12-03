@@ -115,6 +115,9 @@ pub(crate) struct Card {
     aspect: Option<f32>,
     drag_file: Option<PathBuf>,
     pub state: CardState,
+    /// The last upload put its link on the clipboard (the Clipboard setting
+    /// can keep the copied image there instead).
+    pub link_copied: bool,
     saved_to: Option<PathBuf>,
     pub added: Instant,
     pub swipe_dx: f32,
@@ -1869,6 +1872,7 @@ impl Stack {
                 aspect: None,
                 drag_file: None,
                 state: CardState::Idle,
+                link_copied: true,
                 saved_to: None,
                 added: Instant::now(),
                 swipe_dx: 0.,
@@ -2523,6 +2527,9 @@ impl Stack {
         // card's pending timers.
         if !self.can_start(id) {
             return;
+        }
+        if let Some(card) = self.card_mut(id) {
+            card.link_copied = copy_link;
         }
         let Some(card) = self.card(id) else {
             return;
