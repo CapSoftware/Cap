@@ -455,7 +455,7 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 
 /// The three Quick Access Overlay shortcut slots, for the shortcut list to
 /// register: everything a slot needs, unbound by default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayAction {
     /// Hide/Show Overlays.
     Toggle,
