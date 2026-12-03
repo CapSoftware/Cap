@@ -113,3 +113,12 @@ test("package dependencies carry no webview packages", () => {
 	assert.deepEqual(rpm.depends, RPM_DEPENDS);
 	assert.notEqual(rpm.depends, RPM_DEPENDS);
 });
+
+test("packages recommend Tesseract for Capture Text without requiring it", () => {
+	const { deb, rpm, appimage } = createLinuxBundleConfig([]).bundle.linux;
+	assert.deepEqual(deb.recommends, ["tesseract-ocr", "tesseract-ocr-eng"]);
+	assert.ok(!deb.depends.some((dependency) => dependency.includes("tesseract")));
+	assert.deepEqual(rpm.recommends, ["/usr/bin/tesseract"]);
+	assert.ok(!rpm.depends.some((dependency) => dependency.includes("tesseract")));
+	assert.equal(appimage.recommends, undefined);
+});
