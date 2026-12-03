@@ -86,33 +86,39 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// A new editor window stays transparent until its image has been drawn, so
-/// chrome and image appear in the same frame.
+/// chrome and image appear in the same frame; the main window goes away in
+/// that frame too. Returns false where the window cannot be hidden, and the
+/// caller puts the main window away itself.
 pub(crate) fn hide_until_first_frame(
     view: &mut ScreenshotEditorWindow,
     window: &mut Window,
     cx: &mut Context<ScreenshotEditorWindow>,
-) {
+) -> bool {
     let Some(native) = fade_handle(window) else {
-        return;
+        return false;
     };
     native.set(0.);
     view.canvas.revealed = false;
     cx.spawn_in(window, async move |this, cx| {
         cx.background_executor().timer(REVEAL_FALLBACK).await;
-        this.update_in(cx, |this, window, _| this.reveal_window(window)).ok();
+        this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
     })
     .detach();
+    true
 }
 
 impl ScreenshotEditorWindow {
-    pub(crate) fn reveal_window(&mut self, window: &mut Window) {
+    pub(crate) fn reveal_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.revealed {
             return;
         }
         self.canvas.revealed = true;
-        if let Some(native) = fade_handle(window) {
-            native.set(1.);
-        }
+        let Some(native) = fade_handle(window) else {
+            return;
+        };
+        // The main window hides and the editor shows in one run-loop turn, so
+        // they change on screen together.
+        crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
     }
 
     /// Reveal on the frame after the first image (or an error) was painted.
@@ -126,7 +132,7 @@ impl ScreenshotEditorWindow {
         self.canvas.reveal_scheduled = true;
         let entity = cx.entity().downgrade();
         window.on_next_frame(move |window, cx| {
-            entity.update(cx, |this, _| this.reveal_window(window)).ok();
+            entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
         });
     }
 

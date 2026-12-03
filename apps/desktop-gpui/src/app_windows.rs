@@ -1146,6 +1146,11 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
+    hide_main_window_then(cx, || {});
+}
+
+/// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
+pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1170,6 +1175,7 @@ pub fn hide_main_window(cx: &mut App) {
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
+        then();
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
@@ -8343,22 +8349,24 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     cx.global_mut::<AppWindows>()
         .screenshot_editors
         .push((key.clone(), handle));
-    let native = handle
+    let (native, hidden) = handle
         .update(cx, |view, window, cx| {
             view.canvas.save_in_place = done;
-            crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
+            let hidden = crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),
                 path = %key.display(),
                 "screenshot editor window opened"
             );
-            platform::native_window(window)
+            (platform::native_window(window), hidden)
         })
-        .ok()
-        .flatten();
+        .unwrap_or((None, false));
 
-    hide_main_window(cx);
+    // A transparent editor puts the main window away as it shows.
+    if !hidden {
+        hide_main_window(cx);
+    }
     // A global shortcut fires while another app is frontmost, and a window
     // opened by an inactive app lands behind that app's windows: the editor
     // only showed up once Cap was clicked. On macOS the window opened hidden
