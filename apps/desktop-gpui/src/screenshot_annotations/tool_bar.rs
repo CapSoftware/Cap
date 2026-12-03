@@ -1292,6 +1292,11 @@ impl ScreenshotEditorWindow {
         }
     }
 
+    /// A tool popover is open: the canvas's own tooltips stay hidden.
+    pub(crate) fn tool_popover_open(&self) -> bool {
+        self.annotation_state.tool_popover.is_some()
+    }
+
     /// The canvas colour pick is armed; Esc cancels it instead of closing.
     pub(crate) fn tool_picking(&self) -> bool {
         self.annotation_state.picking

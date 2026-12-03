@@ -505,6 +505,7 @@ impl ScreenshotEditorWindow {
         self.canvas.menu.is_some()
             || self.menu.is_some()
             || self.active_popover.is_some()
+            || self.tool_popover_open()
             || self.canvas.share_tip_hidden
             || self.canvas.crop.as_ref().is_some_and(|mode| mode.image_size_is_open())
     }
