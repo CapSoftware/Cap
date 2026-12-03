@@ -1675,6 +1675,9 @@ pub struct OverlayWindow {
     hud: all_in_one_hud::Hud,
     /// Bumped by every press, so a release watcher only ends its own drag.
     drag_generation: u64,
+    /// Set while the picker probe presses: it drags with the button up, so
+    /// no release watch starts for it.
+    probe_press: bool,
     /// Where the screenshot selection's corner was when ⇧ went down while
     /// drawing; only one axis moves from there while it is held.
     axis_lock: Option<(f32, f32)>,
@@ -1878,6 +1881,7 @@ impl OverlayWindow {
             window_hover: None,
             hud: all_in_one_hud::Hud::default(),
             drag_generation: 0,
+            probe_press: false,
             axis_lock: None,
             control_press: false,
             _main_subscription: main_subscription,
@@ -2224,7 +2228,9 @@ impl OverlayWindow {
             ProbeDrag::Press => {
                 // A lock saved on this display would hold the area still.
                 self.area_locked = false;
+                self.probe_press = true;
                 self.area_mouse_down(position, cx);
+                self.probe_press = false;
             }
             ProbeDrag::Move => self.area_mouse_move(position, false, cx),
             ProbeDrag::Release => self.area_mouse_up(position, false, cx),
@@ -5986,11 +5992,18 @@ impl OverlayWindow {
     /// A pointer carried onto another display sends this window no events,
     /// so the drag follows it from the window server, held to this display
     /// one axis at a time.
+    ///
+    /// A press handled after its button was already up (events queued while
+    /// the app was busy) is watched too: its release can be the one lost.
     fn watch_for_release(&mut self, generation: u64, cx: &mut Context<Self>) {
-        // Only a drag the button is really holding: the picker probe drags
-        // with the button up.
-        if crate::capture_overlay::primary_button_down() != Some(true) {
+        let Some(down) = crate::capture_overlay::primary_button_down() else {
             return;
+        };
+        if self.probe_press {
+            return;
+        }
+        if !down {
+            tracing::debug!("area drag started with the button already up");
         }
         cx.spawn(async move |this, cx| {
             let mut followed = None;
@@ -6031,9 +6044,9 @@ impl OverlayWindow {
                     if this.drag.is_some()
                         && this.drag_generation == generation
                         && crate::capture_overlay::primary_button_down() == Some(false)
-                        && let Some(pointer) = this.pointer_off_display().or(this.pointer)
+                        && let Some(pointer) = this.pointer_held_to_display().or(this.pointer)
                     {
-                        tracing::info!("the release never arrived; ending the drag");
+                        tracing::info!(?pointer, "the release never arrived; ending the drag");
                         this.area_mouse_up(gpui::point(px(pointer.0), px(pointer.1)), false, cx);
                     }
                 })
@@ -6042,6 +6055,11 @@ impl OverlayWindow {
             }
         })
         .detach();
+    }
+
+    /// Where the pointer is, from the window server, held to this display.
+    fn pointer_held_to_display(&self) -> Option<(f32, f32)> {
+        crate::capture_overlay::pointer_held_to_display(self.display_origin?, self.display_size)
     }
 
     /// Where the pointer is, held to this display, while it is on another.

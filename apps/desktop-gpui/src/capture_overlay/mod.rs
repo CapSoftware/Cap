@@ -1225,6 +1225,23 @@ pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32,
     drag_point_off_display(origin, size, global?)
 }
 
+/// Where the pointer is now on a display whose top-left is at `origin`,
+/// held to it one axis at a time, from the window server: the end of a drag
+/// whose release the picker never heard about.
+pub fn pointer_held_to_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+    #[cfg(target_os = "macos")]
+    let global = pointer_location();
+    #[cfg(not(target_os = "macos"))]
+    let global: Option<(f64, f64)> = None;
+    let (x, y) = global?;
+    Some(held_to_display(origin, size, (x, y)))
+}
+
+fn held_to_display(origin: (f64, f64), size: (f32, f32), global: (f64, f64)) -> (f32, f32) {
+    let (x, y) = ((global.0 - origin.0) as f32, (global.1 - origin.1) as f32);
+    (x.clamp(0., size.0), y.clamp(0., size.1))
+}
+
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) fn warp_pointer_to(point: (f64, f64)) {
     mac_pointer::warp_to(point);
