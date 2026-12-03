@@ -14,7 +14,7 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record on Mac with Cap",
 			description:
-				"Here is how to do a screen recording on Mac with Cap. Download Cap from <a href='/download'>cap.so/download</a> and install it on your Mac. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs. Open Cap, choose Instant Mode or Studio Mode, and start recording. Cap Desktop can capture the screen at up to 120 frames per second, with 60 fps as the recommended setting. When you stop, Instant Mode has your share link ready, and Studio Mode opens the editor, where you can export to a file, copy to the clipboard, or create a shareable link.",
+				"Here is how to do a screen recording on Mac with Cap. Download Cap from <a href='/download'>cap.so/download</a> and install it on your Mac. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs. Open Cap, choose Instant Mode or Studio Mode, and start recording. Cap Desktop can capture the screen at up to 120 frames per second, with 60 fps as the recommended setting. When you stop, Instant Mode has your share link ready, and Studio Mode opens the editor, where you can export to a file, copy to the clipboard, or create a shareable link. To follow it step by step, read our <a href='/blog/how-to-screen-record-on-mac'>guide to screen recording on a Mac</a>.",
 		},
 		{
 			title: "How to Screen Record with Audio on Mac",
