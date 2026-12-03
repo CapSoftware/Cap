@@ -66,20 +66,23 @@ pub const HOTKEYS: [&str; 4] = [
     CLOSE_ALL_PINS_HOTKEY,
 ];
 
-pub const MIN_ZOOM: f32 = 0.1;
+/// Upper zoom bound when the display is not known.
 pub const MAX_ZOOM: f32 = 5.0;
-pub const MIN_OPACITY: f32 = 0.1;
-/// The smallest a pin's shorter side gets, so it never becomes too small to
-/// grab again.
-pub const MIN_SIDE: f32 = 48.;
+/// The '2' preset; scrolling never goes below it.
+pub const MIN_OPACITY: f32 = 0.2;
+/// The smallest a pin gets, in points: zooming out stops once either side
+/// reaches it.
+pub const MIN_SIZE: (f32, f32) = (64., 20.);
+/// One zoom-key step.
+pub const ZOOM_STEP: f32 = 1.2;
+/// One two-finger scroll event's opacity change.
+pub const OPACITY_SCROLL_STEP: f32 = 0.05;
+/// Dragging the image body moves the pin only past this distance.
+const MOVE_THRESHOLD: f32 = 8.;
 /// A display keeps this much room around a pin that opens at its full size.
 const DISPLAY_MARGIN: f32 = 0.9;
-/// Pixels of two-finger scroll for the whole opacity range.
-const OPACITY_SCROLL_RANGE: f32 = 400.;
 /// Pixels of ⌘-scroll for doubling the size.
 const ZOOM_SCROLL_DOUBLING: f32 = 300.;
-/// ⌘= and ⌘- step by a fifth of the image's own size.
-const KEY_ZOOM_STEP: f32 = 0.2;
 /// A locked pin under the pointer fades to this and lets clicks through.
 const LOCKED_HOVER_OPACITY: f32 = 0.2;
 /// How often a locked pin checks where the pointer is: it receives no mouse
@@ -157,34 +160,46 @@ pub fn clamp_opacity(opacity: f32) -> f32 {
     opacity.clamp(MIN_OPACITY, 1.)
 }
 
-/// Two-finger scroll fades the pin: up (positive `delta_y`) makes it more
-/// solid, down more transparent.
+/// Two-finger scroll fades the pin a step per scroll event: up (positive
+/// `delta_y`) more solid, down more transparent.
 pub fn opacity_after_scroll(opacity: f32, delta_y: f32) -> f32 {
-    clamp_opacity(opacity + delta_y / OPACITY_SCROLL_RANGE)
+    if delta_y == 0. {
+        return clamp_opacity(opacity);
+    }
+    clamp_opacity(opacity + OPACITY_SCROLL_STEP * delta_y.signum())
 }
 
-/// The zoom range, then the floor that keeps the shorter side grabbable.
-pub fn clamp_zoom(zoom: f32, base: (f32, f32)) -> f32 {
-    let zoom = if zoom.is_finite() { zoom } else { 1. };
-    let shorter = base.0.min(base.1);
-    let floor = if shorter > 0. {
-        (MIN_SIDE / shorter).max(MIN_ZOOM)
+/// The largest zoom that keeps the pin's height within `height` points (the
+/// display's usable height).
+pub fn max_zoom_for(base: (f32, f32), height: f32) -> f32 {
+    if base.1 > 0. && height > 0. {
+        height / base.1
     } else {
-        MIN_ZOOM
+        MAX_ZOOM
+    }
+}
+
+/// Between the minimum size and `max`.
+pub fn clamp_zoom(zoom: f32, base: (f32, f32), max: f32) -> f32 {
+    let zoom = if zoom.is_finite() { zoom } else { 1. };
+    let floor = if base.0 > 0. && base.1 > 0. {
+        (MIN_SIZE.0 / base.0).max(MIN_SIZE.1 / base.1)
+    } else {
+        0.
     };
-    zoom.clamp(floor.min(MAX_ZOOM), MAX_ZOOM)
+    zoom.clamp(floor.min(max), max)
 }
 
 pub fn zoom_percent(zoom: f32) -> u32 {
     (zoom * 100.).round().max(0.) as u32
 }
 
-pub fn zoom_after_scroll(zoom: f32, delta_y: f32, base: (f32, f32)) -> f32 {
-    clamp_zoom(zoom * 2f32.powf(delta_y / ZOOM_SCROLL_DOUBLING), base)
+pub fn zoom_after_scroll(zoom: f32, delta_y: f32, base: (f32, f32), max: f32) -> f32 {
+    clamp_zoom(zoom * 2f32.powf(delta_y / ZOOM_SCROLL_DOUBLING), base, max)
 }
 
-pub fn zoom_after_pinch(zoom: f32, delta: f32, base: (f32, f32)) -> f32 {
-    clamp_zoom(zoom * (1. + delta), base)
+pub fn zoom_after_pinch(zoom: f32, delta: f32, base: (f32, f32), max: f32) -> f32 {
+    clamp_zoom(zoom * (1. + delta), base, max)
 }
 
 pub fn scaled(base: (f32, f32), zoom: f32) -> (f32, f32) {
@@ -208,9 +223,9 @@ pub fn opening_zoom(base: (f32, f32), area: (f32, f32)) -> f32 {
         return 1.;
     }
     let fit = (area.0 * DISPLAY_MARGIN / base.0).min(area.1 * DISPLAY_MARGIN / base.1);
-    // The display limit wins over the minimum side: a very long, thin image
+    // The display limit wins over the minimum size: a very long, thin image
     // would otherwise open wider than the screen.
-    clamp_zoom(fit.min(1.), base).min(fit.max(f32::MIN_POSITIVE))
+    clamp_zoom(fit.min(1.), base, max_zoom_for(base, area.1)).min(fit.max(f32::MIN_POSITIVE))
 }
 
 /// The origin that centres `size` in `area`.
@@ -290,6 +305,7 @@ pub fn zoom_after_corner_drag(
     base: (f32, f32),
     corner: Corner,
     delta: (f32, f32),
+    max: f32,
 ) -> f32 {
     let outward_x = if corner.east() { delta.0 } else { -delta.0 };
     let outward_y = if corner.south() { delta.1 } else { -delta.1 };
@@ -300,7 +316,7 @@ pub fn zoom_after_corner_drag(
     } else {
         change_y
     };
-    clamp_zoom(start_zoom + change, base)
+    clamp_zoom(start_zoom + change, base, max)
 }
 
 /// Where the pin's origin goes when it grows from `start` to `next`, with the
@@ -641,6 +657,7 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             f32::from(area.size.height),
         ),
     );
+    let max_zoom = max_zoom_for(base, f32::from(area.size.height));
     let window_size = scaled(base, zoom);
     let (x, y) = match origin {
         Some(origin) => (f32::from(origin.x), f32::from(origin.y)),
@@ -674,7 +691,9 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             ..Default::default()
         },
         |window, cx| {
-            cx.new(|cx| PinView::new(id, view_png, base, zoom, settings, bounds, window, cx))
+            cx.new(|cx| {
+                PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
+            })
         },
     );
     let handle = match handle {
@@ -1013,8 +1032,12 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         MenuRow::Separator,
         item(
             MenuAction::Lock,
-            tr::pinned_screenshots::menu::lock().into(),
-            state.locked,
+            if state.locked {
+                tr::pinned_screenshots::tooltip_unlock().into()
+            } else {
+                tr::pinned_screenshots::menu::lock().into()
+            },
+            false,
             command("l"),
         ),
         MenuRow::Separator,
@@ -1075,6 +1098,7 @@ pub struct PinView {
     png: PathBuf,
     base: (f32, f32),
     zoom: f32,
+    max_zoom: f32,
     opacity: f32,
     locked: bool,
     hovered: bool,
@@ -1087,6 +1111,9 @@ pub struct PinView {
     generation: Rc<Cell<u64>>,
     applied: Rc<Cell<u64>>,
     corner_drag: Option<CornerDrag>,
+    /// Where a press on the image started, until it travels far enough to
+    /// move the window.
+    pending_move: Option<(f32, f32)>,
     focus: FocusHandle,
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
@@ -1117,17 +1144,26 @@ impl PinView {
         png: PathBuf,
         base: (f32, f32),
         zoom: f32,
+        max_zoom: f32,
         settings: PinSettings,
         frame: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(move |_, cx| forget(id, cx)).detach();
+        // Cap's capture overlay sits over pins; their controls stay hidden
+        // while it is up, so they never end up in a capture.
+        cx.observe_global::<crate::app_windows::AppWindows>(|this: &mut Self, cx| {
+            this.sync_transitions(cx);
+            cx.notify();
+        })
+        .detach();
         let mut view = Self {
             id,
             png,
             base,
             zoom,
+            max_zoom,
             opacity: 1.,
             locked: false,
             hovered: false,
@@ -1136,6 +1172,7 @@ impl PinView {
             generation: Rc::new(Cell::new(0)),
             applied: Rc::new(Cell::new(0)),
             corner_drag: None,
+            pending_move: None,
             focus: {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
@@ -1168,7 +1205,9 @@ impl PinView {
     /// Point the hover controls and the locked dim at the current state.
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        let shown = !self.closing && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
+        let shown = !self.closing
+            && !capture_overlay_up(cx)
+            && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
         let chrome_curve = if shown {
             curves::CHROME_IN
         } else {
@@ -1237,7 +1276,7 @@ impl PinView {
     }
 
     fn zoom_to(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let zoom = clamp_zoom(zoom, self.base);
+        let zoom = clamp_zoom(zoom, self.base, self.max_zoom);
         if (zoom - self.zoom).abs() < f32::EPSILON {
             return;
         }
@@ -1258,7 +1297,7 @@ impl PinView {
             return;
         }
         if event.modifiers.secondary() {
-            let zoom = zoom_after_scroll(self.zoom, delta_y, self.base);
+            let zoom = zoom_after_scroll(self.zoom, delta_y, self.base, self.max_zoom);
             self.zoom_to(zoom, window, cx);
             return;
         }
@@ -1270,7 +1309,7 @@ impl PinView {
     }
 
     fn on_pinch(&mut self, event: &gpui::PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let zoom = zoom_after_pinch(self.zoom, event.delta, self.base);
+        let zoom = zoom_after_pinch(self.zoom, event.delta, self.base, self.max_zoom);
         self.zoom_to(zoom, window, cx);
     }
 
@@ -1297,8 +1336,8 @@ impl PinView {
             ("s", true) => self.save(window, cx),
             ("e", true) => self.open_in_editor(cx),
             ("l", true) => self.set_locked(!self.locked, window, cx),
-            ("=" | "+", true) => self.zoom_to(self.zoom + KEY_ZOOM_STEP, window, cx),
-            ("-", true) => self.zoom_to(self.zoom - KEY_ZOOM_STEP, window, cx),
+            ("=" | "+", true) => self.zoom_to(self.zoom * ZOOM_STEP, window, cx),
+            ("-", true) => self.zoom_to(self.zoom / ZOOM_STEP, window, cx),
             ("0", true) => self.zoom_to(1., window, cx),
             ("2", false) if bare => self.set_opacity(0.2, cx),
             ("5", false) if bare => self.set_opacity(0.5, cx),
@@ -1579,7 +1618,13 @@ impl PinView {
         }
         let screen = screen_point(event.position, window);
         let delta = (screen.0 - drag.start_pointer.0, screen.1 - drag.start_pointer.1);
-        let zoom = zoom_after_corner_drag(drag.start_zoom, self.base, drag.corner, delta);
+        let zoom = zoom_after_corner_drag(
+            drag.start_zoom,
+            self.base,
+            drag.corner,
+            delta,
+            self.max_zoom,
+        );
         if (zoom - self.zoom).abs() < 0.0005 {
             return;
         }
@@ -1591,6 +1636,29 @@ impl PinView {
         );
         self.zoom = zoom;
         self.set_frame(origin, window, cx);
+    }
+
+    /// A held pointer moving: resize from a corner, or move the window once
+    /// a press on the image has travelled past the threshold.
+    fn pointer_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.corner_drag.is_some() {
+            self.corner_drag_move(event, window, cx);
+            return;
+        }
+        let Some(start) = self.pending_move else {
+            return;
+        };
+        if !event.dragging() {
+            self.pending_move = None;
+            cx.notify();
+            return;
+        }
+        let now = screen_point(event.position, window);
+        if (now.0 - start.0).hypot(now.1 - start.1) > MOVE_THRESHOLD {
+            self.pending_move = None;
+            window.start_window_move();
+            cx.notify();
+        }
     }
 
     fn end_corner_drag(&mut self, cx: &mut Context<Self>) {
@@ -1725,6 +1793,11 @@ fn global_pointer(window: &Window) -> Option<(f32, f32)> {
         let _ = window;
         None
     }
+}
+
+fn capture_overlay_up(cx: &App) -> bool {
+    cx.try_global::<crate::app_windows::AppWindows>()
+        .is_some_and(|windows| !windows.overlays.is_empty())
 }
 
 fn pointer_inside(window: &Window) -> bool {
@@ -1904,10 +1977,11 @@ impl Render for PinView {
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     if this.corner_drag.is_none() && !this.locked {
-                        window.start_window_move();
+                        this.pending_move = Some(screen_point(event.position, window));
+                        cx.notify();
                     }
                 }),
             )
@@ -1930,7 +2004,7 @@ impl Render for PinView {
                     .w(px(stage.2))
                     .h(px(stage.3))
                     .child(image)
-            .when(dragging_corner, |this| {
+            .when(dragging_corner || self.pending_move.is_some(), |this| {
                 let move_view = cx.entity().downgrade();
                 let up_view = cx.entity().downgrade();
                 this.child(gpui::canvas(
@@ -1941,7 +2015,7 @@ impl Render for PinView {
                             if phase != gpui::DispatchPhase::Bubble {
                                 return;
                             }
-                            view.update(cx, |this, cx| this.corner_drag_move(event, window, cx))
+                            view.update(cx, |this, cx| this.pointer_drag(event, window, cx))
                                 .ok();
                         });
                         let view = up_view.clone();
@@ -1951,7 +2025,11 @@ impl Render for PinView {
                             {
                                 return;
                             }
-                            view.update(cx, |this, cx| this.end_corner_drag(cx)).ok();
+                            view.update(cx, |this, cx| {
+                                this.pending_move = None;
+                                this.end_corner_drag(cx);
+                            })
+                            .ok();
                         });
                     },
                 ))

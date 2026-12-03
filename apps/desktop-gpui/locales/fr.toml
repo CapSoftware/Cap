@@ -4677,7 +4677,7 @@ tooltip_unlock = "Déverrouiller"
 
 [pinned_screenshots.menu]
 close = "Fermer"
-copy = "Copier"
+copy = "Copier dans le presse-papiers"
 lock = "Verrouiller"
 open_in_editor = "Ouvrir dans l'éditeur"
 save = "Enregistrer sous..."

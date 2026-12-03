@@ -4677,7 +4677,7 @@ tooltip_unlock = "ロックを解除"
 
 [pinned_screenshots.menu]
 close = "閉じる"
-copy = "コピー"
+copy = "クリップボードにコピー"
 lock = "ロック"
 open_in_editor = "エディタで開く"
 save = "別名で保存..."
