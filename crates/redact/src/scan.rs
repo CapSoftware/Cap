@@ -344,6 +344,9 @@ struct Identity {
     /// Findings per reading of the line, from the line itself and from the
     /// lines around it when it was read.
     findings: HashMap<u32, Vec<Finding>>,
+    /// The categories in `findings`, kept as findings are added so a fresh
+    /// read need not walk them all.
+    categories: HashSet<RedactCategory>,
     /// With `strict`: emails joined across a wrap per reading.
     strict_joins: HashMap<u32, Vec<Finding>>,
 }
@@ -825,15 +828,9 @@ impl Scan {
                 } else {
                     classify_line(&read.text)
                 };
-                let earlier = target.map(|live| {
-                    self.identities[self.live[live].identity]
-                        .findings
-                        .values()
-                        .flatten()
-                        .map(|f| f.category)
-                        .collect::<HashSet<_>>()
-                });
-                if crate::reread::worth_rereading(&read, &own, earlier.as_ref()) {
+                let earlier =
+                    target.map(|live| &self.identities[self.live[live].identity].categories);
+                if crate::reread::worth_rereading(&read, &own, earlier) {
                     stats.rereads += 1;
                     let crop = crate::reread::crop_rect(&rgb, rect);
                     if partial {
@@ -1044,10 +1041,8 @@ impl Scan {
                 .text
                 .chars()
                 .collect::<Vec<_>>();
-            let entry = self.identities[live.identity]
-                .findings
-                .entry(live.reading)
-                .or_default();
+            let identity = &mut self.identities[live.identity];
+            let entry = identity.findings.entry(live.reading).or_default();
             for finding in findings {
                 let spreads = finding.category != RedactCategory::Card
                     || crate::classify::spreads_card(&contexts[position], &own[position], &finding);
@@ -1059,6 +1054,7 @@ impl Scan {
                     );
                 }
                 if !entry.contains(&finding) {
+                    identity.categories.insert(finding.category);
                     entry.push(finding);
                 }
             }
@@ -3534,5 +3530,41 @@ mod tests {
         assert_eq!(overlap(&prefix, &other_row), 0.0);
         let beside = Rect::new(200.0, 50.0, 60.0, 20.0);
         assert_eq!(overlap(&prefix, &beside), 0.0);
+    }
+
+    #[test]
+    fn a_line_keeps_the_categories_of_every_finding_it_had() {
+        // A fresh read is compared with the categories its line was found
+        // with over its whole life, kept as findings are added.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.identities.push(Identity::default());
+        for text in ["mail jane.roe@example.com", "call 415-555-0132"] {
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: Vec::new(),
+                own: classify_line(text),
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            });
+            scan.live = vec![Live {
+                identity: 0,
+                rect: Rect::new(100.0, 100.0, 300.0, 20.0),
+                reading: scan.readings.len() as u32 - 1,
+                state: LineState::Touched,
+            }];
+            scan.classify_around(&[0]);
+        }
+        let walked = scan.identities[0]
+            .findings
+            .values()
+            .flatten()
+            .map(|f| f.category)
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            walked,
+            HashSet::from([RedactCategory::Email, RedactCategory::Phone])
+        );
+        assert_eq!(scan.identities[0].categories, walked);
     }
 }
