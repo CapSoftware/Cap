@@ -299,6 +299,27 @@ pub fn init(cx: &mut App) {
     let rx = channel().1.clone();
     cx.spawn(async move |cx| {
         while let Ok(action) = rx.recv_async().await {
+            if let QueuedAction::DeepLink(link) = &action {
+                match crate::url_api::current_gate() {
+                    crate::url_api::Gate::Run => {}
+                    crate::url_api::Gate::Drop => {
+                        tracing::info!("URL scheme API is off; action dropped");
+                        continue;
+                    }
+                    crate::url_api::Gate::Ask => {
+                        let command = format!(
+                            "cap-desktop://action?value={}",
+                            serde_json::to_string(link).unwrap_or_default()
+                        );
+                        let allow = crate::url_api::ask(&command);
+                        crate::url_api::remember_answer(allow);
+                        if !allow {
+                            tracing::info!("URL scheme API turned off from its prompt");
+                            continue;
+                        }
+                    }
+                }
+            }
             cx.update(|cx| {
                 tracing::info!("executing Cap action");
                 if let Err(error) = action.execute(cx) {
@@ -560,7 +581,7 @@ impl DeepLinkAction {
                 }
 
                 if crate::library::is_screenshot_bundle(&project_path) {
-                    cx.defer(move |cx| app_windows::open_screenshot_editor(project_path, cx));
+                    cx.defer(move |cx| app_windows::open_screenshot_editor_without_done(project_path, cx));
                     return Ok(());
                 }
 

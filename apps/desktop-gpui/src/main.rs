@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod all_in_one;
 mod app_sounds;
 mod app_windows;
 mod assets;
@@ -20,9 +21,13 @@ mod camera_loading;
 mod camera_picture;
 mod camera_window;
 mod caption_export;
+mod capture_overlay;
+mod capture_history;
+mod capture_wallpaper;
 mod controls_window;
 mod crash_capture;
 mod deeplink;
+mod desktop_icons;
 mod dev_restore;
 mod devices;
 mod diagnostics;
@@ -83,6 +88,8 @@ mod meetings;
 mod meetings_ui;
 mod menus;
 mod mode_select_window;
+#[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
+mod motion;
 mod notifications;
 mod onboarding_audio;
 mod onboarding_doodles;
@@ -98,6 +105,7 @@ mod picker_benchmark;
 mod picker_probe;
 #[cfg(debug_assertions)]
 mod picker_ui_benchmark;
+mod pinned_screenshots;
 mod platform;
 mod power;
 mod presets;
@@ -105,13 +113,23 @@ mod project_save;
 mod recording;
 mod recordings_overlay;
 mod screenshot;
-mod screenshot_card;
 mod screenshot_annotations;
+mod screenshot_card;
+mod screenshot_canvas;
 mod screenshot_crop;
 mod screenshot_editor;
+mod screenshot_entry;
 mod screenshot_export;
+mod screenshot_output;
+mod screenshot_shortcuts;
+mod screenshot_tool_window;
+mod screenshot_tools;
+mod screenshot_wiring;
 mod script_text;
+mod scroll_stitch;
+mod scrolling_capture;
 mod session;
+mod settings_capture_output;
 mod settings_pages;
 mod settings_window;
 mod sign_in;
@@ -125,6 +143,7 @@ mod style_presets;
 mod target_overlay;
 mod target_thumbnails;
 mod teleprompter_window;
+mod text_capture;
 mod theme;
 mod transcript;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -135,7 +154,9 @@ mod ui;
 mod unused_media;
 mod updates;
 mod upload;
+mod url_api;
 mod window_arrange;
+mod window_shot;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -316,10 +337,75 @@ fn app_runtime() -> tokio::runtime::Runtime {
         .expect("Failed to initialize Tokio")
 }
 
+/// Runs [`capture_startup`] once the main window has drawn its first frame,
+/// or a moment later if no frame comes (a hidden first-run window).
+fn after_first_frame(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let once = {
+        let ran = ran.clone();
+        move |cx: &mut gpui::App| {
+            if !ran.replace(true) {
+                capture_startup(cx);
+            }
+        }
+    };
+    let on_frame = once.clone();
+    window.on_next_frame(move |_, cx| on_frame(cx));
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(250))
+            .await;
+        cx.update(once);
+    })
+    .detach();
+}
+
+/// The screenshot and shortcut setup, off the path to the main window: the
+/// stored-settings migrations and seeds, then the status-bar item and the
+/// global shortcuts, so nothing can start a capture before they are done.
+fn capture_startup(cx: &mut gpui::App) {
+    let started = std::time::Instant::now();
+    crate::screenshot_card::settings::migrate();
+    crate::capture_overlay::seed_defaults();
+    screenshot_output::migrate_settings();
+    window_shot::seed_existing_users();
+    screenshot_entry::migrate_stored_shortcuts();
+    desktop_icons::init(cx);
+    screenshot_wiring::init(cx);
+    screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
+    screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
+    // The editor's Done: an open card or pin of the capture shows the edit.
+    crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
+    if !std::env::var("CAP_GPUI_NO_TRAY").is_ok_and(|v| v == "1") {
+        tray::init(cx);
+    }
+    // The store's global shortcuts, after the registry they dispatch into.
+    hotkeys::init(cx);
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "capture startup done"
+    );
+    // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
+    tray::drive_from_env(cx);
+    window_shot::drive_from_env(cx);
+    // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
+    pinned_screenshots::drive_from_env(cx);
+    #[cfg(debug_assertions)]
+    capture_history::drive_from_env(cx);
+    scrolling_capture::drive_from_env(cx);
+}
+
 fn main() {
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
+
+    // A copy of Cap started to read one image's text does only that and exits,
+    // so Vision's model never stays in the app's own process.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = text_capture::run_recognition_child() {
+        std::process::exit(code);
+    }
 
     #[cfg(target_os = "linux")]
     if let Some(threads) = cap_utils::linux_runtime::llvmpipe_thread_count() {
@@ -456,9 +542,9 @@ fn main() {
         ui::bind_text_input_keys(cx);
         cap_notes_ui::bind_keys(cx);
         crate::meetings_ui::documents::bind_keys(cx);
-        crate::screenshot_card::settings::migrate();
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
+        crate::url_api::seed_install_state();
         crate::streaming_mode::init(general_settings.streaming_mode);
         crate::theme::init(general_settings.theme, cx);
         platform::follow_system_reduce_motion(cx);
@@ -581,11 +667,6 @@ fn main() {
         if !std::env::var("CAP_GPUI_NO_MENUS").is_ok_and(|v| v == "1") {
             menus::init(cx);
         }
-        if !std::env::var("CAP_GPUI_NO_TRAY").is_ok_and(|v| v == "1") {
-            tray::init(cx);
-        }
-        // The store's global shortcuts, after the registry they dispatch into.
-        hotkeys::init(cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
@@ -610,8 +691,10 @@ fn main() {
             })
             .detach();
         }
-        // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
-        tray::drive_from_env(cx);
+        #[cfg(target_os = "macos")]
+        text_capture::warm_up_after_launch(cx);
+        #[cfg(debug_assertions)]
+        text_capture::demo::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
@@ -676,6 +759,7 @@ fn main() {
                     number = platform::window_number(window),
                     "main window opened"
                 );
+                after_first_frame(window, cx);
                 view.start_enumeration(window, cx);
                 view.start_recovery_check(window, cx);
                 // The AppKit work below must not run inside this update:
@@ -773,6 +857,8 @@ fn main() {
             app_windows::open_settings(page, cx);
         }
 
+        #[cfg(debug_assertions)]
+        screenshot_shortcuts::demo_from_env(cx); // `CAP_GPUI_DEMO_SHORTCUTS=1`: the entry-points demo.
         permissions_ui::auto_open_from_env(cx); // `CAP_GPUI_AUTO_PERMISSIONS=1`: the permissions surface.
         library_window::auto_open_from_env(cx); // `CAP_GPUI_AUTO_LIBRARY=home`: the library window.
         library_window::bench::run_from_env(cx); // `CAP_GPUI_LIBRARY_BENCH=window|panel`: perf gate.
@@ -890,6 +976,9 @@ fn main() {
             && !target.is_empty()
         {
             match resolve_auto_screenshot_editor(&target) {
+                Some(path) if std::env::var_os("CAP_GPUI_AUTO_SCREENSHOT_EDITOR_NO_DONE").is_some() => {
+                    app_windows::open_screenshot_editor_without_done(path, cx)
+                }
                 Some(path) => app_windows::open_screenshot_editor(path, cx),
                 None => tracing::error!(
                     target,
@@ -912,6 +1001,8 @@ fn main() {
         picker_ui_benchmark::run(window_handle, cx);
         #[cfg(debug_assertions)]
         picker_probe::run(window_handle, cx);
+        #[cfg(debug_assertions)]
+        capture_overlay::demo::run(cx);
         #[cfg(debug_assertions)]
         glass_probe::run(cx);
         if let Ok(auto) = std::env::var("CAP_GPUI_AUTO_RECORD")

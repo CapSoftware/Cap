@@ -37,6 +37,7 @@ if [[ ${RAISE_WINDOW:-onboarding} == main ]]; then
   "general_settings": {
     "hasCompletedStartup": true,
     "hasCompletedOnboarding": true,
+    "didAskAboutUrlSchemeApi": true,
     "enableNotifications": false,
     "enableTelemetry": false,
     "recordingCountdown": 0

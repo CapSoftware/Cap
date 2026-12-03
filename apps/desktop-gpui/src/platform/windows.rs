@@ -149,6 +149,10 @@ pub fn target_overlay_level() -> isize {
     1
 }
 
+pub fn screenshot_picker_level() -> isize {
+    target_overlay_level()
+}
+
 pub fn recording_area_level() -> isize {
     1
 }
@@ -437,6 +441,8 @@ pub fn set_window_logical_frame(native: &NativeWindow, x: f64, y: f64, width: f6
         .unwrap_or(logical);
     set_physical_frame(native, physical);
 }
+
+pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
 
 pub fn place_overlay_panel(
     native: &NativeWindow,
@@ -801,6 +807,14 @@ pub fn escape_hotkey_events() -> flume::Receiver<()> {
 pub fn register_escape_hotkey() {}
 
 pub fn unregister_escape_hotkey() {}
+
+pub fn return_hotkey_events() -> flume::Receiver<()> {
+    flume::unbounded().1
+}
+
+pub fn register_return_hotkey() {}
+
+pub fn unregister_return_hotkey() {}
 
 #[cfg(test)]
 mod tests {

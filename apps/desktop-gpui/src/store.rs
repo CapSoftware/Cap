@@ -120,6 +120,9 @@ pub struct PersistedState {
     /// shared store reads as a device.
     #[serde(default)]
     pub camera_picture: Option<CameraPictureChoice>,
+    /// Settings > General > Pinned screenshots. Absent means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_screenshots: Option<crate::pinned_screenshots::PinSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1626,9 +1629,14 @@ pub fn set_has_completed_startup(value: bool) -> bool {
 }
 
 fn set_onboarding_progress(key: &str, value: bool) -> bool {
-    set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value))
-        || (set_aside_unparseable_store(&tauri_store_path())
-            && set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value)))
+    let write = || {
+        update_store_section(GENERAL_SETTINGS, |section| {
+            section.insert(key.to_string(), Value::Bool(value));
+            crate::url_api::record_new_install_if_unseeded(section);
+            true
+        })
+    };
+    write() || (set_aside_unparseable_store(&tauri_store_path()) && write())
 }
 
 pub fn has_completed_onboarding() -> bool {
@@ -1640,6 +1648,39 @@ pub fn has_completed_onboarding() -> bool {
 
 pub fn set_has_completed_onboarding(value: bool) -> bool {
     set_onboarding_progress("hasCompletedOnboarding", value)
+}
+
+/// Whether `general` (the `general_settings` section) belongs to an install
+/// that used Cap before: startup or onboarding was completed. The one test
+/// every "keep what existing users had" migration uses, so they all agree.
+pub fn is_existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+}
+
+/// The install states each screenshot migration is tested against: name,
+/// `general_settings`, and whether it counts as an existing install.
+#[cfg(test)]
+pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
+    let section = |value: Value| value.as_object().cloned().unwrap_or_default();
+    [
+        ("fresh", Map::new(), false),
+        (
+            "onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            true,
+        ),
+        (
+            "started, not onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            true,
+        ),
+    ]
+}
+
+/// [`is_existing_install`] for the stored settings.
+pub fn existing_install_now() -> bool {
+    is_existing_install(&store_section(GENERAL_SETTINGS))
 }
 
 /// `should_show_onboarding` (`lib.rs:463-477`): first-run flags or missing
@@ -3555,7 +3596,8 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true
+                        "hasCompletedOnboarding": true,
+                        "urlSchemeApiSeeded": true
                     }
                 })
             );
@@ -3603,7 +3645,8 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true
+                        "hasCompletedOnboarding": true,
+                        "urlSchemeApiSeeded": true
                     }
                 })
             );

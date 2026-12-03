@@ -277,6 +277,12 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+/// A screenshot brought back from capture history.
+pub fn show_screenshot(png: PathBuf, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| overlay.add(png, MediaKind::Screenshot, cx));
+}
+
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
     let model = model(cx);
     model.update(cx, |overlay, cx| {
@@ -399,6 +405,16 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
         close_window(handle, cx);
     }
     visible
+}
+
+/// The stack's window on screen now, for a picker that orders it out before
+/// its freeze grab.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    existing_model(cx)
+        .and_then(|model| model.read(cx).window)
+        .map(Into::into)
+        .into_iter()
+        .collect()
 }
 
 pub fn show_after(capture: Capture, cx: &mut App) {

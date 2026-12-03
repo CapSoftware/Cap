@@ -94,6 +94,7 @@ pub enum Page {
     Cli,
     Recordings,
     Screenshots,
+    Annotate,
     Meetings,
     Automations,
     Transcription,
@@ -112,6 +113,7 @@ impl Page {
         Page::Cli,
         Page::Recordings,
         Page::Screenshots,
+        Page::Annotate,
         Page::Meetings,
         Page::Automations,
         Page::Transcription,
@@ -132,6 +134,7 @@ impl Page {
             Self::Cli => tr::settings::nav::cli(),
             Self::Recordings => tr::settings::nav::recordings(),
             Self::Screenshots => tr::settings::nav::screenshots(),
+            Self::Annotate => tr::settings::nav::annotate(),
             Self::Meetings => tr::settings::meetings::nav(),
             Self::Automations => tr::settings::nav::automations(),
             Self::Transcription => tr::settings::nav::transcription(),
@@ -152,6 +155,7 @@ impl Page {
             Self::Cli => "cli",
             Self::Recordings => "recordings",
             Self::Screenshots => "screenshots",
+            Self::Annotate => "annotate",
             Self::Meetings => "meetings",
             Self::Automations => "automations",
             Self::Transcription => "transcription",
@@ -176,6 +180,7 @@ impl Page {
             Self::Quality => "icons/gauge.svg",
             Self::Recordings => "icons/square-play.svg",
             Self::Screenshots => "icons/image.svg",
+            Self::Annotate => "icons/pencil.svg",
             Self::Meetings => "icons/users.svg",
             Self::Automations => "icons/zap.svg",
             Self::Transcription => "icons/captions.svg",
@@ -200,9 +205,14 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Countdown,
+    /// Settings › Screenshots: the self-timer interval and crosshair mode,
+    /// popups as the reference shows them.
+    ScreenshotTimer,
+    CrosshairMode,
     MainWindowStart,
     WindowCapture,
     PostDeletion,
+    CaptureHistoryKeep,
     MaxFps,
     Language,
     /// The excluded-windows card's Add button, whose menu is the live window
@@ -210,6 +220,8 @@ pub(crate) enum MenuKind {
     AddWindow,
     /// The S3 config page's Storage Provider select.
     S3Provider,
+    /// Screenshots › Wallpaper: Desktop, Image or Color.
+    CaptureWallpaper,
     AutomationTrigger(usize),
     AutomationMatchMode(usize),
     AutomationConditionType(usize, usize),
@@ -224,7 +236,9 @@ pub(crate) enum MenuKind {
     AutomationExportCompression(usize, usize),
     AutomationPreset(usize, usize),
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
+    ScreenshotOutput(screenshot_output_page::OutputMenu),
     ScreenshotCard(crate::screenshot_card::settings_ui::CardMenu),
+    TextRecognitionLanguage,
 }
 
 struct OpenMenu {
@@ -895,6 +909,7 @@ pub struct SettingsWindow {
     has_cap_pro: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
+    pub(crate) tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
     instant_quality_notice: Option<InstantQualityNotice>,
     studio_quality_save_failed: bool,
     studio_resolution: Option<StudioResolution>,
@@ -903,6 +918,7 @@ pub struct SettingsWindow {
     /// Everything the pages in `settings_pages.rs` own -- their fetch state,
     /// drafts and text-input entities.
     pub(crate) pages: crate::settings_pages::PagesState,
+    output: screenshot_output_page::OutputPageState,
     /// Drafts for the two text fields. Both are Save/Update-committed in the
     /// shipping page too, so the store only sees them on the button.
     project_name: String,
@@ -916,6 +932,7 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -1039,7 +1056,9 @@ impl SettingsWindow {
         ];
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
+        let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
+        let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
         #[cfg(debug_assertions)]
         if page != Page::Meetings
             && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
@@ -1073,6 +1092,7 @@ impl SettingsWindow {
             has_cap_pro: store::auth_snapshot().is_upgraded(),
             plan_refresh_pending: false,
             plan_refresh_failed: false,
+            tool_key_listening: None,
             instant_quality_notice: None,
             studio_quality_save_failed: false,
             #[cfg(not(target_os = "linux"))]
@@ -1086,6 +1106,8 @@ impl SettingsWindow {
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            output,
+            capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -1135,6 +1157,7 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
         self.instant_quality_notice = None;
@@ -1145,6 +1168,7 @@ impl SettingsWindow {
         }
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.shortcuts_cancel(cx);
+        self.tool_key_listening = None;
         self.page = page;
         self.menu = None;
         // The store may have changed under us while the window was in the
@@ -1785,6 +1809,8 @@ impl SettingsWindow {
                     .map(|(value, label)| ui::MenuItem::new(label(), *value == current))
                     .collect()
             }
+            MenuKind::ScreenshotTimer => capture_section::timer_menu_items(),
+            MenuKind::CrosshairMode => capture_section::crosshair_menu_items(),
             MenuKind::MaxFps => {
                 let current =
                     shown_frame_rate(self.settings.studio_frame_rate(), frame_rate_ceiling());
@@ -1803,13 +1829,23 @@ impl SettingsWindow {
             }
             MenuKind::WindowCapture => enum_items(self.settings.window_capture_style),
             MenuKind::PostDeletion => enum_items(self.settings.post_deletion_behaviour),
+            MenuKind::CaptureHistoryKeep => {
+                let current = crate::capture_history::keep();
+                crate::capture_history::Keep::ALL
+                    .iter()
+                    .map(|keep| ui::MenuItem::new(keep.settings_label(), *keep == current))
+                    .collect()
+            }
             MenuKind::AddWindow => self
                 .available_windows()
                 .into_iter()
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
+            MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
+            MenuKind::CaptureWallpaper => self.capture_wallpaper_menu_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1829,6 +1865,8 @@ impl SettingsWindow {
                     self.write_u32("recordingCountdown", *value, cx);
                 }
             }
+            MenuKind::ScreenshotTimer => capture_section::choose_timer(index, cx),
+            MenuKind::CrosshairMode => capture_section::choose_crosshair(index, cx),
             MenuKind::MaxFps => {
                 if let Some((rate, _)) = frame_rate_options(frame_rate_ceiling()).nth(index) {
                     self.select_studio_frame_rate(*rate, cx);
@@ -1854,6 +1892,13 @@ impl SettingsWindow {
                     self.write_enum("windowCaptureStyle", *value, cx);
                 }
             }
+            MenuKind::CaptureHistoryKeep => {
+                if let Some(keep) = crate::capture_history::Keep::ALL.get(index)
+                    && !crate::capture_history::set_keep(*keep)
+                {
+                    tracing::error!("saving Keep history failed");
+                }
+            }
             MenuKind::PostDeletion => {
                 if let Some(value) = PostDeletionBehaviour::ALL.get(index) {
                     self.settings.post_deletion_behaviour = *value;
@@ -1875,7 +1920,10 @@ impl SettingsWindow {
                 self.write_excluded(next, cx);
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
+            MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
+            MenuKind::CaptureWallpaper => self.choose_capture_wallpaper(index, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -1994,6 +2042,12 @@ impl Render for SettingsWindow {
             }
             window.request_animation_frame();
         }
+        if self.page == Page::Screenshots
+            && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
+        {
+            anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
 
         self.scroll_to_after_capture(window, cx);
 
@@ -2014,6 +2068,9 @@ impl Render for SettingsWindow {
                 // The Shortcuts page's listen mode eats every key while it
                 // is armed (hotkeys.tsx's window keydown listener).
                 if this.shortcuts_capture_key(keystroke, cx) {
+                    return;
+                }
+                if this.tool_key_capture(keystroke, cx) {
                     return;
                 }
                 // Ctrl+W on Linux, where the platform modifier is Super.
@@ -2098,7 +2155,9 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_output_overlays(cx))
             .children(self.render_card_size_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2631,6 +2690,7 @@ impl SettingsWindow {
                         Page::Quality => self.render_recording_quality(cx),
                         Page::Recordings => self.render_recordings(cx),
                         Page::Screenshots => self.render_screenshots(cx),
+                        Page::Annotate => self.render_annotate_page(cx),
                         Page::Meetings => self.render_meetings(window, cx),
                         Page::Shortcuts => self.render_shortcuts(cx),
                         Page::Cli => self.render_cli(cx),
@@ -2732,7 +2792,10 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_settings(cx);
+        sections.extend(self.render_screenshot_output(cx));
+        sections.extend(self.render_capture_output(cx));
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2740,7 +2803,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2897,9 +2961,9 @@ impl SettingsWindow {
                 false,
                 cx,
                 {
-                    let png = png.clone();
+                    let bundle = bundle.clone();
                     move |_this, _window, cx| {
-                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
+                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
                         cx.spawn(async move |_, _| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");
@@ -3507,19 +3571,28 @@ impl SettingsWindow {
         let mut sections = Vec::with_capacity(10);
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
+        sections.push(self.render_app_section(cx).into_any_element());
+        sections.extend(self.render_general_capture(cx));
         sections.extend([
-            self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
         ]);
         sections.extend(self.render_screenshot_card(cx));
+        // The reference's capture options follow Recording: Text Recognition,
+        // All-In-One, then Pinned Screenshots.
+        sections.extend(self.render_text_recognition(cx));
+        sections.push(self.render_all_in_one_settings(cx));
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections.extend([
             self.render_storage(cx).into_any_element(),
+            self.render_capture_history(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
             self.render_updates(cx).into_any_element(),
             self.render_self_host(window, cx).into_any_element(),
             self.render_privacy(cx).into_any_element(),
+            self.render_url_api(cx),
+            self.render_other(cx).into_any_element(),
         ]);
         sections
     }
@@ -5224,6 +5297,60 @@ impl SettingsWindow {
         .detach();
     }
 
+    /// How far back the capture history band looks.
+    fn render_capture_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::title(),
+            None,
+            None,
+            vec![
+                self.rows(vec![
+                    self.setting_row(
+                        tr::settings::capture_history::keep_label(),
+                        Some(crate::capture_history::settings_help()),
+                        self.select(
+                            "capture-history-keep",
+                            crate::capture_history::keep().settings_label(),
+                            MenuKind::CaptureHistoryKeep,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                ])
+                .into_any_element(),
+            ],
+        )
+    }
+
+    /// "Other": Reset all warning dialogs turns the confirms that were set
+    /// to "Don't ask for confirmation" back on.
+    fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::other_title(),
+            None,
+            None,
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.button(
+                        "reset-warning-dialogs",
+                        (ui::ButtonVariant::Gray, None),
+                        tr::settings::capture_history::reset_warnings(),
+                        false,
+                        cx,
+                        |_, _, _| {
+                            if !crate::screenshot_wiring::reset_warning_dialogs() {
+                                tracing::error!("resetting warning dialogs failed");
+                            }
+                        },
+                    ))
+                    .into_any_element(),
+            ],
+        )
+    }
+
     /// `TelemetryCard` -- `enableTelemetry`, and streaming mode.
     fn render_privacy(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
@@ -5629,8 +5756,12 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+mod screenshot_output_page;
+mod annotate_page;
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
 
 const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
 const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;
@@ -5800,7 +5931,7 @@ mod tests {
     /// addresses by slug.
     #[test]
     fn every_page_round_trips_through_its_slug() {
-        assert_eq!(Page::ALL.len(), 14);
+        assert_eq!(Page::ALL.len(), 15);
         for page in Page::ALL {
             assert_eq!(Page::from_slug(page.slug()), Some(*page));
         }

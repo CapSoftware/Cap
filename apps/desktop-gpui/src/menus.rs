@@ -503,6 +503,10 @@ fn with_key_native(cx: &mut App, action: fn(&platform::NativeWindow)) {
 /// `api.prevent_close()` and hides the window instead
 /// (`apps/desktop/src-tauri/src/lib.rs:5644-5697`).
 pub fn close_key_window(cx: &mut App) {
+    // A pin under the pointer takes ⌘W (a key pin handles it itself).
+    if crate::pinned_screenshots::close_hovered(cx) {
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;
@@ -1036,6 +1040,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -1062,7 +1067,8 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
-        || meeting_dock;
+        || meeting_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
