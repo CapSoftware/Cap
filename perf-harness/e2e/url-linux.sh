@@ -97,8 +97,18 @@ check file:png "log:screenshot entry action=Fullscreen" "log:screenshot captured
 
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 store "general_settings.didAskAboutUrlSchemeApi=false" "general_settings.urlSchemeApiSeeded=true" "general_settings.allowUrlSchemeApi=true"
-launch gate-ask; url cap-desktop://screenshot/fullscreen; sleep 4; shot gate-ask; stop
-check "nolog:screenshot entry" "nolog:screenshot captured"
+# Cap's main window focused first; the prompt must then hold the focus, with Return on "Don't Allow".
+launch gate-ask
+MAIN=$(xdotool search --pid "$APP" --onlyvisible --name '^Cap$' 2>/dev/null | head -1)
+[ -n "$MAIN" ] || MAIN=$(xdotool search --pid "$APP" --onlyvisible 2>/dev/null | head -1)
+[ -n "$MAIN" ] && xdotool windowactivate --sync "$MAIN" 2>/dev/null; sleep 1
+printf 'gate-ask-main-focused\t%s\tactive=%s\t\n' "$([ -n "$MAIN" ] && [ "$(xdotool getactivewindow)" = "$MAIN" ] && echo PASS || echo FAIL)" "$(xdotool getactivewindow getwindowname 2>/dev/null)" | tee -a "$RES"
+url cap-desktop://screenshot/fullscreen; sleep 4; shot gate-ask
+ACTIVE=$(xdotool getactivewindow getwindowname 2>/dev/null)
+printf 'gate-ask-prompt\t%s\tactive=%s\t\n' "$([ "$ACTIVE" = "An external application wants to control Cap" ] && echo PASS || echo FAIL)" "$ACTIVE" | tee -a "$RES"
+xdotool key Return; sleep 3; shot gate-ask-after; stop
+check "nolog:screenshot entry" "nolog:screenshot captured" "log:URL scheme API turned off from its prompt"
+python3 -c "import json; g=json.load(open('$P/store'))['general_settings']; print('gate-ask-store\t'+('PASS' if g.get('allowUrlSchemeApi') is False and g.get('didAskAboutUrlSchemeApi') is True else 'FAIL')+'\tallow='+str(g.get('allowUrlSchemeApi'))+' asked='+str(g.get('didAskAboutUrlSchemeApi'))+'\t')" | tee -a "$RES"
 # Gate: the API turned off drops the URL.
 store "general_settings.didAskAboutUrlSchemeApi=true" "general_settings.allowUrlSchemeApi=false"
 launch gate-off; url cap-desktop://screenshot/fullscreen; sleep 4; stop

@@ -158,8 +158,54 @@ Check @("file:png", "log:screenshot entry action=Fullscreen", "log:screenshot ca
 
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 Store @("general_settings.didAskAboutUrlSchemeApi=false", "general_settings.urlSchemeApiSeeded=true", "general_settings.allowUrlSchemeApi=true")
-Launch "gate-ask"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4; Shot "gate-ask"
-Check @("nolog:screenshot entry", "nolog:screenshot captured"); Stop-App
+# Cap's main window open and focused first (it is topmost); the prompt must still be the foreground
+# window, on top at its own centre, with the keyboard on its default "Don't Allow" button.
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Fg {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUI { public int cb, flags; public IntPtr active, focus, capture, menu, size, caret; public RECT caretRect; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUI g);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  // Cap's main window: the app's largest visible topmost top-level window.
+  public static IntPtr MainOf(int pid) { IntPtr best = IntPtr.Zero; long area = 0;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); RECT r;
+      if (p == pid && IsWindowVisible(h) && (GetWindowLong(h, -20) & 8) != 0 && GetWindowRect(h, out r)) {
+        long a = (long)(r.R - r.L) * (r.B - r.T); if (a > area) { area = a; best = h; } }
+      return true; }, IntPtr.Zero); return best; }
+  public static string Text(IntPtr h) { var b = new StringBuilder(512); GetWindowText(h, b, 512); return b.ToString(); }
+  public static int FocusId(IntPtr w) { uint pid; var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(GetWindowThreadProcessId(w, out pid), ref g); return GetDlgCtrlID(g.focus); }
+  public static bool OnTopAtCentre(IntPtr w) { RECT r; GetWindowRect(w, out r); var p = new POINT { X = (r.L + r.R) / 2, Y = (r.T + r.B) / 2 }; return GetAncestor(WindowFromPoint(p), 2) == w; }
+}
+"@
+Launch "gate-ask"
+$main = [Fg]::MainOf($script:App.Id)
+[Fg]::SetForegroundWindow($main) | Out-Null; Start-Sleep 1
+$before = [Fg]::Text([Fg]::GetForegroundWindow())
+"gate-ask-main-focused`t$(if ([Fg]::GetForegroundWindow() -eq $main -and $main -ne [IntPtr]::Zero) { 'PASS' } else { 'FAIL' })`tforeground=$before topmost=$(([Fg]::GetWindowLong($main, -20) -band 8) -ne 0)`t" | Add-Content $Res
+Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4; Shot "gate-ask"
+$fg = [Fg]::GetForegroundWindow(); $title = [Fg]::Text($fg)
+$allow = [Fg]::Text([Fg]::GetDlgItem($fg, 1)); $deny = [Fg]::Text([Fg]::GetDlgItem($fg, 2)); $focus = [Fg]::FocusId($fg)
+$ok = ($title -eq "An external application wants to control Cap") -and [Fg]::OnTopAtCentre($fg) -and ($focus -eq 2) -and ($allow -eq "Launch && Allow") -and ($deny -eq "Don't Allow")
+"gate-ask-prompt`t$(if ($ok) { 'PASS' } else { 'FAIL' })`tforeground='$title' on-top=$([Fg]::OnTopAtCentre($fg)) topmost=$(([Fg]::GetWindowLong($fg, -20) -band 8) -ne 0) buttons='$allow'/'$deny' focus-id=$focus`t" | Add-Content $Res
+# Return goes to the keyboard focus: the default button, "Don't Allow".
+Key 0x0D; Start-Sleep 3; Shot "gate-ask-after"
+Check @("nolog:screenshot entry", "nolog:screenshot captured", "log:URL scheme API turned off from its prompt"); Stop-App
+$g = (Get-Content "$P\store" | ConvertFrom-Json).general_settings
+"gate-ask-store`t$(if ($g.allowUrlSchemeApi -eq $false -and $g.didAskAboutUrlSchemeApi -eq $true) { 'PASS' } else { 'FAIL' })`tallow=$($g.allowUrlSchemeApi) asked=$($g.didAskAboutUrlSchemeApi)`t" | Add-Content $Res
 Store @("general_settings.didAskAboutUrlSchemeApi=true", "general_settings.allowUrlSchemeApi=false")
 Launch "gate-off"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4
 Check @("log:URL scheme API is off", "nolog:screenshot entry", "nolog:screenshot captured"); Stop-App
