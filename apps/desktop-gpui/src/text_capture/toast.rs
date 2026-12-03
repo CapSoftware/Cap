@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{app_windows, i18n::tr, platform, theme::Theme};
 
-const WIDTH: f32 = 400.;
+const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 72.;
 const INSET: f32 = 16.;
 const BOTTOM_OFFSET: f32 = 96.;
@@ -23,17 +23,34 @@ impl Global for ToastWindow {}
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Failed,
+    /// A capture made before Vision's model is compiled for this macOS build.
+    Initializing,
+}
+
+impl Kind {
+    fn shown_for(self) -> Duration {
+        match self {
+            Self::Failed => SHOWN_FOR,
+            Self::Initializing => Duration::from_secs(3),
+        }
+    }
+}
+
 struct Toast {
+    kind: Kind,
     theme: Theme,
     _dismiss: Task<()>,
 }
 
 impl Toast {
-    fn new(generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kind: Kind, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
         // A newer bubble replaces this one and runs its own timer.
         let dismiss = cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SHOWN_FOR).await;
+            cx.background_executor().timer(kind.shown_for()).await;
             cx.update(|cx| {
                 if cx
                     .try_global::<ToastWindow>()
@@ -44,6 +61,7 @@ impl Toast {
             });
         });
         Self {
+            kind,
             theme: Theme::for_window(window, cx, false),
             _dismiss: dismiss,
         }
@@ -53,6 +71,14 @@ impl Toast {
 impl Render for Toast {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let (icon, color, message) = match self.kind {
+            Kind::Failed => ("icons/x.svg", theme.red_11, tr::text_capture::toast::failed()),
+            Kind::Initializing => (
+                "icons/scan-text.svg",
+                theme.gray_11,
+                tr::text_capture::toast::initializing(),
+            ),
+        };
         div()
             .size_full()
             .flex()
@@ -81,17 +107,18 @@ impl Render for Toast {
                     .text_color(theme.gray_12)
                     .child(
                         svg()
-                            .path("icons/x.svg")
-                            .text_color(theme.red_11)
+                            .path(icon)
+                            .text_color(color)
                             .size(px(16.))
                             .flex_shrink_0(),
                     )
-                    .child(tr::text_capture::toast::failed()),
+                    .child(message),
             )
     }
 }
 
-pub fn show_failure(cx: &mut App) {
+pub fn show(kind: Kind, cx: &mut App) {
+    tracing::info!(?kind, "text capture notice");
     close(cx);
     let display = scap_targets::Display::get_containing_cursor();
     let display_id = app_windows::gpui_display_id(display.as_ref(), cx);
@@ -121,7 +148,7 @@ pub fn show_failure(cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Toast::new(generation, window, cx)),
+        move |window, cx| cx.new(|cx| Toast::new(kind, generation, window, cx)),
     );
     let handle = match opened {
         Ok(handle) => handle,

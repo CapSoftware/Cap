@@ -4986,6 +4986,7 @@ without_line_breaks_sentence = "範囲内のテキストを段落ごとにつな
 
 [text_capture.toast]
 failed = "テキストを読み取れませんでした"
+initializing = "テキスト認識を準備しています。最大1分ほどかかる場合があります…"
 
 [pinned_screenshots]
 drag_me = "ドラッグ"

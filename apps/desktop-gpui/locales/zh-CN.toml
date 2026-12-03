@@ -4986,6 +4986,7 @@ without_line_breaks_sentence = "将区域中的文字合并为段落后复制。
 
 [text_capture.toast]
 failed = "无法读取文字"
+initializing = "正在准备文字识别。这可能需要最多一分钟…"
 
 [pinned_screenshots]
 drag_me = "拖动"

@@ -4988,6 +4988,7 @@ without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
 failed = "Couldn't read the text"
+initializing = "Initializing text recognition. This may take up to a minute…"
 
 [pinned_screenshots]
 drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
