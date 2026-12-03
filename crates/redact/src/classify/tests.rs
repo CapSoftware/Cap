@@ -493,6 +493,61 @@ fn the_strict_join_takes_only_a_whole_address_that_wraps() {
 }
 
 #[test]
+fn the_strict_join_takes_an_address_with_one_misread_character_at_the_wrap() {
+    let at = |text, y, w| LineContext {
+        text,
+        x: 0.1,
+        y,
+        w,
+        h: 0.02,
+    };
+    let joined = |lines: &[LineContext<'_>]| crate::classify::strict_email_joins(lines);
+    // The '.' before the domain's end was lost at the wrap.
+    let lost_dot = [
+        at("Write to jane.roe@example", 0.10, 0.2),
+        at("com today", 0.125, 0.1),
+    ];
+    let found = joined(&lost_dot);
+    assert_eq!(
+        found[0],
+        vec![Finding {
+            category: RedactCategory::Email,
+            start: 9,
+            end: 25,
+        }]
+    );
+    assert_eq!(
+        found[1],
+        vec![Finding {
+            category: RedactCategory::Email,
+            start: 0,
+            end: 3,
+        }]
+    );
+    // A word over a line that starts with a domain is not an address: a
+    // missing '@' is never assumed.
+    let word_over_domain = [
+        at("Please visit", 0.10, 0.12),
+        at("example.com for details", 0.125, 0.11),
+    ];
+    assert!(joined(&word_over_domain).iter().all(Vec::is_empty));
+    // An address read with a space before its '@' stays out, as in the
+    // strict join without a slip.
+    let handle_tail = [
+        at("Say hi to @example_user.", 0.10, 0.2),
+        at("Questions: you", 0.125, 0.15),
+    ];
+    assert!(joined(&handle_tail).iter().all(Vec::is_empty));
+    // A word over a line that starts with a handle: no separator is assumed
+    // after an '@' on the lower line, so no domain is made up out of it.
+    let word_over_handle = [
+        at("Follow us on", 0.10, 0.12),
+        at("@example_user", 0.125, 0.11),
+    ];
+    assert!(joined(&word_over_handle).iter().all(Vec::is_empty));
+}
+
+#[test]
 fn unicode_offsets_are_chars() {
     let text = "Ünïcödé jane@example.com";
     let found = classify_line(text);
