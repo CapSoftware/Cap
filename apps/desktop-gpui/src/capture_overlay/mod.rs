@@ -68,8 +68,17 @@ pub fn magnifier_supported() -> bool {
 }
 
 /// The countdown overlay has to let clicks through so the user can set up
-/// the shot, which Linux overlays cannot do.
-pub const SELF_TIMER_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// the shot: an X11 input shape on Linux, which Wayland overlays cannot do.
+pub fn self_timer_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "macos", windows))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrosshairMode {
@@ -475,7 +484,7 @@ pub fn armed_timer(cx: &App) -> Option<u32> {
 
 pub fn arm_timer(seconds: Option<u32>, cx: &mut App) {
     state(cx).timer = seconds
-        .filter(|seconds| SELF_TIMER_SUPPORTED && *seconds > 0)
+        .filter(|seconds| self_timer_supported() && *seconds > 0)
         .map(clamp_timer);
 }
 
@@ -828,7 +837,13 @@ fn escape_held() -> bool {
     (unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } as u16 & 0x8000) != 0
 }
 
-#[cfg(not(windows))]
+/// The same on X11, where the keyboard may be with another app's window.
+#[cfg(target_os = "linux")]
+fn escape_held() -> bool {
+    crate::x11_query::escape_held()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn escape_held() -> bool {
     false
 }
@@ -842,17 +857,30 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
         .collect();
     cx.defer(move |cx| {
         for handle in handles {
-            let native = handle
-                .update(cx, |_, window, _| crate::platform::native_window(window))
-                .ok()
-                .flatten();
-            if let Some(native) = native
-                && !crate::platform::set_window_click_through(&native, click_through)
-            {
+            if !set_click_through(handle.into(), click_through, cx) {
                 tracing::debug!("this platform keeps the countdown overlay clickable");
             }
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+    handle
+        .update(cx, |_, window, _| {
+            crate::platform::set_x11_click_through(window, click_through)
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+    let native = handle
+        .update(cx, |_, window, _| crate::platform::native_window(window))
+        .ok()
+        .flatten();
+    // A window gone already has nothing to let through.
+    native.is_none_or(|native| crate::platform::set_window_click_through(&native, click_through))
 }
 
 // -- Entry points: hotkeys and the tray ---------------------------------------
@@ -860,7 +888,7 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
 /// The Self-Timer hotkey and tray item: select an area, then the countdown
 /// runs. The interval comes from the setting.
 pub fn start_self_timer(cx: &mut App) {
-    if !SELF_TIMER_SUPPORTED {
+    if !self_timer_supported() {
         tracing::info!("the self-timer is not available on this platform");
         return;
     }

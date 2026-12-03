@@ -85,7 +85,7 @@ impl SettingsWindow {
             super::MenuKind::ScreenshotTimer,
             cx,
         );
-        if capture::SELF_TIMER_SUPPORTED {
+        if capture::self_timer_supported() {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::timer_label(),
                 None,

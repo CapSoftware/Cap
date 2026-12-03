@@ -93,7 +93,7 @@ fn register_entry_points(cx: &mut App) {
         },
         cx,
     );
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         screenshot_entry::register(
             ShotAction::SelfTimer,
             Hook::new(crate::capture_overlay::start_self_timer),
@@ -190,7 +190,7 @@ fn register_history(cx: &mut App) {
 
 fn register_all_in_one(cx: &mut App) {
     use crate::all_in_one::{HudMode, register_hook};
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         register_hook(HudMode::Timer, start_timer, cx);
     }
     if crate::scrolling_capture::supported() {

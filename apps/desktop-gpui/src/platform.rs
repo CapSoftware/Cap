@@ -3940,6 +3940,51 @@ mod stub {
         Ok(())
     }
 
+    /// The X11 window behind a gpui window; `None` on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_id(window: &Window) -> Option<u32> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            _ => None,
+        }
+    }
+
+    /// Let the pointer through an X11 window (an empty input shape), or give
+    /// it back its whole input area. False where the window is not an X11
+    /// one or the X server refused. What the window draws is unchanged.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_click_through(window: &Window, click_through: bool) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11_input_shape(window_id, click_through)
+            .inspect_err(|error| tracing::debug!(%error, "x11 input shape not set"))
+            .is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_input_shape(window_id: u32, click_through: bool) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        if click_through {
+            connection
+                .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window_id, 0, 0, &[])?
+                .check()?;
+        } else {
+            // No mask: the input shape is the window's whole area again.
+            connection
+                .shape_mask(SO::SET, SK::INPUT, window_id, 0, 0, x11rb::NONE)?
+                .check()?;
+        }
+        connection.flush()?;
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     pub fn set_x11_window_visible(window: &Window, visible: bool) -> anyhow::Result<()> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

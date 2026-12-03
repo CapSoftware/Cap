@@ -5557,7 +5557,7 @@ impl OverlayWindow {
                         .child(self.render_start_button(target, disabled, mode, cx))
                         .when(
                             mode != Mode::Screenshot
-                                || crate::capture_overlay::SELF_TIMER_SUPPORTED,
+                                || crate::capture_overlay::self_timer_supported(),
                             |row| row.child(
                             self.hinted(
                                 self.glass_button(36.).id("overlay-countdown"),
