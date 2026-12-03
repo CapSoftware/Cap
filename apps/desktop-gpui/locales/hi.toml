@@ -4696,6 +4696,7 @@ redact_style = "छिपाने की शैली"
 size_label = "आकार"
 spotlight_shape = "स्पॉटलाइट का आकार"
 text_style = "टेक्स्ट शैली"
+thickness = "मोटाई"
 
 [screenshot_tools.counter]
 size_label = "आकार:"

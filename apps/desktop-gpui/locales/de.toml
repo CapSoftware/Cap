@@ -4696,6 +4696,7 @@ redact_style = "Schwärzungsstil"
 size_label = "Größe"
 spotlight_shape = "Spotlight-Form"
 text_style = "Textstil"
+thickness = "Linienstärke"
 
 [screenshot_tools.counter]
 size_label = "Größe:"

@@ -522,7 +522,7 @@ fn draw_annotations_at(
     pixels::demultiply(canvas);
 }
 
-fn skia_path(cmds: &[tools::Cmd]) -> Option<tiny_skia::Path> {
+pub(crate) fn skia_path(cmds: &[tools::Cmd]) -> Option<tiny_skia::Path> {
     let mut builder = tiny_skia::PathBuilder::new();
     for cmd in cmds {
         match *cmd {

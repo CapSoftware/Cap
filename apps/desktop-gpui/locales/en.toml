@@ -4698,6 +4698,7 @@ redact_style = "Redaction style"
 size_label = "Size"
 spotlight_shape = "Spotlight shape"
 text_style = "Text style"
+thickness = "Thickness"
 
 [screenshot_tools.counter]
 size_label = "Size:"

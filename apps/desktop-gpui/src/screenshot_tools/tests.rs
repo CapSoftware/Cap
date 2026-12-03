@@ -426,14 +426,15 @@ fn the_size_control_resizes_each_kind_its_own_way() {
     let center = (badge.x + badge.width / 2., badge.y + badge.height / 2.);
     assert!(!apply_size(&mut badge, 25.));
     assert!(apply_counter_size(&mut badge, 45.));
-    assert_eq!((badge.width, badge.height), (63., 63.));
-    assert_eq!((badge.x + 31.5, badge.y + 31.5), center);
+    assert!((badge.width - 63.).abs() < 1e-9 && badge.width == badge.height);
+    let moved = (badge.x + badge.width / 2. - center.0, badge.y + badge.height / 2. - center.1);
+    assert!(moved.0.abs() < 1e-9 && moved.1.abs() < 1e-9);
 
     let mut band = create(Tool::Highlighter, (0., 0.));
-    assert_eq!(band.stroke_width, 16.5);
+    assert_eq!(band.stroke_width, 16.);
     assert_eq!(size_of(&band), Some(7.));
     assert!(apply_size(&mut band, 25.));
-    assert_eq!(band.stroke_width, 43.5);
+    assert_eq!(band.stroke_width, 52.);
 
     let mut text = create(Tool::Text, (0., 100.));
     let baseline = text.y + text.height;
@@ -768,4 +769,13 @@ fn a_new_text_box_starts_empty_at_the_reference_width() {
     let text = create(Tool::Text, (0., 100.));
     assert_eq!(text.text.as_deref(), Some(""));
     assert!((text.width - 100.).abs() < 1e-9);
+}
+
+#[test]
+fn the_pen_cursors_follow_the_width() {
+    assert_eq!(pen_cursor_size(Tool::Draw, 7., 1.), Some((9., 9.)));
+    assert_eq!(pen_cursor_size(Tool::Draw, 25., 1.), Some((27., 27.)));
+    assert_eq!(pen_cursor_size(Tool::Highlighter, 7., 1.), Some((9., 16.)));
+    assert_eq!(pen_cursor_size(Tool::Highlighter, 25., 1.), Some((27., 52.)));
+    assert_eq!(pen_cursor_size(Tool::Rectangle, 7., 1.), None);
 }

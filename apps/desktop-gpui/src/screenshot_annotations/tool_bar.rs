@@ -210,6 +210,18 @@ fn hex_hsla(value: &str) -> Hsla {
 }
 
 impl ScreenshotEditorWindow {
+    /// Puts the pen's own cursor up while Draw or the highlighter is over bare canvas.
+    pub(super) fn show_pen_cursor(&self) {
+        let Some(size) = tools::pen_cursor_size(
+            self.tool,
+            self.annotation_state.tools.stroke_width,
+            f64::from(self.annotation_scale().unwrap_or(1.)),
+        ) else {
+            return;
+        };
+        set_pen_cursor(size);
+    }
+
     pub(super) fn init_tool_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = ToolSettings::load();
         self.tool = settings.tool;
@@ -621,8 +633,14 @@ impl ScreenshotEditorWindow {
         true
     }
 
+    /// No tooltip comes up over an open menu.
+    fn tooltips_quiet(&self) -> bool {
+        self.annotation_state.tool_popover.is_some() || self.header_menu_open()
+    }
+
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let quiet = self.tooltips_quiet();
         let mut group = div()
             .flex()
             .flex_row()
@@ -657,12 +675,15 @@ impl ScreenshotEditorWindow {
                             } else {
                                 theme.gray_12.into()
                             }))
-                            .tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
-                            .tooltip(move |_window, cx| {
-                                ToolTooltip::view(
-                                    tr::screenshot_tools::tool::with_key(label, key),
-                                    theme,
-                                    cx,
+                            .when(!quiet, |this| {
+                                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
+                                    move |_window, cx| {
+                                        ToolTooltip::view(
+                                            tr::screenshot_tools::tool::with_key(label, key),
+                                            theme,
+                                            cx,
+                                        )
+                                    },
                                 )
                             })
                             .on_mouse_down(
@@ -806,7 +827,7 @@ impl ScreenshotEditorWindow {
                         .size(px(10.))
                         .text_color(theme.gray_10),
                 )
-                .when(!open, |this| {
+                .when(!open && !self.tooltips_quiet(), |this| {
                     this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
                         .tooltip(move |_window, cx| ToolTooltip::view(tooltip, theme, cx))
                 })
@@ -853,6 +874,7 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn render_tool_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let quiet = self.tooltips_quiet();
         let tool = self.options_tool();
         let controls = tools::controls(tool);
         let mut row = div()
@@ -888,7 +910,7 @@ impl ScreenshotEditorWindow {
                 Control::Size => self.control_button(
                     "screenshot-tool-size",
                     ToolPopover::Size,
-                    tr::screenshot_tools::control::size_label(),
+                    tr::screenshot_tools::control::thickness(),
                     svg()
                         .path("icons/line-weight.svg")
                         .size(px(14.))
@@ -1043,12 +1065,15 @@ impl ScreenshotEditorWindow {
                                         theme.gray_12.into()
                                     }),
                             )
-                            .tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
-                            .tooltip(move |_window, cx| {
-                                ToolTooltip::view(
-                                    tr::screenshot_tools::control::lock_canvas(),
-                                    theme,
-                                    cx,
+                            .when(!quiet, |this| {
+                                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
+                                    move |_window, cx| {
+                                        ToolTooltip::view(
+                                            tr::screenshot_tools::control::lock_canvas(),
+                                            theme,
+                                            cx,
+                                        )
+                                    },
                                 )
                             })
                             .on_click(cx.listener(|this, _, _window, cx| {
@@ -2200,5 +2225,95 @@ impl Render for ToolTooltip {
                 .text_color(gpui::rgb(0x27272a))
         };
         div().pt(px(17.)).child(label)
+    }
+}
+
+/// Draw and the highlighter show their stroke as the cursor. gpui has no
+/// custom cursors, so on macOS an `NSCursor` goes over its crosshair on each
+/// move; gpui only replaces it when its own cursor style changes.
+#[cfg(target_os = "macos")]
+pub(super) fn set_pen_cursor(size: (f64, f64)) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+
+    thread_local! {
+        static CURSORS: RefCell<HashMap<(u32, u32), Option<Retained<AnyObject>>>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = (
+        (size.0 * 4.).round().max(0.) as u32,
+        (size.1 * 4.).round().max(0.) as u32,
+    );
+    CURSORS.with(|cursors| {
+        let mut cursors = cursors.borrow_mut();
+        let cursor = cursors.entry(key).or_insert_with(|| pen_cursor(size));
+        if let Some(cursor) = cursor {
+            unsafe {
+                let _: () = msg_send![&**cursor, set];
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn set_pen_cursor(_size: (f64, f64)) {}
+
+#[cfg(target_os = "macos")]
+fn pen_cursor((width, height): (f64, f64)) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::AnyObject;
+    use objc2::{AnyThread, class, msg_send};
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSData, NSPoint, NSSize};
+
+    const SCALE: f64 = 2.;
+    // One point of room around the ring for its light outline.
+    let (outer_width, outer_height) = (width + 2., height + 2.);
+    let mut pixmap = tiny_skia::Pixmap::new(
+        (outer_width * SCALE).ceil() as u32,
+        (outer_height * SCALE).ceil() as u32,
+    )?;
+    let ring = Rect {
+        x: 1.5 * SCALE,
+        y: 1.5 * SCALE,
+        width: (width - 1.).max(1.) * SCALE,
+        height: (height - 1.).max(1.) * SCALE,
+    };
+    let radius = ring.width.min(ring.height) / 2.;
+    let path = crate::screenshot_export::skia_path(&tools::rounded_rect_path(ring, radius))?;
+    for (color, stroke) in [
+        (tiny_skia::Color::from_rgba8(255, 255, 255, 200), 3. * SCALE),
+        (tiny_skia::Color::from_rgba8(0, 0, 0, 255), SCALE),
+    ] {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.stroke_path(
+            &path,
+            &paint,
+            &tiny_skia::Stroke {
+                width: stroke as f32,
+                ..Default::default()
+            },
+            tiny_skia::Transform::identity(),
+            None,
+        );
+    }
+    let png = pixmap.encode_png().ok()?;
+    let data = NSData::with_bytes(&png);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(outer_width, outer_height));
+    unsafe {
+        let cursor: Allocated<AnyObject> = msg_send![class!(NSCursor), alloc];
+        let cursor: Option<Retained<AnyObject>> = msg_send![
+            cursor,
+            initWithImage: &*image,
+            hotSpot: NSPoint::new(outer_width / 2., outer_height / 2.)
+        ];
+        cursor
     }
 }

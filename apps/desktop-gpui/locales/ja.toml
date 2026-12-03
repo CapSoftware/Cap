@@ -4696,6 +4696,7 @@ redact_style = "墨消しのスタイル"
 size_label = "サイズ"
 spotlight_shape = "スポットライトの形"
 text_style = "テキストのスタイル"
+thickness = "太さ"
 
 [screenshot_tools.counter]
 size_label = "サイズ:"

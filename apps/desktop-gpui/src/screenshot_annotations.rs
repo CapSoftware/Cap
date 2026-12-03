@@ -1816,7 +1816,10 @@ impl ScreenshotEditorWindow {
             return false;
         };
         let gesture = match gesture {
-            Gesture::Create(creating) => Gesture::Create(self.drag_create(creating, point, shift)),
+            Gesture::Create(creating) => {
+                self.show_pen_cursor();
+                Gesture::Create(self.drag_create(creating, point, shift))
+            }
             Gesture::Move(mut dragging) => {
                 self.drag_move(&mut dragging, point, shift);
                 Gesture::Move(dragging)
@@ -2412,6 +2415,9 @@ impl ScreenshotEditorWindow {
         } else {
             None
         };
+        if cursor.is_none() {
+            self.show_pen_cursor();
+        }
         let changed = self.annotation_state.hover.take().is_some()
             || cursor != self.annotation_state.hover_cursor;
         self.annotation_state.hover_cursor = cursor;
@@ -2834,7 +2840,11 @@ impl ScreenshotEditorWindow {
                 .top_0()
                 .left_0()
                 .size_full()
-                .when(drawing, |this| this.cursor(CursorStyle::Crosshair))
+                .cursor(if drawing {
+                    CursorStyle::Crosshair
+                } else {
+                    CursorStyle::Arrow
+                })
                 .when_some(cursor, |this, cursor| this.cursor(cursor))
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.annotation_hover(event, window, cx);

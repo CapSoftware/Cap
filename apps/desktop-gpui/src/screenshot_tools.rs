@@ -109,13 +109,25 @@ pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
 pub const DUPLICATE_OFFSET: f64 = 20.;
 
-/// The highlighter band for a width: 16.5 pt at the default 7, 43.5 pt at 25.
+/// The highlighter band for a width: 16 pt at the default 7, 52 pt at 25,
+/// the height of its capsule cursor.
 pub fn highlighter_band(width: f64) -> f64 {
-    width * 1.5 + 6.
+    width * 2. + 2.
 }
 
 pub fn highlighter_width(band: f64) -> f64 {
-    ((band - 6.) / 1.5).max(1.)
+    ((band - 2.) / 2.).max(1.)
+}
+
+/// The pen's cursor in screen points: a ring for Draw, an upright capsule for
+/// the highlighter, each 2 pt wider than the stroke on screen.
+pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
+    let across = width * zoom + 2.;
+    match tool {
+        Tool::Draw => Some((across, across)),
+        Tool::Highlighter => Some((across, highlighter_band(width) * zoom)),
+        _ => None,
+    }
 }
 
 pub fn counter_diameter(size: f64) -> f64 {

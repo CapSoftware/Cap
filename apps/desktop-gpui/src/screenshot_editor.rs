@@ -1262,6 +1262,10 @@ impl ScreenshotEditorWindow {
         self.theme.refresh(window, cx, false);
     }
 
+    pub(crate) fn header_menu_open(&self) -> bool {
+        self.active_popover.is_some() || self.menu.is_some()
+    }
+
     // -- History ---------------------------------------------------------------
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
