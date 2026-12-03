@@ -72,6 +72,13 @@ pub fn seeded_section(general: &Map<String, Value>) -> Option<Map<String, Value>
     Some(next)
 }
 
+/// Onboarding writes this with its own flags, in the same store update. If
+/// the launch seeding failed, the install is still recorded as new, so a
+/// later launch cannot read the onboarding flags as an existing install.
+pub fn record_new_install_if_unseeded(general: &mut Map<String, Value>) {
+    general.entry(SEEDED_KEY.to_string()).or_insert(Value::Bool(true));
+}
+
 /// Run once at launch, before onboarding can mark this install as started
 /// and before any URL action is handled.
 pub fn seed_install_state() {
@@ -215,6 +222,25 @@ mod tests {
         general.insert("hasCompletedStartup".into(), Value::Bool(true));
         assert_eq!(seeded_section(&general), None);
         assert_eq!(gate_for(&general), Gate::Ask);
+    }
+
+    /// The launch seeding failed, then onboarding saved its flags: the next
+    /// launch must still ask, never pre-allow.
+    #[test]
+    fn a_failed_seed_never_turns_into_approval() {
+        let mut general = Map::new();
+        general.insert("hasCompletedStartup".into(), Value::Bool(true));
+        general.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+        record_new_install_if_unseeded(&mut general);
+        assert_eq!(seeded_section(&general), None);
+        assert_eq!(gate_for(&general), Gate::Ask);
+
+        let mut existing = seeded_section(&section(serde_json::json!({
+            "hasCompletedOnboarding": true
+        })))
+        .unwrap();
+        record_new_install_if_unseeded(&mut existing);
+        assert_eq!(gate_for(&existing), Gate::Run);
     }
 
     #[test]
