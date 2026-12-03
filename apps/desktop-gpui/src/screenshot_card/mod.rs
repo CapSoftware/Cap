@@ -1486,20 +1486,26 @@ fn resize_window(handle: WindowHandle<CardView>, shape: Shape, extend: f32, cx: 
         if let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
             (platform::native_window(window), window.scale_factor())
         }) {
-            let (x, y, width, current) = platform::window_frame(&native);
-            if width <= 0. {
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let _ = (current, scale);
-                platform::set_window_frame(&native, x, y, width, height);
-            }
-            #[cfg(windows)]
-            {
-                let height = height * f64::from(scale);
-                platform::set_window_frame(&native, x, y + current - height, width, height);
-            }
+            // Outside any update, as in `grow_window`: AppKit redraws the
+            // window inside the frame change, which it cannot do while gpui
+            // is mid-update, and the window would show empty for a frame.
+            cx.spawn(async move |_| {
+                let (x, y, width, current) = platform::window_frame(&native);
+                if width <= 0. {
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = (current, scale);
+                    platform::set_window_frame(&native, x, y, width, height);
+                }
+                #[cfg(windows)]
+                {
+                    let height = height * f64::from(scale);
+                    platform::set_window_frame(&native, x, y + current - height, width, height);
+                }
+            })
+            .detach();
         }
     }
     #[cfg(not(any(target_os = "macos", windows)))]

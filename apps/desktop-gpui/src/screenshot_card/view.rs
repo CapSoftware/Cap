@@ -875,17 +875,31 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance, distance, top_anchor, extend): (Vec<CardSnapshot>, _, _, _, _, _) = {
+        let (cards, fold_anim, leave_distance, distance, top_anchor, extend, placed) = {
             let stack = self.model.read(cx);
             (
-                stack.visible_cards().map(CardSnapshot::from).collect(),
+                stack
+                    .visible_cards()
+                    .map(CardSnapshot::from)
+                    .collect::<Vec<_>>(),
                 stack.fold_anim,
                 stack.leave_distance(),
                 stack.fold_distance,
                 stack.top_anchor || frozen_down,
                 stack.extend,
+                stack.placed,
             )
         };
+        // Sliding into the tab: the tab is already there for the cards to go
+        // under, drawn by this window, so it is at rest the moment the slide
+        // ends instead of when the tab's own window first draws.
+        let tab_here = (matches!(fold_anim, Some((_, true))) || frozen_down)
+            .then_some(placed)
+            .flatten()
+            .map(|placed| {
+                let tab = layout::tab_bounds(placed.work_area, card_layout.2, card_layout.0);
+                (tab.origin - placed.bounds.origin, tab.size)
+            });
         // Sliding into the tab, or back out of it.
         let mut animating = false;
         let stack_y = match fold_anim {
@@ -979,6 +993,17 @@ impl Render for CardView {
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
             .children(elements)
+            .when_some(tab_here, |this, (at, size)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .w(size.width)
+                        .h(size.height)
+                        .child(self.render_tab(cx)),
+                )
+            })
             .into_any_element()
     }
 }
