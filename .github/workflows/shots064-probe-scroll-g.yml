@@ -3,13 +3,13 @@ name: shots064 probe scrolling capture app
 on:
   push:
     branches:
-      - "shots064-probe/scroll-g29"
+      - "shots064-probe/scroll-g30all"
 
 jobs:
   build:
     name: cap-gpui macOS release
     runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 90
+    timeout-minutes: 95
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
