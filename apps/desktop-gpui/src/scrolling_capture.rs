@@ -163,6 +163,13 @@ pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
     if HANDING_OFF.load(Ordering::Acquire) {
         return true;
     }
+    // Any other screenshot now would hold the scrolling capture's dim and
+    // controls, which stay visible to screen captures on macOS.
+    if cx.has_global::<SessionWindows>() {
+        tracing::info!("screenshot refused while a scrolling capture runs");
+        app_windows::prepare_for_screenshot_capture(cx);
+        return true;
+    }
     if !PICKER_ARMED.swap(false, Ordering::AcqRel) {
         return false;
     }
