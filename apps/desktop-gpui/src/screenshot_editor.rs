@@ -4780,17 +4780,20 @@ fn latest_frame<T>(frame: T, frames: &flume::Receiver<T>) -> T {
 
 /// Read the bundle, start the still renderer on tokio, pump frames back --
 /// `load_editor_project`'s shape, without the playback half.
+/// Starts reading and decoding the bundle's image straight away, so it runs
+/// while the editor window is still being built.
+pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedSource, String>> {
+    cx.background_executor().spawn(async move { load_source(&bundle) })
+}
+
 pub fn load_screenshot_project(
-    bundle: PathBuf,
+    source: gpui::Task<Result<LoadedSource, String>>,
     handle: WindowHandle<ScreenshotEditorWindow>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let load_bundle = bundle.clone();
-        let source = cx
-            .background_executor()
-            .spawn(async move { load_source(&load_bundle) })
-            .await;
+        let source = source.await;
+        tracing::info!("screenshot editor source ready");
         let source = match source {
             Ok(source) => source,
             Err(message) => {
@@ -4902,6 +4905,7 @@ pub(crate) async fn run_renderer(
             handle
                 .update(cx, |view, window, cx| {
                     if view.canvas.renderer_generation == generation && view.frame.is_none() {
+                        tracing::info!("screenshot editor showing the source while it renders");
                         view.frame_arrived(image, (width, height), window, cx);
                     } else {
                         let _ = window.drop_image(image);
