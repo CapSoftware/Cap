@@ -81,8 +81,10 @@ pub enum ScreenshotSound {
 pub fn play_screenshot_sound(sound: ScreenshotSound) {
     let settings = super::OutputSettings::load();
     if !settings.play_sounds {
+        tracing::info!(?sound, "screenshot sound muted by Play sounds");
         return;
     }
+    tracing::info!(?sound, shutter = ?settings.shutter_sound, "screenshot sound");
     match sound {
         ScreenshotSound::Shutter => play(settings.shutter_sound),
         ScreenshotSound::Action => crate::app_sounds::AppSound::Notification.play(),

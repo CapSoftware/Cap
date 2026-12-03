@@ -37,6 +37,12 @@ pub(crate) struct OutputPageState {
     start_input: Entity<ui::TextInputState>,
     quality_track: ui::SliderTrack,
     quality_dragging: bool,
+    /// Where a chip dragged over the field would land: the gap nearest the
+    /// pointer, as a byte offset.
+    drop_at: Option<usize>,
+    /// When the caret last became solid; the blink phase counts from here.
+    caret_origin: std::time::Instant,
+    blink: Option<gpui::Task<()>>,
     _subscriptions: [gpui::Subscription; 1],
 }
 
@@ -115,6 +121,9 @@ impl OutputPageState {
             start_input,
             quality_track: Default::default(),
             quality_dragging: false,
+            drop_at: None,
+            caret_origin: std::time::Instant::now(),
+            blink: None,
             _subscriptions: subscriptions,
         }
     }
@@ -205,6 +214,24 @@ pub(crate) fn token_label(token: Token) -> &'static str {
     }
 }
 
+/// The system text caret: 600 ms on, 400 ms off (MOTION-SPEC row 118).
+const CARET_ON_MS: u128 = 600;
+const CARET_PERIOD_MS: u128 = 1000;
+
+fn caret_visible(since_edit: std::time::Duration) -> bool {
+    since_edit.as_millis() % CARET_PERIOD_MS < CARET_ON_MS
+}
+
+fn until_caret_flips(since_edit: std::time::Duration) -> std::time::Duration {
+    let phase = since_edit.as_millis() % CARET_PERIOD_MS;
+    let left = if phase < CARET_ON_MS {
+        CARET_ON_MS - phase
+    } else {
+        CARET_PERIOD_MS - phase
+    };
+    std::time::Duration::from_millis(left as u64)
+}
+
 fn quality_fraction(quality: u8) -> f32 {
     f32::from(quality - MIN_JPEG_QUALITY) / f32::from(MAX_JPEG_QUALITY - MIN_JPEG_QUALITY)
 }
@@ -231,6 +258,7 @@ impl SettingsWindow {
             .start_input
             .update(cx, |input, cx| input.set_text(start, cx));
         window.focus(&self.output.field_focus, cx);
+        self.start_caret_blink(cx);
         cx.notify();
     }
 
@@ -238,6 +266,7 @@ impl SettingsWindow {
         let Some(sheet) = self.output.sheet.take() else {
             return;
         };
+        self.output.blink = None;
         if commit {
             let template = if sheet.edit.text.trim().is_empty() {
                 naming::DEFAULT_TEMPLATE.to_string()
@@ -258,8 +287,30 @@ impl SettingsWindow {
     fn sheet_edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut NameSheet)) {
         if let Some(sheet) = self.output.sheet.as_mut() {
             change(sheet);
+            self.output.caret_origin = std::time::Instant::now();
             cx.notify();
         }
+    }
+
+    /// Repaints at each caret flip while the sheet is open.
+    fn start_caret_blink(&mut self, cx: &mut Context<Self>) {
+        self.output.caret_origin = std::time::Instant::now();
+        self.output.blink = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some(wait)) = this.update(cx, |this, _| {
+                    this.output
+                        .sheet
+                        .is_some()
+                        .then(|| until_caret_flips(this.output.caret_origin.elapsed()))
+                }) else {
+                    break;
+                };
+                cx.background_executor().timer(wait).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn restore_name_defaults(&mut self, cx: &mut Context<Self>) {
@@ -314,6 +365,7 @@ impl SettingsWindow {
     }
 
     fn drop_token(&mut self, drag: &TokenDrag, at: usize, cx: &mut Context<Self>) {
+        let at = self.output.drop_at.take().unwrap_or(at);
         let drag = drag.clone();
         self.sheet_edit(cx, |sheet| match drag.from {
             Some(from) => sheet.edit.move_token(from, at),
@@ -925,11 +977,12 @@ impl SettingsWindow {
         let focus = self.output.field_focus.clone();
         let edit = &sheet.edit;
         let caret = edit.caret;
+        let caret_on = caret_visible(self.output.caret_origin.elapsed());
         let caret_bar = || {
             div()
                 .w(px(1.5))
                 .h(px(15.))
-                .bg(Hsla::from(theme.blue_9))
+                .when(caret_on, |this| this.bg(Hsla::from(theme.blue_9)))
                 .flex_shrink_0()
         };
         let mut children: Vec<gpui::AnyElement> = Vec::new();
@@ -966,6 +1019,14 @@ impl SettingsWindow {
                                     })
                                 },
                             )
+                            .on_drag_move(cx.listener(
+                                move |this, event: &gpui::DragMoveEvent<TokenDrag>, _, _| {
+                                    if event.bounds.contains(&event.event.position) {
+                                        let after = event.event.position.x > event.bounds.center().x;
+                                        this.output.drop_at = Some(if after { end } else { start });
+                                    }
+                                },
+                            ))
                             .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
                                 cx.stop_propagation();
                                 this.drop_token(drag, start, cx);
@@ -980,6 +1041,7 @@ impl SettingsWindow {
                     for (offset, ch) in edit.text[range.clone()].char_indices() {
                         let at = range.start + offset;
                         let after = at + ch.len_utf8();
+                        let after_char = after;
                         let glyph = if ch == ' ' { '\u{00a0}' } else { ch };
                         children.push(
                             div()
@@ -990,6 +1052,16 @@ impl SettingsWindow {
                                     window.focus(&this.output.field_focus, cx);
                                     this.sheet_edit(cx, |sheet| sheet.edit.set_caret(after));
                                 }))
+                                .on_drag_move(cx.listener(
+                                    move |this, event: &gpui::DragMoveEvent<TokenDrag>, _, _| {
+                                        if event.bounds.contains(&event.event.position) {
+                                            let after =
+                                                event.event.position.x > event.bounds.center().x;
+                                            this.output.drop_at =
+                                                Some(if after { after_char } else { at });
+                                        }
+                                    },
+                                ))
                                 .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
                                     cx.stop_propagation();
                                     this.drop_token(drag, at, cx);
@@ -1032,6 +1104,7 @@ impl SettingsWindow {
                 this.sheet_edit(cx, |sheet| sheet.edit.end());
             }))
             .on_drop(cx.listener(move |this, drag: &TokenDrag, _, cx| {
+                this.output.drop_at = None;
                 this.drop_token(drag, len, cx);
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1377,6 +1450,19 @@ mod tests {
             assert_eq!(offset_from_utf16(text, offset_to_utf16(text, offset)), offset);
         }
         assert_eq!(offset_to_utf16(text, 5), 3);
+    }
+
+    #[test]
+    fn the_caret_blinks_600_on_400_off() {
+        use std::time::Duration;
+        assert!(caret_visible(Duration::ZERO));
+        assert!(caret_visible(Duration::from_millis(599)));
+        assert!(!caret_visible(Duration::from_millis(600)));
+        assert!(!caret_visible(Duration::from_millis(999)));
+        assert!(caret_visible(Duration::from_millis(1000)));
+        assert_eq!(until_caret_flips(Duration::ZERO), Duration::from_millis(600));
+        assert_eq!(until_caret_flips(Duration::from_millis(700)), Duration::from_millis(300));
+        assert_eq!(until_caret_flips(Duration::from_millis(1250)), Duration::from_millis(350));
     }
 
     #[test]
