@@ -1321,6 +1321,7 @@ pub struct AnnotationState {
     mask_pending: Option<Vec<MaskRequest>>,
     mask_task: Option<gpui::Task<()>>,
     pub(crate) tools: crate::screenshot_tools::ToolSettings,
+    tools_saved: serde_json::Map<String, serde_json::Value>,
     tool_popover: Option<tool_bar::ToolPopover>,
     tool_anchors: HashMap<crate::screenshot_tools::Control, BoundsCell>,
     held_tool: Option<(Tool, bool)>,
@@ -2154,6 +2155,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.end_annotation_slider(cx);
+        self.end_tool_slider(cx);
         self.finish_annotation_gesture(false, window, cx);
         self.finish_reorder(window, cx);
     }

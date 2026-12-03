@@ -825,3 +825,13 @@ fn curved_and_double_arrows_start_straight() {
         assert_eq!(bend_of(&arrow), 0., "{style:?}");
     }
 }
+
+#[test]
+fn an_editor_saves_only_the_choices_it_changed() {
+    let mut settings = settings();
+    let mut saved = settings.to_map();
+    settings.color = "#007AFF".into();
+    assert_eq!(settings.save_changes(&mut saved), [keys::COLOR.to_string()]);
+    assert_eq!(saved.get(keys::COLOR), Some(&json!("#007AFF")));
+    assert!(settings.save_changes(&mut saved).is_empty());
+}

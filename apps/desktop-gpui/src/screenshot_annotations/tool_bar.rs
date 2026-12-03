@@ -225,6 +225,7 @@ impl ScreenshotEditorWindow {
     pub(super) fn init_tool_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = ToolSettings::load();
         self.tool = settings.tool;
+        self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
         for control in ALL_CONTROLS {
             self.annotation_state
@@ -254,6 +255,11 @@ impl ScreenshotEditorWindow {
             .unwrap_or(self.tool)
     }
 
+    fn save_tools(&mut self) {
+        let state = &mut self.annotation_state;
+        state.tools.save_changes(&mut state.tools_saved);
+    }
+
     pub(crate) fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
         if tool != Tool::Select {
@@ -263,7 +269,7 @@ impl ScreenshotEditorWindow {
         self.annotation_state.picking = false;
         if self.annotation_state.tools.tool != tool {
             self.annotation_state.tools.tool = tool;
-            self.annotation_state.tools.save();
+            self.save_tools();
         }
         cx.notify();
     }
@@ -327,7 +333,7 @@ impl ScreenshotEditorWindow {
             return;
         };
         self.annotation_state.tools.color = color.clone();
-        self.annotation_state.tools.save();
+        self.save_tools();
         self.edit_selected(move |annotation| tools::apply_color(annotation, &color), window, cx);
         cx.notify();
     }
@@ -335,7 +341,7 @@ impl ScreenshotEditorWindow {
     fn set_tool_size(&mut self, value: f64, window: &mut Window, cx: &mut Context<Self>) {
         let tool = self.options_tool();
         self.annotation_state.tools.set_size_for(tool, value);
-        self.annotation_state.tools.save();
+        self.save_tools();
         if tool == Tool::Text {
             self.edit_selected_text(move |annotation| tools::apply_size(annotation, value), window, cx);
         } else if self.selected().is_some() {
@@ -346,7 +352,7 @@ impl ScreenshotEditorWindow {
 
     fn set_arrow_style(&mut self, style: ArrowStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.arrow_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Arrow) {
             self.edit_selected(
                 move |annotation| {
@@ -371,7 +377,7 @@ impl ScreenshotEditorWindow {
 
     fn set_text_style(&mut self, style: TextStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.text_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Text)
             && self.selected().is_some_and(|annotation| annotation.style.is_some())
         {
@@ -393,7 +399,7 @@ impl ScreenshotEditorWindow {
 
     fn set_redact_style(&mut self, style: RedactStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.redact_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if tools::restyle_redactions(&mut self.project.annotations, style) {
             self.commit_annotations(window, cx);
         }
@@ -407,7 +413,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.annotation_state.tools.spotlight_shape = shape;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Spotlight) {
             self.edit_selected(
                 move |annotation| {
@@ -435,7 +441,7 @@ impl ScreenshotEditorWindow {
         let start = start.clamp(0, 9999);
         self.annotation_state.tools.counter_style = style;
         self.annotation_state.tools.counter_start = start;
-        self.annotation_state.tools.save();
+        self.save_tools();
         self.edit_project(
             move |project| tools::restyle_counters(&mut project.annotations, style, start),
             window,
@@ -447,7 +453,7 @@ impl ScreenshotEditorWindow {
     fn toggle_lock(&mut self, cx: &mut Context<Self>) {
         let tools = &mut self.annotation_state.tools;
         tools.lock_canvas = !tools.lock_canvas;
-        tools.save();
+        self.save_tools();
         cx.notify();
     }
 
@@ -545,10 +551,10 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    fn end_tool_slider(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_tool_slider(&mut self, cx: &mut Context<Self>) {
         if self.annotation_state.tool_slider.take().is_some() {
             self.history.resume(&self.project);
-            self.annotation_state.tools.save();
+            self.save_tools();
         }
         cx.notify();
     }
@@ -1059,7 +1065,11 @@ impl ScreenshotEditorWindow {
                     cx,
                 ),
                 Control::Intensity
-                    if self.annotation_state.tools.redact_style == RedactStyle::BlackOut =>
+                    if self
+                        .selected()
+                        .and_then(tools::redact_style_of)
+                        .unwrap_or(self.annotation_state.tools.redact_style)
+                        == RedactStyle::BlackOut =>
                 {
                     continue;
                 }
@@ -1539,7 +1549,7 @@ impl ScreenshotEditorWindow {
                                 let settings = &mut this.annotation_state.tools;
                                 this.annotation_state.favorites_full =
                                     tools::add_favorite(&mut settings.favorites, &color).is_err();
-                                settings.save();
+                                this.save_tools();
                                 cx.notify();
                             })),
                     ),
@@ -1566,7 +1576,7 @@ impl ScreenshotEditorWindow {
                                     .favorites
                                     .retain(|entry| *entry != remove);
                                 this.annotation_state.favorites_full = false;
-                                this.annotation_state.tools.save();
+                                this.save_tools();
                                 cx.notify();
                                 return;
                             }
@@ -2114,7 +2124,7 @@ impl ScreenshotEditorWindow {
 
     fn set_counter_size(&mut self, size: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.counter_size = size;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self
             .selected()
             .is_some_and(|annotation| tools::is_kind(annotation, AnnotationKind::Counter))

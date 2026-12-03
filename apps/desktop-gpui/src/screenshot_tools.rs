@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_project::{
     Annotation, AnnotationKind, AnnotationStyle, AnnotationType, ArrowStyle, CounterStyle,
@@ -304,7 +303,7 @@ pub mod keys {
     pub const SHOW_COLOR_NAMES: &str = "showColorNames";
 }
 
-static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SAVE_PENDING: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
 static SAVE_WRITER: Mutex<()> = Mutex::new(());
 
 pub const SETTINGS_KEYS: [&str; 4] = [
@@ -362,7 +361,7 @@ impl ToolSettings {
             redact_level: number_in(map, keys::REDACT_LEVEL, REDACT_RANGE.0, REDACT_RANGE.1)
                 .unwrap_or(defaults.redact_level),
             spotlight_shape: enum_from(map, keys::SPOTLIGHT_SHAPE).unwrap_or(defaults.spotlight_shape),
-            spotlight_dim: number_in(map, keys::SPOTLIGHT_DIM, 0.05, 0.95)
+            spotlight_dim: number_in(map, keys::SPOTLIGHT_DIM, 0., 0.95)
                 .unwrap_or(defaults.spotlight_dim),
             counter_style: enum_from(map, keys::COUNTER_STYLE).unwrap_or(defaults.counter_style),
             counter_start: map
@@ -421,23 +420,38 @@ impl ToolSettings {
         map
     }
 
-    pub fn save(&self) {
-        // Editor unit tests reach this; they must never write the real store.
-        if cfg!(test) {
-            return;
-        }
+    /// Writes only what changed since `saved` (this editor's last load or
+    /// save), so two open editors do not overwrite each other's choices.
+    pub fn save_changes(&self, saved: &mut Map<String, Value>) -> Vec<String> {
         let mut map = self.to_map();
         for key in SETTINGS_KEYS {
             map.remove(key);
         }
-        let generation = SAVE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        std::thread::spawn(move || {
-            let _writer = SAVE_WRITER.lock();
-            // Saves race on separate threads; a snapshot that is no longer
-            // the newest must not overwrite the one that is.
-            if SAVE_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
+        map.retain(|key, value| saved.get(key) != Some(value));
+        let written: Vec<String> = map.keys().cloned().collect();
+        if map.is_empty() {
+            return written;
+        }
+        for (key, value) in &map {
+            saved.insert(key.clone(), value.clone());
+        }
+        // Editor unit tests reach this; they must never write the real store.
+        if cfg!(test) {
+            return written;
+        }
+        // Changes queue in order and the writer drains the queue, so a slow
+        // write never puts an older value back over a newer one.
+        if let Ok(mut pending) = SAVE_PENDING.lock() {
+            let queued = pending.get_or_insert_with(Map::new);
+            for (key, value) in map {
+                queued.insert(key, value);
             }
+        }
+        std::thread::spawn(|| {
+            let _writer = SAVE_WRITER.lock();
+            let Some(map) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take()) else {
+                return;
+            };
             crate::store::update_store_section(SECTION, |section| {
                 for (key, value) in map {
                     section.insert(key, value);
@@ -445,6 +459,7 @@ impl ToolSettings {
                 true
             });
         });
+        written
     }
 
     pub fn refresh_settings(&mut self) {
