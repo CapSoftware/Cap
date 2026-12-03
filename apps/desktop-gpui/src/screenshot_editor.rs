@@ -3856,6 +3856,11 @@ impl ScreenshotEditorWindow {
         let top = anchor
             .map(|bounds| f32::from(bounds.origin.y + bounds.size.height) + 8.)
             .unwrap_or(HEADER_HEIGHT + 8.);
+        // A trigger in the lower half (the background panel's extras row)
+        // opens its popover above itself, so it stays in the window.
+        let above = anchor
+            .filter(|bounds| bounds.origin.y + bounds.size.height > viewport.height / 2.)
+            .map(|bounds| f32::from(viewport.height - bounds.origin.y) + 8.);
 
         let body = match popover {
             Popover::Background => self.render_background_popover(cx),
@@ -3889,7 +3894,10 @@ impl ScreenshotEditorWindow {
                         .occlude()
                         .absolute()
                         .left(px(left))
-                        .top(px(top))
+                        .map(|popover| match above {
+                            Some(bottom) => popover.bottom(px(bottom)),
+                            None => popover.top(px(top)),
+                        })
                         .w(px(width))
                         .overflow_hidden()
                         .rounded(px(12.))
