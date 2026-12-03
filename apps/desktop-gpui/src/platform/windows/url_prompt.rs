@@ -98,8 +98,6 @@ unsafe extern "system" fn on_cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
-/// Labels the two buttons and widens both alike when a label needs it,
-/// keeping them right-aligned with their gap.
 unsafe fn label_buttons(dialog: HWND, labels: &Labels) {
     let ok = unsafe { GetDlgItem(dialog, IDOK) };
     let cancel = unsafe { GetDlgItem(dialog, IDCANCEL) };
@@ -177,7 +175,6 @@ unsafe fn client_rect(control: HWND, dialog: HWND) -> Option<RECT> {
     })
 }
 
-/// The label's width in the button's own font, mnemonic markers excluded.
 unsafe fn text_width(button: HWND, label: &[u16]) -> i32 {
     let shown =
         String::from_utf16_lossy(label.strip_suffix(&[0]).unwrap_or(label)).replace("&&", "&");
