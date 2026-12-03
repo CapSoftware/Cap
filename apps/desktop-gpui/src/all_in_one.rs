@@ -673,7 +673,7 @@ pub fn open_window_picker(cx: &mut App) {
             return;
         }
         cx.background_executor()
-            .timer(WINDOW_TINT_DELAY - WINDOW_PICKER_SETTLE)
+            .timer(WINDOW_TINT_DELAY.saturating_sub(WINDOW_PICKER_SETTLE))
             .await;
         cx.update(|cx| {
             let session = cx.global_mut::<Session>();
