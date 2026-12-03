@@ -1731,10 +1731,10 @@ pub fn loupe(
 }
 
 /// Outside the selection the screen goes to half brightness (243 -> 119 in
-/// the reference). gpui's blend lands alpha 0.5 at 0.54x, so the alpha is
-/// set from the measured result.
+/// the reference). The countdown draws over the live screen, which the
+/// system blends exactly as the reference: half black reads half.
 pub fn countdown_dim() -> Hsla {
-    gpui::hsla(0., 0., 0., 0.547)
+    gpui::hsla(0., 0., 0., 0.5)
 }
 
 pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
