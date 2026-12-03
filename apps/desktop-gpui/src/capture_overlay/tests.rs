@@ -691,12 +691,12 @@ fn capture_strings_read_as_written_in_english() {
         "When ⌘ Command is pressed"
     );
     assert_eq!(tr::capture_overlay::crosshair::always(), "Always enabled");
-    assert_eq!(tr::capture_overlay::settings::crosshair_label(), "Crosshair Mode");
+    assert_eq!(tr::capture_overlay::settings::crosshair_label(), "Crosshair mode");
     assert_eq!(
         tr::capture_overlay::settings::magnifier_description(),
-        "To enable magnifier, you must enable Crosshair Mode first."
+        "To enable magnifier, you must enable crosshair mode first."
     );
-    assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 Seconds");
+    assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 seconds");
     assert_eq!(
         tr::capture_overlay::settings::freeze_label(),
         "Freeze screen when taking a screenshot"

@@ -4851,16 +4851,16 @@ hint_body = "Wait a few seconds after you select before the screenshot is taken.
 [capture_overlay.settings]
 capture_title = "Capture"
 crosshair_title = "Crosshair"
-timer_label = "Self-Timer interval"
-timer_value = { text = "{seconds} Seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
+timer_label = "Self-timer interval"
+timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
 cursor_label = "Show cursor on screenshots"
 cursor_description = "This works in Fullscreen or Self-Timer modes only."
 freeze_label = "Freeze screen when taking a screenshot"
 freeze_description = "Useful for capturing hover states, menus, or dynamic content that changes or disappears while you select an area."
 coordinates_label = "Show coordinates"
-crosshair_label = "Crosshair Mode"
+crosshair_label = "Crosshair mode"
 magnifier_label = "Show magnifier"
-magnifier_description = "To enable magnifier, you must enable Crosshair Mode first."
+magnifier_description = "To enable magnifier, you must enable crosshair mode first."
 
 [screenshot_card]
 annotate_tooltip = "Open Annotate tool"
