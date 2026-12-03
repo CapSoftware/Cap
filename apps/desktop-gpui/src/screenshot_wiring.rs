@@ -172,3 +172,44 @@ fn timer_region(
         _ => None,
     }
 }
+
+/// ⌃ and ⇧ held right now, for a capture started by a menu click: ⌃ copies,
+/// ⇧ leaves the background preset off. Never read for a global shortcut,
+/// whose own combo often includes ⇧. Linux reports nothing held.
+pub fn held_capture_options() -> CaptureOptions {
+    let (control, shift) = held_control_shift();
+    CaptureOptions::from_modifiers(&gpui::Modifiers {
+        control,
+        shift,
+        ..gpui::Modifiers::default()
+    })
+}
+
+fn held_control_shift() -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceFlagsState(state: i32) -> u64;
+        }
+        // `kCGEventSourceStateCombinedSessionState`; the control and shift
+        // masks.
+        let flags = unsafe { CGEventSourceFlagsState(0) };
+        (flags & 0x0004_0000 != 0, flags & 0x0002_0000 != 0)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_SHIFT,
+        };
+        let down = |key: u16| {
+            let state = unsafe { GetAsyncKeyState(i32::from(key)) };
+            (state as u16) & 0x8000 != 0
+        };
+        (down(VK_CONTROL), down(VK_SHIFT))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        (false, false)
+    }
+}

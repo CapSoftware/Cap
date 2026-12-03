@@ -877,6 +877,10 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::MeetingEvent(id) => {
             crate::meetings_ui::live::start_or_set_up(crate::meetings::StartSource::Event(id), cx)
         }
+        // The menu row, not the shortcut: the click's held keys count.
+        TrayItem::Shot(crate::screenshot_entry::ShotAction::Fullscreen) => {
+            take_display_screenshot(cx)
+        }
         TrayItem::Shot(action) => crate::screenshot_entry::run(action, cx),
         TrayItem::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
         TrayItem::TogglePins => crate::pinned_screenshots::toggle_visibility(cx),
@@ -885,11 +889,13 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
     }
 }
 
+/// A menu row's fullscreen capture, with the keys held with the click.
 fn take_display_screenshot(cx: &mut App) {
     let display = scap_targets::Display::get_containing_cursor()
         .unwrap_or_else(scap_targets::Display::primary);
-    crate::screenshot::take_screenshot(
+    crate::screenshot::take_screenshot_with(
         cap_recording::sources::screen_capture::ScreenCaptureTarget::Display { id: display.id() },
+        crate::screenshot_wiring::held_capture_options(),
         cx,
     );
 }
