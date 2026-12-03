@@ -1154,13 +1154,6 @@ impl ScreenshotEditorWindow {
                 "screenshot-canvas-more-corners",
                 "icons/corners.svg",
                 tr::screenshot_editor::style::corner_rounding(),
-            ))
-            .child(more_button(
-                Popover::Border,
-                Anchor::Border,
-                Popover::Border.id(),
-                Popover::Border.icon(),
-                Popover::Border.tooltip(),
             ));
 
         div()

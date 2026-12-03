@@ -563,17 +563,7 @@ impl Popover {
         }
     }
 
-    pub(crate) fn icon(self) -> &'static str {
-        match self {
-            Self::Background => "icons/image.svg",
-            Self::Padding => "icons/padding.svg",
-            Self::Rounding => "icons/corners.svg",
-            Self::Shadow => "icons/shadow.svg",
-            Self::Border => "icons/square.svg",
-        }
-    }
-
-    pub(crate) fn tooltip(self) -> &'static str {
+    fn tooltip(self) -> &'static str {
         match self {
             Self::Background => tr::screenshot_editor::style::background(),
             Self::Padding => tr::screenshot_editor::style::padding(),
@@ -583,7 +573,7 @@ impl Popover {
         }
     }
 
-    pub(crate) fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Self::Background => "screenshot-popover-background",
             Self::Padding => "screenshot-popover-padding",
@@ -2860,6 +2850,22 @@ impl ScreenshotEditorWindow {
                         actions.h(px(32.)).flex_shrink_0().occlude()
                     })
                     .when(!cfg!(target_os = "windows"), |actions| actions.occlude())
+                    // Cap's one extra: Border is edited nowhere else, so it
+                    // keeps a ⋯ button ahead of Save as.
+                    .child(self.anchored(
+                        Anchor::Border,
+                        ui::EditorButton::plain(&theme, Popover::Border.id())
+                            .left_icon("icons/more-horizontal.svg")
+                            .icon_size(px(16.))
+                            .pressed(self.active_popover == Some(Popover::Border))
+                            .when(!self.canvas_tooltips_hidden(), |button| {
+                                button.tooltip(&theme, Popover::Border.tooltip())
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_popover(Popover::Border, window, cx);
+                            })),
+                    ))
                     .children(self.render_save_buttons(exporting, cx)),
             );
 
@@ -5533,12 +5539,14 @@ mod tests {
 
         editor.read_with(cx, |editor, _| {
             let save_as = editor.canvas.anchor(CanvasAnchor::SaveAs).get().expect("Save as is laid out");
+            let more = editor.anchor(Anchor::Border).get().expect("the ⋯ button is laid out");
             let tools = editor.canvas.anchor(CanvasAnchor::Tools).get().expect("the tool row is laid out");
+            assert!(more.right() <= save_as.left(), "⋯ ends at {:?}, past Save as", more.right());
             assert!(
-                tools.right() <= save_as.left(),
-                "the tools end at {:?}, past Save as at {:?}",
+                tools.right() <= more.left(),
+                "the tools end at {:?}, past ⋯ at {:?}",
                 tools.right(),
-                save_as.left()
+                more.left()
             );
             assert!(tools.left() >= px(72.), "the tools start under the traffic lights at {:?}", tools.left());
         });
