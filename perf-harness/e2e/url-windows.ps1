@@ -128,9 +128,6 @@ Check @("log:queueing screenshot URL action", "log:screenshot pinned"); Stop-App
 Store @(); Launch "history"; Url "cap-desktop://screenshot/history"; Start-Sleep 4; Shot "history"
 Check @("log:screenshot entry action=CaptureHistory", "log:capture history opened"); Stop-App
 
-Store @(); Launch "cap-scheme"; Url "cap://screenshot/fullscreen"; Start-Sleep 5
-"cap-scheme`tINFO`tcap:// is not claimed on Windows (only cap-desktop is); $(if ((Logs).Contains('screenshot entry')) { 'it ran' } else { 'not delivered' })`t" | Add-Content $Res; Stop-App
-
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 Store @("general_settings.didAskAboutUrlSchemeApi=false", "general_settings.urlSchemeApiSeeded=true", "general_settings.allowUrlSchemeApi=true")
 Launch "gate-ask"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4; Shot "gate-ask"

@@ -14,10 +14,9 @@ echo "display ${SW}x${SH}" | tee "$OUT/run.log"
 
 # The URL handler, as a package installs it.
 APPS=$HOME/.local/share/applications; mkdir -p "$APPS"
-printf '[Desktop Entry]\nType=Application\nName=Cap URL test\nExec=%s %%u\nMimeType=x-scheme-handler/cap-desktop;x-scheme-handler/cap;\nNoDisplay=true\n' "$BIN" > "$APPS/cap-url-test.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Cap URL test\nExec=%s %%u\nMimeType=x-scheme-handler/cap-desktop;\nNoDisplay=true\n' "$BIN" > "$APPS/cap-url-test.desktop"
 update-desktop-database "$APPS" 2>/dev/null || true
 xdg-mime default cap-url-test.desktop x-scheme-handler/cap-desktop
-xdg-mime default cap-url-test.desktop x-scheme-handler/cap
 echo "handler: $(xdg-mime query default x-scheme-handler/cap-desktop)" | tee -a "$OUT/run.log"
 
 xterm -geometry 100x30+300+200 -bg white -fg black -e 'echo screenshot window target; sleep 100000' & XT=$!
@@ -77,10 +76,6 @@ store; launch text; url cap-desktop://screenshot/text; sleep 3; shot text; stop;
 store; launch pin-last; url cap-desktop://screenshot/pin-last; sleep 3; shot pin-last; stop
 if grep -q "queueing screenshot URL action action=\"\?pin-last" "$LOG" && ! grep -q "screenshot pinned" "$LOG"; then
   printf 'pin-last\tN/A\tqueued (pin-last), pins not on this platform\t\n' | tee -a "$RES"; else printf 'pin-last\tFAIL\tno queue line\t\n' | tee -a "$RES"; fi
-
-# cap:// works the same.
-store; launch cap-scheme; url cap://screenshot/fullscreen; waitlog "screenshot captured" 20; sleep 1; stop
-check file:png "log:screenshot entry action=Fullscreen" "log:screenshot captured"
 
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 store "general_settings.didAskAboutUrlSchemeApi=false" "general_settings.urlSchemeApiSeeded=true" "general_settings.allowUrlSchemeApi=true"
