@@ -628,8 +628,9 @@ pub fn escape(cx: &mut App) -> bool {
 }
 
 /// Measured on the reference: the HUD and dim go in one frame, and the window
-/// highlight lands about 216 ms later.
-pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(195);
+/// highlight lands about 216 ms later. The window picker takes about 65 ms
+/// from opening to its first highlight.
+pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(150);
 
 pub fn open_window_picker(cx: &mut App) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
