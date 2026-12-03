@@ -411,9 +411,7 @@ pub(crate) fn picker_controls(
     on_start: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
     let (x, y, width, height) = crop;
-    // The session's controls replace Start Capture as soon as it is pressed.
-    let handing_off = HANDING_OFF.load(Ordering::Acquire);
-    if handing_off || width < MIN_SIDE as f32 || height < MIN_SIDE as f32 {
+    if width < MIN_SIDE as f32 || height < MIN_SIDE as f32 {
         return div().into_any_element();
     }
     let (left, row_width) = start_row(x, width, display.0);
