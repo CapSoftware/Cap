@@ -127,11 +127,10 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
 
 /// Room around the pin for its shadow to fall off.
 const SHADOW_MARGIN: f64 = 28.;
-/// Fitted to the reference pin's edge profile: a Gaussian edge at 24 %, sigma
-/// 7 pt, 4 pt down.
-const SHADOW_OPACITY: f32 = 0.24;
+/// Tuned against the reference pin's measured edge profile.
+const SHADOW_OPACITY: f32 = 0.34;
 const SHADOW_RADIUS: f64 = 7.;
-const SHADOW_OFFSET_Y: f64 = -4.;
+const SHADOW_OFFSET_Y: f64 = -2.;
 
 /// The pin's shadow, drawn by a click-through child window behind it. AppKit
 /// gives a key window a heavier shadow than an idle one, and a pin is key so
@@ -203,12 +202,13 @@ impl ShadowWindow {
     /// Follow the pin: its frame, the drawn image's scale about its centre
     /// (appear and close), the corner radius, and the pin's opacity.
     pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, visible: bool) {
+        // AppKit moves a child window with its parent, so only a change of
+        // size or look needs work here; `setFrame:` is a synchronous window
+        // server call and must not run on every frame.
         let frame = self.parent.frame();
         let wanted = outset(frame);
         let key = (frame.size.width, frame.size.height, scale, radius, opacity, visible);
-        let child_frame: NSRect = unsafe { msg_send![&*self.child, frame] };
-        let placed = child_frame.origin.x == wanted.origin.x && child_frame.origin.y == wanted.origin.y;
-        if self.last == Some(key) && placed {
+        if self.last == Some(key) {
             return;
         }
         self.last = Some(key);
