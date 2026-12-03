@@ -4768,7 +4768,7 @@ title = "API"
 
 [screenshot_output.output]
 background = "Fond prédéfini"
-background_description = "Applique un préréglage de fond à toutes les captures. Maintenez ⇧ Maj pendant une capture pour désactiver cette option."
+background_description = "Applique un préréglage de fond à toutes les captures. Vous pouvez créer des préréglages dans Annoter. Maintenez ⇧ Maj pendant une capture pour désactiver cette option."
 border = "Ajouter une bordure de 1 px à toutes les captures"
 format = "Format de fichier"
 none = "Aucun"
@@ -4780,7 +4780,7 @@ title = "Sortie"
 
 [screenshot_output.export]
 choose = "Choisir…"
-description = "Définit l'emplacement d'enregistrement par défaut utilisé par la carte de capture, Après la capture et les autres actions Enregistrer de l'app."
+description = "Définit l'emplacement d'enregistrement par défaut utilisé par la superposition d’accès rapide, Après la capture et les autres actions Enregistrer de l'app."
 desktop = "Bureau"
 location = "Emplacement d'exportation"
 title = "Exportation"
