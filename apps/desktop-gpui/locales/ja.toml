@@ -4835,6 +4835,11 @@ black = "黒"
 gradient = "グラデーション{number}"
 white = "白"
 
+[screenshot_output.name_prompt]
+discard = "破棄"
+label = "ファイル名："
+title = "スクリーンショットに名前を付ける"
+
 [capture_overlay.action]
 previous_area = "前回の範囲をキャプチャ"
 self_timer = "セルフタイマー"

@@ -231,6 +231,13 @@ fn deliver(
                 None
             }
         };
+        let captured = match captured {
+            Some(png) => {
+                cx.update(|cx| crate::screenshot_output::name_prompt::ask(png, cx))
+                    .await
+            }
+            None => None,
+        };
         let (editor_choice, rule_deletes) = match (&captured, automation_target) {
             (Some(png), Some(target)) => {
                 let choice = crate::automation::screenshot_editor_choice(Some(&target), png);
@@ -303,7 +310,7 @@ async fn capture_and_write(
         _ => image,
     };
 
-    crate::screenshot_output::play_capture_sound();
+    crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);
     let capture_info = crate::screenshot_output::capture_info(&target);
     write_bundle(&target, image, capture_info, bare_window).await
 }

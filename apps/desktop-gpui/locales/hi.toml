@@ -4835,6 +4835,11 @@ black = "काला"
 gradient = "ग्रेडिएंट {number}"
 white = "सफ़ेद"
 
+[screenshot_output.name_prompt]
+discard = "हटाएँ"
+label = "फ़ाइल नाम:"
+title = "स्क्रीनशॉट का नाम दें"
+
 [capture_overlay.action]
 previous_area = "पिछला क्षेत्र कैप्चर करें"
 self_timer = "सेल्फ़-टाइमर"
