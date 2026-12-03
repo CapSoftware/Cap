@@ -32,9 +32,11 @@ const SAVE_BUTTON: &str = "saveButton";
 /// settings can add a folder picker without moving it.
 pub const EXPORT_LOCATION: &str = "exportLocation";
 
-/// The card sizes, smallest first, as card widths in points. The card is
-/// always 210:150, so the middle step is 210 x 150.
-pub const SIZE_STEPS: [f32; 5] = [150., 180., 210., 240., 270.];
+/// The card sizes, smallest first, as card widths in points, with the
+/// matching heights in [`SIZE_HEIGHTS`]: 140 x 100 up to 350 x 250, about
+/// 7:5 whatever the capture's shape. The middle step is 210 x 150.
+pub const SIZE_STEPS: [f32; 5] = [140., 168., 210., 250., 350.];
+pub const SIZE_HEIGHTS: [f32; 5] = [100., 120., 150., 180., 250.];
 pub const DEFAULT_SIZE: usize = 2;
 pub const CARD_ASPECT: f32 = 150. / 210.;
 
@@ -295,7 +297,7 @@ impl CardPrefs {
     }
 
     pub fn card_height(&self) -> f32 {
-        (self.card_width() * CARD_ASPECT).round()
+        SIZE_HEIGHTS[self.size.min(SIZE_HEIGHTS.len() - 1)]
     }
 }
 
@@ -593,6 +595,16 @@ mod tests {
         assert!(prefs.follow_active_screen);
         assert_eq!(prefs.size, 2);
         assert_eq!((prefs.card_width(), prefs.card_height()), (210., 150.));
+        let sizes: Vec<(f32, f32)> = (0..SIZE_STEPS.len())
+            .map(|size| {
+                let prefs = CardPrefs { size, ..CardPrefs::default() };
+                (prefs.card_width(), prefs.card_height())
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            [(140., 100.), (168., 120.), (210., 150.), (250., 180.), (350., 250.)]
+        );
         assert!(!prefs.auto_close);
         assert_eq!(prefs.auto_close_action, AutoCloseAction::SaveAndClose);
         assert_eq!(prefs.auto_close_secs, 30);
