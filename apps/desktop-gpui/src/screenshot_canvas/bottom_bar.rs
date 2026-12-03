@@ -194,11 +194,11 @@ impl ScreenshotEditorWindow {
     fn render_output_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme;
         let busy = self.exporting || self.canvas.output.busy || self.canvas.reloading;
-        let upload_tooltip = match self.export_status {
-            ExportStatus::Rendering => tr::screenshot_editor::share::rendering(),
-            ExportStatus::Encoding => tr::screenshot_editor::share::preparing(),
-            ExportStatus::Uploading => tr::screenshot_editor::share::uploading(),
-            ExportStatus::Idle => tr::screenshot_editor::share::create_link(),
+        let upload_tooltip: gpui::SharedString = match self.export_status {
+            ExportStatus::Rendering => tr::screenshot_editor::share::rendering().into(),
+            ExportStatus::Encoding => tr::screenshot_editor::share::preparing().into(),
+            ExportStatus::Uploading => tr::screenshot_editor::share::uploading().into(),
+            ExportStatus::Idle => format!("{} (⌘U)", tr::screenshot_canvas::bottom::upload()).into(),
         };
         let button = |id: &'static str, icon: &'static str, tooltip: gpui::SharedString| {
             ui::EditorButton::plain(&theme, id)
@@ -265,7 +265,7 @@ impl ScreenshotEditorWindow {
             button(
                 "screenshot-canvas-copy",
                 "icons/copy.svg",
-                format!("{} (⇧⌘C)", tr::screenshot_editor::header::copy()).into(),
+                format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()).into(),
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
@@ -286,6 +286,7 @@ impl ScreenshotEditorWindow {
     pub(crate) fn render_canvas_header_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme;
         let cell = self.canvas.anchor(CanvasAnchor::AddScreenshot);
+        let add_open = self.canvas_menu_open(CanvasMenu::AddScreenshot);
         vec![
             super::anchored(
                 cell,
@@ -293,13 +294,10 @@ impl ScreenshotEditorWindow {
                     .left_icon("icons/circle-plus.svg")
                     .icon_size(px(16.))
                     .disabled(self.canvas.reloading)
-                    .pressed(
-                        self.canvas
-                            .menu
-                            .as_ref()
-                            .is_some_and(|(menu, _)| *menu == CanvasMenu::AddScreenshot),
-                    )
-                    .tooltip(&theme, tr::screenshot_canvas::header::add_screenshot())
+                    .pressed(add_open)
+                    .when(!add_open, |button| {
+                        button.tooltip(&theme, tr::screenshot_canvas::header::add_screenshot())
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::AddScreenshot, CanvasAnchor::AddScreenshot, window, cx);
@@ -309,6 +307,7 @@ impl ScreenshotEditorWindow {
                 .left_icon("icons/image.svg")
                 .icon_size(px(16.))
                 .pressed(self.canvas.background_open)
+                .accent(&theme)
                 .tooltip(&theme, tr::screenshot_canvas::header::background())
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
@@ -322,6 +321,7 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let busy = exporting || self.canvas.output.busy;
         let cell = self.canvas.anchor(CanvasAnchor::SaveAs);
+        let save_as_open = self.canvas_menu_open(CanvasMenu::SaveAs);
         let mut buttons = vec![
             super::anchored(
                 cell,
@@ -330,10 +330,12 @@ impl ScreenshotEditorWindow {
                     .width(px(79.))
                     .height(px(28.))
                     .disabled(busy)
-                    .tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
+                    .when(!save_as_open, |button| {
+                        button.tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
+                        this.open_save_as(window, cx);
                     }))),
             ),
         ];

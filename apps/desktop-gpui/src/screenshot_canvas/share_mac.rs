@@ -92,3 +92,114 @@ pub(super) fn print_image(ns: &objc2_app_kit::NSWindow, path: &Path) -> bool {
     }
     true
 }
+
+/// The Save as sheet: name, Tags, Where (starting at `directory`) and a
+/// Format popup with a help line under it. Answers the chosen path and the
+/// index into `formats`, or `None` when cancelled. `separator_after` puts a
+/// line under that row, as the project row has.
+pub(super) fn begin_save_sheet(
+    ns: &objc2_app_kit::NSWindow,
+    name: &str,
+    directory: &Path,
+    formats: &[String],
+    separator_after: Option<usize>,
+    selected: usize,
+    format_label: &str,
+    help: &str,
+) -> Option<tokio::sync::oneshot::Receiver<Option<(std::path::PathBuf, usize)>>> {
+    use std::cell::Cell;
+
+    let popup_index = move |format: usize| match separator_after {
+        Some(after) if format > after => format + 1,
+        _ => format,
+    };
+    let format_index = move |row: usize| match separator_after {
+        Some(after) if row > after + 1 => row - 1,
+        _ => row,
+    };
+    unsafe {
+        let panel: *mut AnyObject = msg_send![class!(NSSavePanel), savePanel];
+        let panel = Retained::retain(panel)?;
+        let _: () = msg_send![&*panel, setCanCreateDirectories: true];
+        let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(name)];
+        let dir = NSString::from_str(&directory.to_string_lossy());
+        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*dir, isDirectory: true];
+        if !url.is_null() {
+            let _: () = msg_send![&*panel, setDirectoryURL: url];
+        }
+
+        let accessory: *mut AnyObject = msg_send![class!(NSView), alloc];
+        let accessory: *mut AnyObject =
+            msg_send![accessory, initWithFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(420., 92.))];
+        let accessory = Retained::from_raw(accessory)?;
+
+        let label: *mut AnyObject =
+            msg_send![class!(NSTextField), labelWithString: &*NSString::from_str(format_label)];
+        if !label.is_null() {
+            let _: () = msg_send![label, setAlignment: 2isize];
+            let _: () = msg_send![label, setFrame: NSRect::new(NSPoint::new(20., 58.), NSSize::new(80., 20.))];
+            let _: () = msg_send![&*accessory, addSubview: label];
+        }
+
+        let popup: *mut AnyObject = msg_send![class!(NSPopUpButton), alloc];
+        let popup: *mut AnyObject = msg_send![
+            popup,
+            initWithFrame: NSRect::new(NSPoint::new(108., 54.), NSSize::new(210., 26.)),
+            pullsDown: false
+        ];
+        let popup = Retained::from_raw(popup)?;
+        let menu: *mut AnyObject = msg_send![&*popup, menu];
+        for (index, title) in formats.iter().enumerate() {
+            let _: () = msg_send![&*popup, addItemWithTitle: &*NSString::from_str(title)];
+            if separator_after == Some(index) && !menu.is_null() {
+                let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+                let _: () = msg_send![menu, addItem: separator];
+            }
+        }
+        let _: () = msg_send![&*popup, selectItemAtIndex: popup_index(selected) as isize];
+        let _: () = msg_send![&*accessory, addSubview: &*popup];
+
+        let note: *mut AnyObject =
+            msg_send![class!(NSTextField), wrappingLabelWithString: &*NSString::from_str(help)];
+        if !note.is_null() {
+            let size: f64 = msg_send![class!(NSFont), smallSystemFontSize];
+            let font: *mut AnyObject = msg_send![class!(NSFont), systemFontOfSize: size];
+            let color: *mut AnyObject = msg_send![class!(NSColor), secondaryLabelColor];
+            let _: () = msg_send![note, setFont: font];
+            let _: () = msg_send![note, setTextColor: color];
+            let _: () = msg_send![note, setFrame: NSRect::new(NSPoint::new(108., 8.), NSSize::new(290., 40.))];
+            let _: () = msg_send![&*accessory, addSubview: note];
+        }
+        let _: () = msg_send![&*panel, setAccessoryView: &*accessory];
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = Cell::new(Some(tx));
+        let answer_panel = panel.clone();
+        let answer_popup = popup.clone();
+        let block = block2::RcBlock::new(move |response: isize| {
+            let answer = (response == 1)
+                .then(|| {
+                    let url: *mut AnyObject = msg_send![&*answer_panel, URL];
+                    if url.is_null() {
+                        return None;
+                    }
+                    let path: *mut NSString = msg_send![url, path];
+                    if path.is_null() {
+                        return None;
+                    }
+                    let row: isize = msg_send![&*answer_popup, indexOfSelectedItem];
+                    Some((
+                        std::path::PathBuf::from((*path).to_string()),
+                        format_index(row.max(0) as usize),
+                    ))
+                })
+                .flatten();
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(answer);
+            }
+        });
+        let _: () = msg_send![&*panel, beginSheetModalForWindow: ns, completionHandler: &*block];
+        Some(rx)
+    }
+}
+

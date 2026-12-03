@@ -932,7 +932,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::header::aspect_ratio(),
             "Aspect Ratio",
         ),
-        (tr::screenshot_editor::header::copy(), "Copy to Clipboard"),
         (
             tr::screenshot_editor::header::more_actions(),
             "More Actions",
@@ -949,10 +948,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::layers::title(), "Layers"),
         (tr::screenshot_editor::menu::delete(), "Delete"),
         (tr::screenshot_editor::menu::open_folder(), "Open Folder"),
-        (
-            tr::screenshot_editor::share::create_link(),
-            "Create shareable link",
-        ),
         (
             tr::screenshot_editor::share::preparing(),
             "Preparing upload",

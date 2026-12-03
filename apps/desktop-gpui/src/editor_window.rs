@@ -9113,6 +9113,9 @@ impl EditorWindow {
             Some(cap_project::AspectRatio::Square) => tr::editor::window::aspect::square(),
             Some(cap_project::AspectRatio::Classic) => tr::editor::window::aspect::classic(),
             Some(cap_project::AspectRatio::Tall) => tr::editor::window::aspect::tall(),
+            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
+            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
+            Some(cap_project::AspectRatio::FourByFive) => "4:5",
         }
     }
 
