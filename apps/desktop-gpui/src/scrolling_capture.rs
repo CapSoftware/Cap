@@ -663,6 +663,9 @@ struct Shared {
     /// The backdrop's window number: frames are grabbed from beneath it so
     /// the panels inside the region stay out of the image.
     below_window: std::sync::atomic::AtomicU32,
+    /// Cap's panels inside the region: left out of the frames by number, as
+    /// AppKit can order them beneath the backdrop once Cap is active.
+    panels: Mutex<Vec<u32>>,
     report: Mutex<Report>,
 }
 
@@ -746,7 +749,12 @@ fn run_capture(
     while !shared.stop.load(Ordering::Acquire) {
         let tick = Instant::now();
         let below = shared.below_window.load(Ordering::Acquire);
-        let frame = grabber.grab(&region, &target, below);
+        let panels = shared
+            .panels
+            .lock()
+            .map(|panels| panels.clone())
+            .unwrap_or_default();
+        let frame = grabber.grab(&region, &target, below, &panels);
         let grabbed = tick.elapsed();
         let Some(frame) = frame else {
             failed_grabs = failed_grabs.saturating_add(1);
@@ -868,9 +876,15 @@ impl Grabber {
     }
 
     #[cfg(target_os = "macos")]
-    fn grab(&self, region: &Region, _target: &ScreenCaptureTarget, below: u32) -> Option<Frame> {
+    fn grab(
+        &self,
+        region: &Region,
+        _target: &ScreenCaptureTarget,
+        below: u32,
+        panels: &[u32],
+    ) -> Option<Frame> {
         if below != 0 {
-            return mac::grab_below(region.global(), below);
+            return mac::grab_below(region.global(), below, panels);
         }
         mac::grab(&region.display, region.local)
     }
@@ -878,7 +892,13 @@ impl Grabber {
     /// The shared screenshot path, one capture per frame: slower than
     /// macOS's, so fast scrolling asks to slow down sooner.
     #[cfg(target_os = "windows")]
-    fn grab(&self, _region: &Region, target: &ScreenCaptureTarget, _below: u32) -> Option<Frame> {
+    fn grab(
+        &self,
+        _region: &Region,
+        target: &ScreenCaptureTarget,
+        _below: u32,
+        _panels: &[u32],
+    ) -> Option<Frame> {
         let image = self
             .runtime
             .block_on(cap_recording::screenshot::capture_screenshot(
@@ -892,7 +912,13 @@ impl Grabber {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn grab(&self, _region: &Region, _target: &ScreenCaptureTarget, _below: u32) -> Option<Frame> {
+    fn grab(
+        &self,
+        _region: &Region,
+        _target: &ScreenCaptureTarget,
+        _below: u32,
+        _panels: &[u32],
+    ) -> Option<Frame> {
         None
     }
 }
@@ -935,7 +961,10 @@ fn scroll_events_allowed() -> bool {
 mod mac {
     use std::ffi::c_void;
 
-    use core_foundation::base::TCFType;
+    use core_foundation::array::{
+        CFArrayCreate, CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef,
+    };
+    use core_foundation::base::{CFIndex, TCFType};
     use core_foundation::data::{CFData, CFDataRef};
     use scap_targets::DisplayId;
 
@@ -977,6 +1006,12 @@ mod mac {
             rect: CGRect,
             list_option: u32,
             window: u32,
+            image_option: u32,
+        ) -> CGImageRef;
+        fn CGWindowListCreate(list_option: u32, window: u32) -> CFArrayRef;
+        fn CGWindowListCreateImageFromArray(
+            rect: CGRect,
+            windows: CFArrayRef,
             image_option: u32,
         ) -> CGImageRef;
         fn CGImageGetWidth(image: CGImageRef) -> usize;
@@ -1033,9 +1068,9 @@ mod mac {
         }
     }
 
-    /// Everything on screen beneath `window` inside `global`, so Cap's own
-    /// panels over the region are not in the frame.
-    pub(super) fn grab_below(global: Rect, window: u32) -> Option<Frame> {
+    /// Everything on screen beneath `window` inside `global` but `panels`,
+    /// so Cap's own panels over the region are not in the frame.
+    pub(super) fn grab_below(global: Rect, window: u32, panels: &[u32]) -> Option<Frame> {
         let rect = CGRect {
             origin: CGPoint {
                 x: global.x,
@@ -1047,12 +1082,37 @@ mod mac {
             },
         };
         unsafe {
-            let image = CGWindowListCreateImage(
-                rect,
-                LIST_ON_SCREEN_BELOW_WINDOW,
-                window,
-                IMAGE_BEST_RESOLUTION,
-            );
+            let image = if panels.is_empty() {
+                CGWindowListCreateImage(
+                    rect,
+                    LIST_ON_SCREEN_BELOW_WINDOW,
+                    window,
+                    IMAGE_BEST_RESOLUTION,
+                )
+            } else {
+                let below = CGWindowListCreate(LIST_ON_SCREEN_BELOW_WINDOW, window);
+                if below.is_null() {
+                    return None;
+                }
+                // The array holds window numbers, not objects.
+                let kept: Vec<*const c_void> = (0..CFArrayGetCount(below))
+                    .map(|index| CFArrayGetValueAtIndex(below, index))
+                    .filter(|number| !panels.contains(&(*number as usize as u32)))
+                    .collect();
+                CFRelease(below.cast());
+                let list = CFArrayCreate(
+                    std::ptr::null(),
+                    kept.as_ptr(),
+                    kept.len() as CFIndex,
+                    std::ptr::null(),
+                );
+                if list.is_null() {
+                    return None;
+                }
+                let image = CGWindowListCreateImageFromArray(rect, list, IMAGE_BEST_RESOLUTION);
+                CFRelease(list.cast());
+                image
+            };
             if image.is_null() {
                 return None;
             }
@@ -1368,6 +1428,7 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
         stop: AtomicBool::new(false),
         auto: AtomicBool::new(false),
         below_window: std::sync::atomic::AtomicU32::new(0),
+        panels: Mutex::new(Vec::new()),
         report: Mutex::new(Report::default()),
     });
     let grabber = Grabber::new(cx);
@@ -1538,6 +1599,19 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     if let Some(chip) = chip {
         opened.push(chip);
         session.update(cx, |session, _| session.chip = Some(chip));
+    }
+    let numbers: Vec<u32> = opened
+        .iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::window_number(window))
+                .ok()
+                .flatten()
+                .and_then(|number| u32::try_from(number).ok())
+        })
+        .collect();
+    if let Ok(mut panels) = session.read(cx).shared.panels.lock() {
+        *panels = numbers;
     }
     cx.global_mut::<SessionWindows>().windows.extend(opened);
 }
@@ -2237,7 +2311,12 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
                     cx.defer(close_guide);
                     true
                 });
-                cx.new(|_| Guide { page: 0, then })
+                cx.new(|cx| {
+                    // The guide follows a switch of the system appearance.
+                    cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                        .detach();
+                    Guide { page: 0, then }
+                })
             }
         },
     );
@@ -2559,10 +2638,9 @@ impl Render for Guide {
                 )
                 .child(list)
         } else {
+            // A block, not a flex row, so the line wraps inside the guide.
             div()
                 .w_full()
-                .flex()
-                .justify_center()
                 .text_center()
                 .text_size(px(15.))
                 .line_height(px(20.))
