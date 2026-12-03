@@ -160,6 +160,20 @@ impl Card {
     }
 }
 
+/// A control's tooltip with its shortcut in brackets, as the reference
+/// writes it: "Copy to clipboard (⌘C)", or "(Ctrl+C)" off macOS.
+fn tooltip_text(label: &str, chips: &[&str]) -> String {
+    if chips.is_empty() {
+        return label.to_string();
+    }
+    let joiner = if cfg!(target_os = "macos") { "" } else { "+" };
+    let keys: Vec<String> = chips
+        .iter()
+        .map(|chip| crate::ui::kbd_symbol(chip).to_string())
+        .collect();
+    format!("{label} ({})", keys.join(joiner))
+}
+
 /// How far above its place a dropping card is drawn at `now`.
 fn drop_offset(card: &Card, now: Instant) -> f32 {
     card.drop.map_or(0., |(since, from)| {
@@ -1048,7 +1062,7 @@ impl Stack {
             return;
         };
         let bounds = tooltip::bounds_for(pointer, placed.work_area);
-        let tip = crate::ui::Tooltip::new(&theme, label).keys(chips.iter().copied());
+        let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips));
         self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
     }
 
@@ -1661,7 +1675,7 @@ impl Stack {
     }
 
     pub fn save_to_export_location(&mut self, id: u64, then: Then, cx: &mut Context<Self>) {
-        let dir = settings::export_dir(&self.prefs);
+        let dir = settings::export_dir();
         self.save_into(id, SaveTarget::Folder(dir), then, cx);
     }
 
@@ -2222,4 +2236,20 @@ fn forget_thumbnails(card: &Card) {
         std::thread::sleep(Duration::from_secs(60));
         let _ = std::fs::remove_dir_all(dir);
     });
+}
+
+#[cfg(test)]
+mod tooltip_text_tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_carry_their_shortcut_in_brackets() {
+        let copy = tooltip_text("Copy to clipboard", Key::Copy.chips());
+        if cfg!(target_os = "macos") {
+            assert_eq!(copy, "Copy to clipboard (⌘C)");
+        } else {
+            assert_eq!(copy, "Copy to clipboard (Ctrl+C)");
+        }
+        assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
+    }
 }

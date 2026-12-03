@@ -28,9 +28,13 @@ const AUTO_CLOSE_SECONDS: &str = "autoCloseSeconds";
 const CLOSE_AFTER_DRAG: &str = "closeAfterDragging";
 const CLOSE_AFTER_UPLOAD: &str = "closeAfterUploading";
 const SAVE_BUTTON: &str = "saveButton";
-/// Where Save writes. Absent means the Desktop. Kept here so the output
-/// settings can add a folder picker without moving it.
-pub const EXPORT_LOCATION: &str = "exportLocation";
+/// Where Save used to write before the output settings owned it. Moved to
+/// [`OUTPUT_EXPORT_PATH`] at launch and then removed.
+const LEGACY_EXPORT_LOCATION: &str = "exportLocation";
+/// The output settings' store section and its export folder: the one place
+/// Save writes to. Absent means the Desktop.
+const OUTPUT_SECTION: &str = "screenshot_output";
+const OUTPUT_EXPORT_PATH: &str = "exportPath";
 
 /// The card sizes, smallest first, as card widths in points, with the
 /// matching heights in [`SIZE_HEIGHTS`]: 140 x 100 up to 350 x 250, about
@@ -227,7 +231,6 @@ pub struct CardPrefs {
     pub close_after_drag: bool,
     pub close_after_upload: bool,
     pub save_button: SaveButton,
-    pub export_location: Option<String>,
 }
 
 impl Default for CardPrefs {
@@ -242,7 +245,6 @@ impl Default for CardPrefs {
             close_after_drag: true,
             close_after_upload: true,
             save_button: SaveButton::ExportLocation,
-            export_location: None,
         }
     }
 }
@@ -284,11 +286,6 @@ impl CardPrefs {
                 Some("ask") => SaveButton::Ask,
                 _ => SaveButton::ExportLocation,
             },
-            export_location: map
-                .get(EXPORT_LOCATION)
-                .and_then(Value::as_str)
-                .filter(|path| !path.trim().is_empty())
-                .map(str::to_string),
         }
     }
 
@@ -416,6 +413,7 @@ pub fn migrated_section(
 /// Run at launch, before anything writes `general_settings` on a fresh
 /// install, so "existing install" still means one.
 pub fn migrate() {
+    migrate_export_location();
     let general = store::store_section(store::GENERAL_SETTINGS);
     let written = store::update_store_section(SECTION, |section| {
         match migrated_section(section, &general) {
@@ -453,12 +451,55 @@ pub fn apply(change: Change) -> bool {
     })
 }
 
-/// The folder Save writes to: the output settings' export location, unless
-/// the card has its own.
-pub fn export_dir(prefs: &CardPrefs) -> std::path::PathBuf {
-    prefs
-        .export_location
-        .as_ref()
+/// The folder Save writes to.
+/// Hands a folder the card kept for itself to the output settings (unless
+/// they already name one) and drops the card's copy. Whether either changed.
+fn move_export_location(card: &mut Map<String, Value>, output: &mut Map<String, Value>) -> bool {
+    let Some(legacy) = card.remove(LEGACY_EXPORT_LOCATION) else {
+        return false;
+    };
+    let folder = legacy.as_str().map(str::trim).filter(|path| !path.is_empty());
+    let output_has_one = output
+        .get(OUTPUT_EXPORT_PATH)
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    if let Some(folder) = folder
+        && !output_has_one
+    {
+        output.insert(OUTPUT_EXPORT_PATH.into(), Value::from(folder));
+    }
+    true
+}
+
+/// Moves a custom card folder into the output settings. The output section
+/// is written first, so a crash in between never loses the folder.
+fn migrate_export_location() {
+    let mut card = store::store_section(SECTION);
+    let mut output = store::store_section(OUTPUT_SECTION);
+    if !move_export_location(&mut card, &mut output) {
+        return;
+    }
+    if let Some(folder) = output.get(OUTPUT_EXPORT_PATH).cloned() {
+        store::update_store_section(OUTPUT_SECTION, |section| {
+            if section.contains_key(OUTPUT_EXPORT_PATH) {
+                return false;
+            }
+            section.insert(OUTPUT_EXPORT_PATH.into(), folder);
+            true
+        });
+    }
+    store::update_store_section(SECTION, |section| section.remove(LEGACY_EXPORT_LOCATION).is_some());
+    tracing::info!("screenshot card export folder moved to the output settings");
+}
+
+/// The folder Save writes to: the output settings' export folder, or the
+/// Desktop.
+pub fn export_dir() -> std::path::PathBuf {
+    store::store_section(OUTPUT_SECTION)
+        .get(OUTPUT_EXPORT_PATH)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| crate::screenshot_output::OutputSettings::load().export_dir())
 }
@@ -610,7 +651,33 @@ mod tests {
         assert!(prefs.close_after_drag);
         assert!(prefs.close_after_upload);
         assert_eq!(prefs.save_button, SaveButton::ExportLocation);
-        assert_eq!(prefs.export_location, None);
+    }
+
+    #[test]
+    fn a_custom_card_folder_moves_to_the_output_settings() {
+        let mut card = map(json!({"showCard": true, "exportLocation": "/Users/me/Shots"}));
+        let mut output = Map::new();
+        assert!(move_export_location(&mut card, &mut output));
+        assert_eq!(output.get("exportPath"), Some(&json!("/Users/me/Shots")));
+        assert!(!card.contains_key("exportLocation"));
+        assert_eq!(card.get("showCard"), Some(&json!(true)));
+        // Nothing left to move the next time.
+        assert!(!move_export_location(&mut card, &mut output));
+    }
+
+    #[test]
+    fn the_output_settings_folder_wins_and_blanks_are_dropped() {
+        let mut card = map(json!({"exportLocation": "/Users/me/Old"}));
+        let mut output = map(json!({"exportPath": "/Users/me/New"}));
+        assert!(move_export_location(&mut card, &mut output));
+        assert_eq!(output.get("exportPath"), Some(&json!("/Users/me/New")));
+        assert!(!card.contains_key("exportLocation"));
+
+        let mut card = map(json!({"exportLocation": "  "}));
+        let mut output = Map::new();
+        assert!(move_export_location(&mut card, &mut output));
+        assert!(!output.contains_key("exportPath"));
+        assert!(!card.contains_key("exportLocation"));
     }
 
     #[test]
