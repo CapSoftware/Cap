@@ -2870,6 +2870,7 @@ impl ScreenshotEditorWindow {
 
         Some(
             div()
+                .id("screenshot-annotation-layer")
                 .absolute()
                 .top_0()
                 .left_0()
@@ -2882,6 +2883,13 @@ impl ScreenshotEditorWindow {
                 .when_some(cursor, |this, cursor| this.cursor(cursor))
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.annotation_hover(event, window, cx);
+                }))
+                // An editor cursor must not outlive the canvas where gpui's
+                // style beyond it is the same and would not replace it.
+                .on_hover(cx.listener(|this, hovered: &bool, _window, _cx| {
+                    if !*hovered && std::mem::take(&mut this.annotation_state.custom_cursor) {
+                        tool_bar::set_system_cursor(false);
+                    }
                 }))
                 .child(
                     canvas(
