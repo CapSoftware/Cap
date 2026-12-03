@@ -1,12 +1,15 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -96,6 +99,7 @@ class StudioTest {
 
     @After
     fun signOut() {
+        DebugRecordingControl.holdEndOfInputStream = false
         StudioRecordingService.stop(app)
         runBlocking {
             StudioRecordingService.current.first { it !is StudioRecordingState.Recording }
@@ -124,6 +128,54 @@ class StudioTest {
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         assertTrue(created, "video/mp4" in created)
         assertTrue(app.services.studioProjects.screen(project.id).isFile)
+    }
+
+    @Test
+    fun aDrainThatNeverAnswersKeepsAPlayablePartialStudioRecording() {
+        val projects = app.services.studioProjects
+        DebugRecordingControl.holdEndOfInputStream = true
+        try {
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            acceptCaptureConsent()
+            runBlocking {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+            val id = checkNotNull(projects.directory("").listFiles()).single().name
+            val started = SystemClock.elapsedRealtimeNanos()
+            compose.waitUntil(WAIT_MILLIS) {
+                projects.screenSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 2
+            }
+
+            compose.onNode(hasContentDescription("Stop recording")).performClick()
+            val recordedSeconds = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000_000.0
+            compose.waitUntil(SAVE_MILLIS) {
+                compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            val project = checkNotNull(projects.load(id))
+            val kept = project.recording.duration
+            assertTrue(
+                "kept $kept after $recordedSeconds",
+                abs(kept - recordedSeconds) < RECORDING_SLACK,
+            )
+            assertTrue(projects.screen(id).isFile)
+            assertFalse(projects.screenSegments(id).exists())
+            assertEquals(emptyList<String>(), projects.unfinished())
+
+            val video = trackDuration(projects.screen(id), "video")
+            assertTrue("$video vs $kept", abs(video - kept) < TRACK_SLACK)
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(projects.screen(id).path)
+            assertNotNull(frame(retriever, kept / 2))
+            assertNotNull(frame(retriever, (kept - 0.05).coerceAtLeast(0.0)))
+            retriever.release()
+        } finally {
+            DebugRecordingControl.holdEndOfInputStream = false
+        }
+
+        compose.waitUntil(WAIT_MILLIS) {
+            notificationTexts().any { it.matches(KEPT_NOTIFICATION) }
+        }
     }
 
     @Test
@@ -339,6 +391,11 @@ class StudioTest {
         return kinds
     }
 
+    private fun notificationTexts(): List<String> =
+        app.getSystemService(NotificationManager::class.java).activeNotifications.mapNotNull {
+            it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        }
+
     private fun acceptCaptureConsent() {
         val entireScreen = By.text(ENTIRE_SCREEN)
         val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
@@ -359,6 +416,12 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+
+        // MediaMuxer repeats the previous capture gap as the last sample's duration, and an idle
+        // screen can hold a frame for 500 ms.
+        const val TRACK_SLACK = 0.55
+        const val RECORDING_SLACK = 1.0
+        val KEPT_NOTIFICATION = Regex("Couldn't finish saving, [0-9]+ s kept")
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)
         val ENTIRE_SCREEN: Pattern =
