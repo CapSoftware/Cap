@@ -13,9 +13,11 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -195,8 +197,7 @@ class OverlayTest {
         val total = SystemClock.elapsedRealtime() - started
 
         assertNull(device.findObject(By.desc(BUBBLE)))
-        val completion =
-            relay.bodies.entries.single { it.key.endsWith("/complete") }.value.let(::JSONObject)
+        val completion = JSONObject(waitFor { relay.completed.await() })
         val recorded = completion.getDouble("durationSeconds")
         assertTrue("paused $paused ms", paused >= AUTO_HIDE_MILLIS)
         assertTrue("recorded $recorded s", recorded > 0.5)
@@ -856,13 +857,80 @@ class OverlayTest {
             out.write(read(init))
             out.write(read(segment))
         }
-        val frame =
-            MediaMetadataRetriever().run {
-                setDataSource(joined.path)
-                getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC).also { release() }
+        val extractor = MediaExtractor()
+        extractor.setDataSource(joined.path)
+        val track =
+            (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/")
             }
+        extractor.selectTrack(track)
+        val format = extractor.getTrackFormat(track)
+        format.setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+        )
+        val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val info = MediaCodec.BufferInfo()
+        var frame: Bitmap? = null
+        var fed = false
+        var drained = false
+        while (frame == null && !drained) {
+            if (!fed) {
+                val input = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
+                if (input >= 0) {
+                    val size = extractor.readSampleData(codec.getInputBuffer(input)!!, 0)
+                    fed = size < 0
+                    codec.queueInputBuffer(
+                        input,
+                        0,
+                        size.coerceAtLeast(0),
+                        extractor.sampleTime,
+                        if (fed) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                    )
+                    extractor.advance()
+                }
+            }
+            val output = codec.dequeueOutputBuffer(info, CODEC_TIMEOUT_US)
+            if (output < 0) continue
+            drained = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            if (info.size > 0) frame = codec.getOutputImage(output)!!.use(::bitmap)
+            codec.releaseOutputBuffer(output, false)
+        }
+        codec.stop()
+        codec.release()
+        extractor.release()
         assertNotNull(frame)
         return frame!!
+    }
+
+    private fun bitmap(image: Image): Bitmap {
+        val crop = image.cropRect
+        val (luma, blue, red) = image.planes
+        val pixels = IntArray(crop.width() * crop.height())
+        for (row in 0 until crop.height()) {
+            val y = crop.top + row
+            for (column in 0 until crop.width()) {
+                val x = crop.left + column
+                val chroma = (y / 2) * blue.rowStride + (x / 2) * blue.pixelStride
+                val c =
+                    1.164f *
+                        ((luma.buffer.get(y * luma.rowStride + x * luma.pixelStride).toInt() and
+                            0xff) - 16)
+                val d = (blue.buffer.get(chroma).toInt() and 0xff) - 128
+                val e =
+                    (red.buffer.get((y / 2) * red.rowStride + (x / 2) * red.pixelStride).toInt() and
+                        0xff) - 128
+                pixels[row * crop.width() + column] =
+                    Color.rgb(
+                        (c + 1.596f * e).roundToInt().coerceIn(0, 255),
+                        (c - 0.392f * d - 0.813f * e).roundToInt().coerceIn(0, 255),
+                        (c + 2.017f * d).roundToInt().coerceIn(0, 255),
+                    )
+            }
+        }
+        return Bitmap.createBitmap(pixels, crop.width(), crop.height(), Bitmap.Config.ARGB_8888)
     }
 
     private fun save(name: String) {
@@ -920,6 +988,7 @@ class OverlayTest {
         const val SLACK_MILLIS = 1_500L
         const val PAUSE_DRIFT_SECONDS = 0.05
         const val RING_INSET = 1.5f
+        const val CODEC_TIMEOUT_US = 10_000L
         const val DRAG_SPEED = 400
         const val BUBBLE_WINDOW = "Cap camera bubble"
         const val CONTROLS_WINDOW = "Cap recording controls"
