@@ -2782,9 +2782,6 @@ impl SettingsWindow {
         );
         sections.push(self.render_annotate_settings(cx));
         sections.extend(crate::screenshot_canvas::settings::section(self, cx));
-        // All-In-One sits before Pinned Screenshots, as in the reference.
-        sections.push(self.render_all_in_one_settings(cx));
-        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections
     }
 
@@ -3558,7 +3555,11 @@ impl SettingsWindow {
             self.render_after_capture(cx),
             self.render_screenshot_card(cx),
         ]);
+        // The reference's capture options follow Recording: Text Recognition,
+        // All-In-One, then Pinned Screenshots.
         sections.extend(self.render_text_recognition(cx));
+        sections.push(self.render_all_in_one_settings(cx));
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_capture_history(cx).into_any_element(),

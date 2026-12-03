@@ -1,4 +1,4 @@
-//! Settings > Screenshots > Pinned screenshots.
+//! Settings > General > Pinned Screenshots.
 
 use gpui::{AnyElement, Context, IntoElement as _};
 
