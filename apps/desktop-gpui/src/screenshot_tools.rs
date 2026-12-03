@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cap_project::{
     Annotation, AnnotationKind, AnnotationStyle, AnnotationType, ArrowStyle, CounterStyle,
@@ -485,7 +486,53 @@ pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
         }
     }
 }
-static SAVE_WRITER: Mutex<()> = Mutex::new(());
+static SAVE_WRITER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn drain_saves() {
+    loop {
+        let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| {
+            let Some(taken) = pending.take() else {
+                SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+                return None;
+            };
+            if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+                in_flight.clone_from(&taken.1);
+            }
+            Some(taken)
+        }) else {
+            return;
+        };
+        let written = crate::store::update_store_section(SECTION, |section| {
+            for (key, value) in &map {
+                section.insert(key.clone(), value.clone());
+            }
+            if !ops.is_empty() {
+                let mut list = string_list(section.get(keys::FAVORITES));
+                apply_favorite_ops(&mut list, &ops);
+                section.insert(keys::FAVORITES.into(), Value::from(list));
+            }
+            true
+        });
+        let Ok(mut pending) = SAVE_PENDING.lock() else {
+            SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+            return;
+        };
+        if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+            in_flight.clear();
+        }
+        // A failed write goes back ahead of newer changes; the next save retries it.
+        if !written {
+            let (mut map, mut ops) = (map, ops);
+            if let Some((newer, newer_ops)) = pending.take() {
+                map.extend(newer);
+                ops.extend(newer_ops);
+            }
+            *pending = Some((map, ops));
+            SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
+    }
+}
 
 pub const SETTINGS_KEYS: [&str; 4] = [
     keys::INVERSE_ARROW,
@@ -639,44 +686,11 @@ impl ToolSettings {
                 queued.insert(key, value);
             }
             queued_ops.extend(ops);
-        }
-        std::thread::spawn(|| {
-            let _writer = SAVE_WRITER.lock();
-            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| {
-                let taken = pending.take()?;
-                if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
-                    in_flight.clone_from(&taken.1);
-                }
-                Some(taken)
-            }) else {
-                return;
-            };
-            let written = crate::store::update_store_section(SECTION, |section| {
-                for (key, value) in &map {
-                    section.insert(key.clone(), value.clone());
-                }
-                if !ops.is_empty() {
-                    let mut list = string_list(section.get(keys::FAVORITES));
-                    apply_favorite_ops(&mut list, &ops);
-                    section.insert(keys::FAVORITES.into(), Value::from(list));
-                }
-                true
-            });
-            if let Ok(mut pending) = SAVE_PENDING.lock() {
-                if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
-                    in_flight.clear();
-                }
-                // A failed write goes back ahead of newer changes; the next save retries it.
-                if !written {
-                    let (mut map, mut ops) = (map, ops);
-                    if let Some((newer, newer_ops)) = pending.take() {
-                        map.extend(newer);
-                        ops.extend(newer_ops);
-                    }
-                    *pending = Some((map, ops));
-                }
+            // Under the queue lock, so the writer cannot stop between this and its last look.
+            if !SAVE_WRITER_RUNNING.swap(true, Ordering::SeqCst) {
+                std::thread::spawn(drain_saves);
             }
-        });
+        }
         written
     }
 
