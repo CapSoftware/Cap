@@ -19,10 +19,47 @@ fn timer_choices(current: u32) -> Vec<u32> {
     choices
 }
 
+/// The self-timer popup: the choices, check-marked on the one in force.
+pub(super) fn timer_menu_items() -> Vec<ui::MenuItem> {
+    let current = CaptureSettings::load().timer_seconds;
+    timer_choices(current)
+        .into_iter()
+        .map(|seconds| {
+            ui::MenuItem::new(
+                tr::capture_overlay::settings::timer_value(seconds),
+                seconds == current,
+            )
+        })
+        .collect()
+}
+
+pub(super) fn choose_timer(index: usize, cx: &mut Context<SettingsWindow>) {
+    let current = CaptureSettings::load().timer_seconds;
+    if let Some(seconds) = timer_choices(current).get(index) {
+        capture::set_timer_seconds(*seconds);
+    }
+    cx.notify();
+}
+
+/// The crosshair popup, in the reference's order.
+pub(super) fn crosshair_menu_items() -> Vec<ui::MenuItem> {
+    let current = CaptureSettings::load().crosshair;
+    CrosshairMode::ALL
+        .iter()
+        .map(|mode| ui::MenuItem::new(mode.label(), *mode == current))
+        .collect()
+}
+
+pub(super) fn choose_crosshair(index: usize, cx: &mut Context<SettingsWindow>) {
+    if let Some(mode) = CrosshairMode::ALL.get(index) {
+        capture::set_crosshair(*mode);
+    }
+    cx.notify();
+}
+
 impl SettingsWindow {
     pub(super) fn render_capture_settings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = CaptureSettings::load();
-        let this = cx.entity().downgrade();
         let mut capture_rows = Vec::new();
         if capture::FREEZE_SUPPORTED {
             capture_rows.push(self.setting_row(
@@ -42,29 +79,12 @@ impl SettingsWindow {
             ));
         }
 
-        let choices = timer_choices(settings.timer_seconds);
-        let timer = ui::SegmentedControl::settings(
-            &self.theme,
+        let timer = self.select(
             "screenshot-timer-interval",
-            choices
-                .iter()
-                .map(|seconds| {
-                    ui::SegmentOption::new(
-                        tr::capture_overlay::settings::timer_value(*seconds),
-                        *seconds == settings.timer_seconds,
-                    )
-                })
-                .collect(),
-        )
-        .on_select({
-            let this = this.clone();
-            move |index: &usize, _window, cx| {
-                if let Some(seconds) = choices.get(*index) {
-                    capture::set_timer_seconds(*seconds);
-                }
-                this.update(cx, |_, cx| cx.notify()).ok();
-            }
-        });
+            tr::capture_overlay::settings::timer_value(settings.timer_seconds),
+            super::MenuKind::ScreenshotTimer,
+            cx,
+        );
         if capture::SELF_TIMER_SUPPORTED {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::timer_label(),
@@ -106,20 +126,12 @@ impl SettingsWindow {
             .into_any_element(),
         ));
 
-        let crosshair = ui::SegmentedControl::settings(
-            &self.theme,
+        let crosshair = self.select(
             "screenshot-crosshair-mode",
-            CrosshairMode::ALL
-                .iter()
-                .map(|mode| ui::SegmentOption::new(mode.label(), *mode == settings.crosshair))
-                .collect(),
-        )
-        .on_select(move |index: &usize, _window, cx| {
-            if let Some(mode) = CrosshairMode::ALL.get(*index) {
-                capture::set_crosshair(*mode);
-            }
-            this.update(cx, |_, cx| cx.notify()).ok();
-        });
+            settings.crosshair.label(),
+            super::MenuKind::CrosshairMode,
+            cx,
+        );
         let mut crosshair_rows = vec![self.setting_row(
             tr::capture_overlay::settings::crosshair_label(),
             None,
