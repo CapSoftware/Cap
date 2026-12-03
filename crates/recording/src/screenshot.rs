@@ -1353,8 +1353,8 @@ struct WaylandLayoutCrop {
 #[cfg(target_os = "linux")]
 impl WaylandLayoutCrop {
     fn apply(self, image: &RgbImage) -> RgbImage {
-        let cropped = image::imageops::crop_imm(image, self.x, self.y, self.width, self.height)
-            .to_image();
+        let cropped =
+            image::imageops::crop_imm(image, self.x, self.y, self.width, self.height).to_image();
         if (self.width, self.height) == self.output {
             return cropped;
         }
@@ -2750,25 +2750,13 @@ mod wayland_screenshot_tests {
             output(1920.0, 0.0, 2560.0, 1440.0, 1.0),
         ];
         assert_eq!(
-            wayland_layout_crop(
-                &outputs,
-                1,
-                4480,
-                1440,
-                Some((100.0, 50.0, 400.0, 300.0))
-            )
-            .unwrap(),
+            wayland_layout_crop(&outputs, 1, 4480, 1440, Some((100.0, 50.0, 400.0, 300.0)))
+                .unwrap(),
             crop(2020, 50, 400, 300)
         );
         assert!(
-            wayland_layout_crop(
-                &outputs,
-                0,
-                4480,
-                1440,
-                Some((1800.0, 50.0, 400.0, 300.0))
-            )
-            .is_err(),
+            wayland_layout_crop(&outputs, 0, 4480, 1440, Some((1800.0, 50.0, 400.0, 300.0)))
+                .is_err(),
             "an area past its display's edge"
         );
     }
@@ -2795,14 +2783,7 @@ mod wayland_screenshot_tests {
             crop(3840, 0, 2560, 1440)
         );
         assert_eq!(
-            wayland_layout_crop(
-                &outputs,
-                0,
-                6400,
-                2160,
-                Some((10.0, 20.0, 400.0, 300.0))
-            )
-            .unwrap(),
+            wayland_layout_crop(&outputs, 0, 6400, 2160, Some((10.0, 20.0, 400.0, 300.0))).unwrap(),
             WaylandLayoutCrop {
                 x: 20,
                 y: 40,

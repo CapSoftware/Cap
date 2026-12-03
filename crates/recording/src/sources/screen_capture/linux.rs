@@ -596,9 +596,7 @@ const WAYLAND_WINDOW_FRAME_FPS: u32 = 30;
 /// (the ScreenCast portal's window source): Wayland lets no app find or grab
 /// another app's window itself. The frame keeps the size the compositor
 /// shares it at.
-pub(crate) async fn capture_wayland_window_frame(
-    id: WindowId,
-) -> anyhow::Result<image::RgbImage> {
+pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result<image::RgbImage> {
     let WaylandPortalCapture {
         stream,
         fd,
@@ -5381,8 +5379,12 @@ mod wayland_window_frame_tests {
         for y in 0..2usize {
             for x in 0..3usize {
                 let offset = y * stride + x * 4;
-                frame.data_mut(0)[offset..offset + 4]
-                    .copy_from_slice(&[10 * x as u8, 20, 30 + y as u8, 0]);
+                frame.data_mut(0)[offset..offset + 4].copy_from_slice(&[
+                    10 * x as u8,
+                    20,
+                    30 + y as u8,
+                    0,
+                ]);
             }
         }
         let mut scaler = None;

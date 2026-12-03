@@ -612,6 +612,7 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("screenshot_tools.")
                 && !key.starts_with("screenshot_canvas.")
                 && !key.starts_with("url_api.")
+                && !key.starts_with("wayland_shortcuts.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
