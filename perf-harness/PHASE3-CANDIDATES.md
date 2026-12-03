@@ -37,6 +37,13 @@ same-box A/B); "read" = from the code, not yet timed on its own.
 5. **Start card and clipboard from pixels while the bundle PNG is written** (read). `deliver` waits
    for `write_bundle` before `screenshot_finished`. Risk: medium (card expects a file).
    File: `screenshot.rs::deliver`.
+6a. **Memory growth in capture loops (measured, 2 runs):** combined peaks 1.2-1.7 GB (Area, Window,
+   Fullscreen, Previous Area) vs base under 200 MB; Previous Area grows steadily +150 MB per 100
+   captures. Find what each capture retains (card thumbnails/textures, frozen frames, history
+   items, rendered previews). Risk: low to investigate; files: `screenshot_card/preview.rs`,
+   `capture_overlay` frozen frames, `capture_history.rs`.
+6b. **All-In-One captures a stale selection (measured, 42% / 7% of captures):** A pressed 200 ms after
+   mouse-up captures a different, repeated rect. File: `all_in_one.rs` (selection hand-off).
 6. **Memory with cards: +35 MB RSS for 5 cards vs base's stack** (153 vs 118 MB, measured). Check
    card thumbnails/textures kept at full size. Files: `screenshot_card/preview.rs`, `view.rs`.
 7. **Drop the >8 MP Fast-compression rule** (read). The kernel PNG encoder is strip-parallel

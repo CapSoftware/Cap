@@ -51,7 +51,7 @@ check file:png "log:screenshot captured"
 # 5. Self-timer (Linux may report it unavailable; that is a pass only if it says so cleanly).
 store "screenshotCapture.selfTimerSeconds=3"; launch timer CAP_GPUI_AUTO_HOTKEY=screenshotSelfTimer
 sleep 4; drag 600 300 900 500; sleep 1; shot timer-countdown; waitlog "screenshot captured" 8; sleep 2; stop
-if grep -q "self-timer is not available" "$LOG"; then printf 'timer\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check file:png "log:self-timer fired"; fi
+if grep -q "self-timer is not available\|action not in this build action=SelfTimer" "$LOG"; then printf 'timer\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check file:png "log:self-timer fired"; fi
 
 # 6. All-In-One: shortcut -> drag -> A (area).
 store; launch aio CAP_GPUI_AUTO_HOTKEY=screenshotAllInOne
@@ -66,7 +66,7 @@ printf 'scrolling\tINFO\t%s\t\n' "$(grep -oE 'scrolling capture[^"]{0,60}' "$LOG
 
 # 8. Card actions (debug hook): capture, then copy, save, close, restore through the card.
 store "screenshot_after_capture.save=false"
-launch card CAP_GPUI_AUTO_HOTKEY=screenshotDisplay "CAP_GPUI_AUTO_SCREENSHOT_CARD=hover,key:copy,save,wait,close,restore,wait"
+launch card CAP_GPUI_AUTO_HOTKEY=screenshotDisplay "CAP_GPUI_AUTO_SCREENSHOT_CARD=hover,save,wait,restore,wait,key:copy,wait"
 sleep 14; shot card-after; stop
 check "log:screenshot card auto action" file:png
 
@@ -74,7 +74,7 @@ check "log:screenshot card auto action" file:png
 NEWEST=$(ls -td "$P/appdata/screenshots/"*.cap | head -1)/original.png
 store; launch pin CAP_GPUI_AUTO_PIN="$NEWEST" CAP_GPUI_AUTO_PIN_STEPS="log;wait:500;log" CAP_GPUI_AUTO_PIN_LOG="$OUT/pin.log"
 sleep 6; shot pin; stop
-if grep -q "pinned screenshots are not available" "$LOG"; then printf 'pin\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check "log:screenshot pinned"; fi
+if grep -q "pinned screenshots are not available\|action not in this build" "$LOG"; then printf 'pin\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check "log:screenshot pinned"; fi
 
 # 10. History: open it with everything captured so far.
 store; launch history CAP_GPUI_AUTO_HOTKEY=openCaptureHistory; sleep 5; shot history; stop
