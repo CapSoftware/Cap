@@ -2013,8 +2013,8 @@ impl OverlayWindow {
                 .is_some_and(|image| Arc::ptr_eq(&image, &frozen))
             {
                 let size = self.display_size;
-                self.backdrop.set_image(
-                    Some(frozen),
+                self.backdrop.lend_image(
+                    frozen,
                     gpui::Bounds::new(
                         gpui::point(px(0.), px(0.)),
                         gpui::size(px(size.0), px(size.1)),
