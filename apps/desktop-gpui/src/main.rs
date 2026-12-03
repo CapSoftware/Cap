@@ -336,6 +336,64 @@ fn app_runtime() -> tokio::runtime::Runtime {
         .expect("Failed to initialize Tokio")
 }
 
+/// Runs [`capture_startup`] once the main window has drawn its first frame,
+/// or a moment later if no frame comes (a hidden first-run window).
+fn after_first_frame(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let once = {
+        let ran = ran.clone();
+        move |cx: &mut gpui::App| {
+            if !ran.replace(true) {
+                capture_startup(cx);
+            }
+        }
+    };
+    let on_frame = once.clone();
+    window.on_next_frame(move |_, cx| on_frame(cx));
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(250))
+            .await;
+        cx.update(once);
+    })
+    .detach();
+}
+
+/// The screenshot and shortcut setup, off the path to the main window: the
+/// stored-settings migrations and seeds, then the status-bar item and the
+/// global shortcuts, so nothing can start a capture before they are done.
+fn capture_startup(cx: &mut gpui::App) {
+    let started = std::time::Instant::now();
+    crate::screenshot_card::settings::migrate();
+    crate::capture_overlay::seed_defaults();
+    screenshot_output::migrate_settings();
+    window_shot::seed_existing_users();
+    screenshot_entry::migrate_stored_shortcuts();
+    desktop_icons::init(cx);
+    screenshot_wiring::init(cx);
+    screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
+    screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
+    // The editor's Done: an open card or pin of the capture shows the edit.
+    crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
+    if !std::env::var("CAP_GPUI_NO_TRAY").is_ok_and(|v| v == "1") {
+        tray::init(cx);
+    }
+    // The store's global shortcuts, after the registry they dispatch into.
+    hotkeys::init(cx);
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "capture startup done"
+    );
+    // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
+    tray::drive_from_env(cx);
+    window_shot::drive_from_env(cx);
+    // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
+    pinned_screenshots::drive_from_env(cx);
+    #[cfg(debug_assertions)]
+    capture_history::drive_from_env(cx);
+    scrolling_capture::drive_from_env(cx);
+}
+
 fn main() {
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
@@ -476,8 +534,6 @@ fn main() {
         ui::bind_text_input_keys(cx);
         cap_notes_ui::bind_keys(cx);
         crate::meetings_ui::documents::bind_keys(cx);
-        crate::screenshot_card::settings::migrate();
-        crate::capture_overlay::seed_defaults();
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
         crate::streaming_mode::init(general_settings.streaming_mode);
@@ -602,20 +658,6 @@ fn main() {
         if !std::env::var("CAP_GPUI_NO_MENUS").is_ok_and(|v| v == "1") {
             menus::init(cx);
         }
-        if !std::env::var("CAP_GPUI_NO_TRAY").is_ok_and(|v| v == "1") {
-            tray::init(cx);
-        }
-        // The store's global shortcuts, after the registry they dispatch into.
-        screenshot_entry::migrate_stored_shortcuts();
-        hotkeys::init(cx);
-        screenshot_output::migrate_settings();
-        window_shot::seed_existing_users();
-        desktop_icons::init(cx);
-        screenshot_wiring::init(cx);
-        screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
-        screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
-        // The editor's Done: an open card or pin of the capture shows the edit.
-        crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
@@ -640,18 +682,10 @@ fn main() {
             })
             .detach();
         }
-        // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
-        tray::drive_from_env(cx);
-        window_shot::drive_from_env(cx);
         #[cfg(target_os = "macos")]
         text_capture::warm_up_after_launch(cx);
         #[cfg(debug_assertions)]
         text_capture::demo::drive_from_env(cx);
-        // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
-        pinned_screenshots::drive_from_env(cx);
-        #[cfg(debug_assertions)]
-        capture_history::drive_from_env(cx);
-        scrolling_capture::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
@@ -716,6 +750,7 @@ fn main() {
                     number = platform::window_number(window),
                     "main window opened"
                 );
+                after_first_frame(window, cx);
                 view.start_enumeration(window, cx);
                 view.start_recovery_check(window, cx);
                 // The AppKit work below must not run inside this update:
