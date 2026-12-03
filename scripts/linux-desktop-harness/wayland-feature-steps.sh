@@ -81,6 +81,20 @@ whole, _, fraction = text.partition(".")
 moment = datetime.datetime.fromisoformat(whole).replace(tzinfo=datetime.timezone.utc)
 print(moment.timestamp() + float("0." + (fraction or "0")))' "$1"; }
 
+# One virtual pointer for every step that needs it (see mutter-pointer.py).
+pointer() { # pointer <command>: prints its one-line answer
+  if [[ -z ${POINTER_PID:-} ]]; then
+    coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
+    read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
+  fi
+  echo "$1" >&"${POINTER[1]}"
+  read -r -t 10 reply <&"${POINTER[0]}" && note "pointer: $reply"
+}
+
+# A desktop has a pointer from the start; headless GNOME has none until one
+# is made.
+[[ $kde == no ]] && pointer "move-to 100 600"
+
 coded=$HOME/fixture.png
 inverted=$HOME/fixture-inverted.png
 python3 "$here/fixture-png.py" "$coded" "$layout_width" "$layout_height"
@@ -159,16 +173,6 @@ PY
   settle
 fi
 
-# One virtual pointer for every step that needs it (see mutter-pointer.py).
-pointer() { # pointer <command>: prints its one-line answer
-  if [[ -z ${POINTER_PID:-} ]]; then
-    coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
-    read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
-  fi
-  echo "$1" >&"${POINTER[1]}"
-  read -r -t 10 reply <&"${POINTER[0]}" && note "pointer: $reply"
-}
-
 if want magnifier && [[ $kde == no ]]; then
   capture_settings '{"freezeScreen": true, "showMagnifier": true, "crosshairMode": "always"}'
   pointer "move-to 700 500"
@@ -215,7 +219,11 @@ if want timer && [[ $kde == no ]]; then
     sleep 1
     # During the countdown: a click on the window under Cap's overlay, left
     # of Cap's own main window.
+    note "timer first click at $(date -u +%H:%M:%S.%N)"
     pointer "click-at $((tx + 60)) $((ty + th / 2))"
+    sleep 0.5
+    note "timer second click at $(date -u +%H:%M:%S.%N)"
+    pointer "click-at $((tx + 60)) $((ty + th / 2 + 20))"
     reference "$out/shots/timer-countdown.png"
     result timer_fired "$(wait_log "self-timer fired" 15 && echo yes || echo no)"
     if wait_log "screenshot captured" 20; then
