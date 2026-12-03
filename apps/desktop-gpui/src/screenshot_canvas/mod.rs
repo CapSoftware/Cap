@@ -220,6 +220,8 @@ pub struct CanvasUi {
     pub(crate) revealed: bool,
     /// When the background panel opened, while the image still slides.
     pub(crate) panel_slide: Option<std::time::Instant>,
+    /// The panel opens once the window has grown for it.
+    pub(crate) panel_growing: bool,
     /// The next canvas reload is a flatten: it clears the annotations.
     pub(crate) pending_flatten: bool,
     /// Flatten once the renderer has the committed crop.
@@ -265,6 +267,7 @@ impl CanvasUi {
             save_in_place: true,
             revealed: true,
             panel_slide: None,
+            panel_growing: false,
             pending_flatten: false,
             flatten_after_restart: false,
             share_tip_hidden: false,
@@ -544,16 +547,54 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn toggle_background_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.canvas.background_open = !self.canvas.background_open;
+        // A second press while the window is still growing: it stays shut.
+        if std::mem::take(&mut self.canvas.panel_growing) {
+            return;
+        }
+        let open = !self.canvas.background_open;
+        // A key press is drawn straight after the event, so a panel opened
+        // before the window grows shows stretched for a frame. The panel opens
+        // in the task that grows the window, just before `setFrame:`, whose
+        // own redraw shows both in one frame. `setFrame:` re-enters gpui's
+        // window callbacks, so it runs with no app borrow held.
+        #[cfg(target_os = "macos")]
+        if open && let Some((native, (x, y, width, height))) = window::panel_growth(window) {
+            self.dismiss_chrome_popups();
+            self.canvas.menu = None;
+            self.canvas.panel_growing = true;
+            cx.spawn_in(window, async move |this, cx| {
+                let grow = this
+                    .update_in(cx, |this, window, cx| {
+                        let pending = std::mem::take(&mut this.canvas.panel_growing);
+                        if pending {
+                            this.set_background_panel(true, window, cx);
+                        }
+                        pending
+                    })
+                    .unwrap_or(false);
+                if grow {
+                    crate::platform::set_window_frame(&native, x, y, width, height);
+                }
+            })
+            .detach();
+            return;
+        }
+        self.set_background_panel(open, window, cx);
+        #[cfg(not(target_os = "macos"))]
+        if open {
+            window::grow_for_panel(window);
+        }
+    }
+
+    fn set_background_panel(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.background_open = open;
         self.dismiss_chrome_popups();
         self.canvas.menu = None;
-        let open = self.canvas.background_open;
         if open {
             self.canvas.panel_slide = Some(std::time::Instant::now());
             self.canvas.panel_closing = None;
             self.canvas.panel_close_task = None;
             self.ensure_panel_wallpapers(cx);
-            window::grow_for_panel(window, cx);
         } else {
             self.canvas.panel_slide = None;
             self.start_panel_close(window, cx);

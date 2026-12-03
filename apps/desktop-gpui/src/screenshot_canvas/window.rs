@@ -151,28 +151,27 @@ const CANVAS_MARGIN: f32 = 50.;
 const CANVAS_MARGIN_HEIGHT: f32 = 99.;
 const CHROME_HEIGHT: f32 = 104.;
 
-/// Grow downward, keeping the title bar where it is (AppKit's own resize
-/// keeps the bottom edge instead).
-pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
+/// The AppKit frame the window grows to for the panel, when it is shorter:
+/// downward, keeping the title bar where it is (AppKit's own resize keeps the
+/// bottom edge instead).
+#[cfg(target_os = "macos")]
+pub(crate) fn panel_growth(window: &Window) -> Option<(crate::platform::NativeWindow, (f64, f64, f64, f64))> {
+    if f32::from(window.bounds().size.height) >= PANEL_WINDOW_HEIGHT {
+        return None;
+    }
+    let native = crate::platform::native_window(window)?;
+    let (x, y, width, height) = crate::platform::window_frame(&native);
+    let visible = crate::platform::window_visible_frame(&native);
+    let (new_y, new_height) = panel_frame(y, height, f64::from(PANEL_WINDOW_HEIGHT), visible);
+    Some((native, (x, new_y, width, new_height)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn grow_for_panel(window: &mut Window) {
     let size = window.bounds().size;
-    if f32::from(size.height) >= PANEL_WINDOW_HEIGHT {
-        return;
+    if f32::from(size.height) < PANEL_WINDOW_HEIGHT {
+        window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
     }
-    #[cfg(target_os = "macos")]
-    if let Some(native) = crate::platform::native_window(window) {
-        let (x, y, width, height) = crate::platform::window_frame(&native);
-        let visible = crate::platform::window_visible_frame(&native);
-        let (new_y, new_height) = panel_frame(y, height, f64::from(PANEL_WINDOW_HEIGHT), visible);
-        // `setFrame:` re-enters gpui's window callbacks, so it runs from a
-        // fresh run-loop turn with no app borrow held.
-        cx.spawn(async move |_| {
-            crate::platform::set_window_frame(&native, x, new_y, width, new_height);
-        })
-        .detach();
-        return;
-    }
-    let _ = cx;
-    window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
 }
 
 /// The grown window in AppKit coordinates (origin at the bottom): the top
