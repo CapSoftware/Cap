@@ -800,7 +800,9 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         );
         return;
     }
-    if let Err(error) = ProjectConfiguration::default().write(&project_path) {
+    let mut config = ProjectConfiguration::default();
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
+    if let Err(error) = config.write(&project_path) {
         sink.send(
             ImportStage::Failed,
             0.0,

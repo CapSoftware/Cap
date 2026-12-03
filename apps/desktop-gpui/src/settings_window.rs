@@ -203,6 +203,7 @@ pub(crate) enum MenuKind {
     MainWindowStart,
     WindowCapture,
     PostDeletion,
+    CaptureHistoryKeep,
     MaxFps,
     Language,
     /// The excluded-windows card's Add button, whose menu is the live window
@@ -224,7 +225,9 @@ pub(crate) enum MenuKind {
     AutomationExportCompression(usize, usize),
     AutomationPreset(usize, usize),
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
+    ScreenshotOutput(screenshot_output_page::OutputMenu),
     ScreenshotCard(crate::screenshot_card::settings_ui::CardMenu),
+    TextRecognitionLanguage,
 }
 
 struct OpenMenu {
@@ -903,6 +906,7 @@ pub struct SettingsWindow {
     /// Everything the pages in `settings_pages.rs` own -- their fetch state,
     /// drafts and text-input entities.
     pub(crate) pages: crate::settings_pages::PagesState,
+    output: screenshot_output_page::OutputPageState,
     /// Drafts for the two text fields. Both are Save/Update-committed in the
     /// shipping page too, so the store only sees them on the button.
     project_name: String,
@@ -916,6 +920,7 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -1039,6 +1044,7 @@ impl SettingsWindow {
         ];
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
+        let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
         #[cfg(debug_assertions)]
         if page != Page::Meetings
@@ -1086,6 +1092,8 @@ impl SettingsWindow {
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            output,
+            capture_output: crate::settings_capture_output::CaptureOutputState::load(),
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -1803,13 +1811,22 @@ impl SettingsWindow {
             }
             MenuKind::WindowCapture => enum_items(self.settings.window_capture_style),
             MenuKind::PostDeletion => enum_items(self.settings.post_deletion_behaviour),
+            MenuKind::CaptureHistoryKeep => {
+                let current = crate::capture_history::keep();
+                crate::capture_history::Keep::ALL
+                    .iter()
+                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
+                    .collect()
+            }
             MenuKind::AddWindow => self
                 .available_windows()
                 .into_iter()
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
+            MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1854,6 +1871,13 @@ impl SettingsWindow {
                     self.write_enum("windowCaptureStyle", *value, cx);
                 }
             }
+            MenuKind::CaptureHistoryKeep => {
+                if let Some(keep) = crate::capture_history::Keep::ALL.get(index)
+                    && !crate::capture_history::set_keep(*keep)
+                {
+                    tracing::error!("saving Keep history failed");
+                }
+            }
             MenuKind::PostDeletion => {
                 if let Some(value) = PostDeletionBehaviour::ALL.get(index) {
                     self.settings.post_deletion_behaviour = *value;
@@ -1875,7 +1899,9 @@ impl SettingsWindow {
                 self.write_excluded(next, cx);
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
+            MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -2098,7 +2124,9 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_output_overlays(cx))
             .children(self.render_card_size_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2732,7 +2760,10 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_settings(cx);
+        sections.extend(self.render_screenshot_output(cx));
+        sections.extend(self.render_capture_output(cx));
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2740,7 +2771,11 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections.push(self.render_annotate_settings(cx));
+        sections.extend(crate::screenshot_canvas::settings::section(self, cx));
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2897,9 +2932,9 @@ impl SettingsWindow {
                 false,
                 cx,
                 {
-                    let png = png.clone();
+                    let bundle = bundle.clone();
                     move |_this, _window, cx| {
-                        let copied = crate::platform::copy_image_to_clipboard(png.clone(), cx);
+                        let copied = crate::screenshot_output::copy_bundle(bundle.clone(), cx);
                         cx.spawn(async move |_, _| {
                             if let Err(error) = copied.await {
                                 tracing::warn!("copying screenshot failed: {error}");
@@ -3512,7 +3547,11 @@ impl SettingsWindow {
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
             self.render_screenshot_card(cx),
+        ]);
+        sections.extend(self.render_text_recognition(cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
+            self.render_capture_history(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
             self.render_updates(cx).into_any_element(),
@@ -5222,6 +5261,29 @@ impl SettingsWindow {
         .detach();
     }
 
+    /// How far back the capture history band looks.
+    fn render_capture_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.section(
+            tr::settings::capture_history::title(),
+            Some(tr::settings::capture_history::description()),
+            None,
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::settings::capture_history::keep_label(),
+                    Some(tr::settings::capture_history::keep_description()),
+                    self.select(
+                        "capture-history-keep",
+                        crate::capture_history::keep().label(),
+                        MenuKind::CaptureHistoryKeep,
+                        cx,
+                    )
+                    .into_any_element(),
+                )])
+                .into_any_element(),
+            ],
+        )
+    }
+
     /// `TelemetryCard` -- `enableTelemetry`, and streaming mode.
     fn render_privacy(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
@@ -5627,8 +5689,12 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+mod screenshot_output_page;
+mod annotate_page;
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
 
 const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
 const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;

@@ -151,18 +151,21 @@ impl CardView {
     }
 
     fn save_as(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((name, png)) = self
+        let extension = crate::screenshot_output::OutputSettings::load()
+            .file_format
+            .extension();
+        let Some((name, bundle)) = self
             .model
             .read(cx)
             .card(id)
-            .map(|card| (format!("{}.png", card.stem), card.content().to_path_buf()))
+            .map(|card| (format!("{}.{extension}", card.stem), card.bundle.clone()))
         else {
             return;
         };
         self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
         let model = self.model.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let chosen = crate::recordings_overlay::choose_save_path(&name, "png", cx).await;
+            let chosen = crate::recordings_overlay::choose_save_path(&name, extension, cx).await;
             let card_open = model.update(cx, |stack, cx| {
                 stack.set_choosing(id, false, cx);
                 stack.card(id).is_some()
@@ -173,11 +176,12 @@ impl CardView {
                 }
                 // Closed while the panel was up: the save was still asked for.
                 Ok(Some(file)) => {
-                    let copied = cx
-                        .background_executor()
-                        .spawn(async move { std::fs::copy(&png, &file).map(|_| file) })
-                        .await;
-                    match copied {
+                    let Ok(saved) = cx.update(|_, cx| {
+                        crate::screenshot_output::save_bundle_to(bundle, file, cx)
+                    }) else {
+                        return;
+                    };
+                    match saved.await {
                         Ok(file) => tracing::info!(path = %file.display(), "screenshot saved"),
                         Err(error) => tracing::error!("saving the screenshot failed: {error}"),
                     }

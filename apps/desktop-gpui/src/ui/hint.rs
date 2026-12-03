@@ -278,9 +278,17 @@ pub struct Hints {
     serial: u64,
     showings: u64,
     side: Cell<Option<Side>>,
+    /// Native-style hints: their own delay, shown and taken down in one frame,
+    /// as a small label under the pointer where it rested.
+    native: Option<Duration>,
+    native_at: Cell<Option<(u64, Point<Pixels>)>>,
 }
 
 impl Hints {
+    pub fn set_native(&mut self, delay: Option<Duration>) {
+        self.native = delay;
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
@@ -356,7 +364,8 @@ impl Hints {
                     showing: 0,
                     instant: false,
                 });
-                later(SHOW_DELAY, serial, cx, hints, move |hints| {
+                let delay = self.native.unwrap_or(SHOW_DELAY);
+                later(delay, serial, cx, hints, move |hints| {
                     hints.show(id, false)
                 });
             }
@@ -368,6 +377,7 @@ impl Hints {
         };
         match active.phase {
             Phase::Waiting => self.active = None,
+            Phase::Shown if self.native.is_some() => self.active = None,
             Phase::Shown => {
                 active.phase = Phase::Leaving;
                 later(FADE_OUT, serial, cx, hints, |hints| hints.active = None);
@@ -375,6 +385,56 @@ impl Hints {
             Phase::Leaving => {}
         }
         cx.notify();
+    }
+
+    fn render_native(&self, window: &Window, showing: u64, hint: &Hint, dark: bool) -> AnyElement {
+        let at = match self.native_at.get() {
+            Some((shown, at)) if shown == showing => at,
+            _ => {
+                let at = window.mouse_position();
+                self.native_at.set(Some((showing, at)));
+                at
+            }
+        };
+        let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
+            (
+                gpui::rgb(0x353434).into(),
+                gpui::hsla(0., 0., 1., 0.12),
+                gpui::rgb(0xffffff).into(),
+            )
+        } else {
+            (
+                gpui::rgb(0xd0d0d0).into(),
+                gpui::rgb(0xbbbbbb).into(),
+                gpui::rgb(0x0e0e10).into(),
+            )
+        };
+        let mut label = div()
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(3.))
+            .bg(fill)
+            .border_1()
+            .border_color(edge)
+            .text_size(px(11.5))
+            .line_height(px(15.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(text)
+            .whitespace_nowrap()
+            .child(hint.title.clone());
+        if let Some(body) = hint.body.clone() {
+            label = label.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Hsla { a: 0.6, ..text })
+                    .child(body),
+            );
+        }
+        gpui::anchored()
+            .position(point(at.x - px(3.), at.y + px(18.)))
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(label)
+            .into_any_element()
     }
 
     /// Takes the hint down at once: its control was clicked.
@@ -413,6 +473,9 @@ impl Hints {
                 .filter(|anchor| anchor.frame + 1 >= self.frame)?;
             (anchor.bounds, anchor.hint.clone())
         };
+        if self.native.is_some() {
+            return Some(self.render_native(window, active.showing, &hint, theme.is_dark()));
+        }
 
         let dark = theme.is_dark();
         let (fill, edge, title_color, body_color): (Hsla, Hsla, Hsla, Hsla) = if dark {
@@ -564,7 +627,7 @@ impl Hints {
             .child(arrow(0., fill));
         // Moving from one control straight to the next swaps the hint at
         // once, as macOS does; fading it in again would blink.
-        if active.instant && !leaving {
+        if (active.instant || self.native.is_some()) && !leaving {
             return Some(bubble.into_any_element());
         }
         Some(

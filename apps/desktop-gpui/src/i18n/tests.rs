@@ -333,6 +333,35 @@ fn english_matches_the_literals_it_replaced() {
             tr::streaming_mode::rename_blocked(),
             "Turn off streaming mode to rename.".into(),
         ),
+        (tr::all_in_one::mode::area(), "Area".into()),
+        (tr::all_in_one::mode::fullscreen(), "Fullscreen".into()),
+        (tr::all_in_one::mode::record(), "Record".into()),
+        (tr::all_in_one::mode::scrolling(), "Scrolling".into()),
+        (tr::all_in_one::mode::text_capture(), "Text".into()),
+        (tr::all_in_one::mode::timer(), "Timer".into()),
+        (tr::all_in_one::mode::window(), "Window".into()),
+        (tr::all_in_one::hint::area(), "Capture Area".into()),
+        (tr::all_in_one::hint::fullscreen(), "Capture Fullscreen".into()),
+        (tr::all_in_one::hint::toggle_fullscreen(), "Toggle fullscreen".into()),
+        (tr::all_in_one::hint::not_available(), "Not available yet".into()),
+        (tr::all_in_one::hint::record(), "Record Screen".into()),
+        (tr::all_in_one::hint::scrolling(), "Scrolling Capture".into()),
+        (tr::all_in_one::hint::text_capture(), "Capture Text".into()),
+        (tr::all_in_one::hint::timer(), "Self-Timer".into()),
+        (tr::all_in_one::hint::window(), "Capture Window".into()),
+        (tr::all_in_one::ratio::freeform(), "Freeform".into()),
+        (tr::all_in_one::ratio::square(), "Square".into()),
+        (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (
+            tr::all_in_one::settings::description(),
+            "One shortcut opens an area selection with every capture mode next to it.".into(),
+        ),
+        (tr::all_in_one::settings::remember(), "Remember last selection".into()),
+        (
+            tr::all_in_one::settings::remember_description(),
+            "Open with last time's area already selected.".into(),
+        ),
+        (tr::all_in_one::settings::title(), "All-In-One".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
             "Keep drawings on screen".into(),
@@ -512,6 +541,47 @@ fn english_matches_the_literals_it_replaced() {
             tr::settings::general::privacy::telemetry::label(),
             "Share anonymous telemetry".into(),
         ),
+        (tr::capture_output::background(), "Background".into()),
+        (tr::capture_output::choose_image(), "Choose…".into()),
+        (tr::capture_output::color(), "Plain color".into()),
+        (tr::capture_output::desktop(), "Desktop wallpaper".into()),
+        (tr::capture_output::follow_spaces(), "Update wallpaper when switching Spaces".into()),
+        (tr::capture_output::hide_now(), "Hide desktop icons".into()),
+        (
+            tr::capture_output::hide_now_description_mac(),
+            "Double-click the desktop to show them again. You can still drop files on it.".into(),
+        ),
+        (tr::capture_output::hide_while_capturing(), "Hide desktop icons while capturing".into()),
+        (
+            tr::capture_output::hide_while_capturing_description(),
+            "You can set a custom wallpaper to hide desktop icons in the wallpaper settings above.".into(),
+        ),
+        (tr::capture_output::icons_title(), "Desktop icons".into()),
+        (tr::capture_output::image(), "Custom wallpaper".into()),
+        (
+            tr::capture_output::no_image(),
+            "No image chosen yet, so the desktop wallpaper is used.".into(),
+        ),
+        (tr::capture_output::padding(), "Padding".into()),
+        (tr::capture_output::reset(), "Reset Defaults".into()),
+        (tr::capture_output::shadow(), "Capture window shadow".into()),
+        (tr::capture_output::transparent(), "Transparent".into()),
+        (tr::capture_output::wallpaper(), "Wallpaper".into()),
+        (
+            tr::capture_output::wallpaper_description(),
+            "Set a custom wallpaper used to hide desktop icons and as the background behind window screenshots.".into(),
+        ),
+        (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
+        (
+            tr::capture_output::window_description(),
+            "Hold Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below.".into(),
+        ),
+        (
+            tr::capture_output::window_description_mac(),
+            "Hold ⇧ Shift while taking a screenshot to get a transparent background. You can customize the wallpaper below.".into(),
+        ),
+        (tr::capture_output::window_title(), "Window screenshots".into()),
+        (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
     ];
     for (translated, literal) in pairs {
         assert_eq!(*translated, literal.as_str());
@@ -533,12 +603,23 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("cap_ai.")
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
+                && !key.starts_with("shot_entry.")
+                && !key.starts_with("screenshot_output.")
+                && !key.starts_with("capture_overlay.")
                 && !key.starts_with("screenshot_card.")
+                && !key.starts_with("text_capture.")
+                && !key.starts_with("pinned_screenshots.")
+                && !key.starts_with("capture_history.")
+                && !key.starts_with("settings.capture_history.")
+                && !key.starts_with("scrolling_capture.")
+                && !key.starts_with("screenshot_tools.")
+                && !key.starts_with("screenshot_canvas.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
-        // `menu.update.badge_progress` and `menu.update.badge_version` take arguments.
-        - 5;
+        // `menu.update.badge_progress`, `menu.update.badge_version` and
+        // `all_in_one.hint.with_key` take arguments.
+        - 6;
     assert_eq!(
         pairs.len(),
         plain_keys,
@@ -925,6 +1006,14 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
+    assert_eq!(
+        tr::all_in_one::hint::with_key("Capture Window", "Space/W"),
+        "Capture Window (Space/W)"
+    );
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
+    );
 }
 
 #[test]

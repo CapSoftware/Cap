@@ -56,15 +56,24 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
-    RestoreLastCapture,
+    /// The screenshot slots added after the three above, keyed by
+    /// `screenshot_entry::ShotAction::store_key`.
+    Shot(crate::screenshot_entry::ShotAction),
+    CaptureTextWithLineBreaks,
+    CaptureTextWithoutLineBreaks,
+    PinLastScreenshot,
+    TogglePinsVisibility,
+    CloseAllPins,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
-pub const RESTORE_LAST_CAPTURE_HOTKEY: &str = "restoreLastCapture";
+pub const CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY: &str = "captureTextWithLineBreaks";
+pub const CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY: &str = "captureTextWithoutLineBreaks";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
+
+const ACTION_KEYS: [(&str, HotkeyAction); 24] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -97,8 +106,24 @@ const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
     (
-        RESTORE_LAST_CAPTURE_HOTKEY,
-        HotkeyAction::RestoreLastCapture,
+        CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithLineBreaks,
+    ),
+    (
+        CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+        HotkeyAction::CaptureTextWithoutLineBreaks,
+    ),
+    (
+        crate::pinned_screenshots::PIN_LAST_HOTKEY,
+        HotkeyAction::PinLastScreenshot,
+    ),
+    (
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+        HotkeyAction::TogglePinsVisibility,
+    ),
+    (
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+        HotkeyAction::CloseAllPins,
     ),
 ];
 
@@ -110,9 +135,19 @@ impl HotkeyAction {
             .iter()
             .find(|(stored, _)| *stored == key)
             .map(|(_, action)| *action)
+            .or_else(|| crate::screenshot_entry::ShotAction::from_store_key(key).map(Self::Shot))
+    }
+
+    /// The shortcut behind a screenshot slot: the older three keep their
+    /// own variants.
+    pub(crate) fn for_shot(action: crate::screenshot_entry::ShotAction) -> Self {
+        Self::from_store_key(action.store_key()).unwrap_or(Self::Shot(action))
     }
 
     fn store_key(self) -> &'static str {
+        if let Self::Shot(action) = self {
+            return action.store_key();
+        }
         ACTION_KEYS
             .iter()
             .find(|(_, action)| *action == self)
@@ -156,7 +191,9 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
             ModePlan::Picker(TargetType::Area, selected.for_recording())
         }
         HotkeyAction::ScreenshotArea => ModePlan::Picker(TargetType::Area, Mode::Screenshot),
-        HotkeyAction::ScreenshotDisplay | HotkeyAction::ScreenshotWindow => ModePlan::Capture,
+        HotkeyAction::ScreenshotWindow => ModePlan::Picker(TargetType::Window, Mode::Screenshot),
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::Shot(_) => ModePlan::Capture,
         HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
             Mode::Studio => Mode::Instant,
             Mode::Instant => Mode::Screenshot,
@@ -171,7 +208,11 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
         | HotkeyAction::NewNote
-        | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks
+        | HotkeyAction::PinLastScreenshot
+        | HotkeyAction::TogglePinsVisibility
+        | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
     }
 }
 
@@ -1026,6 +1067,10 @@ fn registers_now(action: HotkeyAction, scopes: RecordingScopes) -> bool {
     match action {
         HotkeyAction::AddRecordingMarker => scopes.markers,
         HotkeyAction::ToggleDrawing => scopes.drawing,
+        // Unregistered where no engine exists, so the combos stay with other apps.
+        HotkeyAction::Shot(crate::screenshot_entry::ShotAction::Text)
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => crate::text_capture::SUPPORTED,
         _ => true,
     }
 }
@@ -1198,17 +1243,6 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
                 cx,
             );
         }
-        // Falls through our own windows to the one beneath, like the picker
-        // list and the overlay hover (`devices::topmost_foreign_window_at_cursor`).
-        HotkeyAction::ScreenshotWindow => {
-            match crate::devices::topmost_foreign_window_at_cursor() {
-                Some(window) => crate::screenshot::take_screenshot(
-                    ScreenCaptureTarget::Window { id: window.id() },
-                    cx,
-                ),
-                None => tracing::warn!("no window under the cursor to screenshot"),
-            }
-        }
         HotkeyAction::StartRecording
         | HotkeyAction::StartStudioRecording
         | HotkeyAction::StartInstantRecording
@@ -1216,6 +1250,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         | HotkeyAction::OpenRecordingPickerDisplay
         | HotkeyAction::OpenRecordingPickerWindow
         | HotkeyAction::OpenRecordingPickerArea
+        | HotkeyAction::ScreenshotWindow
         | HotkeyAction::ScreenshotArea => {
             tracing::error!(?action, "mode shortcut reached the modeless dispatch");
         }
@@ -1230,7 +1265,16 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
-        HotkeyAction::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
+        HotkeyAction::Shot(action) => crate::screenshot_entry::run(action, cx),
+        HotkeyAction::CaptureTextWithLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Keep, cx)
+        }
+        HotkeyAction::CaptureTextWithoutLineBreaks => {
+            crate::text_capture::start(crate::text_capture::LineBreaks::Remove, cx)
+        }
+        HotkeyAction::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
+        HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
+        HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
@@ -1474,23 +1518,30 @@ mod tests {
             drawing: true,
         };
         for (_, action) in ACTION_KEYS {
-            assert!(registers_now(action, both));
+            let available = crate::text_capture::SUPPORTED
+                || !matches!(
+                    action,
+                    HotkeyAction::CaptureTextWithLineBreaks
+                        | HotkeyAction::CaptureTextWithoutLineBreaks
+                );
+            assert_eq!(registers_now(action, both), available, "{action:?}");
             assert_eq!(
                 registers_now(action, RecordingScopes::default()),
-                !matches!(
-                    action,
-                    HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
-                ),
+                available
+                    && !matches!(
+                        action,
+                        HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing
+                    ),
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, markers),
-                action != HotkeyAction::ToggleDrawing,
+                available && action != HotkeyAction::ToggleDrawing,
                 "{action:?}"
             );
             assert_eq!(
                 registers_now(action, drawing),
-                action != HotkeyAction::AddRecordingMarker,
+                available && action != HotkeyAction::AddRecordingMarker,
                 "{action:?}"
             );
         }
@@ -1624,9 +1675,11 @@ mod tests {
                     HotkeyAction::ScreenshotArea => {
                         ModePlan::Picker(TargetType::Area, Mode::Screenshot)
                     }
-                    HotkeyAction::ScreenshotWindow | HotkeyAction::ScreenshotDisplay => {
-                        ModePlan::Capture
+                    HotkeyAction::ScreenshotWindow => {
+                        ModePlan::Picker(TargetType::Window, Mode::Screenshot)
                     }
+                    HotkeyAction::ScreenshotDisplay
+                    | HotkeyAction::Shot(_) => ModePlan::Capture,
                     HotkeyAction::CycleRecordingMode => ModePlan::Select(match selected {
                         Mode::Studio => Mode::Instant,
                         Mode::Instant => Mode::Screenshot,
@@ -1641,7 +1694,11 @@ mod tests {
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
                     | HotkeyAction::NewNote
-                    | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
+                    | HotkeyAction::CaptureTextWithLineBreaks
+                    | HotkeyAction::CaptureTextWithoutLineBreaks
+                    | HotkeyAction::PinLastScreenshot
+                    | HotkeyAction::TogglePinsVisibility
+                    | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),
@@ -1699,6 +1756,8 @@ mod tests {
             "screenshotDisplay",
             "screenshotWindow",
             "screenshotArea",
+            "screenshotPreviousArea",
+            "screenshotSelfTimer",
         ] {
             assert!(
                 HotkeyAction::from_store_key(key).is_some(),
@@ -1718,9 +1777,44 @@ mod tests {
             HotkeyAction::from_store_key("openMeetingNotes"),
             Some(HotkeyAction::OpenMeetingNotes)
         );
+        assert_eq!(
+            HotkeyAction::from_store_key("toggleDesktopIcons"),
+            Some(HotkeyAction::Shot(
+                crate::screenshot_entry::ShotAction::ToggleDesktopIcons
+            ))
+        );
         for (key, action) in ACTION_KEYS {
             assert_eq!(action.store_key(), key);
         }
+    }
+
+    /// The newer screenshot slots parse from their own keys and never run
+    /// a picker in a mode; the older three keep their variants.
+    #[test]
+    fn screenshot_slots_parse_and_capture_without_a_mode() {
+        use crate::screenshot_entry::{ALL, ShotAction};
+        for action in ALL {
+            let hotkey = HotkeyAction::for_shot(action);
+            assert_eq!(
+                HotkeyAction::from_store_key(action.store_key()),
+                Some(hotkey)
+            );
+            assert_eq!(hotkey.store_key(), action.store_key());
+            assert_eq!(
+                matches!(hotkey, HotkeyAction::Shot(_)),
+                !action.is_legacy(),
+                "{action:?}"
+            );
+            if !action.is_legacy() {
+                for selected in MODES {
+                    assert_eq!(mode_plan(hotkey, selected), ModePlan::Capture);
+                }
+            }
+        }
+        assert_eq!(
+            HotkeyAction::for_shot(ShotAction::Area),
+            HotkeyAction::ScreenshotArea
+        );
     }
 
     fn window(id: &str) -> ScreenCaptureTarget {

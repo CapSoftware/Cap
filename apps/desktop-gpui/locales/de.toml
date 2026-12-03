@@ -495,9 +495,9 @@ record_area = "Bereich aufnehmen"
 record_display = "Bildschirm aufnehmen"
 record_window = "Fenster aufnehmen"
 restart = "Aufnahme neu starten"
-screenshot_area = "Bereich fotografieren"
-screenshot_display = "Bildschirm fotografieren"
-screenshot_window = "Fenster fotografieren"
+screenshot_area = "Bereich aufnehmen"
+screenshot_display = "Vollbild aufnehmen"
+screenshot_window = "Fenster aufnehmen"
 start_instant = "Instant-Aufnahme starten"
 start_selected = "Im ausgewählten Modus starten"
 start_studio = "Studio-Aufnahme starten"
@@ -1837,7 +1837,6 @@ zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
 
 [screenshot_editor.annotation]
-default_text = "Text"
 done = "Fertig"
 fill = "Füllung"
 intensity = "Stärke"
@@ -1845,14 +1844,6 @@ mask_style = "Stil"
 pixelate = "Verpixeln"
 stroke = "Kontur"
 transparent = "Transparent"
-
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Klassisch ⋅4:3"
-square = "Quadratisch ⋅1:1"
-tall = "Hoch ⋅3:4"
-vertical = "Vertikal ⋅9:16"
-wide = "Breit ⋅16:9"
 
 [screenshot_editor.background]
 animated_gradient = "Der animierte Verlauf wird bei Bildschirmfotos als Standbild dargestellt. Wählen Sie einen anderen Hintergrund, um ihn zu ersetzen."
@@ -1892,24 +1883,13 @@ too_large = "Die Bildgröße überschreitet das Maximum: {width}x{height}"
 upgrade_required = "Diese Funktion erfordert einen höheren Tarif"
 upload_task = "Der Upload ist fehlgeschlagen: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Seitenverhältnis"
-copy = "In die Zwischenablage kopieren"
-crop_image = "Bild zuschneiden"
-more_actions = "Weitere Aktionen"
-
 [screenshot_editor.layers]
 empty = "Noch keine Ebenen"
 empty_hint = "Fügen Sie mit den Werkzeugen oben Anmerkungen hinzu"
 reorder_hint = "Zum Sortieren ziehen • Oben = vorne"
 title = "Ebenen"
 
-[screenshot_editor.menu]
-delete = "Löschen"
-open_folder = "Ordner öffnen"
-
 [screenshot_editor.share]
-create_link = "Link zum Teilen erstellen"
 preparing = "Upload wird vorbereitet"
 rendering = "Bildschirmfoto wird gerendert"
 uploading = "Bildschirmfoto wird hochgeladen"
@@ -1939,7 +1919,6 @@ circle = "Kreis"
 draw = "Zeichnen"
 mask = "Maske"
 rectangle = "Rechteck"
-select = "Auswählen"
 text_label = "Text"
 
 [transcription.download]
@@ -4658,20 +4637,237 @@ heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
+[shot_entry.menu]
+all_in_one = "All-in-One"
+capture_area = "Bereich aufnehmen"
+capture_fullscreen = "Vollbild aufnehmen"
+capture_history = "Aufnahmeverlauf …"
+capture_previous_area = "Vorherigen Bereich aufnehmen"
+capture_text = "Text erfassen (OCR)"
+capture_window = "Fenster aufnehmen"
+hide_desktop_icons = "Schreibtischsymbole ausblenden"
+open = "Öffnen …"
+pin_to_screen = "Am Bildschirm anheften …"
+scrolling_capture = "Scrollende Aufnahme"
+self_timer = "Selbstauslöser"
+show_desktop_icons = "Schreibtischsymbole einblenden"
+
+[shot_entry.label]
+all_in_one = "All-in-One"
+area_annotate = "Bereich aufnehmen & beschriften"
+area_copy = "Bereich aufnehmen & in Zwischenablage kopieren"
+area_pin = "Bereich aufnehmen & am Bildschirm anheften"
+area_save = "Bereich aufnehmen & sichern"
+copy_text = "Text erfassen"
+desktop_icons = "Schreibtischsymbole ein/aus"
+history = "Aufnahmeverlauf öffnen"
+open_file = "Datei öffnen"
+pin_image = "Bild wählen und anheften"
+previous_area = "Vorherigen Bereich aufnehmen"
+restore_last = "Letzte Aufnahme wiederherstellen"
+scrolling = "Scrollende Aufnahme"
+self_timer = "Selbstauslöser"
+
+[shot_entry.effect]
+all_in_one = "einen Bereich, ein Fenster oder einen Bildschirm zu wählen und was damit passiert"
+area_annotate = "einen Bereich auszuwählen und im Editor zu öffnen"
+area_copy = "einen Bereich auszuwählen und in die Zwischenablage zu kopieren"
+area_pin = "einen Bereich auszuwählen und über deinen Fenstern anzuheften"
+area_save = "einen Bereich auszuwählen und in deiner Mediathek zu sichern, ohne etwas zu öffnen"
+copy_text = "einen Bereich auszuwählen und den Text darin zu kopieren"
+desktop_icons = "deine Schreibtischsymbole aus- oder wieder einzublenden"
+history = "deine letzten Aufnahmen zu sehen"
+open_file = "ein Bild zu wählen und im Editor zu öffnen"
+pin_image = "ein Bild zu wählen und über deinen Fenstern anzuheften"
+previous_area = "den zuletzt gewählten Bereich aufzunehmen"
+restore_last = "die zuletzt geschlossene Aufnahme zurückzuholen"
+scrolling = "eine Seite aufzunehmen, die länger als dein Bildschirm ist"
+self_timer = "deinen Bildschirm nach einem kurzen Countdown aufzunehmen"
+
+[shot_entry.sentence]
+all_in_one = "Einen Bereich, ein Fenster oder einen Bildschirm wählen und was damit passiert."
+area_annotate = "Einen Bereich auswählen und im Editor öffnen."
+area_copy = "Einen Bereich auswählen und in die Zwischenablage kopieren."
+area_pin = "Einen Bereich auswählen und über deinen Fenstern anheften."
+area_save = "Einen Bereich auswählen und in deiner Mediathek sichern, ohne etwas zu öffnen."
+copy_text = "Einen Bereich auswählen und den Text darin kopieren."
+desktop_icons = "Deine Schreibtischsymbole aus- oder wieder einblenden."
+history = "Deine letzten Aufnahmen sehen."
+open_file = "Ein Bild wählen und im Editor öffnen."
+pin_image = "Ein Bild wählen und über deinen Fenstern anheften."
+previous_area = "Den zuletzt gewählten Bereich aufnehmen."
+restore_last = "Die zuletzt geschlossene Aufnahme zurückholen."
+scrolling = "Eine Seite aufnehmen, die länger als dein Bildschirm ist."
+self_timer = "Deinen Bildschirm nach einem kurzen Countdown aufnehmen."
+
+[shot_entry.sections]
+annotate = "Beschriften"
+general = "Allgemein"
+ocr = "OCR"
+pin = "Anheften"
+scrolling = "Scrollende Aufnahme"
+
+[shot_entry.shortcuts]
+no_results = "Keine passenden Kurzbefehle."
+not_disabled = "Anscheinend hast du die Kurzbefehle für Bildschirmfotos nicht deaktiviert."
+options_title = "Optionen"
+reserved = "Kurzbefehl ist für macOS reserviert"
+restore_cancel = "Abbrechen"
+restore_confirm = "Wiederherstellen"
+restore_defaults = "Standard wiederherstellen"
+restore_message = "Alle Kurzbefehle auf dieser Seite werden auf Caps Standard zurückgesetzt. Deine eigenen werden entfernt."
+restore_title = "Standard-Kurzbefehle wiederherstellen?"
+search = "Kurzbefehle suchen"
+show_how = "So geht’s"
+use_system_defaults = "Systemkurzbefehle verwenden …"
+
+[shot_entry.defaults]
+all_in_one_accept = "⇧⌘5 verwenden"
+all_in_one_cancel = "Jetzt nicht"
+all_in_one_message = "Möchtest du All-in-One den Systemkurzbefehl zuweisen?"
+all_in_one_title = "Denselben Kurzbefehl wie macOS verwenden?"
+done = "Fertig"
+intro_accept = "Ja!"
+intro_cancel = "Nein, danke"
+intro_message = "Möchtest du Cap Kurzbefehle zuweisen?"
+intro_title = "Als Standard-Tool für Bildschirmfotos festlegen?"
+later = "Später erledigen"
+not_disabled_title = "Kurzbefehle nicht deaktiviert"
+ok = "OK"
+
+[shot_entry.steps]
+four = "4.  Deaktiviere alle Kurzbefehle."
+one_after = "."
+one_before = "1.  Öffne die "
+one_link = "Systemeinstellungen"
+three = "3.  Wähle links **Bildschirmfotos**."
+two = "2.  Öffne **Tastatur** und klicke auf **Tastaturkurzbefehle …**."
+
+[shot_entry.onboarding]
+description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
+set_up = "Einrichten"
+title = "Cap als Bildschirmfoto-Tool festlegen?"
+
+[screenshot_output.output]
+background = "Hintergrund-Vorlage"
+background_description = "Fügt jedem neuen Screenshot einen Hintergrund hinzu. Halten Sie beim Aufnehmen die Umschalttaste, um ihn wegzulassen."
+border = "Allen Screenshots einen 1-px-Rahmen hinzufügen"
+format = "Dateiformat"
+none = "Keine"
+quality = "Qualität"
+quality_value = "{value} %"
+scale = "Retina-Screenshots auf 1x skalieren"
+srgb = "In sRGB-Profil umwandeln"
+title = "Ausgabe"
+
+[screenshot_output.export]
+choose = "Auswählen…"
+description = "Der Ordner, in den „Sichern“ Screenshots legt: aus der Aufnahmekarte, „Nach der Aufnahme“ und dem Editor."
+desktop = "Schreibtisch"
+location = "Speicherort"
+title = "Export"
+
+[screenshot_output.file_name]
+ask = "Nach jeder Aufnahme nach dem Namen fragen"
+customize = "Anpassen…"
+format = "Dateinamenformat"
+hint = "Geben Sie Text ein und ziehen Sie Elemente in das Feld, um ein eigenes Format zu erstellen."
+preview_label = "Vorschau:"
+remove_illegal = "Unzulässige Zeichen entfernen"
+restore = "Standard wiederherstellen"
+retina_suffix = "Suffix @2x an Retina-Screenshots anhängen"
+retina_suffix_description = "Hilft anderen Apps, Retina-Screenshots in der richtigen Größe anzuzeigen."
+start_number = "Fortlaufende Nummer beginnt bei"
+title = "Dateiname"
+use_utc = "UTC-Zeitzone verwenden"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "App-Name"
+day = "Tag"
+hour = "Stunde"
+increment = "Fortlaufende Nummer"
+minutes = "Minuten"
+month = "Monat (Zahl)"
+month_name = "Monat (Name)"
+random = "Zufällige Zeichen"
+seconds = "Sekunden"
+weekday = "Wochentag"
+window_title = "Fenstertitel"
+with_colon = "{label}:"
+year = "Jahr"
+
+[screenshot_output.clipboard]
+description = "Was „Kopieren“ in die Zwischenablage legt. Ändern Sie es, wenn das Einfügen in einer App oder einem Zwischenablage-Manager nicht klappt."
+file = "Nur Datei"
+file_and_image = "Datei und Bild (Standard)"
+image = "Nur Bild"
+label = "In die Zwischenablage kopieren"
+title = "Zwischenablage"
+
+[screenshot_output.sounds]
+classic = "Klassisch"
+eight_bit = "8-Bit"
+play = "Töne abspielen"
+pop = "Pop"
+shutter = "Auslöserton"
+subtle = "Dezent"
+system_default = "Systemstandard"
+title = "Töne"
+
+[screenshot_output.preset]
+black = "Schwarz"
+gradient = "Verlauf {number}"
+white = "Weiß"
+
+[screenshot_output.name_prompt]
+discard = "Verwerfen"
+label = "Dateiname:"
+title = "Screenshot benennen"
+
+[capture_overlay.action]
+previous_area = "Vorherigen Bereich aufnehmen"
+self_timer = "Selbstauslöser"
+
+[capture_overlay.crosshair]
+disabled = "Deaktiviert"
+always = "Immer"
+hold_command = "Wenn ⌘ gedrückt ist"
+hold_windows = "Wenn Win gedrückt ist"
+hold_super = "Wenn Super gedrückt ist"
+
+[capture_overlay.timer]
+hint_title = "Selbstauslöser"
+hint_body = "Nach der Auswahl einige Sekunden warten, bevor der Screenshot entsteht."
+
+[capture_overlay.settings]
+capture_title = "Aufnahme"
+crosshair_title = "Fadenkreuz"
+timer_label = "Selbstauslöser-Intervall"
+timer_description = "Wie lange der Selbstauslöser wartet, bevor er den Screenshot aufnimmt."
+timer_value = "{seconds} s"
+cursor_label = "Mauszeiger in Screenshots zeigen"
+cursor_description = "Nur Vollbild- und Selbstauslöser-Screenshots enthalten ihn."
+freeze_label = "Bildschirm bei Screenshots einfrieren"
+freeze_description = "Auf einem Standbild auswählen, um Hover-Zustände, Menüs oder Bewegung festzuhalten."
+coordinates_label = "Koordinaten zeigen"
+coordinates_description = "Zeigt die Position des Zeigers, bevor Sie mit der Auswahl beginnen."
+crosshair_label = "Fadenkreuz"
+crosshair_description = "Linien durch den Zeiger, während Sie einen Bereich wählen."
+magnifier_label = "Lupe zeigen"
+magnifier_description = "Eine Nahaufnahme der Pixel unter dem Zeiger. Zuerst das Fadenkreuz einschalten."
+
 [screenshot_card]
 annotate_tooltip = "Im Editor öffnen"
 close_tooltip = "Schließen"
 copy = "Kopieren"
 copy_tooltip = "In die Zwischenablage kopieren"
 pin_tooltip = "An den Bildschirm heften"
-restore_last = "Letzte Aufnahme wiederherstellen"
 save = "Sichern"
 save_tooltip = "Am Speicherort sichern"
 show_tooltip = "Screenshots einblenden"
 upload_tooltip = "Hochladen und Link kopieren"
 uploading = "Wird hochgeladen"
-restore_last_effect = "die zuletzt geschlossene Screenshot-Karte zurückzuholen"
-restore_last_sentence = "Die zuletzt geschlossene Screenshot-Karte zurückholen."
 nothing_to_restore = "Nichts wiederherzustellen"
 nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wiederherstellen gefunden."
 
@@ -4725,3 +4921,392 @@ save_to_export_location = "Am Speicherort sichern"
 seconds = { one = "{count} Sekunde", other = "{count} Sekunden" }
 card_size = "Kartengröße"
 title = "Screenshot-Karte"
+
+[capture_output]
+background = "Hintergrund"
+choose_image = "Auswählen…"
+color = "Einfarbig"
+desktop = "Schreibtisch-Hintergrundbild"
+follow_spaces = "Hintergrundbild beim Wechsel der Spaces aktualisieren"
+hide_now = "Schreibtischsymbole ausblenden"
+hide_now_description_mac = "Doppelklicken Sie auf den Schreibtisch, um sie wieder einzublenden. Dateien können Sie weiterhin darauf ablegen."
+hide_while_capturing = "Schreibtischsymbole beim Aufnehmen ausblenden"
+hide_while_capturing_description = "In den Hintergrundbild-Einstellungen oben können Sie ein eigenes Hintergrundbild zum Verdecken der Schreibtischsymbole festlegen."
+icons_title = "Schreibtischsymbole"
+image = "Eigenes Hintergrundbild"
+no_image = "Noch kein Bild ausgewählt, daher wird das Schreibtisch-Hintergrundbild verwendet."
+padding = "Rand"
+reset = "Standardwerte"
+shadow = "Fensterschatten aufnehmen"
+transparent = "Transparent"
+wallpaper = "Hintergrundbild"
+wallpaper_description = "Legen Sie ein eigenes Hintergrundbild fest, das Schreibtischsymbole verdeckt und hinter Fenster-Screenshots erscheint."
+wallpaper_title = "Hintergrundbild"
+window_description = "Halten Sie beim Aufnehmen Umschalt gedrückt, um einen transparenten Hintergrund zu erhalten. Das Hintergrundbild können Sie unten anpassen."
+window_description_mac = "Halten Sie beim Aufnehmen ⇧ Umschalt gedrückt, um einen transparenten Hintergrund zu erhalten. Das Hintergrundbild können Sie unten anpassen."
+window_title = "Fenster-Screenshots"
+with_wallpaper = "Mit Hintergrundbild"
+
+[text_capture]
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "In die Zwischenablage kopieren"
+never = "Links nie öffnen"
+open = "Link im Browser öffnen"
+title = "Möchten Sie diesen Link öffnen?"
+
+[text_capture.settings]
+automatic_language = "Sprache automatisch erkennen"
+description = "Wie „Text erfassen“ eine Auswahl liest. Die Erkennung läuft auf diesem Gerät."
+detect_links = "Links erkennen"
+detect_links_description = "Ist der Text ein einzelner Link, wird er als Link kopiert."
+keep_line_breaks = "Zeilenumbrüche beibehalten"
+keep_line_breaks_description = "Jede Zeile so kopieren, wie sie erscheint. Ausgeschaltet werden die Zeilen zu Absätzen verbunden."
+language = "Sprache"
+title = "Texterkennung"
+
+[text_capture.shortcuts]
+with_line_breaks = "Text mit Zeilenumbrüchen erfassen"
+with_line_breaks_effect = "den Text in einem Bereich mit seinen Zeilenumbrüchen zu kopieren"
+with_line_breaks_sentence = "Den Text in einem Bereich mit seinen Zeilenumbrüchen kopieren."
+without_line_breaks = "Text ohne Zeilenumbrüche erfassen"
+without_line_breaks_effect = "den Text in einem Bereich als zusammenhängende Absätze zu kopieren"
+without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende Absätze kopieren."
+
+[text_capture.toast]
+failed = "Der Text konnte nicht gelesen werden"
+initializing = "Texterkennung wird vorbereitet. Das kann bis zu einer Minute dauern…"
+
+[pinned_screenshots]
+drag_me = "Zieh mich"
+error_no_screenshot = "Machen Sie zuerst einen Screenshot und heften Sie ihn dann an."
+error_save = "Cap konnte diesen Screenshot nicht sichern."
+error_title = "Screenshot konnte nicht angeheftet werden"
+error_unreadable = "Cap konnte dieses Bild nicht öffnen."
+zoom_badge = "{percent} %"
+tooltip_lock = "Sperren: blendet sich unter dem Zeiger aus und lässt Klicks durch"
+tooltip_unlock = "Entsperren"
+
+[pinned_screenshots.menu]
+close = "Schließen"
+copy = "In die Zwischenablage kopieren"
+extract_text = "Text extrahieren"
+lock = "Sperren"
+open_in_editor = "Im Editor öffnen"
+save = "Sichern unter..."
+border = "Rahmen"
+opacity = "Deckkraft"
+rounded_corners = "Abgerundete Ecken"
+shadow = "Schatten"
+zoom = "Zoom"
+
+[pinned_screenshots.settings]
+border = "Rahmen"
+description = "So sehen Screenshots aus, die Sie auf dem Bildschirm anheften."
+rounded_corners = "Abgerundete Ecken"
+shadow = "Schatten"
+title = "Angeheftete Screenshots"
+
+[pinned_screenshots.shortcuts]
+close_all = "Alle Angehefteten schließen"
+close_all_effect = "alle angehefteten Screenshots schließen"
+close_all_sentence = "Alle angehefteten Screenshots schließen."
+pin_last = "Letzten Screenshot anheften"
+pin_last_effect = "Ihren letzten Screenshot auf dem Bildschirm anheften"
+pin_last_sentence = "Ihren letzten Screenshot auf dem Bildschirm anheften."
+toggle = "Angeheftete ein- oder ausblenden"
+toggle_effect = "Ihre angehefteten Screenshots ein- oder ausblenden"
+toggle_sentence = "Ihre angehefteten Screenshots ein- oder ausblenden."
+
+[pinned_screenshots.tray]
+close_all = "Alle Angehefteten schließen"
+hide_pins = "Angeheftete ausblenden"
+pin_last = "Letzten Screenshot anheften"
+show_pins = "Angeheftete einblenden"
+unlock_pins = "Angeheftete entsperren"
+
+[capture_history]
+all = "Alle"
+clear_all = "Alle entfernen"
+clear_body = "Ihre Screenshots und Aufnahmen bleiben in Ihrer Mediathek."
+clear_history = "Verlauf leeren..."
+clear_title = "Aufnahmeverlauf leeren?"
+copy = "Kopieren"
+days_ago = { one = "vor {count} Tag", other = "vor {count} Tagen" }
+dont_ask = "Nicht mehr nachfragen"
+hours_ago = { one = "vor {count} Stunde", other = "vor {count} Stunden" }
+just_now = "Gerade eben"
+keep_history = "Verlauf behalten"
+minutes_ago = { one = "vor {count} Minute", other = "vor {count} Minuten" }
+nothing_to_restore = "Keine Dateien zum Wiederherstellen..."
+open_editor = "Im Editor öffnen..."
+pin = "Auf dem Bildschirm anheften"
+preview = "Vorschau"
+recordings = "Aufnahmen"
+remove = "Aus dem Verlauf entfernen"
+remove_body = "Es bleibt in Ihrer Mediathek."
+remove_confirm = "Entfernen"
+remove_title = "Möchten Sie „{name}“ wirklich aus dem Verlauf entfernen?"
+restore = "Wiederherstellen"
+screenshots = "Screenshots"
+shortcut_effect = "Ihre letzten Screenshots und Aufnahmen zu öffnen"
+shortcut_label = "Aufnahmeverlauf öffnen"
+shortcut_sentence = "Ihre letzten Screenshots und Aufnahmen öffnen."
+space_key = "Leertaste"
+tray_item = "Aufnahmeverlauf..."
+yesterday = "Gestern"
+
+[settings.capture_history]
+title = "Aufnahmeverlauf"
+description = "Letzte Screenshots und Aufnahmen, die Sie über die Menüleiste zurückholen können."
+keep_label = "Verlauf behalten"
+keep_description = "Wie weit der Verlauf zurückreicht. Ihre Mediathek wird nie gelöscht."
+keep_never = "Nie"
+keep_one_day = "1 Tag"
+keep_three_days = "3 Tage"
+keep_one_week = "1 Woche"
+keep_one_month = "1 Monat"
+
+[scrolling_capture]
+menu = "Scrollende Aufnahme"
+scroll_slowly = "Scrolle langsam durch den Inhalt nach unten"
+move_cursor_here = "Bewege den Zeiger hierher, um mit dem Scrollen zu beginnen"
+slow_down = "Bitte langsamer..."
+very_large = "Der Screenshot ist sehr groß"
+full = "Maximale Größe erreicht. Klicke auf Fertig, um ihn zu sichern."
+needs_permission = "Erlaube Cap in den Bedienungshilfen-Einstellungen, um Auto-Scroll zu nutzen, und klicke dann erneut darauf."
+cancel = "Abbrechen"
+done = "Fertig"
+auto_scroll = "Auto-Scroll"
+auto_scroll_stop = "Auto-Scroll stoppen"
+start_capture = "Aufnahme starten"
+guide_select_title = "Wie wähle ich einen Bereich aus?"
+guide_select_body = "Wähle nur scrollbaren Inhalt aus. Feststehende Teile oder eine Scrollleiste sollten nicht in deiner Auswahl sein."
+guide_direction_title = "Vertikal oder horizontal scrollen"
+guide_direction_body = "Du kannst Inhalte vertikal und horizontal aufnehmen, aber während der Aufnahme nicht die Richtung wechseln."
+guide_preview_body = "Du siehst eine Vorschau deines Screenshots, die sich in Echtzeit aktualisiert. Zu schnelles Scrollen kann die Aufnahme abbrechen."
+guide_trouble_title = "Fehlerbehebung"
+guide_trouble_body = "Derzeit können folgende Umstände die scrollende Aufnahme stören:"
+guide_trouble_animation = "Wenn der ausgewählte Bereich Animationen oder Videos enthält."
+guide_trouble_straight = "Wenn du nicht genau vertikal oder horizontal scrollst."
+guide_trouble_fast = "Wenn du zu schnell scrollst."
+next = "Weiter"
+start_capturing = "Aufnahme starten"
+grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicke auf Fertig, um das Bisherige zu sichern."
+
+[all_in_one.mode]
+area = "Bereich"
+fullscreen = "Vollbild"
+record = "Aufnahme"
+scrolling = "Scrollen"
+text_capture = "Text"
+timer = "Timer"
+window = "Fenster"
+
+[all_in_one.hint]
+area = "Bereich erfassen"
+fullscreen = "Vollbild erfassen"
+toggle_fullscreen = "Vollbild umschalten"
+with_key = "{action} ({key})"
+not_available = "Noch nicht verfügbar"
+record = "Bildschirm aufnehmen"
+scrolling = "Scrollende Erfassung"
+text_capture = "Text erfassen"
+timer = "Selbstauslöser"
+window = "Fenster erfassen"
+
+[all_in_one.ratio]
+freeform = "Frei"
+square = "Quadrat"
+title = "Seitenverhältnis"
+
+[all_in_one.settings]
+description = "Ein Tastenkürzel öffnet eine Bereichsauswahl mit allen Aufnahmemodi daneben."
+remember = "Letzte Auswahl merken"
+remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
+title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "Gebogen"
+double = "Doppelt"
+fancy = "Elegant"
+standard = "Standard"
+
+[screenshot_tools.color]
+custom = "Eigene…"
+black = "Schwarz"
+blue = "Blau"
+eyedropper = "Farbe vom Bildschirm aufnehmen"
+favorites_full = "Du hast die maximale Anzahl gespeicherter Farben erreicht. Entferne eine, um eine neue hinzuzufügen."
+green = "Grün"
+orange = "Orange"
+pink = "Pink"
+purple = "Lila"
+red = "Rot"
+remove_hint = "Zum Entfernen mit Wahltaste klicken"
+save_color = "Farbe speichern"
+teal = "Türkis"
+white = "Weiß"
+yellow = "Gelb"
+
+[screenshot_tools.control]
+arrow_style = "Pfeilstil"
+color = "Farbe"
+counter_style = "Zählerstil"
+lock_canvas = "Leinwand sperren"
+points = "{size} pt"
+redact_style = "Schwärzungsstil"
+size_label = "Größe"
+spotlight_shape = "Spotlight-Form"
+text_style = "Textstil"
+thickness = "Linienstärke"
+
+[screenshot_tools.counter]
+size_label = "Größe:"
+starting_number = "Startnummer:"
+
+[screenshot_tools.redact]
+black_out = "Schwärzen"
+pixelate = "Verpixeln"
+secure_blur = "Unschärfe (sicher)"
+smooth_blur = "Unschärfe (weich)"
+
+[screenshot_tools.settings]
+description = "Wie die Werkzeuge des Screenshot-Editors zeichnen."
+draw_shadow = "Schatten unter Objekten"
+inverse_arrow = "Pfeilrichtung umkehren"
+inverse_arrow_description = "Halte beim Zeichnen die Wahltaste gedrückt, um das Verhalten umzukehren."
+show_color_names = "Farbnamen anzeigen"
+smooth_drawing = "Glattes Zeichnen"
+title = "Annotieren"
+
+[screenshot_tools.spotlight]
+ellipse = "Ellipse"
+rectangle = "Rechteck"
+rounded_rectangle = "Abgerundetes Rechteck"
+
+[screenshot_tools.text_styles]
+boxed = "Box"
+mono = "Mono"
+mono_box = "Mono-Box"
+outlined = "Umrandet"
+rounded = "Abgerundet"
+rounded_box = "Runde Box"
+sample = "Text"
+standard = "Standard"
+
+[screenshot_tools.tool]
+arrow = "Pfeil"
+counter = "Zähler"
+draw = "Zeichnen"
+ellipse = "Ellipse"
+filled_rectangle = "Gefülltes Rechteck"
+highlighter = "Textmarker"
+line = "Linie"
+move_tool = "Bewegen"
+rectangle = "Rechteck"
+redact = "Schwärzen"
+spotlight = "Spotlight"
+text_tool = "Text"
+with_key = "{action} ({key})"
+
+
+[screenshot_canvas.add]
+choose_file = "Aus Datei wählen…"
+move_bottom = "Nach unten verschieben"
+move_image = "Hinzugefügtes Bild verschieben"
+move_left = "Nach links verschieben"
+move_right = "Nach rechts verschieben"
+move_top = "Nach oben verschieben"
+take_screenshot = "Bildschirmfoto aufnehmen"
+
+[screenshot_canvas.background]
+add_preset = "Neue Vorlage hinzufügen…"
+alignment = "Ausrichtung"
+auto_balance = "Automatisch ausgleichen"
+blurred = "Weichgezeichnet"
+corners = "Ecken"
+default_preset = "Standardvorlage"
+gradients = "Verläufe"
+inset = "Einzug"
+none = "Keiner"
+plain_color = "Einfarbig"
+preset_base = "Vorlage"
+preset_name_prompt = "Name der Vorlage eingeben:"
+presets = "Vorlagen…"
+ratio = "Seitenverhältnis"
+remove_presets = "Alle Vorlagen entfernen"
+show_less = "Weniger anzeigen"
+show_more = "Mehr anzeigen"
+wallpapers = "Hintergrundbilder"
+
+[screenshot_canvas.bottom]
+copy = "In die Zwischenablage kopieren"
+drag_me = "Zieh mich"
+pin = "Am Bildschirm anheften"
+share = "Teilen"
+upload = "In die Cloud hochladen"
+
+[screenshot_canvas.close]
+detail = "Deine Änderungen bleiben in jedem Fall in deiner Cap-Bibliothek."
+title = "Bildschirmfoto vor dem Schließen sichern?"
+
+[screenshot_canvas.crop]
+crop = "Zuschneiden"
+custom_ratio = "Eigenes Verhältnis"
+fill = "Füllfarbe"
+flatten = "Anmerkungen zusammenführen"
+flatten_hint = "(sie werden Teil des Bildes)"
+flip_horizontal = "Horizontal spiegeln"
+freeform = "Frei"
+height = "Höhe:"
+image_size = "{width} × {height} px"
+image_size_label = "Bildgröße:"
+keeps_ratio = "Breite und Höhe behalten die Proportionen des Bildes."
+original_ratio = "Originalverhältnis"
+percent = "Prozent"
+pixels = "Pixel"
+resize = "Größe ändern"
+revert = "Auf Original zurücksetzen"
+rotate = "Drehen"
+snap_hint = "Halte Befehl ⌘, um das Einrasten zu deaktivieren."
+snap_to_edges = "An Kanten einrasten"
+square = "Quadrat"
+width = "Breite:"
+
+[screenshot_canvas.fill]
+auto = "Automatisch"
+black = "Schwarz"
+custom = "Eigene Farbe…"
+gray = "Grau"
+transparent = "Transparent"
+white = "Weiß"
+
+[screenshot_canvas.header]
+add_screenshot = "Bildschirmfoto hinzufügen"
+background = "Hintergrund hinzufügen (B)"
+crop_resize = "Zuschneiden & Größe ändern (K)"
+
+[screenshot_canvas.save]
+done_tooltip = "Sichern und beenden (⌘S)"
+failed = "Beim Sichern deiner Datei ist etwas schiefgelaufen."
+format_help = "Wähle „Cap-Projekt“, wenn du den Screenshot später bearbeiten möchtest, sonst ein anderes Format."
+format_image = "{format}-Bild"
+format_label = "Format:"
+project = "Cap-Projekt"
+redactions_detail = "Um ein Bildschirmfoto mit verborgenen sensiblen Daten zu teilen, sichere es stattdessen als Bild."
+redactions_title = "Schwärzungen bleiben bearbeitbar"
+save_as = "Sichern als…"
+save_as_tooltip = "Speicherort wählen (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Immer im Vordergrund"
+auto_expand = "Leinwand automatisch erweitern"
+auto_expand_help = "Passt die Leinwand an, damit alle Anmerkungen hineinpassen."
+dock_icon = "Dock-Symbol anzeigen"
+remember_background = "Merken, ob das Hintergrundwerkzeug geöffnet war"
+title = "Bildschirmfoto-Editor"
+
+[screenshot_canvas.zoom]
+fit = "An Leinwand anpassen"

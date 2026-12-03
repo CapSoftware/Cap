@@ -495,9 +495,9 @@ record_area = "範囲を録画"
 record_display = "ディスプレイを録画"
 record_window = "ウィンドウを録画"
 restart = "録画をやり直す"
-screenshot_area = "範囲のスクリーンショット"
-screenshot_display = "ディスプレイのスクリーンショット"
-screenshot_window = "ウィンドウのスクリーンショット"
+screenshot_area = "範囲をキャプチャ"
+screenshot_display = "全画面をキャプチャ"
+screenshot_window = "ウインドウをキャプチャ"
 start_instant = "Instant録画を開始"
 start_selected = "選択中のモードで開始"
 start_studio = "Studio録画を開始"
@@ -1837,7 +1837,6 @@ zoom_in = "拡大"
 zoom_out = "縮小"
 
 [screenshot_editor.annotation]
-default_text = "テキスト"
 done = "完了"
 fill = "塗りつぶし"
 intensity = "強さ"
@@ -1845,14 +1844,6 @@ mask_style = "スタイル"
 pixelate = "モザイク"
 stroke = "線"
 transparent = "透明"
-
-[screenshot_editor.aspect]
-auto = "自動"
-classic = "クラシック ⋅4:3"
-square = "正方形 ⋅1:1"
-tall = "縦長 ⋅3:4"
-vertical = "縦 ⋅9:16"
-wide = "ワイド ⋅16:9"
 
 [screenshot_editor.background]
 animated_gradient = "スクリーンショットではアニメーショングラデーションは静止画として描画されます。置き換えるには別の背景を選んでください。"
@@ -1892,24 +1883,13 @@ too_large = "画像サイズが上限を超えています：{width}x{height}"
 upgrade_required = "この機能を使うにはプランのアップグレードが必要です"
 upload_task = "アップロード処理に失敗しました：{error}"
 
-[screenshot_editor.header]
-aspect_ratio = "アスペクト比"
-copy = "クリップボードにコピー"
-crop_image = "画像を切り抜く"
-more_actions = "その他の操作"
-
 [screenshot_editor.layers]
 empty = "レイヤーはまだありません"
 empty_hint = "上のツールで注釈を追加できます"
 reorder_hint = "ドラッグで並べ替え • 上 = 最前面"
 title = "レイヤー"
 
-[screenshot_editor.menu]
-delete = "削除"
-open_folder = "フォルダを開く"
-
 [screenshot_editor.share]
-create_link = "共有リンクを作成"
 preparing = "アップロードを準備中"
 rendering = "スクリーンショットを描画中"
 uploading = "スクリーンショットをアップロード中"
@@ -1939,7 +1919,6 @@ circle = "円"
 draw = "描画"
 mask = "マスク"
 rectangle = "四角形"
-select = "選択"
 text_label = "テキスト"
 
 [transcription.download]
@@ -4658,20 +4637,237 @@ heading = "スクリーンショットの後"
 set_up = "設定"
 shortcuts = "キーボードショートカット"
 
+[shot_entry.menu]
+all_in_one = "オールインワン"
+capture_area = "範囲をキャプチャ"
+capture_fullscreen = "全画面をキャプチャ"
+capture_history = "キャプチャ履歴…"
+capture_previous_area = "前回の範囲をキャプチャ"
+capture_text = "テキストをキャプチャ (OCR)"
+capture_window = "ウインドウをキャプチャ"
+hide_desktop_icons = "デスクトップアイコンを隠す"
+open = "開く…"
+pin_to_screen = "画面にピン留め…"
+scrolling_capture = "スクロールキャプチャ"
+self_timer = "セルフタイマー"
+show_desktop_icons = "デスクトップアイコンを表示"
+
+[shot_entry.label]
+all_in_one = "オールインワン"
+area_annotate = "範囲をキャプチャして注釈"
+area_copy = "範囲をキャプチャしてクリップボードにコピー"
+area_pin = "範囲をキャプチャして画面にピン留め"
+area_save = "範囲をキャプチャして保存"
+copy_text = "テキストをキャプチャ"
+desktop_icons = "デスクトップアイコンの表示切り替え"
+history = "キャプチャ履歴を開く"
+open_file = "ファイルを開く"
+pin_image = "画像を選んでピン留め"
+previous_area = "前回の範囲をキャプチャ"
+restore_last = "最後のキャプチャを復元"
+scrolling = "スクロールキャプチャ"
+self_timer = "セルフタイマー"
+
+[shot_entry.effect]
+all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ"
+area_annotate = "範囲を選択してエディタで開く"
+area_copy = "範囲を選択してクリップボードにコピーする"
+area_pin = "範囲を選択してウインドウの最前面にピン留めする"
+area_save = "範囲を選択し、何も開かずにライブラリに保存する"
+copy_text = "範囲を選択して中のテキストをコピーする"
+desktop_icons = "デスクトップアイコンを隠す、または再表示する"
+history = "最近のキャプチャを見る"
+open_file = "画像を選んでエディタで開く"
+pin_image = "画像を選んでウインドウの最前面にピン留めする"
+previous_area = "前回選択した範囲を撮影する"
+restore_last = "最後に閉じたキャプチャを元に戻す"
+scrolling = "画面より長いページを撮影する"
+self_timer = "短いカウントダウンの後に画面を撮影する"
+
+[shot_entry.sentence]
+all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ。"
+area_annotate = "範囲を選択してエディタで開く。"
+area_copy = "範囲を選択してクリップボードにコピーする。"
+area_pin = "範囲を選択してウインドウの最前面にピン留めする。"
+area_save = "範囲を選択し、何も開かずにライブラリに保存する。"
+copy_text = "範囲を選択して中のテキストをコピーする。"
+desktop_icons = "デスクトップアイコンを隠す、または再表示する。"
+history = "最近のキャプチャを見る。"
+open_file = "画像を選んでエディタで開く。"
+pin_image = "画像を選んでウインドウの最前面にピン留めする。"
+previous_area = "前回選択した範囲を撮影する。"
+restore_last = "最後に閉じたキャプチャを元に戻す。"
+scrolling = "画面より長いページを撮影する。"
+self_timer = "短いカウントダウンの後に画面を撮影する。"
+
+[shot_entry.sections]
+annotate = "注釈"
+general = "一般"
+ocr = "OCR"
+pin = "ピン留め"
+scrolling = "スクロールキャプチャ"
+
+[shot_entry.shortcuts]
+no_results = "一致するショートカットはありません。"
+not_disabled = "「スクリーンショット」のショートカットがオフになっていないようです。"
+options_title = "オプション"
+reserved = "このショートカットはmacOSで予約されています"
+restore_cancel = "キャンセル"
+restore_confirm = "戻す"
+restore_defaults = "デフォルトに戻す"
+restore_message = "このページのショートカットはすべてCapの初期設定に戻ります。設定したショートカットは削除されます。"
+restore_title = "ショートカットをデフォルトに戻しますか？"
+search = "ショートカットを検索"
+show_how = "手順を見る"
+use_system_defaults = "システムのショートカットを使用…"
+
+[shot_entry.defaults]
+all_in_one_accept = "⇧⌘5を使う"
+all_in_one_cancel = "今はしない"
+all_in_one_message = "システムのショートカットをオールインワンに割り当てますか？"
+all_in_one_title = "macOSと同じショートカットを使いますか？"
+done = "完了"
+intro_accept = "はい！"
+intro_cancel = "いいえ"
+intro_message = "Capにショートカットを割り当てますか？"
+intro_title = "デフォルトのスクリーンショットツールにしますか？"
+later = "後でやる"
+not_disabled_title = "ショートカットがオフになっていません"
+ok = "OK"
+
+[shot_entry.steps]
+four = "4.  すべてのショートカットをオフにします。"
+one_after = "を開きます。"
+one_before = "1. "
+one_link = "システム設定"
+three = "3.  左のリストから「**スクリーンショット**」を選びます。"
+two = "2.  「**キーボード**」パネルを開き、「**キーボードショートカット…**」をクリックします。"
+
+[shot_entry.onboarding]
+description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
+set_up = "設定する"
+title = "Capをスクリーンショットツールにしますか？"
+
+[screenshot_output.output]
+background = "背景プリセット"
+background_description = "新しいスクリーンショットすべてに背景を付けます。付けない場合はShiftを押しながら撮影します。"
+border = "すべてのスクリーンショットに1pxの枠線を追加"
+format = "ファイル形式"
+none = "なし"
+quality = "画質"
+quality_value = "{value}%"
+scale = "Retinaスクリーンショットを1xに縮小"
+srgb = "sRGBプロファイルに変換"
+title = "出力"
+
+[screenshot_output.export]
+choose = "選択…"
+description = "保存で使うフォルダです。撮影後のカード、撮影後の動作、エディタからの保存に使います。"
+desktop = "デスクトップ"
+location = "書き出し先"
+title = "書き出し"
+
+[screenshot_output.file_name]
+ask = "撮影のたびに名前を確認"
+customize = "カスタマイズ…"
+format = "ファイル名の形式"
+hint = "テキストを入力し、項目をフィールドにドラッグして独自の形式を作成します。"
+preview_label = "プレビュー："
+remove_illegal = "使用できない文字を削除"
+restore = "デフォルトに戻す"
+retina_suffix = "Retinaスクリーンショットに@2xを付ける"
+retina_suffix_description = "ほかのアプリでRetinaスクリーンショットを正しいサイズで表示しやすくなります。"
+start_number = "連番の開始値"
+title = "ファイル名"
+use_utc = "UTCタイムゾーンを使用"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "アプリ名"
+day = "日"
+hour = "時"
+increment = "連番"
+minutes = "分"
+month = "月（数字）"
+month_name = "月（名前）"
+random = "ランダムな文字"
+seconds = "秒"
+weekday = "曜日"
+window_title = "ウィンドウタイトル"
+with_colon = "{label}："
+year = "年"
+
+[screenshot_output.clipboard]
+description = "コピーでクリップボードに入れる内容です。アプリやクリップボード管理ツールでうまく貼り付けられない場合に変更してください。"
+file = "ファイルのみ"
+file_and_image = "ファイルと画像（デフォルト）"
+image = "画像のみ"
+label = "クリップボードにコピー"
+title = "クリップボード"
+
+[screenshot_output.sounds]
+classic = "クラシック"
+eight_bit = "8ビット"
+play = "サウンドを再生"
+pop = "ポップ"
+shutter = "シャッター音"
+subtle = "控えめ"
+system_default = "システムのデフォルト"
+title = "サウンド"
+
+[screenshot_output.preset]
+black = "黒"
+gradient = "グラデーション{number}"
+white = "白"
+
+[screenshot_output.name_prompt]
+discard = "破棄"
+label = "ファイル名："
+title = "スクリーンショットに名前を付ける"
+
+[capture_overlay.action]
+previous_area = "前回の範囲をキャプチャ"
+self_timer = "セルフタイマー"
+
+[capture_overlay.crosshair]
+disabled = "無効"
+always = "常に"
+hold_command = "⌘を押している間"
+hold_windows = "Winを押している間"
+hold_super = "Superを押している間"
+
+[capture_overlay.timer]
+hint_title = "セルフタイマー"
+hint_body = "選択してから数秒待ってスクリーンショットを撮ります。"
+
+[capture_overlay.settings]
+capture_title = "キャプチャ"
+crosshair_title = "十字線"
+timer_label = "セルフタイマーの間隔"
+timer_description = "スクリーンショットを撮るまでセルフタイマーが待つ時間です。"
+timer_value = "{seconds}秒"
+cursor_label = "スクリーンショットにカーソルを表示"
+cursor_description = "全画面とセルフタイマーのスクリーンショットのみ含まれます。"
+freeze_label = "スクリーンショット時に画面を固定"
+freeze_description = "静止した画面上で選択し、ホバー状態やメニュー、動く内容を捉えます。"
+coordinates_label = "座標を表示"
+coordinates_description = "選択を始める前にポインタの位置を表示します。"
+crosshair_label = "十字線"
+crosshair_description = "範囲を選ぶ間、ポインタを通る線を表示します。"
+magnifier_label = "拡大鏡を表示"
+magnifier_description = "ポインタの下のピクセルを拡大表示します。先に十字線をオンにしてください。"
+
 [screenshot_card]
 annotate_tooltip = "エディタで開く"
 close_tooltip = "閉じる"
 copy = "コピー"
 copy_tooltip = "クリップボードにコピー"
 pin_tooltip = "画面にピン留め"
-restore_last = "最後のキャプチャを復元"
 save = "保存"
 save_tooltip = "書き出し先に保存"
 show_tooltip = "スクリーンショットを表示"
 upload_tooltip = "アップロードしてリンクをコピー"
 uploading = "アップロード中"
-restore_last_effect = "最後に閉じたスクリーンショットカードを戻します"
-restore_last_sentence = "最後に閉じたスクリーンショットカードを戻します。"
 nothing_to_restore = "復元できるものはありません"
 nothing_to_restore_body = "最近閉じたキャプチャが見つかりませんでした。"
 
@@ -4725,3 +4921,392 @@ save_to_export_location = "書き出し先に保存"
 seconds = { other = "{count}秒" }
 card_size = "カードのサイズ"
 title = "スクリーンショットカード"
+
+[capture_output]
+background = "背景"
+choose_image = "選択…"
+color = "単色"
+desktop = "デスクトップの壁紙"
+follow_spaces = "操作スペースの切り替え時に壁紙を更新"
+hide_now = "デスクトップアイコンを隠す"
+hide_now_description_mac = "デスクトップをダブルクリックすると再び表示されます。ファイルは引き続きドロップできます。"
+hide_while_capturing = "撮影中はデスクトップアイコンを隠す"
+hide_while_capturing_description = "上の壁紙設定で、デスクトップアイコンを隠すためのカスタム壁紙を設定できます。"
+icons_title = "デスクトップアイコン"
+image = "カスタム壁紙"
+no_image = "画像がまだ選択されていないため、デスクトップの壁紙が使われます。"
+padding = "余白"
+reset = "デフォルトに戻す"
+shadow = "ウィンドウの影を含める"
+transparent = "透明"
+wallpaper = "壁紙"
+wallpaper_description = "デスクトップアイコンを隠すときと、ウィンドウのスクリーンショットの背景に使うカスタム壁紙を設定します。"
+wallpaper_title = "壁紙"
+window_description = "撮影中にShiftを押すと背景が透明になります。壁紙は下でカスタマイズできます。"
+window_description_mac = "撮影中に⇧ Shiftを押すと背景が透明になります。壁紙は下でカスタマイズできます。"
+window_title = "ウィンドウのスクリーンショット"
+with_wallpaper = "壁紙あり"
+
+[text_capture]
+overlay_pill = "OCR"
+
+[text_capture.link]
+copy = "クリップボードにコピー"
+never = "リンクを開かない"
+open = "ブラウザでリンクを開く"
+title = "このリンクを開きますか？"
+
+[text_capture.settings]
+automatic_language = "言語を自動で検出"
+description = "「テキストを取り込む」で選択範囲を読み取る方法です。認識はこのデバイス上で行われます。"
+detect_links = "リンクを検出"
+detect_links_description = "テキストが1つのリンクだけの場合、リンクとしてコピーします。"
+keep_line_breaks = "改行を保持"
+keep_line_breaks_description = "各行を表示どおりにコピーします。オフにすると、行が段落にまとめられます。"
+language = "言語"
+title = "テキスト認識"
+
+[text_capture.shortcuts]
+with_line_breaks = "改行ありでテキストを取り込む"
+with_line_breaks_effect = "範囲内のテキストを改行を保ったままコピーします"
+with_line_breaks_sentence = "範囲内のテキストを改行を保ったままコピーします。"
+without_line_breaks = "改行なしでテキストを取り込む"
+without_line_breaks_effect = "範囲内のテキストを段落ごとにつなげてコピーします"
+without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
+
+[text_capture.toast]
+failed = "テキストを読み取れませんでした"
+initializing = "テキスト認識を準備しています。最大1分ほどかかる場合があります…"
+
+[pinned_screenshots]
+drag_me = "ドラッグ"
+error_no_screenshot = "先にスクリーンショットを撮ってから固定してください。"
+error_save = "Capはこのスクリーンショットを保存できませんでした。"
+error_title = "スクリーンショットを固定できませんでした"
+error_unreadable = "Capはこの画像を開けませんでした。"
+zoom_badge = "{percent}%"
+tooltip_lock = "ロック：ポインタが重なると薄くなり、クリックを下に通します"
+tooltip_unlock = "ロックを解除"
+
+[pinned_screenshots.menu]
+close = "閉じる"
+copy = "クリップボードにコピー"
+extract_text = "テキストを抽出"
+lock = "ロック"
+open_in_editor = "エディタで開く"
+save = "別名で保存..."
+border = "枠線"
+opacity = "不透明度"
+rounded_corners = "角を丸くする"
+shadow = "影"
+zoom = "ズーム"
+
+[pinned_screenshots.settings]
+border = "枠線"
+description = "画面に固定したスクリーンショットの見た目です。"
+rounded_corners = "角を丸くする"
+shadow = "影"
+title = "固定したスクリーンショット"
+
+[pinned_screenshots.shortcuts]
+close_all = "すべての固定を閉じる"
+close_all_effect = "固定したスクリーンショットをすべて閉じます"
+close_all_sentence = "固定したスクリーンショットをすべて閉じます。"
+pin_last = "最後のスクリーンショットを固定"
+pin_last_effect = "最後のスクリーンショットを画面に固定します"
+pin_last_sentence = "最後のスクリーンショットを画面に固定します。"
+toggle = "固定の表示/非表示"
+toggle_effect = "固定したスクリーンショットを表示または非表示にします"
+toggle_sentence = "固定したスクリーンショットを表示または非表示にします。"
+
+[pinned_screenshots.tray]
+close_all = "すべての固定を閉じる"
+hide_pins = "固定を非表示"
+pin_last = "最後のスクリーンショットを固定"
+show_pins = "固定を表示"
+unlock_pins = "固定のロックを解除"
+
+[capture_history]
+all = "すべて"
+clear_all = "すべて消去"
+clear_body = "スクリーンショットと録画はライブラリに残ります。"
+clear_history = "履歴を消去..."
+clear_title = "キャプチャ履歴を消去しますか？"
+copy = "コピー"
+days_ago = { other = "{count}日前" }
+dont_ask = "確認しない"
+hours_ago = { other = "{count}時間前" }
+just_now = "たった今"
+keep_history = "履歴の保持"
+minutes_ago = { other = "{count}分前" }
+nothing_to_restore = "復元するファイルはありません..."
+open_editor = "エディタで開く..."
+pin = "画面に固定"
+preview = "プレビュー"
+recordings = "録画"
+remove = "履歴から削除"
+remove_body = "ライブラリには残ります。"
+remove_confirm = "削除"
+remove_title = "「{name}」を履歴から削除しますか？"
+restore = "復元"
+screenshots = "スクリーンショット"
+shortcut_effect = "最近のスクリーンショットと録画を開きます"
+shortcut_label = "キャプチャ履歴を開く"
+shortcut_sentence = "最近のスクリーンショットと録画を開きます。"
+space_key = "スペース"
+tray_item = "キャプチャ履歴..."
+yesterday = "昨日"
+
+[settings.capture_history]
+title = "キャプチャ履歴"
+description = "メニューバーから呼び戻せる最近のスクリーンショットと録画です。"
+keep_label = "履歴の保持"
+keep_description = "履歴をさかのぼる期間です。ライブラリは削除されません。"
+keep_never = "しない"
+keep_one_day = "1日"
+keep_three_days = "3日"
+keep_one_week = "1週間"
+keep_one_month = "1か月"
+
+[scrolling_capture]
+menu = "スクロールキャプチャ"
+scroll_slowly = "コンテンツをゆっくり下にスクロールしてください"
+move_cursor_here = "ここにポインタを移動してスクロールを開始"
+slow_down = "もう少しゆっくり..."
+very_large = "スクリーンショットがとても大きくなっています"
+full = "最大サイズに達しました。「完了」をクリックして保存してください。"
+needs_permission = "自動スクロールを使うには、アクセシビリティ設定で Cap を許可してから、もう一度クリックしてください。"
+cancel = "キャンセル"
+done = "完了"
+auto_scroll = "自動スクロール"
+auto_scroll_stop = "自動スクロールを停止"
+start_capture = "キャプチャを開始"
+guide_select_title = "範囲の選び方"
+guide_select_body = "スクロールするコンテンツだけを選択してください。固定された部分やスクロールバーは選択範囲に含めないでください。"
+guide_direction_title = "縦または横にスクロール"
+guide_direction_body = "縦方向と横方向のどちらでもキャプチャできますが、キャプチャ中に方向を変えることはできません。"
+guide_preview_body = "スクリーンショットのプレビューがリアルタイムで更新されます。速くスクロールしすぎるとキャプチャが途切れることがあります。"
+guide_trouble_title = "トラブルシューティング"
+guide_trouble_body = "現在、次のような場合にスクロールキャプチャがうまくいかないことがあります："
+guide_trouble_animation = "選択範囲にアニメーションや動画が含まれているとき。"
+guide_trouble_straight = "完全に縦方向または横方向にスクロールしていないとき。"
+guide_trouble_fast = "速くスクロールしすぎたとき。"
+next = "次へ"
+start_capturing = "キャプチャを開始"
+grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"
+
+[all_in_one.mode]
+area = "範囲"
+fullscreen = "全画面"
+record = "録画"
+scrolling = "スクロール"
+text_capture = "テキスト"
+timer = "タイマー"
+window = "ウィンドウ"
+
+[all_in_one.hint]
+area = "範囲をキャプチャ"
+fullscreen = "全画面をキャプチャ"
+toggle_fullscreen = "全画面の切り替え"
+with_key = "{action}（{key}）"
+not_available = "まだ利用できません"
+record = "画面を録画"
+scrolling = "スクロールキャプチャ"
+text_capture = "テキストをキャプチャ"
+timer = "セルフタイマー"
+window = "ウィンドウをキャプチャ"
+
+[all_in_one.ratio]
+freeform = "フリー"
+square = "正方形"
+title = "縦横比"
+
+[all_in_one.settings]
+description = "1つのショートカットで、すべてのキャプチャモードを備えた範囲選択を開きます。"
+remember = "前回の選択を記憶"
+remember_description = "前回の範囲を選択した状態で開きます。"
+title = "All-In-One"
+
+[screenshot_tools.arrow]
+curved = "曲線"
+double = "両方向"
+fancy = "装飾"
+standard = "標準"
+
+[screenshot_tools.color]
+custom = "カスタム…"
+black = "黒"
+blue = "青"
+eyedropper = "画面から色を取得"
+favorites_full = "保存できる色の上限に達しました。追加するには既存の色を削除してください。"
+green = "緑"
+orange = "オレンジ"
+pink = "ピンク"
+purple = "紫"
+red = "赤"
+remove_hint = "Option キーを押しながらクリックで削除"
+save_color = "色を保存"
+teal = "ティール"
+white = "白"
+yellow = "黄"
+
+[screenshot_tools.control]
+arrow_style = "矢印のスタイル"
+color = "色"
+counter_style = "カウンターのスタイル"
+lock_canvas = "キャンバスをロック"
+points = "{size} pt"
+redact_style = "墨消しのスタイル"
+size_label = "サイズ"
+spotlight_shape = "スポットライトの形"
+text_style = "テキストのスタイル"
+thickness = "太さ"
+
+[screenshot_tools.counter]
+size_label = "サイズ:"
+starting_number = "開始番号："
+
+[screenshot_tools.redact]
+black_out = "黒塗り"
+pixelate = "モザイク"
+secure_blur = "ぼかし（安全）"
+smooth_blur = "ぼかし（なめらか）"
+
+[screenshot_tools.settings]
+description = "スクリーンショットエディタのツールの描き方。"
+draw_shadow = "オブジェクトに影を付ける"
+inverse_arrow = "矢印の向きを反転"
+inverse_arrow_description = "描画中に Option キーを押すと動作が反転します。"
+show_color_names = "色の名前を表示"
+smooth_drawing = "なめらかに描画"
+title = "注釈"
+
+[screenshot_tools.spotlight]
+ellipse = "楕円"
+rectangle = "四角形"
+rounded_rectangle = "角丸四角形"
+
+[screenshot_tools.text_styles]
+boxed = "ボックス"
+mono = "等幅"
+mono_box = "等幅ボックス"
+outlined = "縁取り"
+rounded = "丸文字"
+rounded_box = "角丸ボックス"
+sample = "テキスト"
+standard = "標準"
+
+[screenshot_tools.tool]
+arrow = "矢印"
+counter = "カウンター"
+draw = "描画"
+ellipse = "楕円"
+filled_rectangle = "塗りつぶし四角形"
+highlighter = "蛍光ペン"
+line = "線"
+move_tool = "移動"
+rectangle = "四角形"
+redact = "墨消し"
+spotlight = "スポットライト"
+text_tool = "テキスト"
+with_key = "{action}（{key}）"
+
+
+[screenshot_canvas.add]
+choose_file = "ファイルから選択…"
+move_bottom = "下に移動"
+move_image = "追加した画像を移動"
+move_left = "左に移動"
+move_right = "右に移動"
+move_top = "上に移動"
+take_screenshot = "スクリーンショットを撮る"
+
+[screenshot_canvas.background]
+add_preset = "新しいプリセットを追加…"
+alignment = "配置"
+auto_balance = "自動バランス"
+blurred = "ぼかし"
+corners = "角"
+default_preset = "デフォルトのプリセット"
+gradients = "グラデーション"
+inset = "インセット"
+none = "なし"
+plain_color = "単色"
+preset_base = "プリセット"
+preset_name_prompt = "プリセット名を入力:"
+presets = "プリセット…"
+ratio = "比率"
+remove_presets = "すべてのプリセットを削除"
+show_less = "表示を減らす"
+show_more = "さらに表示"
+wallpapers = "壁紙"
+
+[screenshot_canvas.bottom]
+copy = "クリップボードにコピー"
+drag_me = "ドラッグ"
+pin = "画面にピン留め"
+share = "共有"
+upload = "クラウドにアップロード"
+
+[screenshot_canvas.close]
+detail = "編集内容はどちらの場合も Cap ライブラリに残ります。"
+title = "閉じる前にスクリーンショットを保存しますか？"
+
+[screenshot_canvas.crop]
+crop = "切り取り"
+custom_ratio = "カスタム比率"
+fill = "塗りつぶしの色"
+flatten = "注釈を統合"
+flatten_hint = "(注釈は画像の一部になります)"
+flip_horizontal = "左右反転"
+freeform = "フリー"
+height = "高さ:"
+image_size = "{width} × {height} px"
+image_size_label = "画像サイズ:"
+keeps_ratio = "幅と高さは画像の縦横比を保ちます。"
+original_ratio = "元の比率"
+percent = "パーセント"
+pixels = "ピクセル"
+resize = "サイズ変更"
+revert = "元に戻す"
+rotate = "回転"
+snap_hint = "Command ⌘ を押している間はスナップしません。"
+snap_to_edges = "端にスナップ"
+square = "正方形"
+width = "幅:"
+
+[screenshot_canvas.fill]
+auto = "自動"
+black = "黒"
+custom = "カスタムカラー…"
+gray = "グレー"
+transparent = "透明"
+white = "白"
+
+[screenshot_canvas.header]
+add_screenshot = "スクリーンショットを追加"
+background = "背景を追加 (B)"
+crop_resize = "切り取りとサイズ変更 (K)"
+
+[screenshot_canvas.save]
+done_tooltip = "保存して終了 (⌘S)"
+failed = "ファイルの保存中に問題が発生しました。"
+format_help = "後でスクリーンショットを編集する場合は「Cap プロジェクト」を、それ以外は別のフォーマットを選択してください。"
+format_image = "{format} イメージ"
+format_label = "フォーマット:"
+project = "Cap プロジェクト"
+redactions_detail = "機密データを隠したスクリーンショットを共有するには、画像として保存してください。"
+redactions_title = "墨消しは編集可能なまま残ります"
+save_as = "別名で保存…"
+save_as_tooltip = "書き出し先を選択 (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "常に手前に表示"
+auto_expand = "キャンバスを自動で拡張"
+auto_expand_help = "すべての注釈が収まるようにキャンバスのサイズを変更します。"
+dock_icon = "Dock にアイコンを表示"
+remember_background = "背景ツールを開いていたかを記憶"
+title = "スクリーンショットエディタ"
+
+[screenshot_canvas.zoom]
+fit = "キャンバスに合わせる"

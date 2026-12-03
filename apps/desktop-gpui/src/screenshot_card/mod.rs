@@ -49,12 +49,10 @@ const FAILURE_VISIBLE: Duration = Duration::from_secs(5);
 const THUMBNAIL_SCALE: f32 = 2.;
 const BLUR_SIGMA: f32 = 6.;
 
-/// What the capture itself asked for, on top of the settings. The capture
-/// overlay sets `copy_to_clipboard` when ⌃ is held as the capture finishes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CaptureOptions {
-    pub copy_to_clipboard: bool,
-}
+/// What the capture itself asked for, on top of the settings: one type with
+/// the capture overlay's (⌃ copies, ⇧ skips the background preset).
+#[allow(unused_imports)]
+pub use crate::capture_overlay::CaptureOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Job {
@@ -222,6 +220,9 @@ pub(crate) struct Stack {
     /// Lay the cards out from the window's top while it grows or shrinks
     /// below them for a fold, so the resize itself moves nothing.
     pub top_anchor: bool,
+    /// A card arrived while the stack was still sliding into the tab: bring
+    /// it back up as soon as the slide ends.
+    unfold_when_folded: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
     /// The control the pointer rests on, waiting for its tooltip.
@@ -298,6 +299,9 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
 /// caller, which already owns those.
 pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
     let after = settings.after;
+    if after.pin && settings::PIN_AVAILABLE {
+        crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
+    }
     if !after.show_card && !after.save && !after.upload {
         return;
     }
@@ -307,12 +311,11 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         if after.show_card && stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        // A new card brings a folded stack back up, fading in on top as it
-        // slides.
-        if after.show_card && (stack.folded || stack.fold_anim.is_some_and(|(_, hiding)| hiding)) {
-            stack.set_folded(false, cx);
-        }
-        let id = stack.add(png.to_path_buf(), after.show_card, cx);
+        let id = if after.show_card {
+            stack.bring_back(png.to_path_buf(), cx)
+        } else {
+            stack.add(png.to_path_buf(), false, cx)
+        };
         if after.save {
             stack.save_after_capture(id, cx);
         }
@@ -442,12 +445,67 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     .detach();
 }
 
+/// Uploads a capture the way the card's Upload does, for callers with no
+/// card (a pinned screenshot): its existing link when it has one, sign-in or
+/// the upgrade page when needed, then the same private share, with the link
+/// on the clipboard.
+pub fn upload_capture(png: PathBuf, cx: &mut App) {
+    let Some(bundle) = png
+        .parent()
+        .filter(|parent| parent.extension().and_then(|ext| ext.to_str()) == Some("cap"))
+        .map(Path::to_path_buf)
+    else {
+        tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
+        return;
+    };
+    let existing = RecordingMeta::load_for_project(&bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+        .map(|sharing| sharing.link);
+    if let Some(link) = existing {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        return;
+    }
+    let auth = crate::store::auth_snapshot();
+    if !auth.signed_in() {
+        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+        });
+        return;
+    }
+    if !auth.is_upgraded() {
+        cx.open_url(crate::auth::PRICING_URL);
+        return;
+    }
+    cx.spawn(async move |cx| {
+        match crate::recordings_overlay::share_screenshot(png, bundle, cx).await {
+            Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
+            }
+            Ok(crate::recordings_overlay::ShareOutcome::SignIn) => cx.update(|cx| {
+                crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                    sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+                });
+            }),
+            Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
+                cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            }
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        }
+    })
+    .detach();
+}
+
 /// Brings back the most recently closed card. Tray, shortcut and the card's
 /// own menu all end here.
 pub fn restore_last(cx: &mut App) {
     let model = model(cx);
     model.update(cx, |stack, cx| {
-        let on_screen: Vec<PathBuf> = stack.cards.iter().map(|card| card.png.clone()).collect();
+        // A card kept only while its save finishes is closed, not on screen.
+        let on_screen: Vec<PathBuf> = stack
+            .visible_cards()
+            .map(|card| card.png.clone())
+            .collect();
         let Some(png) = stack.closed.pop(&on_screen, |path| path.exists()) else {
             tracing::info!("no closed screenshot card to restore");
             // A modal runs its own event loop, so it waits for a clean borrow.
@@ -464,10 +522,27 @@ pub fn restore_last(cx: &mut App) {
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        // A fold still sliding down would otherwise hide what comes back.
-        stack.folded = false;
-        stack.fold_anim = None;
-        stack.add(png, true, cx);
+        stack.bring_back(png, cx);
+    });
+}
+
+/// History's Restore for a screenshot: the capture comes back as a new card
+/// on top of the stack, exactly as a fresh capture would, unless it is
+/// already showing.
+pub fn restore(png: PathBuf, cx: &mut App) {
+    if !png.exists() {
+        return;
+    }
+    let model = model(cx);
+    model.update(cx, |stack, cx| {
+        if stack.visible_cards().any(|card| card.png == png) {
+            return;
+        }
+        stack.prefs = Settings::load().card;
+        if stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        stack.bring_back(png, cx);
     });
 }
 
@@ -1156,10 +1231,50 @@ impl Stack {
         self.cards.iter_mut().find(|card| card.id == id)
     }
 
+    /// A card for `png` arrives on top, as a capture does: it fades in where
+    /// it lands, the stack limit applies, and a folded stack slides back up
+    /// with it (or does so as soon as a fold under way finishes).
+    fn bring_back(&mut self, png: PathBuf, cx: &mut Context<Self>) -> u64 {
+        if self.folded {
+            self.set_folded(false, cx);
+        } else if self.fold_anim.is_some_and(|(_, hiding)| hiding) {
+            self.unfold_when_folded = true;
+        }
+        self.add(png, true, cx)
+    }
+
     fn add(&mut self, png: PathBuf, visible: bool, cx: &mut Context<Self>) -> u64 {
         if let Some(existing) = self.cards.iter_mut().find(|card| card.png == png) {
+            let revived = visible && !existing.visible;
             existing.visible |= visible;
+            if revived {
+                // Back from a slide-out that was waiting on its save: it
+                // returns on top like any restored card.
+                existing.leaving = None;
+                existing.slot_bottom = None;
+                existing.drop = None;
+                existing.exit = anim::Exit::Close;
+                existing.hover = anim::Toggle::default();
+                existing.check = None;
+                existing.settle = None;
+                // A finished or failed job's message would otherwise stay
+                // with no timer left to clear it; a running job keeps going.
+                if !existing.state.is_busy() {
+                    existing.state = CardState::Idle;
+                }
+                existing.added = Instant::now();
+            }
             let id = existing.id;
+            if revived {
+                if let Some(index) = self.cards.iter().position(|card| card.id == id) {
+                    let card = self.cards.remove(index);
+                    self.cards.insert(0, card);
+                }
+                self.schedule_auto_close(id, cx);
+                if self.limit > 0 {
+                    self.enforce_limit(self.limit, cx);
+                }
+            }
             cx.notify();
             return id;
         }
@@ -1441,6 +1556,7 @@ impl Stack {
         if !self.folded {
             return;
         }
+        self.unfold_when_folded = false;
         self.folded = false;
         self.release_keys(cx);
         if cx.reduce_motion() {
@@ -1479,6 +1595,9 @@ impl Stack {
                     stack.extend = 0.;
                     stack.top_anchor = false;
                     stack.folded = true;
+                    if std::mem::take(&mut stack.unfold_when_folded) {
+                        stack.set_folded(false, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1602,7 +1721,9 @@ impl Stack {
         // Copy and Save answer in their own pill: ✓ for a moment, then the
         // card leaves (or the label comes back).
         if result.is_ok() && visible && matches!(job, Job::Copy | Job::Save) {
-            crate::app_sounds::play_notification();
+            crate::screenshot_output::play_screenshot_sound(
+                crate::screenshot_output::ScreenshotSound::Action,
+            );
             let now = Instant::now();
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(anim::CHECK).await;
@@ -1638,7 +1759,13 @@ impl Stack {
         }
         let state = match result {
             Ok(()) => {
-                crate::app_sounds::play_notification();
+                if matches!(job, Job::Copy | Job::Save) {
+                    crate::screenshot_output::play_screenshot_sound(
+                        crate::screenshot_output::ScreenshotSound::Action,
+                    );
+                } else {
+                    crate::app_sounds::play_notification();
+                }
                 CardState::Done(job)
             }
             Err(error) => {
@@ -1663,10 +1790,11 @@ impl Stack {
         if !self.begin(id, Job::Copy, cx) {
             return;
         }
-        let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        let copied = platform::copy_image_to_clipboard(png, cx);
+        // Through the output settings: format, scale, border and sRGB.
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         let then = if keep { Then::Stay } else { Then::Close };
         let task = cx.spawn(async move |this, cx| {
             let result = copied.await;
@@ -1694,29 +1822,29 @@ impl Stack {
         self.save_quietly(id, cx);
     }
 
-    /// Writes the card's image to the export location without showing
+    /// Writes the card's capture to the export location without showing
     /// anything on the card unless it fails.
     fn save_quietly(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some((png, stem)) = self
-            .card(id)
-            .map(|card| (card.content().to_path_buf(), card.stem.clone()))
-        else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        let dir = settings::export_dir();
         if let Some(card) = self.card_mut(id) {
             card.saving = true;
         }
-        let write = cx
-            .background_executor()
-            .spawn(async move { write_into_folder(&png, &dir, &stem) });
+        // Through the output settings: export location, file name, format.
+        let write = crate::screenshot_output::save_bundle(bundle, cx);
         cx.spawn(async move |this, cx| {
             let result = write.await;
             this.update(cx, |stack, cx| {
                 if let Some(card) = stack.card_mut(id) {
                     card.saving = false;
                 }
-                stack.after_capture_saved(id, result, cx);
+                match result {
+                    Ok(Some(destination)) => stack.after_capture_saved(id, Ok(destination), cx),
+                    // The name prompt was cancelled.
+                    Ok(None) => stack.drop_if_spent(id, cx),
+                    Err(error) => stack.after_capture_saved(id, Err(error), cx),
+                }
             })
             .ok();
         })
@@ -1790,29 +1918,40 @@ impl Stack {
         if !self.begin(id, Job::Save, cx) {
             return;
         }
-        let Some((png, stem)) = self
-            .card(id)
-            .map(|card| (card.content().to_path_buf(), card.stem.clone()))
-        else {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        let write = cx.background_executor().spawn(async move {
-            match target {
-                SaveTarget::File(file) => std::fs::copy(&png, &file)
-                    .map(|_| file)
-                    .map_err(|error| error.to_string()),
-                SaveTarget::Folder(dir) => write_into_folder(&png, &dir, &stem),
+        // Both through the output settings (format, scale, sRGB, border):
+        // a chosen file keeps its place, the folder gets the export location
+        // and file name.
+        let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
+            SaveTarget::File(file) => {
+                let saved = crate::screenshot_output::save_bundle_to(bundle, file, cx);
+                cx.spawn(async move |_, _| saved.await.map(Some))
             }
-        });
+            SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
+        };
         let task = cx.spawn(async move |this, cx| {
             let result = write.await;
             this.update(cx, |stack, cx| {
-                let result = result.map(|destination| {
-                    tracing::info!(path = %destination.display(), "screenshot card saved");
-                    if let Some(card) = stack.card_mut(id) {
-                        card.saved_to = Some(destination);
+                let result = match result {
+                    // The name prompt was cancelled: nothing was saved.
+                    Ok(None) => {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.job = None;
+                        }
+                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                        return;
                     }
-                });
+                    Ok(Some(destination)) => {
+                        tracing::info!(path = %destination.display(), "screenshot card saved");
+                        if let Some(card) = stack.card_mut(id) {
+                            card.saved_to = Some(destination);
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
                 stack.finish(id, Job::Save, result, then, cx);
             })
             .ok();
@@ -2039,10 +2178,11 @@ impl Stack {
         }
     }
 
-    /// Pinning does not exist yet; the button, key and menu item stay hidden
-    /// until it does, and this is where they will call.
-    pub fn pin(&mut self, id: u64, _cx: &mut Context<Self>) {
-        tracing::debug!(id, "pin is not available yet");
+    /// Pins the capture above other windows; the card stays.
+    pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(png) = self.card(id).map(|card| card.png.clone()) {
+            crate::pinned_screenshots::pin_screenshot(png, cx);
+        }
     }
 
     fn key(&mut self, id: u64, key: Key, cx: &mut Context<Self>) {
@@ -2188,6 +2328,7 @@ enum SaveTarget {
 }
 
 /// `stem.png` in `dir`, numbered when that name is taken.
+#[cfg_attr(not(test), allow(dead_code))]
 fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("Could not create the folder: {error}"))?;
     let destination = layout::unique_path(dir, stem, "png", Path::exists);
@@ -2260,3 +2401,44 @@ mod tooltip_text_tests {
         assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
     }
 }
+
+#[cfg(test)]
+mod editor_done_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// Annotate, then Done: the editor hands the card its edited image. The
+    /// card stays open and shows, copies, saves and drags the edit.
+    #[gpui::test]
+    fn done_in_the_editor_keeps_the_card_open_on_the_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        image::RgbaImage::new(6, 4).save(&edited_png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+
+        cx.update(|cx| edited(&original, &edited_png, cx));
+        cx.run_until_parked();
+
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards.len(), 1);
+            let card = &stack.cards[0];
+            assert!(card.visible, "the card stays open");
+            assert_eq!(card.png, original);
+            assert_eq!(card.content(), edited_png.as_path());
+        });
+
+        // A Done that wrote over the capture itself is no separate edit.
+        cx.update(|cx| edited(&original, &original, cx));
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].content(), original.as_path());
+        });
+    }
+}
+
