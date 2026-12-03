@@ -22,10 +22,6 @@ const DRIVE_INTERVAL: Duration = Duration::from_millis(4);
 /// that starts on its first drawn frame (a few frames after it was set) still
 /// gets its last frames.
 const DRIVE_MARGIN: Duration = Duration::from_millis(80);
-/// A frame drawn now reaches the screen about one display frame later. Core
-/// Animation evaluates each frame at that presentation time, so its first
-/// frame already shows a frame of progress; a deferred start does the same.
-const PRESENTATION_LEAD: Duration = Duration::from_micros(16_667);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Easing {
@@ -183,8 +179,7 @@ impl Tween {
     /// Start the current transition's clock on the first frame drawn after
     /// this, read with [`frame_value`], rather than when it was set. A view
     /// that changes state on an event shows its first frame a few frames
-    /// later; starting there keeps the start of the curve on screen. The clock
-    /// is set one display frame back, to the frame's presentation time.
+    /// later; starting there keeps the start of the curve on screen.
     pub fn start_on_next_frame(&mut self) {
         if self.since.is_some() {
             self.pending = true;
@@ -194,7 +189,7 @@ impl Tween {
     fn begin_frame(&mut self, now: Instant) {
         if self.pending {
             self.pending = false;
-            self.since = Some(now.checked_sub(PRESENTATION_LEAD).unwrap_or(now));
+            self.since = Some(now);
         }
     }
 
@@ -360,7 +355,7 @@ mod tests {
         tween.start_on_next_frame();
         let first_frame = set_at + Duration::from_millis(40);
         tween.begin_frame(first_frame);
-        let (value, moving) = tween.sample(first_frame + Duration::from_millis(50) - PRESENTATION_LEAD);
+        let (value, moving) = tween.sample(first_frame + Duration::from_millis(50));
         assert!(close(value, 0.5) && moving);
     }
 
