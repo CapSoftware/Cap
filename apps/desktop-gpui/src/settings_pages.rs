@@ -1860,6 +1860,32 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    pub(crate) fn render_all_in_one_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let remember = self.setting_row(
+            tr::all_in_one::settings::remember(),
+            Some(tr::all_in_one::settings::remember_description()),
+            self.toggle(
+                "all-in-one-remember",
+                tr::all_in_one::settings::remember(),
+                crate::all_in_one::remember_last_selection(),
+                cx,
+                |_, cx| {
+                    let enabled = !crate::all_in_one::remember_last_selection();
+                    crate::all_in_one::set_remember_last_selection(enabled);
+                    cx.notify();
+                },
+            )
+            .into_any_element(),
+        );
+        self.section(
+            tr::all_in_one::settings::title(),
+            Some(tr::all_in_one::settings::description()),
+            None,
+            vec![self.rows(vec![remember]).into_any_element()],
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_shortcuts(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let unavailable = crate::hotkeys::unavailable_actions(cx);
         let mode = crate::main_window::Mode::from_store();
@@ -1913,28 +1939,6 @@ impl SettingsWindow {
         // What happens after a screenshot is set in one place, General ›
         // After capture; this row leads there.
         let screenshot_outcome = vec![self.render_after_capture_link(cx)];
-
-        // The All-In-One shortcut is in the Screenshots group with the
-        // other slots; this card keeps its option.
-        let all_in_one = vec![
-
-            self.setting_row(
-                tr::all_in_one::settings::remember(),
-                Some(tr::all_in_one::settings::remember_description()),
-                self.toggle(
-                    "all-in-one-remember",
-                    tr::all_in_one::settings::remember(),
-                    crate::all_in_one::remember_last_selection(),
-                    cx,
-                    |_, cx| {
-                        let enabled = !crate::all_in_one::remember_last_selection();
-                        crate::all_in_one::set_remember_last_selection(enabled);
-                        cx.notify();
-                    },
-                )
-                .into_any_element(),
-            ),
-        ];
 
         let mut recording = rows_for(&RECORDING_SHORTCUTS, cx);
         recording.push(
@@ -2065,13 +2069,6 @@ impl SettingsWindow {
                     card("shortcuts-screenshot-combos", screenshot_combos, cx),
                     card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
                 ],
-            )
-            .into_any_element(),
-            self.section(
-                tr::all_in_one::settings::title(),
-                Some(tr::all_in_one::settings::description()),
-                None,
-                vec![card("shortcuts-all-in-one", all_in_one, cx)],
             )
             .into_any_element(),
             self.section(

@@ -2774,6 +2774,8 @@ impl SettingsWindow {
         );
         sections.push(self.render_annotate_settings(cx));
         sections.extend(crate::screenshot_canvas::settings::section(self, cx));
+        // All-In-One sits before Pinned Screenshots, as in the reference.
+        sections.push(self.render_all_in_one_settings(cx));
         sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections
     }
