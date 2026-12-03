@@ -2,11 +2,15 @@ package so.cap.media
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.view.Surface
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 
 enum class SegmentTrack(val label: String) {
     VIDEO("video"),
@@ -23,10 +27,12 @@ class Segment(val track: SegmentTrack, val index: Int, val duration: Double, val
             else String.format(Locale.ROOT, "%s_%06d.m4s", track.label, index)
 }
 
-class SegmentWriterException(val reason: Reason) : Exception(reason.message) {
+class SegmentWriterException(val reason: Reason, val keptSeconds: Double = 0.0) :
+    Exception(reason.message) {
     enum class Reason(val message: String) {
         CANT_ENCODE("The camera's video couldn't be encoded."),
         WRITE_FAILED("Cap couldn't save the recording. Free up some space and try again."),
+        UNFINISHED("Cap couldn't finish saving the recording."),
     }
 }
 
@@ -40,6 +46,9 @@ class SegmentWriter(
 ) {
     private val thread = HandlerThread("so.cap.media.SegmentWriter").apply { start() }
     private val handler = Handler(thread.looper)
+    private val scope = CoroutineScope(handler.asCoroutineDispatcher())
+    private val drain = Drain(scope, ::release)
+    private val startedAt = SystemClock.elapsedRealtime()
     private val interval = segmentInterval
     private val videoTimeline = VideoTimeline(video.fps)
     private val audioTimeline = AudioTimeline(AudioEncoder.SAMPLE_RATE)
@@ -59,7 +68,6 @@ class SegmentWriter(
     private var released = false
     private var stopUs: Long? = null
     private var endUs = 0L
-    private var completion: ((Result<Double>) -> Unit)? = null
 
     val videoOriginUs: Long?
         get() = videoTimeline.offsetUs
@@ -160,7 +168,7 @@ class SegmentWriter(
                 return@post
             }
             this.stopUs = stopUs.takeUnless { paused }
-            this.completion = completion
+            drain.start(backlogUs(), completion, ::keep)
             saving += this
             try {
                 videoEncoder.finish()
@@ -316,22 +324,31 @@ class SegmentWriter(
         if (failed) return
         failure = reason
         onFailure(SegmentWriterException(reason))
-        val pending = completion ?: return
-        completion = null
-        release()
-        pending(Result.failure(SegmentWriterException(reason)))
+        drain.end(Result.failure(SegmentWriterException(reason)))
     }
 
     private fun complete(endUs: Long) {
-        val pending = completion ?: return
-        completion = null
-        release()
-        pending(Result.success(endUs / MICROS))
+        drain.end(Result.success(endUs / MICROS))
+    }
+
+    private fun backlogUs(): Long {
+        val recordedUs = (SystemClock.elapsedRealtime() - startedAt) * 1_000
+        val video = maxOf(0L, recordedUs - videoTimeline.pausedUs - videoTimeline.endUs)
+        val audio =
+            maxOf(0L, audioTimeline.end - audioPacketsEnd) * 1_000_000 / AudioEncoder.SAMPLE_RATE
+        return video + audio
+    }
+
+    private fun keep(): Double {
+        if (!videoDone) videoWriter?.finish(VideoTimeline.ticks90k(videoTimeline.endUs))
+        audioWriter?.finish(audioPacketsEnd)
+        return (if (videoDone) endUs else videoTimeline.endUs) / MICROS
     }
 
     private fun release() {
         if (released) return
         released = true
+        scope.cancel()
         videoEncoder.release()
         audioEncoder?.release()
         thread.quitSafely()
