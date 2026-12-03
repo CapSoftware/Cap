@@ -4604,6 +4604,9 @@ impl OverlayWindow {
         let theme = self.theme;
         let locked = self.area_locked;
         let label = match crop.filter(|_| valid) {
+            Some(_) if crate::text_capture::is_pending() => {
+                tr::text_capture::overlay_pill().to_string()
+            }
             Some(crop) => format!("{} × {}", crop.width.round(), crop.height.round()),
             None => tr::overlay::area::draw().to_string(),
         };
