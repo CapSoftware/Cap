@@ -149,6 +149,10 @@ pub fn target_overlay_level() -> isize {
     1
 }
 
+pub fn screenshot_picker_level() -> isize {
+    target_overlay_level()
+}
+
 pub fn recording_area_level() -> isize {
     1
 }

@@ -2531,10 +2531,10 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
         .ok()
         .flatten()
     {
-        // Above the picker and capture panels, which sit over the menu bar on
-        // macOS and are topmost on Windows. Raised from a fresh turn, as
-        // AppKit re-enters gpui while it orders a window.
-        let level = platform::target_overlay_level() + 1;
+        // Above the screenshot picker (at the shielding level on macOS,
+        // topmost on Windows). Raised from a fresh turn, as AppKit re-enters
+        // gpui while it orders a window.
+        let level = platform::screenshot_picker_level() + 1;
         cx.spawn(async move |_| platform::raise_panel_native(&native, level))
             .detach();
     }
