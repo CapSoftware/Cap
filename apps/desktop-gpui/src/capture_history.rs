@@ -820,6 +820,7 @@ fn open_panel<V: 'static + Render>(
             return None;
         }
     };
+    crate::app_windows::keep_out_of_recording(handle, cx);
     let native = handle
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()

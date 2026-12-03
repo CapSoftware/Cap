@@ -1717,6 +1717,14 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     window.refresh();
 }
 
+
+impl OverlayWindow {
+    /// What this picker is for: a screenshot or a recording.
+    pub(crate) fn recording_mode(&self, cx: &App) -> crate::main_window::Mode {
+        self.select.read(cx).recording_mode
+    }
+}
+
 impl OverlayWindow {
     pub fn new(
         display: &scap_targets::Display,

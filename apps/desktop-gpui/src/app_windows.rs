@@ -676,7 +676,13 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         }
         if phase != Phase::Idle && last_phase == Phase::Idle {
             crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Recording, cx);
-            crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
+            // Screenshot UI stays up but out of the recording where windows
+            // can be excluded; elsewhere the cards step aside as before.
+            if SCREENSHOT_UI_EXCLUDABLE {
+                set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), true, cx);
+            } else {
+                crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
+            }
         }
         if phase == Phase::Idle && last_phase != Phase::Idle {
             #[cfg(target_os = "linux")]
@@ -817,6 +823,9 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // net effect too, where `restart_recording` clears it and the
             // immediately-following `start_recording` puts it straight back.)
             restore_content_protection(cx);
+            if SCREENSHOT_UI_EXCLUDABLE {
+                set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), false, cx);
+            }
             crate::recordings_overlay::show_after(
                 crate::recordings_overlay::Capture::Recording,
                 cx,
@@ -3237,6 +3246,12 @@ fn open_overlay(
             cx.global_mut::<AppWindows>()
                 .overlays
                 .push((display.id(), handle));
+            if handle
+                .read(cx)
+                .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
+            {
+                keep_out_of_recording(handle, cx);
+            }
             // Only *read* the native handle while the App is borrowed; the
             // AppKit calls that move, raise and show the panel synchronously
             // re-enter gpui's own window callbacks, so they run from a fresh
@@ -3701,6 +3716,64 @@ fn apply_content_protection(
         // the flips, in the same task, where the ordering is certain.
         if let Some((_, native, _)) = work.iter().find(|(kind, _, _)| *kind == OwnWindow::Main) {
             platform::restore_borderless_style(native);
+        }
+    })
+    .detach();
+}
+
+/// Whether screenshot UI can show during a recording and still stay out of
+/// it: sharing type none on macOS, display affinity on Windows.
+const SCREENSHOT_UI_EXCLUDABLE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Screenshot UI (cards, Capture History, the screenshot picker and its HUD)
+/// opened while a recording runs shows, but stays out of the recording.
+/// Pins are the person's own content and stay capturable, so they never
+/// come through here.
+pub(crate) fn keep_out_of_recording(handle: impl Into<gpui::AnyWindowHandle>, cx: &mut App) {
+    if SCREENSHOT_UI_EXCLUDABLE && RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        set_screenshot_ui_capture_hidden(vec![handle.into()], true, cx);
+    }
+}
+
+/// The screenshot UI on screen now.
+fn screenshot_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let picker = cx
+        .global::<AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| *handle)
+        .filter(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
+        })
+        .map(Into::into);
+    crate::screenshot_card::windows_on_screen(cx)
+        .into_iter()
+        .chain(crate::capture_history::windows_on_screen(cx))
+        .chain(picker)
+        .collect()
+}
+
+fn set_screenshot_ui_capture_hidden(windows: Vec<gpui::AnyWindowHandle>, hidden: bool, cx: &mut App) {
+    let natives: Vec<_> = windows
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten()
+        })
+        .collect();
+    if natives.is_empty() {
+        return;
+    }
+    // Sharing-type flips run with no gpui borrow held (see
+    // `apply_content_protection`).
+    cx.spawn(async move |_| {
+        for native in &natives {
+            let sharing = platform::set_window_capture_hidden(native, hidden);
+            tracing::info!(hidden, sharing, "screenshot UI recording exclusion");
         }
     })
     .detach();

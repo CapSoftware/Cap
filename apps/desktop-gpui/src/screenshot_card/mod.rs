@@ -938,6 +938,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         });
     });
     tracing::info!(cards = shape.cards, folded = shape.folded, "screenshot cards shown");
+    crate::app_windows::keep_out_of_recording(handle, cx);
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(

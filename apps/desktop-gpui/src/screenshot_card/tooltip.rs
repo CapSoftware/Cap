@@ -126,6 +126,7 @@ pub fn open(
         )
         .map_err(|error| tracing::warn!("screenshot card tooltip failed to open: {error:#}"))
         .ok()?;
+    crate::app_windows::keep_out_of_recording(handle, cx);
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(
