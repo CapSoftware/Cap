@@ -1302,9 +1302,14 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
 /// replacement opens: long enough for the new one's first frame.
 const SWAP_OVERLAP: Duration = Duration::from_millis(400);
 
+/// On macOS the cards sit two levels above pop-up menus
+/// (`kCGPopUpMenuWindowLevel`, 101), as the reference's do, so other apps'
+/// floating panels never cover them. They are taken down for every capture,
+/// so Cap's own capture overlay below them is never covered.
 pub(crate) fn overlay_level() -> isize {
+    const POP_UP_MENU_LEVEL: isize = 101;
     if cfg!(target_os = "macos") {
-        platform::recording_area_level() - 1
+        POP_UP_MENU_LEVEL + 2
     } else {
         platform::recording_area_level()
     }
