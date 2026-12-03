@@ -220,6 +220,9 @@ pub struct CanvasUi {
     pub(crate) pending_flatten: bool,
     /// Flatten once the renderer has the committed crop.
     pub(crate) flatten_after_restart: bool,
+    /// The share picker is AppKit's, which never says when it closes: the
+    /// Share tooltip waits for the pointer to leave the button instead.
+    pub(crate) share_tip_hidden: bool,
     pub(crate) reveal_scheduled: bool,
 }
 
@@ -258,6 +261,7 @@ impl CanvasUi {
             panel_slide: None,
             pending_flatten: false,
             flatten_after_restart: false,
+            share_tip_hidden: false,
             reveal_scheduled: false,
         }
     }
@@ -493,6 +497,16 @@ impl ScreenshotEditorWindow {
             self.canvas.space_held = false;
             cx.notify();
         }
+    }
+
+    /// Tooltips stay away while any header menu or popover is open, and
+    /// while the system share picker may be.
+    pub(crate) fn canvas_tooltips_hidden(&self) -> bool {
+        self.canvas.menu.is_some()
+            || self.menu.is_some()
+            || self.active_popover.is_some()
+            || self.canvas.share_tip_hidden
+            || self.canvas.crop.as_ref().is_some_and(|mode| mode.image_size_is_open())
     }
 
     pub(crate) fn canvas_menu_open(&self, menu: CanvasMenu) -> bool {

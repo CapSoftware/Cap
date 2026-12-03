@@ -4383,9 +4383,15 @@ mod tests {
             (AspectRatio::FourByFive, "fourByFive"),
         ];
         for (ratio, name) in names {
-            assert_eq!(serde_json::to_value(&ratio).unwrap(), Value::String(name.into()));
+            assert_eq!(
+                serde_json::to_value(&ratio).unwrap(),
+                Value::String(name.into())
+            );
             let back: AspectRatio = serde_json::from_value(Value::String(name.into())).unwrap();
-            assert_eq!(serde_json::to_value(&back).unwrap(), Value::String(name.into()));
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                Value::String(name.into())
+            );
         }
     }
 

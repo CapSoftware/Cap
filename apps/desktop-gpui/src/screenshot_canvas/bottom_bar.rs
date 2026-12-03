@@ -200,6 +200,7 @@ impl ScreenshotEditorWindow {
             ExportStatus::Uploading => tr::screenshot_editor::share::uploading().into(),
             ExportStatus::Idle => format!("{} (⌘U)", tr::screenshot_canvas::bottom::upload()).into(),
         };
+        let hide_tips = self.canvas_tooltips_hidden();
         let button = |id: &'static str, icon: &'static str, tooltip: gpui::SharedString| {
             ui::EditorButton::plain(&theme, id)
                 .left_icon(icon)
@@ -207,7 +208,7 @@ impl ScreenshotEditorWindow {
                 .width(px(38.))
                 .height(px(28.))
                 .disabled(busy)
-                .tooltip(&theme, tooltip)
+                .when(!hide_tips, |button| button.tooltip(&theme, tooltip))
         };
         let mut buttons = Vec::new();
         if self
@@ -233,18 +234,30 @@ impl ScreenshotEditorWindow {
         #[cfg(target_os = "macos")]
         {
             let cell = self.canvas.anchor(CanvasAnchor::Share);
-            buttons.push(super::anchored(
-                cell,
-                super::pill(&theme, button(
-                    "screenshot-canvas-share",
-                    "icons/share.svg",
-                    tr::screenshot_canvas::bottom::share().into(),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.share_output(window, cx);
-                }))),
-            ));
+            buttons.push(
+                div()
+                    .id("screenshot-canvas-share-hover")
+                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                        if !*hovered && this.canvas.share_tip_hidden {
+                            this.canvas.share_tip_hidden = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(super::anchored(
+                        cell,
+                        super::pill(&theme, button(
+                            "screenshot-canvas-share",
+                            "icons/share.svg",
+                            tr::screenshot_canvas::bottom::share().into(),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.canvas.share_tip_hidden = true;
+                            this.share_output(window, cx);
+                        }))),
+                    ))
+                    .into_any_element(),
+            );
         }
         if super::output::pin_hook(cx).is_some() {
             buttons.push(super::pill(
@@ -287,6 +300,7 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let cell = self.canvas.anchor(CanvasAnchor::AddScreenshot);
         let add_open = self.canvas_menu_open(CanvasMenu::AddScreenshot);
+        let hide_tips = self.canvas_tooltips_hidden();
         vec![
             super::anchored(
                 cell,
@@ -295,7 +309,7 @@ impl ScreenshotEditorWindow {
                     .icon_size(px(16.))
                     .disabled(self.canvas.reloading)
                     .pressed(add_open)
-                    .when(!add_open, |button| {
+                    .when(!hide_tips, |button| {
                         button.tooltip(&theme, tr::screenshot_canvas::header::add_screenshot())
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -308,7 +322,7 @@ impl ScreenshotEditorWindow {
                 .icon_size(px(16.))
                 .pressed(self.canvas.background_open)
                 .accent(&theme)
-                .tooltip(&theme, tr::screenshot_canvas::header::background())
+                .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::header::background()))
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_background_panel(window, cx);
@@ -321,7 +335,7 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let busy = exporting || self.canvas.output.busy;
         let cell = self.canvas.anchor(CanvasAnchor::SaveAs);
-        let save_as_open = self.canvas_menu_open(CanvasMenu::SaveAs);
+        let hide_tips = self.canvas_tooltips_hidden();
         let mut buttons = vec![
             super::anchored(
                 cell,
@@ -330,7 +344,7 @@ impl ScreenshotEditorWindow {
                     .width(px(79.))
                     .height(px(28.))
                     .disabled(busy)
-                    .when(!save_as_open, |button| {
+                    .when(!hide_tips, |button| {
                         button.tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -345,8 +359,10 @@ impl ScreenshotEditorWindow {
         buttons.push(
             div()
                 .id("screenshot-canvas-done-tip")
-                .tooltip(move |_window, cx| {
-                    ui::Tooltip::new(&theme, tr::screenshot_canvas::save::done_tooltip()).view(cx)
+                .when(!hide_tips, |tip| {
+                    tip.tooltip(move |_window, cx| {
+                        ui::Tooltip::new(&theme, tr::screenshot_canvas::save::done_tooltip()).view(cx)
+                    })
                 })
                 .child(
                     ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)

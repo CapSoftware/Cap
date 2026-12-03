@@ -49,6 +49,8 @@ pub enum Step {
     Copy,
     Done,
     Escape,
+    /// Opens a header popover, for Esc-with-a-popover runs.
+    Popover,
     Wait(u64),
 }
 
@@ -69,6 +71,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "copy" => Step::Copy,
                 "done" => Step::Done,
                 "escape" => Step::Escape,
+                "popover" => Step::Popover,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -175,21 +178,18 @@ impl ScreenshotEditorWindow {
                 if !self.canvas.background_open {
                     self.toggle_background_panel(window, cx);
                 }
-                if let Some((from, to)) = crate::editor_sidebar::GRADIENT_PRESETS.first().copied() {
-                    self.edit_project(
-                        move |project| {
-                            project.background.source = cap_project::BackgroundSource::Gradient {
-                                from,
-                                to,
-                                angle: 90,
-                                noise_intensity: None,
-                                noise_scale: None,
-                                animated: None,
-                                animation_speed: None,
-                            };
-                            Self::ensure_padding_for_background(project);
-                            true
+                if let Some((from, to)) = super::background::GRADIENTS.first().copied() {
+                    self.pick_source(
+                        cap_project::BackgroundSource::Gradient {
+                            from,
+                            to,
+                            angle: 90,
+                            noise_intensity: None,
+                            noise_scale: None,
+                            animated: None,
+                            animation_speed: None,
                         },
+                        None,
                         window,
                         cx,
                     );
@@ -218,6 +218,9 @@ impl ScreenshotEditorWindow {
             Step::Done => self.save_and_close(window, cx),
             Step::Escape => {
                 self.escape_to_close(window, cx);
+            }
+            Step::Popover => {
+                self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
             }
             Step::Wait(_) => {}
         }

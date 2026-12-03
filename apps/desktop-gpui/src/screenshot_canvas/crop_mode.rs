@@ -115,6 +115,10 @@ impl CropMode {
         self.rect
     }
 
+    pub(crate) fn image_size_is_open(&self) -> bool {
+        self.image_size_open
+    }
+
     /// Resize keeps what the popover set; Cancel puts back what it opened on.
     fn close_image_size(&mut self, keep: bool) {
         if !keep {
@@ -813,6 +817,7 @@ impl ScreenshotEditorWindow {
         let ratio_cell = self.canvas.anchor(CanvasAnchor::CropRatio);
         let fill_cell = self.canvas.anchor(CanvasAnchor::CropFill);
         let size_cell = self.canvas.anchor(CanvasAnchor::ImageSize);
+        let hide_tips = self.canvas_tooltips_hidden();
 
         let left = div()
             .flex()
@@ -827,7 +832,7 @@ impl ScreenshotEditorWindow {
                     .height(px(28.))
                     .pressed(true)
                     .accent(&theme)
-                    .tooltip(&theme, tr::screenshot_canvas::header::crop_resize())
+                    .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::header::crop_resize()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.cancel_crop_mode(window, cx);
@@ -866,7 +871,7 @@ impl ScreenshotEditorWindow {
                     .icon_size(px(12.))
                     .width(px(40.))
                     .height(px(26.))
-                    .tooltip(&theme, tr::screenshot_canvas::crop::fill())
+                    .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::crop::fill()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::CropFill, CanvasAnchor::CropFill, window, cx);
@@ -880,7 +885,7 @@ impl ScreenshotEditorWindow {
                     .icon_size(px(16.))
                     .width(px(36.))
                     .height(px(26.))
-                    .tooltip(&theme, tr::screenshot_canvas::crop::rotate())
+                    .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::crop::rotate()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.rotate_crop(false, window, cx);
@@ -893,7 +898,7 @@ impl ScreenshotEditorWindow {
                     .icon_size(px(16.))
                     .width(px(36.))
                     .height(px(26.))
-                    .tooltip(&theme, tr::screenshot_canvas::crop::flip_horizontal())
+                    .when(!hide_tips, |button| button.tooltip(&theme, tr::screenshot_canvas::crop::flip_horizontal()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.flip_crop(true, window, cx);
