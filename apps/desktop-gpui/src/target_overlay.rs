@@ -2327,6 +2327,20 @@ impl OverlayWindow {
     }
 }
 
+/// The pill by the pointer: the selection's size while drawing, or "OCR"
+/// while Capture Text draws its area (OCR-006).
+fn readout_pill(
+    pointer: (f32, f32),
+    drawn: Option<(f32, f32)>,
+    show_coordinates: bool,
+    text_capture: bool,
+) -> Option<String> {
+    if drawn.is_some() && text_capture {
+        return Some(tr::text_capture::overlay_pill().to_string());
+    }
+    crate::capture_overlay::readout_label(pointer, drawn, show_coordinates)
+}
+
 impl Render for OverlayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(debug_assertions)]
@@ -6366,8 +6380,12 @@ impl OverlayWindow {
             Some(AreaDrag::Draw { .. }) => self.crop.map(|crop| (crop.width, crop.height)),
             _ => None,
         };
-        let label =
-            crate::capture_overlay::readout_label(pointer, drawn, settings.show_coordinates);
+        let label = readout_pill(
+            pointer,
+            drawn,
+            settings.show_coordinates,
+            crate::text_capture::is_pending(),
+        );
         // The pill sits by the selection's corner, which leaves the pointer
         // while ⇧ holds an axis.
         let corner = match (drawn, self.axis_lock) {
@@ -6490,6 +6508,26 @@ fn request_media_access(permission: crate::permissions::OSPermission, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OCR-006: Capture Text's drag shows "OCR" where the size would be;
+    /// any other drag shows the size.
+    #[test]
+    fn text_capture_drag_reads_ocr() {
+        let pointer = (10., 20.);
+        let drawn = Some((120., 40.));
+        assert_eq!(
+            readout_pill(pointer, drawn, false, true).as_deref(),
+            Some(tr::text_capture::overlay_pill())
+        );
+        assert_ne!(
+            readout_pill(pointer, drawn, false, false).as_deref(),
+            Some(tr::text_capture::overlay_pill())
+        );
+        assert_eq!(
+            readout_pill(pointer, None, true, true),
+            crate::capture_overlay::readout_label(pointer, None, true)
+        );
+    }
 
     #[test]
     fn tiny_screenshot_selections_draw_exactly_as_dragged() {
