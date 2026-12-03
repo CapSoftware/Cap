@@ -3511,7 +3511,9 @@ impl SettingsWindow {
             self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
-            self.render_screenshot_card(cx),
+        ]);
+        sections.extend(self.render_screenshot_card(cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
