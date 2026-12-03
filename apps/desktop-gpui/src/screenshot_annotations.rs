@@ -6650,5 +6650,37 @@ mod tests {
             cx.simulate_modifiers_change(gpui::Modifiers::default());
             assert!(!shift_down(cx));
         }
+
+        #[gpui::test]
+        fn escape_closes_an_open_tool_popover_before_the_editor(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update_in(cx, |editor, window, cx| {
+                editor.ready = true;
+                editor.begin_create(Tool::Rectangle, (100., 100.), cx);
+                let Some(Gesture::Create(creating)) = editor.annotation_state.gesture.take() else {
+                    panic!("expected creation gesture");
+                };
+                editor.annotation_state.gesture =
+                    Some(Gesture::Create(editor.drag_create(creating, (160., 140.), false)));
+                assert!(editor.annotation_mouse_up(window, cx));
+                assert!(editor.history.can_undo());
+            });
+            for popover in [
+                tool_bar::ToolPopover::Color,
+                tool_bar::ToolPopover::Size,
+                tool_bar::ToolPopover::ArrowStyle,
+            ] {
+                editor.update(cx, |editor, _| {
+                    editor.annotation_state.tool_popover = Some(popover);
+                });
+                cx.simulate_keystrokes("escape");
+                editor.read_with(cx, |editor, _| {
+                    assert!(editor.annotation_state.tool_popover.is_none(), "{popover:?}");
+                    assert!(!editor.canvas.output.prompt_open, "{popover:?}");
+                });
+            }
+            cx.simulate_keystrokes("escape");
+            editor.read_with(cx, |editor, _| assert!(editor.canvas.output.prompt_open));
+        }
     }
 }

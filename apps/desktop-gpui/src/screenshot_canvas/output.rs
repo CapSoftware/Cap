@@ -893,10 +893,12 @@ impl ScreenshotEditorWindow {
         if self.tool_picking() {
             return false;
         }
-        // A popover, a selection or an armed tool does not hold Esc back:
-        // only text editing (a focused input) and open menus take it first.
-        self.active_popover = None;
-        self.dismiss_tool_popover(cx);
+        if self.active_popover.is_some() || self.tool_popover_open() {
+            self.active_popover = None;
+            self.dismiss_tool_popover(cx);
+            cx.notify();
+            return true;
+        }
         if self.canvas.background_open {
             self.toggle_background_panel(window, cx);
             return true;
