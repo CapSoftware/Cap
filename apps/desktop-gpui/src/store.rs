@@ -3551,7 +3551,8 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true
+                        "hasCompletedOnboarding": true,
+                        "urlSchemeApiSeeded": true
                     }
                 })
             );
@@ -3599,7 +3600,8 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true
+                        "hasCompletedOnboarding": true,
+                        "urlSchemeApiSeeded": true
                     }
                 })
             );
