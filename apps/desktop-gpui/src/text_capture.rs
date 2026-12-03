@@ -220,6 +220,11 @@ fn warm_up() -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+fn is_warm() -> bool {
+    os_build().is_some_and(|os| Settings::warmed_for().as_deref() == Some(os.as_str()))
+}
+
+#[cfg(target_os = "macos")]
 fn mark_warm() {
     if let Some(os) = os_build()
         && Settings::warmed_for().as_deref() != Some(os.as_str())
@@ -266,6 +271,12 @@ pub fn is_pending() -> bool {
 }
 
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    // Before the one-time model compile for this macOS build has finished, the
+    // first recognition waits for it (up to ~25 s), so say so.
+    #[cfg(target_os = "macos")]
+    if !is_warm() {
+        toast::show(toast::Kind::Initializing, cx);
+    }
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
@@ -332,7 +343,7 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
         }
     };
     if failed {
-        toast::show_failure(cx);
+        toast::show(toast::Kind::Failed, cx);
     }
 
     // Put the main window back only if it was on screen before the picker

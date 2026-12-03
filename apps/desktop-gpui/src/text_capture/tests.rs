@@ -452,6 +452,10 @@ fn english_strings_read_as_written() {
         (t::link::copy(), "Copy to Clipboard"),
         (t::link::never(), "Never open links"),
         (t::toast::failed(), "Couldn't read the text"),
+        (
+            t::toast::initializing(),
+            "Initializing text recognition. This may take up to a minute…",
+        ),
         (t::settings::title(), "Text recognition"),
         (
             t::settings::description(),

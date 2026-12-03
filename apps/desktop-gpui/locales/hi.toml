@@ -4698,3 +4698,4 @@ without_line_breaks_sentence = "किसी क्षेत्र का टे
 
 [text_capture.toast]
 failed = "टेक्स्ट पढ़ा नहीं जा सका"
+initializing = "टेक्स्ट पहचान तैयार हो रही है। इसमें एक मिनट तक लग सकता है…"

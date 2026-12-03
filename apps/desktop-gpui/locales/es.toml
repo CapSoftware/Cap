@@ -4698,3 +4698,4 @@ without_line_breaks_sentence = "Copiar el texto de un área en párrafos unidos.
 
 [text_capture.toast]
 failed = "No se pudo leer el texto"
+initializing = "Preparando el reconocimiento de texto. Puede tardar hasta un minuto…"
