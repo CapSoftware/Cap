@@ -62,6 +62,10 @@ MAGIC = {"png": b"\x89PNG", "jpg": b"\xff\xd8\xff", "webp": b"RIFF"}
 def check(step, profile, log, expects):
     text = open(log, errors="replace").read() if os.path.exists(log) else ""
     exports = sorted(glob.glob(os.path.join(profile, "export", "*")), key=os.path.getmtime)
+    marker = os.path.join(profile, ".launched")
+    if os.path.exists(marker):
+        since = os.path.getmtime(marker)
+        exports = [e for e in exports if os.path.getmtime(e) >= since - 0.5]
     bundles = sorted(glob.glob(os.path.join(profile, "appdata", "screenshots", "*.cap", "original.png")), key=os.path.getmtime)
     notes, ok = [], True
     newest = exports[-1] if exports else None
@@ -95,6 +99,10 @@ def check(step, profile, log, expects):
                 im = Image.open(src).convert("RGBA")
                 good = im.getpixel((0, 0))[3] > 0 and im.getpixel((0, 0))[:3] == (0, 0, 0)
             notes.append(f"border={'ok' if good else 'no'}")
+            ok &= good
+        elif kind == "name":
+            good = bool(newest) and os.path.basename(newest).startswith(arg) and "%" not in os.path.basename(newest)
+            notes.append(f"name={os.path.basename(newest) if newest else 'nofile'}")
             ok &= good
         elif kind == "log":
             good = arg in text

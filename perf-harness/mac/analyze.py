@@ -267,8 +267,8 @@ def reliab(work):
     if os.path.exists(sp):
         s = list(csv.DictReader(open(sp), delimiter="\t"))
         print("\n## Growth per 100 captures (least squares over the loop)\n")
-        print("| variant | mode | samples | rss MB start -> end | rss MB/100 | fds start -> end | windows start -> end | threads start -> end |")
-        print("|---|---|---|---|---|---|---|---|")
+        print("| variant | mode | samples | rss MB start -> end | rss MB peak | rss MB/100 | fds start -> end | windows start -> end | threads start -> end | screen probe not ok |")
+        print("|---|---|---|---|---|---|---|---|---|---|")
         by = {}
         for r in s:
             by.setdefault((r["variant"], r["mode"]), []).append(r)
@@ -280,7 +280,9 @@ def reliab(work):
                 mx, my = statistics.mean(xs), statistics.mean(ys)
                 slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs) * 100
             f = lambda k: f"{rs[0][k]} -> {rs[-1][k]}"
-            print(f"| {v} | {m} | {len(rs)} | {ys[0]:.0f} -> {ys[-1]:.0f} | {slope:+.2f} | {f('fds')} | {f('wins')} | {f('threads')} |")
+            bad = [r["n"] for r in rs if r.get("screen") not in (None, "", "ok")]
+            print(f"| {v} | {m} | {len(rs)} | {ys[0]:.0f} -> {ys[-1]:.0f} | {max(ys):.0f} | {slope:+.2f} | {f('fds')} | {f('wins')} | {f('threads')} | "
+                  + (f"{len(bad)} (first at {bad[0]})" if bad else "0") + " |")
 
 
 def idle(work):

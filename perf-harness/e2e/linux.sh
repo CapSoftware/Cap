@@ -17,7 +17,7 @@ sleep 2
 
 store() { python3 "$HERE/steps.py" store "$P/store" "screenshot_output.exportPath=\"$P/export\"" "$@"; }
 launch() { # launch <step> [env...]
-  STEP=$1; shift; LOG=$OUT/$STEP.log
+  STEP=$1; shift; LOG=$OUT/$STEP.log; touch "$P/.launched"
   env CAP_GPUI_APP_DATA_DIR="$P/appdata" CAP_GPUI_TAURI_STORE="$P/store" CAP_GPUI_RECORDINGS_DIR="$P/recordings" \
     RUST_LOG=info NO_COLOR=1 "$@" "$BIN" > "$LOG" 2>&1 &
   APP=$!; echo "$APP" > "$OUT/app.pid"
@@ -50,12 +50,12 @@ check file:png "log:screenshot captured"
 
 # 5. Self-timer (Linux may report it unavailable; that is a pass only if it says so cleanly).
 store "screenshotCapture.selfTimerSeconds=3"; launch timer CAP_GPUI_AUTO_HOTKEY=screenshotSelfTimer
-sleep 4; drag 600 300 900 500; sleep 1; shot timer-countdown; waitlog "screenshot captured" 8; sleep 1; stop
+sleep 4; drag 600 300 900 500; sleep 1; shot timer-countdown; waitlog "screenshot captured" 8; sleep 2; stop
 if grep -q "self-timer is not available" "$LOG"; then printf 'timer\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check file:png "log:self-timer fired"; fi
 
 # 6. All-In-One: shortcut -> drag -> A (area).
 store; launch aio CAP_GPUI_AUTO_HOTKEY=screenshotAllInOne
-sleep 4; shot aio-hud; drag 600 300 1000 600; sleep 0.5; xdotool key a; waitlog "screenshot captured" 8; sleep 1; stop
+sleep 4; shot aio-hud; drag 600 300 1000 600; sleep 0.5; xdotool key a; waitlog "screenshot captured" 8; sleep 2; stop
 check "log:All-In-One opened" file:png
 
 # 7. Text, Scrolling: record availability.
@@ -91,9 +91,9 @@ for spec in "jpeg:jpg" "webp:webp"; do
   launch "out-$fmt" CAP_GPUI_AUTO_HOTKEY=screenshotDisplay; waitlog "screenshot saved" 20; sleep 1; stop
   check file:$ext "log:screenshot saved"
 done
-store "screenshot_output.addBorder=true" "screenshot_output.fileNameTemplate=\"e2e {date}\""
+store "screenshot_output.addBorder=true" "screenshot_output.fileNameTemplate=\"e2e %y-%m-%d %H.%M.%S\""
 launch out-border CAP_GPUI_AUTO_HOTKEY=screenshotDisplay; waitlog "screenshot saved" 20; sleep 1; stop
-check file:png border size:$((SW + 2))x$((SH + 2))~0
+check file:png border name:e2e\ 20 size:$((SW + 2))x$((SH + 2))~0
 ls "$P/export" > "$OUT/export-files.txt"
 
 kill "$XT" 2>/dev/null

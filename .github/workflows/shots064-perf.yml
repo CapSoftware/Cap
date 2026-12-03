@@ -25,6 +25,7 @@ jobs:
       rounds: ${{ steps.c.outputs.ROUNDS }}
       per: ${{ steps.c.outputs.PER }}
       reliab_n: ${{ steps.c.outputs.RELIAB_N }}
+      reliab_sets: ${{ steps.c.outputs.RELIAB_SETS }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,6 +133,7 @@ jobs:
 
   mac-speed:
     needs: [config, base-app]
+    if: contains(needs.config.outputs.jobs, 'speed')
     runs-on: macos-15
     timeout-minutes: 300
     steps:
@@ -174,15 +176,13 @@ jobs:
 
   mac-reliab:
     needs: [config, base-app]
+    if: contains(needs.config.outputs.jobs, 'reliab')
     runs-on: macos-15
     timeout-minutes: 345
     strategy:
       fail-fast: false
       matrix:
-        set:
-          - { name: base-core, variant: base, modes: "area full window" }
-          - { name: all-core, variant: all, modes: "area full prev" }
-          - { name: all-more, variant: all, modes: "window aio text" }
+        set: ${{ fromJSON(needs.config.outputs.reliab_sets) }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -13,12 +13,13 @@ export EVLOG=$WORK/ev-reliab.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW
 "$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 [ -f "$WORK/results.tsv" ] || printf 'variant\tmode\tn\tx\ty\tw\th\tverdict\tow\toh\tox\toy\tmatch\tclip\tfaillog\tms\n' > "$WORK/results.tsv"
-[ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\n' > "$WORK/samples.tsv"
+[ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\n' > "$WORK/samples.tsv"
 
 RANDOM=$SEED
 rnd_rect() { # random rect inside the fixture, clear of the text band (top-left) and the card stack (bottom-left)
   local minx=$(( DW * 4 / 10 > 420 ? DW * 4 / 10 : 420 )) miny=$(( DH * 4 / 10 > 400 ? DH * 4 / 10 : 400 ))
-  local maxw=$(( DW - minx - 10 )) maxh=$(( DH - miny - 10 ))
+  # Keep 90 pt clear at the bottom: the Dock covers it on runners where it does not autohide.
+  local maxw=$(( DW - minx - 10 )) maxh=$(( DH - miny - 90 ))
   local w=$(( 40 + RANDOM % (maxw - 40) )) h=$(( 30 + RANDOM % (maxh - 30) ))
   local x=$(( minx + RANDOM % (maxw - w + 1) )) y=$(( miny + RANDOM % (maxh - h + 1) ))
   echo "$x $y $w $h"
@@ -28,7 +29,13 @@ sample() { # sample <mode> <n>
   local fds; fds=$(lsof -p "$APP_PID" 2>/dev/null | wc -l | tr -d ' ')
   local wins; wins=$("$TOOLS/pw" wins "$APP_PID" | tr ' ' '/')
   local th; th=$(( $(ps -M -p "$APP_PID" 2>/dev/null | wc -l) - 1 ))
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V" "$1" "$2" $(echo $rc | awk '{print $1}') $(echo $rc | awk '{print $2}') "$fds" "$wins" "$th" >> "$WORK/samples.tsv"
+  # Independent of Cap: is the fixture still up, and does the screen itself still show it?
+  local fx fpid; fpid=$(cat "$WORK/fixture.pid"); fx=$(kill -0 "$fpid" 2>/dev/null && "$TOOLS/pw" wins "$fpid" | tr ' ' '/' || echo dead)
+  local px=$(( DW - 160 )) py=$(( DH / 2 - 40 ))
+  $G screencapture -x -R$px,$py,100,60 "$WORK/probe.png" 2>/dev/null
+  local scr; scr=$("$PY" "$SP/mac/check_out.py" "$WORK/probe.png" $px $py 100 60 "$SCALE" | awk '{print $1}')
+  [ "$scr" != ok ] && cp "$WORK/probe.png" "$WORK/probe-$V-$1-$2.png" && $G screencapture -x "$WORK/probe-full-$V-$1-$2.png"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V" "$1" "$2" $(echo $rc | awk '{print $1}') $(echo $rc | awk '{print $2}') "$fds" "$wins" "$th" "$fx" "$scr" >> "$WORK/samples.tsv"
 }
 newest_png() { ls -td "$PROFILE/appdata/screenshots/"*.cap 2>/dev/null | head -1 | sed 's|$|/original.png|'; }
 

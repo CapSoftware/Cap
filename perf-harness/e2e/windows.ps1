@@ -49,7 +49,7 @@ function Key($vk, [byte[]]$mods = @()) {
 function Store([string[]]$extra) { & python "$Here\steps.py" store "$P\store" ("screenshot_output.exportPath=" + (ConvertTo-Json "$P\export")) @extra }
 $script:App = $null; $script:Log = $null; $script:Step = $null
 function Launch($step, [hashtable]$envs = @{}) {
-  $script:Step = $step; $script:Log = Join-Path $Out "$step.log"
+  $script:Step = $step; $script:Log = Join-Path $Out "$step.log"; Set-Content -Path "$P\.launched" -Value (Get-Date -Format o)
   $env:CAP_GPUI_APP_DATA_DIR = "$P\appdata"; $env:CAP_GPUI_TAURI_STORE = "$P\store"; $env:CAP_GPUI_RECORDINGS_DIR = "$P\recordings"
   $env:RUST_LOG = "info"; $env:NO_COLOR = "1"
   foreach ($k in $envs.Keys) { Set-Item -Path "env:$k" -Value $envs[$k] }
@@ -81,10 +81,10 @@ $r = (Get-Process -Id $note.Id).MainWindowHandle; [In]::SetCursorPos(400, 300); 
 WaitLog "screenshot captured" 10 | Out-Null; Start-Sleep 2; Check @("file:png", "log:screenshot captured"); Stop-App
 
 Store @("screenshotCapture.selfTimerSeconds=3"); Launch "timer" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotSelfTimer" }; Start-Sleep 4; Drag 600 300 900 500
-Start-Sleep 1; Shot "timer-countdown"; WaitLog "screenshot captured" 8 | Out-Null; Check @("file:png", "log:self-timer fired"); Stop-App
+Start-Sleep 1; Shot "timer-countdown"; WaitLog "screenshot captured" 8 | Out-Null; Start-Sleep 2; Check @("file:png", "log:self-timer fired"); Stop-App
 
 Store @(); Launch "aio" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotAllInOne" }; Start-Sleep 4; Shot "aio-hud"; Drag 600 300 1000 600; Start-Sleep -Milliseconds 500; Key 0x41
-WaitLog "screenshot captured" 8 | Out-Null; Check @("log:All-In-One opened", "file:png"); Stop-App
+WaitLog "screenshot captured" 8 | Out-Null; Start-Sleep 2; Check @("log:All-In-One opened", "file:png"); Stop-App
 
 Set-Clipboard -Value "none"
 Store @(); Launch "text" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotText" }; Start-Sleep 4; Drag 90 120 900 200; Start-Sleep 5; Shot "text"
@@ -109,8 +109,8 @@ foreach ($spec in @(@("jpeg", "jpg"), @("webp", "webp"))) {
   Store @("screenshot_output.fileFormat=`"$($spec[0])`"", "screenshot_output.jpegQuality=80"); Launch "out-$($spec[0])" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotDisplay" }
   WaitLog "screenshot saved" 20 | Out-Null; Start-Sleep 1; Check @("file:$($spec[1])", "log:screenshot saved"); Stop-App
 }
-Store @("screenshot_output.addBorder=true", "screenshot_output.fileNameTemplate=`"e2e {date}`""); Launch "out-border" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotDisplay" }
-WaitLog "screenshot saved" 20 | Out-Null; Start-Sleep 1; Check @("file:png", "border", "size:$($SW + 2)x$($SH + 2)~0"); Stop-App
+Store @("screenshot_output.addBorder=true", "screenshot_output.fileNameTemplate=`"e2e %y-%m-%d %H.%M.%S`""); Launch "out-border" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotDisplay" }
+WaitLog "screenshot saved" 20 | Out-Null; Start-Sleep 1; Check @("file:png", "border", "name:e2e 20", "size:$($SW + 2)x$($SH + 2)~0"); Stop-App
 Get-ChildItem "$P\export" | Select-Object Name, Length | Format-Table | Out-File (Join-Path $Out "export-files.txt")
 Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue
 Get-Content $Res
