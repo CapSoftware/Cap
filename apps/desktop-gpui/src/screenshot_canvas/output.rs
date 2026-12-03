@@ -11,6 +11,8 @@ use crate::ui;
 pub type SaveImageHook =
     fn(RgbaImage, Option<PathBuf>, &mut App) -> gpui::Task<Result<Option<PathBuf>, String>>;
 pub type PinHook = fn(PathBuf, &mut App);
+/// Called with the capture's own image and the finished edit beside it.
+pub type CardHook = fn(&Path, &Path, &mut App);
 
 #[derive(Default)]
 struct OutputHooks {
@@ -50,15 +52,29 @@ pub fn edited_path(bundle: &Path) -> PathBuf {
     bundle.join("edited.png")
 }
 
+/// Files the canvas writes into a bundle, which are never the capture itself.
+pub fn is_canvas_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name == "edited.png"
+        || name == "layer.png"
+        || name
+            .strip_prefix("layer-")
+            .and_then(|rest| rest.strip_suffix(".png"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The edit Done last wrote for this bundle, when there is one.
+pub fn edited_image(bundle: &Path) -> Option<PathBuf> {
+    Some(edited_path(bundle)).filter(|path| path.is_file())
+}
+
 /// The image a card, history or pin should show for a capture: the last
 /// Done result, else the capture itself.
 #[allow(dead_code)]
 pub fn display_image(bundle: &Path) -> Option<PathBuf> {
-    let edited = edited_path(bundle);
-    if edited.is_file() {
-        return Some(edited);
-    }
-    crate::screenshot_editor::bundle_image_path(bundle)
+    edited_image(bundle).or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
 }
 
 pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
@@ -830,6 +846,16 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_files_are_never_the_capture() {
+        for name in ["edited.png", "layer.png", "layer-1.png", "layer-12.png"] {
+            assert!(is_canvas_file(Path::new(name)), "{name}");
+        }
+        for name in ["original.png", "Shot 2026.png", "layer-.png", "layer-a.png", "layers.png"] {
+            assert!(!is_canvas_file(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn save_formats_follow_the_reference_order_with_png_checked() {

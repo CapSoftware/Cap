@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use gpui::{Bounds, Pixels, Window};
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -67,23 +68,23 @@ pub(super) fn print_image(ns: &objc2_app_kit::NSWindow, path: &Path) -> bool {
         let path = NSString::from_str(&path.to_string_lossy());
         let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
         let image: *mut AnyObject = msg_send![image, initWithContentsOfFile: &*path];
-        if image.is_null() {
+        let Some(image) = Retained::from_raw(image) else {
             return false;
-        }
-        let size: NSSize = msg_send![image, size];
+        };
+        let size: NSSize = msg_send![&*image, size];
         let view: *mut AnyObject = msg_send![class!(NSImageView), alloc];
         let view: *mut AnyObject =
             msg_send![view, initWithFrame: NSRect::new(NSPoint::new(0., 0.), size)];
-        if view.is_null() {
+        let Some(view) = Retained::from_raw(view) else {
             return false;
-        }
-        let _: () = msg_send![view, setImage: image];
-        let _: () = msg_send![view, setImageScaling: SCALE_PROPORTIONALLY_UP_OR_DOWN];
+        };
+        let _: () = msg_send![&*view, setImage: &*image];
+        let _: () = msg_send![&*view, setImageScaling: SCALE_PROPORTIONALLY_UP_OR_DOWN];
         let info: *mut AnyObject = msg_send![class!(NSPrintInfo), sharedPrintInfo];
         let _: () = msg_send![info, setHorizontalPagination: PAGINATION_FIT];
         let _: () = msg_send![info, setVerticalPagination: PAGINATION_FIT];
         let operation: *mut AnyObject =
-            msg_send![class!(NSPrintOperation), printOperationWithView: view, printInfo: info];
+            msg_send![class!(NSPrintOperation), printOperationWithView: &*view, printInfo: info];
         if operation.is_null() {
             return false;
         }

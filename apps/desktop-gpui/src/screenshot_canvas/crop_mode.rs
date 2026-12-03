@@ -14,7 +14,6 @@ use super::model::{self, CanvasEdit, CanvasFill, CropRatio, DragRules, Handle, I
 use super::{CanvasAnchor, CanvasMenu};
 use crate::i18n::tr;
 use crate::screenshot_editor::ScreenshotEditorWindow;
-use crate::theme::Theme;
 use crate::ui;
 
 const TOOLBAR_HEIGHT: f32 = 52.;
