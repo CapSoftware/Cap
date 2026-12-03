@@ -1,5 +1,6 @@
 //! Capture sounds. Classic is Cap's own cue file; Pop, Subtle and 8-Bit are
-//! synthesized here, so they ship as code rather than audio assets.
+//! synthesized here, so they ship as code rather than audio assets. System
+//! Default reads the shutter macOS ships, and is Classic elsewhere.
 
 use std::f32::consts::TAU;
 
@@ -118,72 +119,195 @@ fn play_cue(speed: f32, volume: f32) {
 
 const CUE: &[u8] = include_bytes!("../../assets/sounds/action.ogg");
 
-pub fn play(sound: ShutterSound) {
+/// A shutter decoded and ready for an open output.
+struct Clip {
+    channels: u16,
+    rate: u32,
+    samples: Vec<f32>,
+}
+
+fn clip(sound: ShutterSound) -> anyhow::Result<Clip> {
     match sound {
-        ShutterSound::Classic => crate::app_sounds::AppSound::Notification.play(),
+        ShutterSound::Classic => decoded(CUE),
         ShutterSound::SystemDefault => {
             #[cfg(target_os = "macos")]
-            if system_sound::play() {
-                return;
+            if let Some(clip) = std::fs::read(SYSTEM_SHUTTER)
+                .ok()
+                .and_then(|bytes| read_aiff(&bytes))
+            {
+                return Ok(clip);
             }
-            crate::app_sounds::AppSound::Notification.play();
+            decoded(CUE)
         }
-        synthesized => {
-            let Some(samples) = samples(synthesized) else {
-                return;
-            };
-            let spawned = std::thread::Builder::new()
-                .name("shutter-sound".into())
-                .spawn(move || {
-                    let played = (|| -> anyhow::Result<()> {
-                        let (_stream, handle) = crate::app_sounds::open_output()?;
-                        let sink = rodio::Sink::try_new(&handle)?;
-                        sink.append(rodio::buffer::SamplesBuffer::new(1, SAMPLE_RATE, samples));
-                        sink.sleep_until_end();
-                        Ok(())
-                    })();
-                    if let Err(error) = played {
-                        tracing::warn!(?synthesized, %error, "shutter sound unavailable");
-                    }
-                });
-            if let Err(error) = spawned {
-                tracing::warn!(%error, "could not start the shutter sound");
-            }
-        }
+        synthesized => Ok(Clip {
+            channels: 1,
+            rate: SAMPLE_RATE,
+            samples: samples(synthesized).unwrap_or_default(),
+        }),
     }
 }
 
+fn decoded(bytes: &'static [u8]) -> anyhow::Result<Clip> {
+    use rodio::Source as _;
+    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes))?;
+    let (channels, rate) = (decoder.channels(), decoder.sample_rate());
+    Ok(Clip {
+        channels,
+        rate,
+        samples: decoder.convert_samples::<f32>().collect(),
+    })
+}
+
+/// The shutter macOS plays for its own screenshots, read from the system
+/// rather than shipped.
 #[cfg(target_os = "macos")]
-mod system_sound {
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
+const SYSTEM_SHUTTER: &str = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
 
-    const PATH: &str = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
-
-    pub fn play() -> bool {
-        if !std::path::Path::new(PATH).is_file() {
-            return false;
+/// Uncompressed AIFF: the COMM chunk's format and the SSND chunk's
+/// big-endian PCM.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn read_aiff(bytes: &[u8]) -> Option<Clip> {
+    if bytes.get(0..4)? != b"FORM" || bytes.get(8..12)? != b"AIFF" {
+        return None;
+    }
+    let be16 = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+    let be32 = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    let (mut format, mut data) = (None, None);
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let size = be32(&bytes[at + 4..at + 8]) as usize;
+        let body = bytes.get(at + 8..(at + 8).checked_add(size)?)?;
+        match &bytes[at..at + 4] {
+            b"COMM" => format = Some(body),
+            b"SSND" => data = Some(body),
+            _ => {}
         }
-        std::thread::Builder::new()
-            .name("shutter-sound".into())
-            .spawn(|| unsafe {
-                let path = NSString::from_str(PATH);
-                let sound: *mut AnyObject = msg_send![class!(NSSound), alloc];
-                let sound: *mut AnyObject =
-                    msg_send![sound, initWithContentsOfFile: &*path, byReference: Bool::YES];
-                let Some(sound) = Retained::<AnyObject>::from_raw(sound) else {
+        at += 8 + size + (size & 1);
+    }
+    let format = format.filter(|format| format.len() >= 18)?;
+    let channels = be16(&format[0..2]);
+    let bits = be16(&format[6..8]);
+    let exponent = i32::from(be16(&format[8..10]) & 0x7fff);
+    let mantissa = u64::from_be_bytes(format[10..18].try_into().ok()?);
+    let rate = (mantissa as f64 * 2f64.powi(exponent - 16_446)).round() as u32;
+    let width = usize::from(bits.div_ceil(8));
+    if channels == 0 || rate == 0 || !(1..=4).contains(&width) {
+        return None;
+    }
+    let data = data.filter(|data| data.len() >= 8)?;
+    let pcm = data.get(8 + be32(&data[0..4]) as usize..)?;
+    let samples = pcm
+        .chunks_exact(width)
+        .map(|sample| {
+            let value = sample
+                .iter()
+                .fold(0u32, |value, byte| (value << 8) | u32::from(*byte));
+            (value << (32 - 8 * width)) as i32 as f32 / 2_147_483_648.0
+        })
+        .collect();
+    Some(Clip {
+        channels,
+        rate,
+        samples,
+    })
+}
+
+fn play_through(handle: &rodio::OutputStreamHandle, sound: ShutterSound) -> anyhow::Result<()> {
+    let clip = clip(sound)?;
+    let sink = rodio::Sink::try_new(handle)?;
+    sink.append(rodio::buffer::SamplesBuffer::new(
+        clip.channels,
+        clip.rate,
+        clip.samples,
+    ));
+    sink.sleep_until_end();
+    Ok(())
+}
+
+/// An output opened while a screenshot picker is up, waiting for the shutter.
+struct Primed {
+    play: std::sync::mpsc::Sender<ShutterSound>,
+    until: std::time::Instant,
+}
+
+static PRIMED: std::sync::Mutex<Option<Primed>> = std::sync::Mutex::new(None);
+
+/// A picker left open longer than this closes its output; the shutter then
+/// opens one as it plays.
+const PRIMED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Opens an output as a screenshot picker appears, so the shutter starts as
+/// the overlays leave instead of once a device has opened.
+pub fn prime_shutter() {
+    if !super::OutputSettings::load().play_sounds {
+        return;
+    }
+    let Ok(mut primed) = PRIMED.lock() else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    if primed
+        .as_ref()
+        .is_some_and(|primed| primed.until > now + std::time::Duration::from_secs(5))
+    {
+        return;
+    }
+    let (play, waiting) = std::sync::mpsc::channel();
+    let until = now + PRIMED_FOR;
+    let spawned = std::thread::Builder::new()
+        .name("shutter-output".into())
+        .spawn(move || {
+            let (_stream, handle) = match crate::app_sounds::open_output() {
+                Ok(output) => output,
+                Err(error) => {
+                    tracing::warn!(%error, "could not open the shutter's output");
                     return;
-                };
-                let duration: f64 = msg_send![&*sound, duration];
-                let _: Bool = msg_send![&*sound, play];
-                std::thread::sleep(std::time::Duration::from_secs_f64(
-                    duration.clamp(0.1, 5.0) + 0.2,
-                ));
-                drop(sound);
-            })
-            .is_ok()
+                }
+            };
+            // Released or expired pickers drop the sender and end the wait.
+            if let Ok(sound) =
+                waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                && let Err(error) = play_through(&handle, sound)
+            {
+                tracing::warn!(?sound, %error, "shutter sound unavailable");
+            }
+        });
+    match spawned {
+        Ok(_) => *primed = Some(Primed { play, until }),
+        Err(error) => tracing::warn!(%error, "could not open the shutter's output"),
+    }
+}
+
+/// The picker closed without a capture: its output closes now.
+pub fn release_shutter() {
+    if let Ok(mut primed) = PRIMED.lock() {
+        primed.take();
+    }
+}
+
+fn take_primed() -> Option<std::sync::mpsc::Sender<ShutterSound>> {
+    let primed = PRIMED.lock().ok()?.take()?;
+    (primed.until > std::time::Instant::now()).then_some(primed.play)
+}
+
+pub fn play(sound: ShutterSound) {
+    if let Some(primed) = take_primed()
+        && primed.send(sound).is_ok()
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("shutter-sound".into())
+        .spawn(move || {
+            let played = crate::app_sounds::open_output()
+                .map_err(anyhow::Error::from)
+                .and_then(|(_stream, handle)| play_through(&handle, sound));
+            if let Err(error) = played {
+                tracing::warn!(?sound, %error, "shutter sound unavailable");
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the shutter sound");
     }
 }
 
@@ -193,7 +317,11 @@ mod tests {
 
     #[test]
     fn synthesized_sounds_are_short_audible_and_unclipped() {
-        for sound in [ShutterSound::Pop, ShutterSound::Subtle, ShutterSound::EightBit] {
+        for sound in [
+            ShutterSound::Pop,
+            ShutterSound::Subtle,
+            ShutterSound::EightBit,
+        ] {
             let samples = samples(sound).unwrap();
             let duration = samples.len() as f32 / SAMPLE_RATE as f32;
             assert!((0.03..0.25).contains(&duration), "{sound:?}: {duration}");
@@ -212,7 +340,10 @@ mod tests {
         assert_ne!(pop.len(), subtle.len());
         assert_ne!(pop.len(), eight.len());
         let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
-        assert!(rms(&subtle) < rms(&pop), "Subtle should be quieter than Pop");
+        assert!(
+            rms(&subtle) < rms(&pop),
+            "Subtle should be quieter than Pop"
+        );
     }
 
     #[test]
@@ -220,9 +351,82 @@ mod tests {
         use rodio::Source as _;
         let source = rodio::Decoder::new(std::io::Cursor::new(CUE)).unwrap();
         let original = source.total_duration();
-        let sped = rodio::Decoder::new(std::io::Cursor::new(CUE)).unwrap().speed(1.5);
+        let sped = rodio::Decoder::new(std::io::Cursor::new(CUE))
+            .unwrap()
+            .speed(1.5);
         assert!(sped.collect::<Vec<_>>().iter().any(|sample| *sample != 0));
         assert!(original.is_none_or(|duration| duration.as_millis() > 0));
+    }
+
+    #[test]
+    fn the_classic_shutter_decodes() {
+        let clip = clip(ShutterSound::Classic).unwrap();
+        assert!(clip.channels > 0 && clip.rate > 0);
+        assert!(clip.samples.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    fn aiff(channels: u16, bits: u16, rate: [u8; 10], pcm: &[u8]) -> Vec<u8> {
+        let mut comm = Vec::new();
+        comm.extend(channels.to_be_bytes());
+        comm.extend(
+            ((pcm.len() / channels as usize / bits.div_ceil(8) as usize) as u32).to_be_bytes(),
+        );
+        comm.extend(bits.to_be_bytes());
+        comm.extend(rate);
+        let mut ssnd = vec![0u8; 8];
+        ssnd.extend(pcm);
+        let mut body = b"AIFF".to_vec();
+        for (id, chunk) in [(b"COMM", comm), (b"SSND", ssnd)] {
+            body.extend(id);
+            body.extend((chunk.len() as u32).to_be_bytes());
+            body.extend(&chunk);
+            if chunk.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut file = b"FORM".to_vec();
+        file.extend((body.len() as u32).to_be_bytes());
+        file.extend(body);
+        file
+    }
+
+    #[test]
+    fn aiff_24_bit_stereo_reads_its_rate_and_samples() {
+        // 48000 Hz as an 80-bit extended float.
+        let rate = [0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0];
+        let pcm = [
+            0x40, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x7f, 0xff, 0xff, 0x80, 0x00, 0x00,
+        ];
+        let clip = read_aiff(&aiff(2, 24, rate, &pcm)).unwrap();
+        assert_eq!((clip.channels, clip.rate), (2, 48_000));
+        assert_eq!(clip.samples.len(), 4);
+        assert!((clip.samples[0] - 0.5).abs() < 1e-6);
+        assert!((clip.samples[1] + 0.5).abs() < 1e-6);
+        assert!((clip.samples[2] - 1.0).abs() < 1e-6);
+        assert!((clip.samples[3] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn aiff_16_bit_mono_and_junk() {
+        let rate = [0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0];
+        let clip = read_aiff(&aiff(1, 16, rate, &[0x40, 0x00, 0xc0, 0x00])).unwrap();
+        assert_eq!((clip.channels, clip.rate), (1, 44_100));
+        assert_eq!(clip.samples, vec![0.5, -0.5]);
+        assert!(read_aiff(b"RIFF....WAVE").is_none());
+        assert!(read_aiff(&[]).is_none());
+        let mut cut = aiff(1, 16, rate, &[0x40, 0x00]);
+        cut.truncate(30);
+        assert!(read_aiff(&cut).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_shutter_reads_when_present() {
+        if let Ok(bytes) = std::fs::read(SYSTEM_SHUTTER) {
+            let clip = read_aiff(&bytes).unwrap();
+            assert!(clip.rate >= 22_050 && clip.channels > 0);
+            assert!(clip.samples.iter().any(|sample| sample.abs() > 0.01));
+        }
     }
 
     #[test]

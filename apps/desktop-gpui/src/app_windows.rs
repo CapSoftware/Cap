@@ -2198,9 +2198,13 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    let screenshot = request.recording_mode == Mode::Screenshot;
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
+    }
+    if screenshot {
+        crate::screenshot_output::prime_shutter();
     }
 
     // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
@@ -2411,6 +2415,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::screenshot_output::release_shutter();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
