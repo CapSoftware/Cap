@@ -40,8 +40,6 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
-/// Frames start once the backdrop is on screen and the picker has gone, a
-/// frame later for the window server to catch up; at the latest after this.
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
@@ -60,6 +58,7 @@ const INDICATOR_INSET: f32 = 15.;
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
+pub(crate) const OVERLAY_EASE: (f32, f32, f32, f32) = (0.42, 0., 0.58, 1.);
 /// The longest the picker stays up after Start Capture when the session's
 /// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
@@ -194,16 +193,18 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         // The picker closes once the session's dim is on screen, so the
         // screen never shows a frame without one.
         Some(region) => {
-            open(region, target, phase, cx);
+            let first = first_frame(&region, cx);
+            // The backdrop ends it from its first frame on screen.
+            HANDING_OFF.store(true, Ordering::Release);
+            open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
             }
             if !cx.has_global::<SessionWindows>() {
+                HANDING_OFF.store(false, Ordering::Release);
                 app_windows::prepare_for_screenshot_capture(cx);
                 return;
             }
-            // The backdrop ends it from its first frame on screen.
-            HANDING_OFF.store(true, Ordering::Release);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(PICKER_HANDOFF).await;
                 cx.update(end_handoff);
@@ -225,9 +226,43 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     }
 }
 
+/// The region as it is beneath the picker when Start is pressed: the picker
+/// leaves it clear, and Cap's own panels do not exist yet.
+#[cfg(target_os = "macos")]
+fn first_frame(region: &Region, cx: &mut App) -> Option<Frame> {
+    let picker = cx
+        .global::<app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .find(|(display, _)| *display == region.display)
+        .map(|(_, handle)| *handle)?;
+    let number = picker
+        .update(cx, |_, window, _| platform::window_number(window))
+        .ok()
+        .flatten()?;
+    mac::grab_below(region.global(), u32::try_from(number).ok()?, &[])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn first_frame(_region: &Region, _cx: &mut App) -> Option<Frame> {
+    None
+}
+
 fn end_handoff(cx: &mut App) {
     if !HANDING_OFF.swap(false, Ordering::AcqRel) {
         return;
+    }
+    // The capture's dim shows and the picker's goes in one turn, so the
+    // window server swaps them on the same refresh.
+    if let Some(backdrop) = cx
+        .try_global::<SessionWindows>()
+        .and_then(|windows| windows.backdrop)
+        && let Some(native) = backdrop
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+    {
+        platform::set_panel_clear(&native, false);
     }
     app_windows::prepare_for_screenshot_capture(cx);
     // Closing the picker released Escape, which the session needs.
@@ -265,7 +300,7 @@ pub(crate) fn picker_dim_progress() -> Option<f32> {
         }
     };
     let t = since.elapsed().as_secs_f32() / OVERLAY_FADE.as_secs_f32();
-    (t < 1.).then(|| ease(t, (0.42, 0., 0.58, 1.)))
+    (t < 1.).then(|| ease(t, OVERLAY_EASE))
 }
 
 /// A CSS-style cubic bezier through (0,0) and (1,1).
@@ -676,6 +711,8 @@ struct Shared {
     /// AppKit can order them beneath the backdrop once Cap is active.
     panels: Mutex<Vec<u32>>,
     backdrop_shown: AtomicBool,
+    /// Wakes the UI as soon as a preview is ready, between its ticks.
+    wake: flume::Sender<()>,
     report: Mutex<Report>,
 }
 
@@ -738,12 +775,26 @@ struct AutoScroll {
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
 
+/// Cap's own frames start once the backdrop is on screen and the picker
+/// has gone, a frame later for the window server to catch up.
+fn wait_for_backdrop(shared: &Shared) {
+    let waiting = Instant::now();
+    while (!shared.backdrop_shown.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire))
+        && waiting.elapsed() < FIRST_GRAB_WAIT
+        && !shared.stop.load(Ordering::Acquire)
+    {
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    std::thread::sleep(FRAME_INTERVAL);
+}
+
 fn run_capture(
     region: Region,
     target: ScreenCaptureTarget,
     shared: Arc<Shared>,
     grabber: Grabber,
     preview_pixels: (u32, u32),
+    mut first: Option<Frame>,
 ) -> AnyDirection {
     let mut stitcher = AnyDirection::new(MAX_BYTES);
     let mut timings = Timings::default();
@@ -754,24 +805,23 @@ fn run_capture(
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
     let mut failed_grabs = 0u32;
-    let waiting = Instant::now();
-    while (!shared.backdrop_shown.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire))
-        && waiting.elapsed() < FIRST_GRAB_WAIT
-        && !shared.stop.load(Ordering::Acquire)
-    {
-        std::thread::sleep(Duration::from_millis(4));
-    }
-    std::thread::sleep(FRAME_INTERVAL);
+    let mut waited = false;
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
+        if first.is_none() && !waited {
+            wait_for_backdrop(&shared);
+            waited = true;
+        }
         let tick = Instant::now();
-        let below = shared.below_window.load(Ordering::Acquire);
-        let panels = shared
-            .panels
-            .lock()
-            .map(|panels| panels.clone())
-            .unwrap_or_default();
-        let frame = grabber.grab(&region, &target, below, &panels);
+        let frame = first.take().or_else(|| {
+            let below = shared.below_window.load(Ordering::Acquire);
+            let panels = shared
+                .panels
+                .lock()
+                .map(|panels| panels.clone())
+                .unwrap_or_default();
+            grabber.grab(&region, &target, below, &panels)
+        });
         let grabbed = tick.elapsed();
         let Some(frame) = frame else {
             failed_grabs = failed_grabs.saturating_add(1);
@@ -844,6 +894,7 @@ fn run_capture(
             if let Some(preview) = preview {
                 report.preview = Some(preview);
                 report.preview_generation += 1;
+                let _ = shared.wake.try_send(());
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
@@ -1279,6 +1330,8 @@ pub struct ScrollSession {
     grabber: Option<Grabber>,
     worker: Option<std::thread::JoinHandle<AnyDirection>>,
     preview_pixels: (u32, u32),
+    /// Grabbed beneath the picker at Start, before Cap's own panels exist.
+    first: Option<Frame>,
     phase: Phase,
     snapshot: Snapshot,
     auto: bool,
@@ -1305,15 +1358,16 @@ impl ScrollSession {
         let Some(grabber) = self.grabber.take() else {
             return;
         };
-        let (region, target, shared, preview_pixels) = (
+        let (region, target, shared, preview_pixels, first) = (
             self.region.clone(),
             self.target.clone(),
             self.shared.clone(),
             self.preview_pixels,
+            self.first.take(),
         );
         let worker = std::thread::Builder::new()
             .name("scrolling-capture".into())
-            .spawn(move || run_capture(region, target, shared, grabber, preview_pixels));
+            .spawn(move || run_capture(region, target, shared, grabber, preview_pixels, first));
         match worker {
             Ok(worker) => {
                 self.worker = Some(worker);
@@ -1413,11 +1467,18 @@ impl ScrollSession {
 struct SessionWindows {
     session: gpui::Entity<ScrollSession>,
     windows: Vec<gpui::AnyWindowHandle>,
+    backdrop: Option<gpui::AnyWindowHandle>,
 }
 
 impl Global for SessionWindows {}
 
-fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
+fn open(
+    region: Region,
+    target: ScreenCaptureTarget,
+    phase: Phase,
+    first: Option<Frame>,
+    cx: &mut App,
+) {
     let display = region.display_bounds;
     let selection = region.local;
     let controls_width = if phase == Phase::Ready {
@@ -1441,19 +1502,26 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
         ((frame.width * scale) as u32, (frame.height * scale) as u32)
     });
 
+    let (wake, woken) = flume::bounded(1);
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         auto: AtomicBool::new(false),
         below_window: std::sync::atomic::AtomicU32::new(0),
         panels: Mutex::new(Vec::new()),
         backdrop_shown: AtomicBool::new(false),
+        wake,
         report: Mutex::new(Report::default()),
     });
     let grabber = Grabber::new(cx);
     let session = cx.new(|cx: &mut Context<ScrollSession>| {
         let tick = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(UI_TICK).await;
+                let timer = cx.background_executor().timer(UI_TICK);
+                futures_util::future::select(
+                    std::pin::pin!(timer),
+                    std::pin::pin!(woken.recv_async()),
+                )
+                .await;
                 if this
                     .update(cx, |session, cx| session.read_report(cx))
                     .is_err()
@@ -1469,6 +1537,7 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
             grabber: Some(grabber),
             worker: None,
             preview_pixels,
+            first,
             phase: Phase::Ready,
             snapshot: Snapshot::default(),
             auto: false,
@@ -1485,11 +1554,13 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
     });
 
     let mut windows = Vec::new();
+    let mut backdrop = None;
     let level = platform::target_overlay_level();
-    if let Some(handle) = open_panel(display, false, level, cx, {
+    if let Some(handle) = open_panel(display, false, true, level, cx, {
         let session = session.clone();
         move |_, cx| Backdrop::new(session, cx)
     }) {
+        backdrop = Some(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
             .ok()
@@ -1501,21 +1572,25 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
         windows.push(handle.into());
     }
     if let Some((frame, _)) = preview_box
-        && let Some(handle) = open_panel(frame.offset(display), false, level, cx, {
+        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
             let session = session.clone();
             move |_, cx| Preview::new(session, cx)
         })
     {
         windows.push(handle.into());
     }
-    match open_panel(controls.offset(display), true, level, cx, {
+    match open_panel(controls.offset(display), true, false, level, cx, {
         let session = session.clone();
         move |_, cx| Bar::new(session, cx)
     }) {
         Some(handle) => windows.push(handle.into()),
         None => {
             tracing::error!("scrolling capture bar failed to open");
-            cx.set_global(SessionWindows { session, windows });
+            cx.set_global(SessionWindows {
+                session,
+                windows,
+                backdrop,
+            });
             cancel(cx);
             return;
         }
@@ -1524,6 +1599,7 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
     cx.set_global(SessionWindows {
         session: session.clone(),
         windows,
+        backdrop,
     });
     tracing::info!(
         x = region.local.x,
@@ -1597,7 +1673,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     let level = platform::target_overlay_level();
     let mut opened = Vec::new();
     if let Some(frame) = indicator_frame(region.local)
-        && let Some(handle) = open_panel(frame.offset(display), false, level, cx, {
+        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
             let session = session.clone();
             move |_, cx| Indicator::new(session, cx)
         })
@@ -1608,7 +1684,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
         .then(|| chip_frame(region.local))
         .flatten()
         .and_then(|frame| {
-            open_panel(frame.offset(display), true, level, cx, {
+            open_panel(frame.offset(display), true, false, level, cx, {
                 let session = session.clone();
                 move |_, cx| Chip::new(session, cx)
             })
@@ -1634,9 +1710,12 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     cx.global_mut::<SessionWindows>().windows.extend(opened);
 }
 
+/// `clear_while_handing_off` orders the panel in fully clear while the
+/// picker is still up; [`end_handoff`] shows it.
 fn open_panel<V: Render + 'static>(
     frame: Rect,
     takes_mouse: bool,
+    clear_while_handing_off: bool,
     level: isize,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -1690,6 +1769,9 @@ fn open_panel<V: Render + 'static>(
         let open = cx.update(|cx| handle.update(cx, |_, _, _| ()).is_ok());
         if !open {
             return;
+        }
+        if clear_while_handing_off && HANDING_OFF.load(Ordering::Acquire) {
+            platform::set_panel_clear(&native, true);
         }
         platform::place_overlay_panel(&native, frame.x, frame.y, frame.width, frame.height, level);
         cx.update(|cx| {
@@ -1929,12 +2011,13 @@ impl Backdrop {
 
 impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The picker's dim goes as this one draws its first frame on screen.
+        // The picker's dim hands over once this one's first frame on screen
+        // has been presented.
         if platform::window_is_visible(window) {
             let shared = &self.session.read(cx).shared;
             shared.backdrop_shown.store(true, Ordering::Release);
             if HANDING_OFF.load(Ordering::Acquire) {
-                cx.defer(end_handoff);
+                window.on_next_frame(|_, cx| cx.defer(end_handoff));
             }
         }
         let session = self.session.read(cx);
@@ -2020,7 +2103,8 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let image = session.preview.clone();
-        let side = session.preview_box.map_or(Side::Right, |(_, side)| side);
+        let preview_box = session.preview_box;
+        let side = preview_box.map_or(Side::Right, |(_, side)| side);
         if let Some(previous) = self.painted.take()
             && image
                 .as_ref()
@@ -2029,10 +2113,25 @@ impl Render for Preview {
             let _ = window.drop_image(previous);
         }
         self.painted = image.clone();
-        if image.is_some() && self.shown_at.is_none() {
+        let mut first_frame = false;
+        if image.is_some() && self.shown_at.is_none() && platform::window_is_visible(window) {
             self.shown_at = Some(Instant::now());
+            first_frame = true;
+            #[cfg(target_os = "macos")]
+            if let Some(native) = platform::native_window(window) {
+                // AppKit re-enters gpui as the alpha changes.
+                cx.defer(move |_| {
+                    platform::fade_in_native(&native, PREVIEW_FADE, PREVIEW_EASE, || {})
+                });
+                window.request_animation_frame();
+            }
         }
+        // macOS fades the whole window in; its first frame stays clear until
+        // the window's alpha has dropped.
         let fade = self.shown_at.map_or(0., |shown| {
+            if cfg!(target_os = "macos") {
+                return if first_frame { 0. } else { 1. };
+            }
             let t = shown.elapsed().as_secs_f32() / PREVIEW_FADE.as_secs_f32();
             if t < 1. {
                 window.request_animation_frame();
@@ -2042,8 +2141,7 @@ impl Render for Preview {
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);
-            let (box_width, box_height) = session
-                .preview_box
+            let (box_width, box_height) = preview_box
                 .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
                     (frame.width as f32, frame.height as f32)
                 });

@@ -1876,31 +1876,37 @@ mod mac {
         ns_window.orderFrontRegardless();
     }
 
+    /// A placed panel made fully clear, or opaque again, through the window
+    /// server. Two such flips in one turn land on the same screen refresh.
+    pub fn set_panel_clear(native: &NativeWindow, clear: bool) {
+        native.0.setAlphaValue(if clear { 0. } else { 1. });
+    }
+
     /// Shows a panel with `show`, fading it in from transparent through the
-    /// window server on an ease-in-out curve. The compositor runs the fade
-    /// from the moment the panel is ordered in; one drawn frame by frame
-    /// starts late, as a newly shown window presents its first frames late.
+    /// window server on the cubic bezier `curve`. The compositor runs the
+    /// fade at the display's rate from the moment it starts; one drawn frame
+    /// by frame starts late on a newly shown window and drops frames while
+    /// the window server is busy grabbing.
     pub fn fade_in_native(
         native: &NativeWindow,
         duration: std::time::Duration,
+        curve: (f32, f32, f32, f32),
         show: impl FnOnce(),
     ) {
         use objc2::{class, msg_send};
         let ns_window = &native.0;
         ns_window.setAlphaValue(0.);
         show();
+        let (x1, y1, x2, y2) = curve;
+        let timing =
+            objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
         unsafe {
             let context_class = class!(NSAnimationContext);
             let _: () = msg_send![context_class, beginGrouping];
             let context: *mut AnyObject = msg_send![context_class, currentContext];
             if !context.is_null() {
                 let _: () = msg_send![context, setDuration: duration.as_secs_f64()];
-                let name = NSString::from_str("easeInEaseOut");
-                let timing: *mut AnyObject =
-                    msg_send![class!(CAMediaTimingFunction), functionWithName: &*name];
-                if !timing.is_null() {
-                    let _: () = msg_send![context, setTimingFunction: timing];
-                }
+                let _: () = msg_send![context, setTimingFunction: &*timing];
             }
             let animator: *mut AnyObject = msg_send![&**ns_window, animator];
             if animator.is_null() {
@@ -3697,6 +3703,7 @@ mod stub {
         _level: isize,
     ) {
     }
+    pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
     pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
