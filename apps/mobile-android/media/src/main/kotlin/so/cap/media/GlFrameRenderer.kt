@@ -72,7 +72,7 @@ class GlFrameRenderer {
     private val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
     private val hold = Runnable {
-        repeatMissed()
+        pacer.repeatMissed(CaptureClock::nowNs, ::encode)
         if (encoder != null) scheduleHold()
     }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -268,7 +268,7 @@ class GlFrameRenderer {
         val source = source
         val clock = clock
         if (released || frames == null) return
-        if (pacer.repeats) repeatMissed()
+        if (pacer.repeats) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
         try {
             frames.updateTexImage()
         } catch (_: RuntimeException) {
@@ -280,13 +280,6 @@ class GlFrameRenderer {
         val time = clock.stamp(frames.timestamp, CaptureClock.nowNs())
         if (pacer.admit(time) && encode(time)) scheduleHold()
         show()
-    }
-
-    private fun repeatMissed() {
-        while (true) {
-            val time = pacer.held(CaptureClock.nowNs()) ?: return
-            if (!encode(time)) return
-        }
     }
 
     private fun encode(timeNs: Long): Boolean {
