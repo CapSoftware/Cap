@@ -143,6 +143,7 @@ pub struct ShadowWindow {
     shadow: Retained<CALayer>,
     mask: Retained<CAShapeLayer>,
     last: Option<(f64, f64, f64, f64, f32, bool)>,
+    last_size: Option<(f64, f64)>,
 }
 
 impl ShadowWindow {
@@ -195,6 +196,7 @@ impl ShadowWindow {
                 shadow,
                 mask,
                 last: None,
+                last_size: None,
             })
         }
     }
@@ -214,8 +216,12 @@ impl ShadowWindow {
         self.last = Some(key);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        unsafe {
-            let _: () = msg_send![&*self.child, setFrame: wanted, display: false];
+        let size = (frame.size.width, frame.size.height);
+        if self.last_size != Some(size) {
+            self.last_size = Some(size);
+            unsafe {
+                let _: () = msg_send![&*self.child, setFrame: wanted, display: false];
+            }
         }
         let (w, h) = (frame.size.width * scale, frame.size.height * scale);
         let shape = NSRect::new(
