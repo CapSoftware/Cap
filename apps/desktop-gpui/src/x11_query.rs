@@ -1,0 +1,168 @@
+//! What the X server says about the pointer and the keyboard right now, for
+//! the screenshot pickers: where the pointer is before it moves, and which
+//! keys are held as a capture is taken. A picker overlay can miss a key
+//! pressed before it opened, or one pressed while another window has focus
+//! (the self-timer lets clicks through).
+//!
+//! One connection is opened on first use and kept. On Wayland the X server
+//! (XWayland) only sees its own clients, so every answer is `None` there.
+
+use std::sync::Mutex;
+
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, Keycode, Window};
+use x11rb::rust_connection::RustConnection;
+
+struct Server {
+    connection: RustConnection,
+    root: Window,
+    escape: Option<Keycode>,
+}
+
+/// `None` inside once a connection failed: it is not retried.
+static SERVER: Mutex<Option<Option<Server>>> = Mutex::new(None);
+
+const XK_ESCAPE: u32 = 0xff1b;
+
+fn with_server<T>(query: impl FnOnce(&Server) -> Option<T>) -> Option<T> {
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return None;
+    }
+    let mut server = SERVER.lock().ok()?;
+    let server = server.get_or_insert_with(connect);
+    query(server.as_ref()?)
+}
+
+fn connect() -> Option<Server> {
+    let (connection, screen) = x11rb::connect(None)
+        .map_err(|error| tracing::debug!(%error, "x11 query: no X server"))
+        .ok()?;
+    let root = connection.setup().roots.get(screen)?.root;
+    let escape = keycode_for(&connection, XK_ESCAPE);
+    Some(Server {
+        connection,
+        root,
+        escape,
+    })
+}
+
+fn keycode_for(connection: &RustConnection, keysym: u32) -> Option<Keycode> {
+    let setup = connection.setup();
+    let (min, max) = (setup.min_keycode, setup.max_keycode);
+    let mapping = connection
+        .get_keyboard_mapping(min, max - min + 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    keycode_in(&mapping.keysyms, mapping.keysyms_per_keycode, min, keysym)
+}
+
+/// The first keycode whose keysyms include `keysym`, from a keyboard mapping
+/// that starts at `min` with `per` keysyms a keycode.
+fn keycode_in(keysyms: &[u32], per: u8, min: Keycode, keysym: u32) -> Option<Keycode> {
+    if per == 0 {
+        return None;
+    }
+    keysyms
+        .chunks(per as usize)
+        .position(|syms| syms.contains(&keysym))
+        .and_then(|index| u8::try_from(index).ok())
+        .and_then(|index| min.checked_add(index))
+}
+
+/// The pointer and the held modifiers and buttons, as the root window sees
+/// them.
+fn query_pointer() -> Option<(i16, i16, KeyButMask)> {
+    with_server(|server| {
+        let reply = server
+            .connection
+            .query_pointer(server.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((reply.root_x, reply.root_y, reply.mask))
+    })
+}
+
+/// Where the pointer is, in root window pixels.
+pub fn pointer() -> Option<(f64, f64)> {
+    query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+impl Held {
+    pub fn from_mask(mask: KeyButMask) -> Self {
+        Self {
+            shift: mask.contains(KeyButMask::SHIFT),
+            control: mask.contains(KeyButMask::CONTROL),
+            // Mod1 is Alt on every common keymap.
+            alt: mask.contains(KeyButMask::MOD1),
+        }
+    }
+}
+
+/// The modifier keys held right now.
+pub fn held() -> Option<Held> {
+    query_pointer().map(|(_, _, mask)| Held::from_mask(mask))
+}
+
+/// Whether Escape is held right now, whichever window has the keyboard.
+pub fn escape_held() -> bool {
+    with_server(|server| {
+        let escape = server.escape?;
+        let keys = server.connection.query_keymap().ok()?.reply().ok()?.keys;
+        Some(key_down(&keys, escape))
+    })
+    .unwrap_or(false)
+}
+
+/// Whether `keycode` is down in a `QueryKeymap` bit vector.
+fn key_down(keys: &[u8; 32], keycode: Keycode) -> bool {
+    keys[usize::from(keycode / 8)] & (1 << (keycode % 8)) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mask_names_the_held_modifiers() {
+        assert_eq!(Held::from_mask(KeyButMask::default()), Held::default());
+        let held = Held::from_mask(KeyButMask::SHIFT | KeyButMask::CONTROL);
+        assert!(held.shift && held.control && !held.alt);
+        let held = Held::from_mask(KeyButMask::MOD1 | KeyButMask::BUTTON1 | KeyButMask::LOCK);
+        assert_eq!(
+            held,
+            Held {
+                alt: true,
+                ..Held::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_keysym_is_found_by_its_keycode() {
+        // Keycodes 8, 9, 10 with two keysyms each; Escape on 9's second.
+        let keysyms = [0x61, 0x41, 0x62, XK_ESCAPE, 0x63, 0x43];
+        assert_eq!(keycode_in(&keysyms, 2, 8, XK_ESCAPE), Some(9));
+        assert_eq!(keycode_in(&keysyms, 2, 8, 0x41), Some(8));
+        assert_eq!(keycode_in(&keysyms, 2, 8, 0xffff), None);
+        assert_eq!(keycode_in(&keysyms, 0, 8, XK_ESCAPE), None);
+    }
+
+    #[test]
+    fn a_keycode_reads_its_bit() {
+        let mut keys = [0u8; 32];
+        keys[1] = 0b0000_0010; // keycode 9
+        assert!(key_down(&keys, 9));
+        assert!(!key_down(&keys, 8));
+        keys[31] = 0x80; // keycode 255
+        assert!(key_down(&keys, 255));
+    }
+}

@@ -6383,6 +6383,14 @@ impl OverlayWindow {
         }
     }
 
+    /// Linux has no glass to lend the still grabbed as the picker opened, so
+    /// the magnifier reads it here. Elsewhere the glass holds it.
+    fn opening_still(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        (!crate::overlay_backdrop::SUPPORTED)
+            .then(|| crate::capture_overlay::opening_backdrop(&self.display_id, cx))
+            .flatten()
+    }
+
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         (self.select.read(cx).recording_mode == Mode::Screenshot)
             .then(|| crate::capture_overlay::frozen_frame(&self.display_id, cx))
@@ -6442,7 +6450,11 @@ impl OverlayWindow {
             _ => pointer,
         };
         let loupe = (crosshair && settings.magnifier_enabled())
-            .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
+            .then(|| {
+                self.frozen_frame(cx)
+                    .or_else(|| self.backdrop.image())
+                    .or_else(|| self.opening_still(cx))
+            })
             .flatten()
             .and_then(|image| {
                 crate::capture_overlay::loupe(pointer, display, &image, label.clone())

@@ -51,16 +51,21 @@ pub const TIMER_CHOICES: [u32; 4] = [2, 5, 10, 15];
 
 /// Freezing grabs the display before the picker covers it, which needs a
 /// capture the overlay is not in yet: the same capture the picker's glass
-/// reads on macOS and Windows. Linux has no such capture.
-pub const FREEZE_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+/// reads on macOS and Windows, and an X11 grab on Linux. Not on Wayland.
+pub fn freeze_supported() -> bool {
+    crate::overlay_backdrop::still_supported()
+}
 
 /// The cursor is drawn into the image from the system's own cursor, which
 /// only macOS hands over here.
 pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
 
 /// The magnifier reads the same still of the desktop as the picker's glass,
-/// or the frozen frame.
-pub const MAGNIFIER_SUPPORTED: bool = crate::overlay_backdrop::SUPPORTED;
+/// or the frozen frame. Linux has no glass: it reads the frozen frame, or
+/// the still grabbed as the picker opened.
+pub fn magnifier_supported() -> bool {
+    crate::overlay_backdrop::still_supported()
+}
 
 /// The countdown overlay has to let clicks through so the user can set up
 /// the shot, which Linux overlays cannot do.
@@ -171,11 +176,11 @@ impl CaptureSettings {
 
     /// The magnifier needs the crosshair, the way the setting says.
     pub fn magnifier_enabled(&self) -> bool {
-        MAGNIFIER_SUPPORTED && self.magnifier && self.crosshair != CrosshairMode::Disabled
+        magnifier_supported() && self.magnifier && self.crosshair != CrosshairMode::Disabled
     }
 
     pub fn freeze_enabled(&self) -> bool {
-        FREEZE_SUPPORTED && self.freeze
+        freeze_supported() && self.freeze
     }
 
     pub fn cursor_enabled(&self) -> bool {
@@ -620,6 +625,12 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
     }
 }
 
+/// Whether a picker needs `grab` taken: where there is no glass (Linux) the
+/// still under a live picker only feeds the magnifier.
+pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
+    grab == OpeningGrab::Freeze || crate::overlay_backdrop::SUPPORTED || magnifier
+}
+
 /// Grab the screen before a Screenshot picker opens over it: to freeze it
 /// when the setting asks, and otherwise for the area picker's glass. True
 /// when a grab is under way: the picker opens once it is done, through
@@ -635,8 +646,10 @@ pub fn freeze_first(
 ) -> bool {
     let first = armed_timer(cx).is_none()
         && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty();
-    let Some(grab) = opening_grab(mode, recording_mode, CaptureSettings::load().freeze_enabled())
+    let settings = CaptureSettings::load();
+    let Some(grab) = opening_grab(mode, recording_mode, settings.freeze_enabled())
         .filter(|_| first)
+        .filter(|grab| opening_grab_needed(*grab, settings.magnifier_enabled()))
     else {
         return false;
     };
@@ -655,7 +668,8 @@ pub fn freeze_first(
     entry_mark("grab starting", cx);
     // Waiting for Cap's own windows to leave only pays for a freeze: the
     // glass takes its own capture instead, and the picker opens at once.
-    if settle && grab == OpeningGrab::Backdrop {
+    // Linux has no such capture, so its magnifier's still waits too.
+    if settle && grab == OpeningGrab::Backdrop && crate::overlay_backdrop::SUPPORTED {
         state(cx).freezing = false;
         return false;
     }
@@ -1195,7 +1209,9 @@ pub fn with_control(modifiers: gpui::Modifiers) -> gpui::Modifiers {
 pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
     #[cfg(target_os = "macos")]
     let global = pointer_location();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let global = crate::x11_query::pointer();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let global: Option<(f64, f64)> = None;
     let (x, y) = global?;
     let local = ((x - origin.0) as f32, (y - origin.1) as f32);

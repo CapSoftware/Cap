@@ -61,7 +61,7 @@ impl SettingsWindow {
     pub(super) fn render_capture_settings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = CaptureSettings::load();
         let mut capture_rows = Vec::new();
-        if capture::FREEZE_SUPPORTED {
+        if capture::freeze_supported() {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::freeze_label(),
                 Some(tr::capture_overlay::settings::freeze_description()),
@@ -137,7 +137,7 @@ impl SettingsWindow {
             None,
             crosshair.into_any_element(),
         )];
-        if capture::MAGNIFIER_SUPPORTED {
+        if capture::magnifier_supported() {
             // The stored choice, live whatever the crosshair: the magnifier
             // only shows with the crosshair on, which the help line says.
             crosshair_rows.push(self.setting_row(
