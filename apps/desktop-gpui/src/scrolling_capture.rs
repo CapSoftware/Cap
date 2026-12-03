@@ -37,6 +37,9 @@ const GUIDE_SHOWN: &str = "guideShown";
 const LARGE_LINES: usize = 20_000;
 const MAX_BYTES: usize = 640 * 1024 * 1024;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// How long one Wayland frame request may take before it counts as lost.
+#[cfg(target_os = "linux")]
+const WAYLAND_GRAB_TIMEOUT: Duration = Duration::from_secs(3);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
@@ -1150,6 +1153,32 @@ impl Grabber {
         _below: u32,
         _panels: &[u32],
     ) -> Option<Frame> {
+        // Wayland: each frame is a portal request, which must not hold the
+        // session up if the desktop never answers it.
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            let started = Instant::now();
+            let image = self
+                .runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        WAYLAND_GRAB_TIMEOUT,
+                        cap_recording::screenshot::capture_screenshot(target.clone()),
+                    )
+                    .await
+                })
+                .map_err(|_| anyhow::anyhow!("no answer in {:?}", WAYLAND_GRAB_TIMEOUT))
+                .and_then(|grabbed| grabbed)
+                .inspect_err(|error| tracing::info!("scrolling capture grab failed: {error:#}"))
+                .ok()?
+                .to_rgba8();
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "scrolling capture grabbed a frame"
+            );
+            let (width, height) = image.dimensions();
+            return Frame::new(width, height, image.into_raw());
+        }
         let image = self
             .runtime
             .block_on(cap_recording::screenshot::capture_screenshot(
