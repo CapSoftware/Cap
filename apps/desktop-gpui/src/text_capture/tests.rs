@@ -382,7 +382,7 @@ fn every_known_recognition_language_has_a_name_without_the_locale_database() {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[test]
 fn every_recognition_language_shows_a_name_in_alphabetical_order() {
     let options = language_options();
