@@ -245,6 +245,10 @@ pub fn frame_value(tween: &mut Tween, cx: &App) -> f32 {
 pub struct Driver {
     until: Option<Instant>,
     task: Option<Task<()>>,
+    /// [`Driver::keep_moving`]'s deadline, shared with its task; `None` once
+    /// that task has stopped.
+    moving_until: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
+    moving_task: Option<Task<()>>,
 }
 
 impl Driver {
@@ -277,6 +281,32 @@ impl Driver {
             }
         }));
         cx.notify();
+    }
+
+    /// For motion timed by hand rather than by a [`Tween`]: call it from a
+    /// render that is still moving. The view keeps redrawing at the display
+    /// rate and stops [`DRIVE_MARGIN`] after the last such render.
+    pub fn keep_moving<V: 'static>(&mut self, cx: &mut Context<V>) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let running = self.moving_until.get().is_some() && self.moving_task.is_some();
+        self.moving_until.set(Some(Instant::now() + DRIVE_MARGIN));
+        if running {
+            return;
+        }
+        let until = self.moving_until.clone();
+        self.moving_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DRIVE_INTERVAL).await;
+                if until.get().is_none_or(|until| Instant::now() >= until)
+                    || this.update(cx, |_, cx| cx.notify()).is_err()
+                {
+                    until.set(None);
+                    break;
+                }
+            }
+        }));
     }
 }
 

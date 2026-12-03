@@ -429,6 +429,7 @@ impl OverlayWindow {
             return None;
         }
         window.request_animation_frame();
+        self.frames.keep_moving(cx);
         Some(
             div()
                 .absolute()

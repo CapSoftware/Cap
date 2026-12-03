@@ -2086,6 +2086,8 @@ struct Preview {
     session: gpui::Entity<ScrollSession>,
     painted: Option<Arc<RenderImage>>,
     shown_at: Option<Instant>,
+    /// Redraws at the display rate while the fade runs (it is never key).
+    frames: crate::motion::Driver,
 }
 
 impl Preview {
@@ -2095,6 +2097,7 @@ impl Preview {
             session,
             painted: None,
             shown_at: None,
+            frames: crate::motion::Driver::default(),
         }
     }
 }
@@ -2128,6 +2131,7 @@ impl Render for Preview {
         }
         // macOS fades the whole window in; its first frame stays clear until
         // the window's alpha has dropped.
+        let mut moving = false;
         let fade = self.shown_at.map_or(0., |shown| {
             if cfg!(target_os = "macos") {
                 return if first_frame { 0. } else { 1. };
@@ -2135,9 +2139,13 @@ impl Render for Preview {
             let t = shown.elapsed().as_secs_f32() / PREVIEW_FADE.as_secs_f32();
             if t < 1. {
                 window.request_animation_frame();
+                moving = true;
             }
             ease(t, PREVIEW_EASE)
         });
+        if moving {
+            self.frames.keep_moving(cx);
+        }
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);

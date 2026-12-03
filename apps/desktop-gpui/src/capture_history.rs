@@ -1174,6 +1174,8 @@ struct Press {
 }
 
 pub struct HistoryView {
+    /// Redraws at the display rate while the band moves (it is never key).
+    frames: crate::motion::Driver,
     focus: FocusHandle,
     display: scap_targets::Display,
     prefs: Prefs,
@@ -1242,6 +1244,7 @@ impl HistoryView {
         })
         .detach();
         let mut view = Self {
+            frames: crate::motion::Driver::default(),
             focus,
             display,
             prefs: Prefs::load(),
@@ -2394,6 +2397,7 @@ impl Render for HistoryView {
         if self.spring.is_some() {
             if self.spring_give().is_some() {
                 window.request_animation_frame();
+                self.frames.keep_moving(cx);
             } else {
                 self.spring = None;
             }
@@ -2401,6 +2405,7 @@ impl Render for HistoryView {
         if self.coast.is_some() {
             if self.step_coast() {
                 window.request_animation_frame();
+                self.frames.keep_moving(cx);
             }
             self.follow_pointer(cx);
         }
@@ -2416,6 +2421,7 @@ impl Render for HistoryView {
         let (lift, opacity, moving) = self.content_pose();
         if moving {
             window.request_animation_frame();
+            self.frames.keep_moving(cx);
         }
 
         let shown = self.shown();

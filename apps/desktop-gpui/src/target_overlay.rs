@@ -1583,6 +1583,9 @@ enum AreaDrag {
 
 /// One display's overlay.
 pub struct OverlayWindow {
+    /// Redraws at the display rate while something moves: the overlay is
+    /// not key until it is clicked.
+    frames: crate::motion::Driver,
     theme: Theme,
     select: Entity<TargetSelect>,
     display_id: DisplayId,
@@ -1818,6 +1821,7 @@ impl OverlayWindow {
         );
 
         let mut overlay = Self {
+            frames: crate::motion::Driver::default(),
             theme,
             select,
             display_id: display.id(),
@@ -2342,6 +2346,7 @@ impl Render for OverlayWindow {
             // The ring retracts smoothly: one step per frame, not per tick.
             if countdown.display == self.display_id {
                 window.request_animation_frame();
+                self.frames.keep_moving(cx);
             }
             return div()
                 .id("overlay-countdown-root")
@@ -3015,6 +3020,7 @@ impl OverlayWindow {
                     target
                 } else {
                     window.request_animation_frame();
+                    self.frames.keep_moving(cx);
                     area_between(from, target, t)
                 }
             }
@@ -4216,6 +4222,9 @@ impl OverlayWindow {
         let visible = self.recording_area || interacting || self.is_active_display(window, cx);
         let crop = self.crop;
         let shown = self.displayed_crop(window);
+        if self.reshape.is_some() {
+            self.frames.keep_moving(cx);
+        }
         let min = area_min_size(self.select.read(cx).recording_mode);
         let valid = crop.is_some_and(|crop| crop.is_valid_for(min));
         let interactive = !self.recording_area;
@@ -4331,6 +4340,7 @@ impl OverlayWindow {
             let fade = crate::scrolling_capture::picker_dim_progress();
             if fade.is_some() {
                 window.request_animation_frame();
+                self.frames.keep_moving(cx);
             }
             crate::scrolling_capture::DIM.opacity(fade.unwrap_or(1.))
         } else if self.all_in_one_shown(cx) {
