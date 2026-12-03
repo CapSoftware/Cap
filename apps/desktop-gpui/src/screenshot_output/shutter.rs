@@ -283,8 +283,8 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
 /// The output every screenshot sound plays through, kept open while sounds
 /// keep coming: the picker opens it, so the shutter does not wait on a device,
 /// and the card's Copy and Save and text recognition right after reuse it.
-static OUTPUT: std::sync::Mutex<Option<(u64, std::sync::mpsc::Sender<Cue>)>> =
-    std::sync::Mutex::new(None);
+static OUTPUT: std::sync::Mutex<OutputSlot> = std::sync::Mutex::new(None);
+type OutputSlot = Option<(u64, std::sync::mpsc::Sender<Cue>)>;
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How long the output stays open after its last sound, or with a picker up.
@@ -292,8 +292,13 @@ const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Opens the output as a screenshot picker appears.
 pub fn prime_shutter() {
-    if super::OutputSettings::load().play_sounds {
-        output();
+    if !super::OutputSettings::load().play_sounds {
+        return;
+    }
+    if let Ok(mut slot) = OUTPUT.lock()
+        && opened(&mut slot).is_none()
+    {
+        tracing::warn!("could not start the screenshot sound output");
     }
 }
 
@@ -310,34 +315,39 @@ pub fn play(sound: ShutterSound) {
     send(Cue::Shutter(sound));
 }
 
+/// Sends while holding the output's lock. A worker retires under the same
+/// lock, so a sound never reaches one that has stopped reading.
 fn send(cue: Cue) {
+    let Ok(mut slot) = OUTPUT.lock() else {
+        tracing::warn!(?cue, "screenshot sound unavailable: output lock poisoned");
+        return;
+    };
     for _ in 0..2 {
-        let Some(output) = output() else {
+        let Some(sender) = opened(&mut slot) else {
             break;
         };
-        if output.send(cue).is_ok() {
+        if sender.send(cue).is_ok() {
             return;
         }
-        // The output closed between the lookup and the send: open another.
-        release_shutter();
+        // Its worker could not open a device and stopped: start another.
+        slot.take();
     }
     tracing::warn!(?cue, "screenshot sound unavailable: no output");
 }
 
-fn output() -> Option<std::sync::mpsc::Sender<Cue>> {
-    let mut slot = OUTPUT.lock().ok()?;
-    if let Some((_, sender)) = slot.as_ref() {
-        return Some(sender.clone());
+/// The running output's sender, starting one if none is running.
+fn opened(slot: &mut OutputSlot) -> Option<&std::sync::mpsc::Sender<Cue>> {
+    if slot.is_none() {
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (sender, cues) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("screenshot-sounds".into())
+            .spawn(move || run_output(generation, cues))
+            .map_err(|error| tracing::warn!(%error, "could not start the screenshot sound output"))
+            .ok()?;
+        *slot = Some((generation, sender));
     }
-    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (sender, cues) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("screenshot-sounds".into())
-        .spawn(move || run_output(generation, cues))
-        .map_err(|error| tracing::warn!(%error, "could not start the screenshot sound output"))
-        .ok()?;
-    *slot = Some((generation, sender.clone()));
-    Some(sender)
+    slot.as_ref().map(|(_, sender)| sender)
 }
 
 fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
@@ -366,13 +376,23 @@ fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
                 Err(error) => tracing::warn!(?cue, %error, "screenshot sound unavailable"),
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                retire(generation);
-                // A sender taken just before retiring may still have sent.
+                // Retire under the lock every send holds, then play whatever
+                // arrived before it: nothing can be sent after this.
+                let Ok(mut slot) = OUTPUT.lock() else {
+                    break;
+                };
+                if slot
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == generation)
+                {
+                    slot.take();
+                }
                 while let Ok(cue) = cues.try_recv() {
                     if let Ok(length) = start(&handle, cue) {
                         playing_until = playing_until.max(std::time::Instant::now() + length);
                     }
                 }
+                drop(slot);
                 break;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
