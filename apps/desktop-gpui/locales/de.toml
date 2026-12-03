@@ -5040,13 +5040,14 @@ clear_history = "Verlauf leeren..."
 clear_title = "Aufnahmeverlauf leeren?"
 copy = "Kopieren"
 days_ago = { one = "vor {count} Tag", other = "vor {count} Tagen" }
+disabled = "Der Aufnahmeverlauf ist deaktiviert."
 dont_ask = "Nicht mehr nachfragen"
 hours_ago = { one = "vor {count} Stunde", other = "vor {count} Stunden" }
 just_now = "Gerade eben"
 keep_history = "Verlauf behalten"
 minutes_ago = { one = "vor {count} Minute", other = "vor {count} Minuten" }
 nothing_to_restore = "Keine Dateien zum Wiederherstellen..."
-open_editor = "Im Editor öffnen..."
+open_editor = "Anmerkungswerkzeug öffnen..."
 pin = "Auf dem Bildschirm anheften"
 preview = "Vorschau"
 recordings = "Aufnahmen"

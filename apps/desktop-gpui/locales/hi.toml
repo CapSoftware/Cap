@@ -5040,13 +5040,14 @@ clear_history = "इतिहास साफ़ करें..."
 clear_title = "कैप्चर इतिहास साफ़ करें?"
 copy = "कॉपी करें"
 days_ago = { one = "{count} दिन पहले", other = "{count} दिन पहले" }
+disabled = "कैप्चर इतिहास बंद है।"
 dont_ask = "दोबारा न पूछें"
 hours_ago = { one = "{count} घंटा पहले", other = "{count} घंटे पहले" }
 just_now = "अभी-अभी"
 keep_history = "इतिहास रखें"
 minutes_ago = { one = "{count} मिनट पहले", other = "{count} मिनट पहले" }
 nothing_to_restore = "वापस लाने के लिए कोई फ़ाइल नहीं..."
-open_editor = "एडिटर में खोलें..."
+open_editor = "एनोटेशन टूल खोलें..."
 pin = "स्क्रीन पर पिन करें"
 preview = "प्रीव्यू"
 recordings = "रिकॉर्डिंग"

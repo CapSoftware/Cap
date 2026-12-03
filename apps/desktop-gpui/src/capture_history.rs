@@ -259,6 +259,48 @@ pub fn visible(mut items: Vec<HistoryItem>, prefs: &Prefs, now_millis: f64) -> V
     items
 }
 
+/// What Restore Last finds in history.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Restorable {
+    /// Keep History is Never; say [`disabled_message`].
+    Disabled,
+    /// Nothing in the window, or all of it removed or cleared.
+    Empty,
+    Item(HistoryItem),
+}
+
+/// The newest item the band would show.
+#[allow(dead_code)]
+pub fn latest(items: Vec<HistoryItem>, prefs: &Prefs, now_millis: f64) -> Restorable {
+    if prefs.since(now_millis).is_none() {
+        return Restorable::Disabled;
+    }
+    visible(items, prefs, now_millis)
+        .into_iter()
+        .next()
+        .map_or(Restorable::Empty, Restorable::Item)
+}
+
+/// The newest capture Restore Last can bring back, read from the library and
+/// the saved history settings, so it survives a relaunch. Retention, Clear
+/// History and removed items apply as in the band. Blocking: call it off the
+/// main thread, then hand an item to [`restore`].
+#[allow(dead_code)]
+pub fn latest_restorable() -> Restorable {
+    let prefs = Prefs::load();
+    let now = now_millis();
+    // The newest visible item is at most one past the removed ones.
+    let items = scan(&prefs, now, prefs.hidden.len() + 1);
+    latest(items, &prefs, now)
+}
+
+/// What Restore Last says when history is off.
+#[allow(dead_code)]
+pub fn disabled_message() -> &'static str {
+    tr::capture_history::disabled()
+}
+
 pub fn filtered(items: &[HistoryItem], filter: Filter) -> Vec<usize> {
     items
         .iter()
@@ -440,13 +482,11 @@ fn now_millis() -> f64 {
 
 /// Library items inside the retention window, before the hidden list is
 /// applied. Blocking: runs off the main thread.
-fn scan(prefs: &Prefs, now: f64) -> Vec<HistoryItem> {
+/// `limit` counts removed items too, since they are dropped after the scan.
+fn scan(prefs: &Prefs, now: f64, limit: usize) -> Vec<HistoryItem> {
     let Some(since) = prefs.since(now) else {
         return Vec::new();
     };
-    // Hidden items are dropped after the scan, so they must not use up the
-    // band's slots.
-    let limit = MAX_ITEMS + prefs.hidden.len();
     let screenshots = library::screenshots_since(since, limit)
         .into_iter()
         .map(|item| HistoryItem {
@@ -1245,7 +1285,12 @@ impl HistoryView {
             let now = now_millis();
             let items = cx
                 .background_executor()
-                .spawn(async move { scan(&prefs, now) })
+                .spawn(async move {
+                    // Hidden items are dropped after the scan, so they must
+                    // not use up the band's slots.
+                    let limit = MAX_ITEMS + prefs.hidden.len();
+                    scan(&prefs, now, limit)
+                })
                 .await;
             this.update(cx, |view, cx| {
                 if view.scan != generation {
@@ -2837,6 +2882,43 @@ mod tests {
     }
 
     #[test]
+    fn restore_last_takes_the_newest_item_the_band_would_show() {
+        let prefs = Prefs::default();
+        let newest = |prefs: &Prefs| match latest(sample(), prefs, NOW) {
+            Restorable::Item(item) => names(&[item]),
+            other => panic!("expected an item, got {other:?}"),
+        };
+        assert_eq!(newest(&prefs), ["shot-1h"]);
+
+        let hidden = vec![PathBuf::from("/lib/shot-1h.cap")];
+        let prefs = Prefs { hidden, ..prefs };
+        assert_eq!(newest(&prefs), ["instant-5h"]);
+    }
+
+    #[test]
+    fn restore_last_says_disabled_or_empty() {
+        let never = Prefs {
+            keep: Keep::Never,
+            ..Prefs::default()
+        };
+        assert_eq!(latest(sample(), &never, NOW), Restorable::Disabled);
+        assert_eq!(latest(Vec::new(), &never, NOW), Restorable::Disabled);
+
+        let cleared = Prefs {
+            cleared_at: Some(NOW),
+            ..Prefs::default()
+        };
+        assert_eq!(latest(sample(), &cleared, NOW), Restorable::Empty);
+        assert_eq!(
+            latest(Vec::new(), &Prefs::default(), NOW),
+            Restorable::Empty
+        );
+
+        let only_old = vec![item(Kind::Screenshot, "shot-500h", 500.)];
+        assert_eq!(latest(only_old, &Prefs::default(), NOW), Restorable::Empty);
+    }
+
+    #[test]
     fn filters_split_screenshots_from_recordings_in_order() {
         let items = visible(
             sample(),
@@ -3101,6 +3183,7 @@ mod tests {
             (tr::capture_history::screenshots(), "Screenshots"),
             (tr::capture_history::recordings(), "Recordings"),
             (tr::capture_history::restore(), "Restore"),
+            (disabled_message(), "Capture History is disabled."),
             (tr::capture_history::keep_history(), "Keep History"),
             (tr::capture_history::clear_history(), "Clear History..."),
             (tr::capture_history::clear_title(), "Clear capture history?"),
@@ -3109,7 +3192,10 @@ mod tests {
                 "Your screenshots and recordings stay in your library.",
             ),
             (tr::capture_history::clear_all(), "Clear All"),
-            (tr::capture_history::open_editor(), "Open in Editor..."),
+            (
+                tr::capture_history::open_editor(),
+                "Open Annotation Tool...",
+            ),
             (tr::capture_history::pin(), "Pin to the Screen"),
             (tr::capture_history::preview(), "Preview"),
             (tr::capture_history::space_key(), "Space"),

@@ -5042,13 +5042,14 @@ clear_history = "Clear History..."
 clear_title = "Clear capture history?"
 copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
+disabled = "Capture History is disabled."
 dont_ask = "Don't ask for confirmation"
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
 keep_history = "Keep History"
 minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
 nothing_to_restore = "No files to restore..."
-open_editor = "Open in Editor..."
+open_editor = "Open Annotation Tool..."
 pin = "Pin to the Screen"
 preview = "Preview"
 recordings = "Recordings"

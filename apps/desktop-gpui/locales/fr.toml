@@ -5040,13 +5040,14 @@ clear_history = "Effacer l'historique..."
 clear_title = "Effacer l'historique des captures ?"
 copy = "Copier"
 days_ago = { one = "il y a {count} jour", many = "il y a {count} de jours", other = "il y a {count} jours" }
+disabled = "L'historique des captures est désactivé."
 dont_ask = "Ne plus demander"
 hours_ago = { one = "il y a {count} heure", many = "il y a {count} d'heures", other = "il y a {count} heures" }
 just_now = "À l'instant"
 keep_history = "Conserver l'historique"
 minutes_ago = { one = "il y a {count} minute", many = "il y a {count} de minutes", other = "il y a {count} minutes" }
 nothing_to_restore = "Aucun fichier à restaurer..."
-open_editor = "Ouvrir dans l'éditeur..."
+open_editor = "Ouvrir l'outil d'annotation..."
 pin = "Épingler à l'écran"
 preview = "Aperçu"
 recordings = "Enregistrements"
