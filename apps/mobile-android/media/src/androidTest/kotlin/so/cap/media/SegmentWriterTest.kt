@@ -241,6 +241,37 @@ class SegmentWriterTest {
     }
 
     @Test
+    fun withheldEndOfInputKeepsWhatDrainedBeforeTheDeadline() {
+        val directory = directory("withheld-end-of-input")
+        val segments = Collections.synchronizedList(ArrayList<Segment>())
+        val format = VideoFormat(320, 568, 30, 500_000)
+        val writer =
+            SegmentWriter(
+                directory,
+                format,
+                false,
+                onSegment = { segments += it },
+                onFailure = {},
+                videoEndOfInput = VideoEndOfInput.WITHHOLD,
+            )
+        val surface = PatternSurface(writer.inputSurface, format.width, format.height)
+        for (frame in 0 until 90) surface.draw(frame, (frame + 1) * 1_000_000_000L / 30)
+        val finished = CompletableFuture<Result<Double>>()
+        writer.finish(null, finished::complete)
+
+        val failure =
+            checkNotNull(
+                finished.get(120, TimeUnit.SECONDS).exceptionOrNull() as? SegmentWriterException
+            )
+        surface.release()
+
+        assertEquals(SegmentWriterException.Reason.UNFINISHED, failure.reason)
+        assertTrue(failure.keptSeconds > 1.0)
+        val recording = Recording(directory, segments.toList(), emptyList(), failure.keptSeconds)
+        assertEquals(failure.keptSeconds, recording.length(SegmentTrack.VIDEO), 0.1)
+    }
+
+    @Test
     fun finishBeforeAnyFrameReportsNothingRecorded() {
         val segments = Collections.synchronizedList(ArrayList<Segment>())
         val writer =

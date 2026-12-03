@@ -27,6 +27,7 @@ internal class VideoEncoder(
     private val onSample: (data: ByteArray, timeUs: Long, sync: Boolean) -> Unit,
     private val onEnd: () -> Unit,
     private val onError: (IllegalStateException) -> Unit,
+    private val endOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
 ) {
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     @Volatile private var released = false
@@ -98,7 +99,7 @@ internal class VideoEncoder(
     }
 
     fun finish() {
-        codec.signalEndOfInputStream()
+        if (endOfInput == VideoEndOfInput.SIGNAL) codec.signalEndOfInputStream()
     }
 
     fun release() {
