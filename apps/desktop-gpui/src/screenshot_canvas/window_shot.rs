@@ -70,11 +70,12 @@ fn adopt_with(
         0.
     };
     next.background.rounding = 0.;
-    next.background.source = match (meta.background.as_str(), wallpaper(bundle)) {
-        ("wallpaper", Some(path)) => BackgroundSource::Image {
+    let wallpaper = (meta.background == "wallpaper").then(|| wallpaper(bundle)).flatten();
+    next.background.source = match wallpaper {
+        Some(path) => BackgroundSource::Image {
             path: Some(path.to_string_lossy().into_owned()),
         },
-        _ => BackgroundSource::Color {
+        None => BackgroundSource::Color {
             value: [255, 255, 255],
             alpha: 0,
         },
