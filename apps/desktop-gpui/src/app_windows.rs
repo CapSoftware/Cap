@@ -1162,11 +1162,14 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
-    hide_main_window_then(cx, || {});
+    hide_main_window_then(cx, |_| {});
 }
 
 /// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
-pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
+pub(crate) fn hide_main_window_then(
+    cx: &mut App,
+    then: impl FnOnce(&mut gpui::AsyncApp) + 'static,
+) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1191,7 +1194,7 @@ pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static)
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
-        then();
+        then(cx);
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
@@ -8810,6 +8813,7 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         return;
     }
 
+    let source = screenshot_editor::start_source_load(key.clone(), cx);
     let (bounds, display_id) = screenshot_editor_placement(
         crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
             size(
@@ -8897,11 +8901,16 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         {
             platform::show_native(native);
         }
-        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
+        cx.update(|cx| {
+            bring_screenshot_editor_forward(handle, cx);
+            handle
+                .update(cx, |view, window, cx| view.window_now_shown(window, cx))
+                .ok();
+        });
     })
     .detach();
     prewarm_shared_wgpu_device(cx);
-    screenshot_editor::load_screenshot_project(key, handle, cx);
+    screenshot_editor::load_screenshot_project(source, handle, cx);
 }
 
 fn bring_screenshot_editor_forward(handle: WindowHandle<ScreenshotEditorWindow>, cx: &mut App) {
