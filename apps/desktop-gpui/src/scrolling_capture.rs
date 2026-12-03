@@ -40,7 +40,9 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
-const FIRST_GRAB_DELAY: Duration = Duration::from_millis(200);
+/// Frames start once the backdrop is on screen and the picker has gone, a
+/// frame later for the window server to catch up; at the latest after this.
+const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
 const PILL_HEIGHT: f32 = 32.;
@@ -663,6 +665,7 @@ struct Shared {
     /// Cap's panels inside the region: left out of the frames by number, as
     /// AppKit can order them beneath the backdrop once Cap is active.
     panels: Mutex<Vec<u32>>,
+    backdrop_shown: AtomicBool,
     report: Mutex<Report>,
 }
 
@@ -741,7 +744,14 @@ fn run_capture(
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
     let mut failed_grabs = 0u32;
-    std::thread::sleep(FIRST_GRAB_DELAY);
+    let waiting = Instant::now();
+    while (!shared.backdrop_shown.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire))
+        && waiting.elapsed() < FIRST_GRAB_WAIT
+        && !shared.stop.load(Ordering::Acquire)
+    {
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    std::thread::sleep(FRAME_INTERVAL);
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
         let tick = Instant::now();
@@ -1426,6 +1436,7 @@ fn open(region: Region, target: ScreenCaptureTarget, phase: Phase, cx: &mut App)
         auto: AtomicBool::new(false),
         below_window: std::sync::atomic::AtomicU32::new(0),
         panels: Mutex::new(Vec::new()),
+        backdrop_shown: AtomicBool::new(false),
         report: Mutex::new(Report::default()),
     });
     let grabber = Grabber::new(cx);
@@ -1884,8 +1895,12 @@ impl Backdrop {
 impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The picker's dim goes as this one draws its first frame on screen.
-        if HANDING_OFF.load(Ordering::Acquire) && platform::window_is_visible(window) {
-            cx.defer(end_handoff);
+        if platform::window_is_visible(window) {
+            let shared = &self.session.read(cx).shared;
+            shared.backdrop_shown.store(true, Ordering::Release);
+            if HANDING_OFF.load(Ordering::Acquire) {
+                cx.defer(end_handoff);
+            }
         }
         let session = self.session.read(cx);
         let display = session.region.display_bounds;
