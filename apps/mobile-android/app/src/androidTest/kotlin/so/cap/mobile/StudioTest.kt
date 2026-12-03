@@ -415,7 +415,11 @@ class StudioTest {
                     items,
                     scope,
                     onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
-                    onFinished = {},
+                    onFinished = {
+                        second.completeExceptionally(
+                            AssertionError("The batch finished before its second export: $it")
+                        )
+                    },
                 )
         }
         runBlocking { second.await() }
@@ -447,7 +451,12 @@ class StudioTest {
                 items,
                 scope,
                 onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
-                onFinished = { finished.complete(it) },
+                onFinished = {
+                    second.completeExceptionally(
+                        AssertionError("The batch finished before its second export: $it")
+                    )
+                    finished.complete(it)
+                },
             )
         }
         runBlocking {
