@@ -674,8 +674,11 @@ fn noisy_pixelate(
                 color[channel] = if channel == 3 {
                     average as u8
                 } else {
-                    (average + redact_noise(seed, bx / block, by / block, channel as u32))
-                        .clamp(0, 255) as u8
+                    // Red and blue share their noise, so BGRA (preview) and RGBA
+                    // (export) bytes redact to the same colours.
+                    let key = if channel == 2 { 0 } else { channel as u32 };
+                    (average + redact_noise(seed, bx / block, by / block, key)).clamp(0, 255)
+                        as u8
                 };
             }
             for y in by..by + bh {
@@ -785,6 +788,26 @@ mod tests {
         let spread: std::collections::HashSet<i32> =
             (0..64).map(|x| redact_noise(3, x, 0, 0)).collect();
         assert!(spread.len() > 16);
+    }
+
+    #[test]
+    fn bgra_and_rgba_bytes_redact_to_the_same_colours() {
+        let rgba = gradient(32, 32);
+        let swap = |bytes: &[u8]| -> Vec<u8> {
+            bytes
+                .chunks_exact(4)
+                .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+                .collect()
+        };
+        let bgra = swap(&rgba);
+        for redaction in [Redaction::NoisyPixelate, Redaction::SecureBlur] {
+            let run = |bytes: &[u8]| {
+                redact_filter(bytes, 32, 32, (0, 0, 32, 32), redaction, 8., 9)
+                    .unwrap()
+                    .into_raw()
+            };
+            assert_eq!(swap(&run(&bgra)), run(&rgba), "{redaction:?}");
+        }
     }
 
     #[test]
