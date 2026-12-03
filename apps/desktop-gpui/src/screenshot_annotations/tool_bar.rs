@@ -212,14 +212,14 @@ fn hex_hsla(value: &str) -> Hsla {
 impl ScreenshotEditorWindow {
     /// Puts the pen's own cursor up while Draw or the highlighter is over bare canvas.
     pub(super) fn show_pen_cursor(&self) {
-        let Some(size) = tools::pen_cursor_size(
+        let Some((width, height)) = tools::pen_cursor_size(
             self.tool,
             self.annotation_state.tools.stroke_width,
             f64::from(self.annotation_scale().unwrap_or(1.)),
         ) else {
             return;
         };
-        set_pen_cursor(size);
+        set_editor_cursor(EditorCursor::Pen(width, height));
     }
 
     pub(super) fn init_tool_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1110,6 +1110,7 @@ impl ScreenshotEditorWindow {
             .track(px(4.), theme.gray_5.into())
             .fill(theme.blue_9.into())
             .thumb(px(14.), gpui::white(), Some(theme.gray_6.into()))
+            .thumb_width(px(20.))
             .on_drag_start(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.begin_tool_slider(slider, event.position, window, cx);
@@ -2228,92 +2229,134 @@ impl Render for ToolTooltip {
     }
 }
 
-/// Draw and the highlighter show their stroke as the cursor. gpui has no
-/// custom cursors, so on macOS an `NSCursor` goes over its crosshair on each
-/// move; gpui only replaces it when its own cursor style changes.
-#[cfg(target_os = "macos")]
-pub(super) fn set_pen_cursor(size: (f64, f64)) {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+/// The editor's own cursors. gpui has no custom cursors, so on macOS an
+/// `NSCursor` goes over gpui's style on each move; gpui only replaces it when
+/// its own style changes. Elsewhere gpui's nearest system cursor stays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) enum EditorCursor {
+    /// Draw's ring or the highlighter's capsule, in screen points.
+    Pen(f64, f64),
+    /// An arrow with a small four-way move badge, over a grip.
+    Grip,
+}
 
-    use objc2::msg_send;
+#[cfg(target_os = "macos")]
+pub(super) fn set_editor_cursor(cursor: EditorCursor) {
+    use std::cell::RefCell;
+
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
 
     thread_local! {
-        static CURSORS: RefCell<HashMap<(u32, u32), Option<Retained<AnyObject>>>> =
-            RefCell::new(HashMap::new());
+        static CURSORS: RefCell<Vec<(EditorCursor, Option<Retained<AnyObject>>)>> =
+            const { RefCell::new(Vec::new()) };
     }
-    let key = (
-        (size.0 * 4.).round().max(0.) as u32,
-        (size.1 * 4.).round().max(0.) as u32,
-    );
+    let key = match cursor {
+        EditorCursor::Pen(width, height) => {
+            EditorCursor::Pen((width * 4.).round() / 4., (height * 4.).round() / 4.)
+        }
+        EditorCursor::Grip => EditorCursor::Grip,
+    };
     CURSORS.with(|cursors| {
         let mut cursors = cursors.borrow_mut();
-        let cursor = cursors.entry(key).or_insert_with(|| pen_cursor(size));
-        if let Some(cursor) = cursor {
-            unsafe {
-                let _: () = msg_send![&**cursor, set];
-            }
+        if !cursors.iter().any(|(kind, _)| *kind == key) {
+            cursors.push((key, build_cursor(key)));
+        }
+        let Some(Some(native)) = cursors
+            .iter()
+            .find(|(kind, _)| *kind == key)
+            .map(|(_, native)| native.clone())
+        else {
+            return;
+        };
+        let current: *mut AnyObject = unsafe { msg_send![class!(NSCursor), currentCursor] };
+        if !std::ptr::eq(current.cast_const(), &*native) {
+            let _: () = unsafe { msg_send![&*native, set] };
         }
     });
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn set_pen_cursor(_size: (f64, f64)) {}
+pub(super) fn set_editor_cursor(_cursor: EditorCursor) {}
+
+/// Cap's own cursor art as SVG: its size in points and the hot spot.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn cursor_svg(cursor: EditorCursor) -> (String, (f64, f64), (f64, f64)) {
+    match cursor {
+        EditorCursor::Pen(width, height) => {
+            // One point of room around the ring for its light outline.
+            let (outer_width, outer_height) = (width + 2., height + 2.);
+            let radius = (width - 1.).min(height - 1.).max(1.) / 2.;
+            let ring = format!(
+                r#"x="1.5" y="1.5" width="{w}" height="{h}" rx="{r}" ry="{r}" fill="none""#,
+                w = (width - 1.).max(1.),
+                h = (height - 1.).max(1.),
+                r = radius,
+            );
+            (
+                format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="{outer_width}" height="{outer_height}" viewBox="0 0 {outer_width} {outer_height}"><rect {ring} stroke="white" stroke-opacity="0.8" stroke-width="3"/><rect {ring} stroke="black" stroke-width="1"/></svg>"#
+                ),
+                (outer_width, outer_height),
+                (outer_width / 2., outer_height / 2.),
+            )
+        }
+        EditorCursor::Grip => (
+            concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">"#,
+                r#"<path d="M4 2 L4 17.5 L7.6 14.2 L10.2 20 L12.6 19 L10.1 13.3 L15 13.3 Z" fill="black" stroke="white" stroke-width="1.2" stroke-linejoin="round"/>"#,
+                r#"<g transform="translate(17.5 17.5)" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M0 -5 L0 5 M-5 0 L5 0 M-1.8 -3.2 L0 -5 L1.8 -3.2 M-1.8 3.2 L0 5 L1.8 3.2 M-3.2 -1.8 L-5 0 L-3.2 1.8 M3.2 -1.8 L5 0 L3.2 1.8" fill="none" stroke="white" stroke-width="3"/>"#,
+                r#"<path d="M0 -5 L0 5 M-5 0 L5 0 M-1.8 -3.2 L0 -5 L1.8 -3.2 M-1.8 3.2 L0 5 L1.8 3.2 M-3.2 -1.8 L-5 0 L-3.2 1.8 M3.2 -1.8 L5 0 L3.2 1.8" fill="none" stroke="black" stroke-width="1.2"/>"#,
+                r#"</g></svg>"#
+            )
+            .to_string(),
+            (24., 24.),
+            (4., 2.),
+        ),
+    }
+}
 
 #[cfg(target_os = "macos")]
-fn pen_cursor((width, height): (f64, f64)) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
-    use objc2::rc::{Allocated, Retained};
+fn build_cursor(cursor: EditorCursor) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{AnyThread, class, msg_send};
-    use objc2_app_kit::NSImage;
-    use objc2_foundation::{NSData, NSPoint, NSSize};
+    use objc2::{class, msg_send};
 
-    const SCALE: f64 = 2.;
-    // One point of room around the ring for its light outline.
-    let (outer_width, outer_height) = (width + 2., height + 2.);
-    let mut pixmap = tiny_skia::Pixmap::new(
-        (outer_width * SCALE).ceil() as u32,
-        (outer_height * SCALE).ceil() as u32,
+    const SCALE: f32 = 2.;
+    let (svg, (width, height), hotspot) = cursor_svg(cursor);
+    let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(
+        (width as f32 * SCALE).ceil() as u32,
+        (height as f32 * SCALE).ceil() as u32,
     )?;
-    let ring = Rect {
-        x: 1.5 * SCALE,
-        y: 1.5 * SCALE,
-        width: (width - 1.).max(1.) * SCALE,
-        height: (height - 1.).max(1.) * SCALE,
-    };
-    let radius = ring.width.min(ring.height) / 2.;
-    let path = crate::screenshot_export::skia_path(&tools::rounded_rect_path(ring, radius))?;
-    for (color, stroke) in [
-        (tiny_skia::Color::from_rgba8(255, 255, 255, 200), 3. * SCALE),
-        (tiny_skia::Color::from_rgba8(0, 0, 0, 255), SCALE),
-    ] {
-        let mut paint = tiny_skia::Paint::default();
-        paint.set_color(color);
-        paint.anti_alias = true;
-        pixmap.stroke_path(
-            &path,
-            &paint,
-            &tiny_skia::Stroke {
-                width: stroke as f32,
-                ..Default::default()
-            },
-            tiny_skia::Transform::identity(),
-            None,
-        );
-    }
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(SCALE, SCALE),
+        &mut pixmap.as_mut(),
+    );
     let png = pixmap.encode_png().ok()?;
-    let data = NSData::with_bytes(&png);
-    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
-    image.setSize(NSSize::new(outer_width, outer_height));
     unsafe {
-        let cursor: Allocated<AnyObject> = msg_send![class!(NSCursor), alloc];
-        let cursor: Option<Retained<AnyObject>> = msg_send![
+        let data: *mut AnyObject = msg_send![
+            class!(NSData),
+            dataWithBytes: png.as_ptr().cast::<std::ffi::c_void>(),
+            length: png.len(),
+        ];
+        if data.is_null() {
+            return None;
+        }
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithData: data];
+        let image = Retained::from_raw(image)?;
+        let _: () = msg_send![&*image, setSize: objc2_foundation::NSSize::new(width, height)];
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
+        let cursor: *mut AnyObject = msg_send![
             cursor,
             initWithImage: &*image,
-            hotSpot: NSPoint::new(outer_width / 2., outer_height / 2.)
+            hotSpot: objc2_foundation::NSPoint::new(hotspot.0, hotspot.1),
         ];
-        cursor
+        Retained::from_raw(cursor)
     }
 }

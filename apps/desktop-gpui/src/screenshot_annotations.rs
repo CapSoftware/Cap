@@ -1835,6 +1835,7 @@ impl ScreenshotEditorWindow {
                 Gesture::Move(dragging)
             }
             Gesture::Resize(dragging) => {
+                tool_bar::set_editor_cursor(tool_bar::EditorCursor::Grip);
                 self.drag_resize(&dragging, point, shift);
                 Gesture::Resize(dragging)
             }
@@ -2445,8 +2446,12 @@ impl ScreenshotEditorWindow {
         } else {
             None
         };
-        if cursor.is_none() {
-            self.show_pen_cursor();
+        match cursor {
+            None => self.show_pen_cursor(),
+            Some(CursorStyle::Arrow) => {
+                tool_bar::set_editor_cursor(tool_bar::EditorCursor::Grip);
+            }
+            Some(_) => {}
         }
         let changed = self.annotation_state.hover.take().is_some()
             || cursor != self.annotation_state.hover_cursor;
@@ -5157,6 +5162,22 @@ fn mask_region(mask: &Annotation, rect: Rect, frame: (u32, u32)) -> Option<(u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_cursors_are_valid_art_at_their_sizes() {
+        for (cursor, size) in [
+            (tool_bar::EditorCursor::Pen(9., 9.), (11., 11.)),
+            (tool_bar::EditorCursor::Pen(9., 16.), (11., 18.)),
+            (tool_bar::EditorCursor::Grip, (24., 24.)),
+        ] {
+            let (svg, points, hotspot) = tool_bar::cursor_svg(cursor);
+            let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default())
+                .unwrap_or_else(|error| panic!("{cursor:?}: {error}"));
+            assert_eq!((f64::from(tree.size().width()), f64::from(tree.size().height())), size);
+            assert_eq!(points, size);
+            assert!(hotspot.0 <= points.0 && hotspot.1 <= points.1);
+        }
+    }
 
     fn transform(
         frame: (f64, f64),
