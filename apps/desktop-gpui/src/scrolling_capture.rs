@@ -2316,7 +2316,7 @@ fn bar_button(
         .id(id)
         .h(px(PILL_HEIGHT))
         .min_w(px(min_width))
-        .px(px(14.))
+        .px(px(13.))
         .flex()
         .items_center()
         .justify_center()
