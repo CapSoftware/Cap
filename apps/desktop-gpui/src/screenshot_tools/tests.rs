@@ -907,3 +907,19 @@ fn saved_colours_from_two_editors_merge() {
     apply_favorite_ops(&mut list, &removal);
     assert_eq!(list, ["#111111"]);
 }
+
+#[test]
+fn an_updated_saved_colour_keeps_its_slot() {
+    let before: Vec<String> = ["#AAAAAA", "#BBBBBB", "#CCCCCC"].map(String::from).into();
+    let mut after = before.clone();
+    after[1] = "#DDDDDD".into();
+    let ops = favorite_ops(&before, &after);
+    assert_eq!(ops, [FavoriteOp::Replace("#BBBBBB".into(), "#DDDDDD".into())]);
+    let mut stored = before.clone();
+    apply_favorite_ops(&mut stored, &ops);
+    assert_eq!(stored, after);
+
+    let mut elsewhere: Vec<String> = ["#EEEEEE", "#AAAAAA", "#CCCCCC"].map(String::from).into();
+    apply_favorite_ops(&mut elsewhere, &ops);
+    assert_eq!(elsewhere, ["#DDDDDD", "#EEEEEE", "#AAAAAA", "#CCCCCC"]);
+}

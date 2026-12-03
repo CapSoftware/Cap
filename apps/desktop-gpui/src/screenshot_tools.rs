@@ -310,6 +310,7 @@ static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
 pub enum FavoriteOp {
     Add(String),
     Remove(String),
+    Replace(String, String),
 }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
@@ -320,18 +321,32 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 pub fn favorite_ops(before: &[String], after: &[String]) -> Vec<FavoriteOp> {
-    let mut ops: Vec<FavoriteOp> = before
+    // A colour swapped in place keeps its slot.
+    let replaced = |index: usize| {
+        let (old, new) = (before.get(index)?, after.get(index)?);
+        (!after.contains(old) && !before.contains(new)).then(|| (old.clone(), new.clone()))
+    };
+    let mut ops: Vec<FavoriteOp> = (0..before.len().min(after.len()))
+        .filter_map(replaced)
+        .map(|(old, new)| FavoriteOp::Replace(old, new))
+        .collect();
+    let swapped = |color: &String| {
+        ops.iter()
+            .any(|op| matches!(op, FavoriteOp::Replace(old, new) if old == color || new == color))
+    };
+    let mut rest: Vec<FavoriteOp> = before
         .iter()
-        .filter(|color| !after.contains(color))
+        .filter(|color| !after.contains(color) && !swapped(color))
         .map(|color| FavoriteOp::Remove(color.clone()))
         .collect();
-    ops.extend(
+    rest.extend(
         after
             .iter()
             .rev()
-            .filter(|color| !before.contains(color))
+            .filter(|color| !before.contains(color) && !swapped(color))
             .map(|color| FavoriteOp::Add(color.clone())),
     );
+    ops.extend(rest);
     ops
 }
 
@@ -344,6 +359,13 @@ pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
                     list.insert(0, color.clone());
                 }
             }
+            FavoriteOp::Replace(old, new) => match list.iter().position(|entry| entry == old) {
+                Some(index) if !list.contains(new) => list[index] = new.clone(),
+                Some(index) => {
+                    list.remove(index);
+                }
+                None => apply_favorite_ops(list, &[FavoriteOp::Add(new.clone())]),
+            },
         }
     }
 }
@@ -519,6 +541,19 @@ impl ToolSettings {
             });
         });
         written
+    }
+
+    /// The stored saved colours with this app's unwritten changes on top, so a
+    /// reload never undoes a change still on its way to disk.
+    pub fn stored_favorites() -> Vec<String> {
+        let _writer = SAVE_WRITER.lock();
+        let mut list = Self::load().favorites;
+        if let Ok(pending) = SAVE_PENDING.lock()
+            && let Some((_, ops)) = pending.as_ref()
+        {
+            apply_favorite_ops(&mut list, ops);
+        }
+        list
     }
 
     pub fn refresh_settings(&mut self) {

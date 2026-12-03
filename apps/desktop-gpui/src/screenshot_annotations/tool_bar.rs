@@ -918,7 +918,7 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
                 // Another editor may have changed the saved colours since this one loaded them.
-                self.annotation_state.tools.favorites = ToolSettings::load().favorites;
+                self.annotation_state.tools.favorites = ToolSettings::stored_favorites();
                 self.annotation_state.tools_saved.insert(
                     tools::keys::FAVORITES.into(),
                     serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
