@@ -397,7 +397,7 @@ mod native {
                     *sample = clip.samples[frame * channels + channel];
                 }
             }
-            let output = Output {
+            let mut output = Output {
                 engine: av::AudioEngine::new(),
                 player: av::AudioPlayerNode::new(),
                 buffer,
