@@ -4667,7 +4667,7 @@ shortcuts = "キーボードショートカット"
 
 [screenshot_output.output]
 background = "背景プリセット"
-background_description = "すべてのスクリーンショットに背景プリセットを適用します。撮影時に⇧ Shiftを押したままにすると、このオプションを無効にできます。"
+background_description = "すべてのスクリーンショットに背景プリセットを適用します。プリセットは「注釈」で作成できます。撮影時に⇧ Shiftを押したままにすると、このオプションを無効にできます。"
 border = "すべてのスクリーンショットに1pxの枠線を追加"
 format = "ファイル形式"
 none = "なし"
@@ -4679,7 +4679,7 @@ title = "出力"
 
 [screenshot_output.export]
 choose = "選択…"
-description = "撮影後のカード、撮影後の動作、アプリ内のその他の保存操作で使う既定の保存場所を設定します。"
+description = "クイックアクセスオーバーレイ、撮影後の動作、アプリ内のその他の保存操作で使う既定の保存場所を設定します。"
 desktop = "デスクトップ"
 location = "書き出し先"
 title = "書き出し"

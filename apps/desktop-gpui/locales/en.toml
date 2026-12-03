@@ -4669,7 +4669,7 @@ shortcuts = "Keyboard shortcuts"
 
 [screenshot_output.output]
 background = "Background preset"
-background_description = "Apply a background preset to all screenshots. Hold ⇧ Shift while capturing a screenshot to disable this option."
+background_description = "Apply a background preset to all screenshots. You can create presets in Annotate. Hold ⇧ Shift while capturing a screenshot to disable this option."
 border = "Add 1px border to all screenshots"
 format = "File format"
 none = "None"
@@ -4681,7 +4681,7 @@ title = "Output"
 
 [screenshot_output.export]
 choose = "Choose…"
-description = "Set the default save location used when saving from the capture card, After Capture, and other Save actions across the app."
+description = "Set the default save location used when saving from the quick access overlay, After Capture, and other Save actions across the app."
 desktop = "Desktop"
 location = "Export location"
 title = "Export"

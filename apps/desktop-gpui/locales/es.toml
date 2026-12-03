@@ -4667,7 +4667,7 @@ shortcuts = "Atajos de teclado"
 
 [screenshot_output.output]
 background = "Fondo predefinido"
-background_description = "Aplica un fondo predefinido a todas las capturas. Mantén ⇧ Mayús al hacer una captura para desactivar esta opción."
+background_description = "Aplica un fondo predefinido a todas las capturas. Puedes crear fondos predefinidos en Anotar. Mantén ⇧ Mayús al hacer una captura para desactivar esta opción."
 border = "Añadir un borde de 1 px a todas las capturas"
 format = "Formato de archivo"
 none = "Ninguno"
@@ -4679,7 +4679,7 @@ title = "Salida"
 
 [screenshot_output.export]
 choose = "Elegir…"
-description = "Define la ubicación predeterminada que usan la tarjeta de captura, Después de capturar y las demás acciones de Guardar de la app."
+description = "Define la ubicación predeterminada que usan la superposición de acceso rápido, Después de capturar y las demás acciones de Guardar de la app."
 desktop = "Escritorio"
 location = "Ubicación de exportación"
 title = "Exportar"

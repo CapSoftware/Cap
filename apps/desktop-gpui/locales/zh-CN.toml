@@ -4667,7 +4667,7 @@ shortcuts = "键盘快捷键"
 
 [screenshot_output.output]
 background = "背景预设"
-background_description = "为所有截图应用背景预设。截图时按住 ⇧ Shift 可停用此选项。"
+background_description = "为所有截图应用背景预设。可在“标注”中创建预设。截图时按住 ⇧ Shift 可停用此选项。"
 border = "为所有截图添加 1px 边框"
 format = "文件格式"
 none = "无"
@@ -4679,7 +4679,7 @@ title = "输出"
 
 [screenshot_output.export]
 choose = "选择…"
-description = "设置从截图卡片、截图后操作以及应用中其他“保存”操作保存时使用的默认位置。"
+description = "设置从快速访问浮层、截图后操作以及应用中其他“保存”操作保存时使用的默认位置。"
 desktop = "桌面"
 location = "导出位置"
 title = "导出"

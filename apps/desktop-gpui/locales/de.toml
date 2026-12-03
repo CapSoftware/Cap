@@ -4667,7 +4667,7 @@ shortcuts = "Tastenkürzel"
 
 [screenshot_output.output]
 background = "Hintergrund-Vorlage"
-background_description = "Wendet eine Hintergrundvorlage auf alle Screenshots an. Halten Sie beim Aufnehmen eines Screenshots ⇧ Umschalt gedrückt, um diese Option auszusetzen."
+background_description = "Wendet eine Hintergrundvorlage auf alle Screenshots an. Vorlagen erstellen Sie in „Beschriften“. Halten Sie beim Aufnehmen eines Screenshots ⇧ Umschalt gedrückt, um diese Option auszusetzen."
 border = "Allen Screenshots einen 1-px-Rahmen hinzufügen"
 format = "Dateiformat"
 none = "Keine"
@@ -4679,7 +4679,7 @@ title = "Ausgabe"
 
 [screenshot_output.export]
 choose = "Auswählen…"
-description = "Legt den Standardspeicherort fest, den die Aufnahmekarte, „Nach der Aufnahme“ und alle anderen Sichern-Aktionen der App verwenden."
+description = "Legt den Standardspeicherort fest, den das Schnellzugriff-Overlay, „Nach der Aufnahme“ und alle anderen Sichern-Aktionen der App verwenden."
 desktop = "Schreibtisch"
 location = "Speicherort"
 title = "Export"
