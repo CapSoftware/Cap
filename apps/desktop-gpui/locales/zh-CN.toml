@@ -4703,6 +4703,10 @@ show_card_description = "在屏幕角落显示缩略图，可复制、保存、�
 title = "截图后"
 upload = "上传到云端并复制链接"
 upload_description = "需要 Cap Pro。"
+clipboard = "剪贴板"
+clipboard_description = "你选择了两个会使用剪贴板的操作。请选择要复制的内容。"
+clipboard_link = "云端链接"
+clipboard_image = "图片"
 
 [screenshot_card.settings]
 ask_where = "询问保存位置"

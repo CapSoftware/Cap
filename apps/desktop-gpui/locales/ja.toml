@@ -4703,6 +4703,10 @@ show_card_description = "画面の隅にサムネイルを表示し、コピー�
 title = "キャプチャ後"
 upload = "クラウドにアップロードしてリンクをコピー"
 upload_description = "Cap Proが必要です。"
+clipboard = "クリップボード"
+clipboard_description = "クリップボードを使う動作が2つ選ばれています。コピーする内容を選んでください。"
+clipboard_link = "クラウドのリンク"
+clipboard_image = "画像"
 
 [screenshot_card.settings]
 ask_where = "保存先を確認"

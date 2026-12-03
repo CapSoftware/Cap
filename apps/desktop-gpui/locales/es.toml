@@ -4703,6 +4703,10 @@ show_card_description = "Una miniatura en la esquina de la pantalla para copiarl
 title = "Después de capturar"
 upload = "Subir a la nube y copiar enlace"
 upload_description = "Necesita Cap Pro."
+clipboard = "Portapapeles"
+clipboard_description = "Has elegido dos acciones que usan el portapapeles. Elige qué se debe copiar."
+clipboard_link = "Enlace de la nube"
+clipboard_image = "Imagen"
 
 [screenshot_card.settings]
 ask_where = "Preguntar el destino"
