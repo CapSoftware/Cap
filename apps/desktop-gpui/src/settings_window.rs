@@ -2733,6 +2733,7 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
+        sections.push(crate::screenshot_canvas::settings::annotate_section(self, cx));
         sections.extend(crate::screenshot_canvas::settings::section(self, cx));
         sections
     }

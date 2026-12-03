@@ -4750,7 +4750,7 @@ auto_expand = "自动扩展画布"
 auto_expand_help = "动态调整画布大小，确保所有标注都能容纳。"
 dock_icon = "显示程序坞图标"
 remember_background = "记住背景工具是否已打开"
-title = "截图编辑器"
+title = "窗口"
 
 [screenshot_canvas.zoom]
 fit = "适合画布"

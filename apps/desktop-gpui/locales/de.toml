@@ -4750,7 +4750,7 @@ auto_expand = "Leinwand automatisch erweitern"
 auto_expand_help = "Passt die Leinwand an, damit alle Anmerkungen hineinpassen."
 dock_icon = "Dock-Symbol anzeigen"
 remember_background = "Merken, ob das Hintergrundwerkzeug geöffnet war"
-title = "Bildschirmfoto-Editor"
+title = "Fenster"
 
 [screenshot_canvas.zoom]
 fit = "An Leinwand anpassen"
