@@ -1982,8 +1982,13 @@ impl OverlayWindow {
     /// shows controls, and let it go when it does not. A capture is taken
     /// only when the overlay draws, so a picker left alone takes none.
     fn sync_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = self.select.read(cx);
+        // The screenshot window picker draws only its tint: no glass.
+        let screenshot_window =
+            select.recording_mode == Mode::Screenshot && select.mode == Some(TargetType::Window);
         let showing = crate::overlay_backdrop::enabled()
             && !self.recording_area
+            && !screenshot_window
             && backdrop_suits(self.select.read(cx).mode)
             && self.is_active_display(window, cx);
         if !showing {
@@ -2008,6 +2013,23 @@ impl OverlayWindow {
                     ),
                 );
             }
+            return;
+        }
+        // The still grabbed as the picker opened, before any capture of its
+        // own: taking one hides the overlay from screen captures meanwhile.
+        if !self.backdrop.has_image()
+            && let Some(opening) = crate::capture_overlay::opening_backdrop(&self.display_id, cx)
+        {
+            let size = self.display_size;
+            self.backdrop.set_image(
+                Some(opening),
+                gpui::Bounds::new(
+                    gpui::point(px(0.), px(0.)),
+                    gpui::size(px(size.0), px(size.1)),
+                ),
+            );
+            self.backdrop_at = Some(Instant::now());
+            self.backdrop_crop = self.crop;
             return;
         }
         if self.backdrop_crop != self.crop {
