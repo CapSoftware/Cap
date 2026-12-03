@@ -144,8 +144,6 @@ pub fn slot_for_key(stored: &Map<String, Value>, key: &str) -> Option<KeySlot> {
         .find(|slot| key_for(stored, *slot) == key)
 }
 
-/// Gives `slot` the key `key`; a slot that held it takes `slot`'s old key, so
-/// no two slots share one. Slots back on their default are dropped.
 pub fn rebind_key(stored: &Map<String, Value>, slot: KeySlot, key: &str) -> Map<String, Value> {
     let key = key.to_lowercase();
     let previous = key_for(stored, slot);
