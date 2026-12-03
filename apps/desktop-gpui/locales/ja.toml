@@ -107,6 +107,7 @@ screenshot = "スクリーンショット"
 studio = "Studio"
 
 [settings.nav]
+annotate = "注釈"
 automations = "オートメーション"
 changelog = "変更履歴"
 cli = "CLI"
@@ -4704,6 +4705,24 @@ thickness = "太さ"
 size_label = "サイズ:"
 starting_number = "開始番号："
 
+[screenshot_tools.keys]
+arrow = "矢印ツール"
+counter = "カウンターツール"
+decrease_size = "ツールのサイズを小さく"
+description = "スクリーンショットエディタのキー。クリックして変更します。"
+draw = "描画ツール"
+ellipse = "楕円ツール"
+filled_rectangle = "塗りつぶし四角形ツール"
+highlighter = "蛍光ペンツール"
+increase_size = "ツールのサイズを大きく"
+line = "線ツール"
+move_tool = "移動ツール"
+rectangle = "四角形ツール"
+redact = "墨消しツール"
+spotlight = "スポットライトツール"
+text_tool = "テキストツール"
+title = "注釈ツール"
+
 [screenshot_tools.redact]
 black_out = "黒塗り"
 pixelate = "モザイク"
@@ -4711,13 +4730,14 @@ secure_blur = "ぼかし（安全）"
 smooth_blur = "ぼかし（なめらか）"
 
 [screenshot_tools.settings]
-description = "スクリーンショットエディタのツールの描き方。"
+accessibility = "アクセシビリティ"
 draw_shadow = "オブジェクトに影を付ける"
 inverse_arrow = "矢印の向きを反転"
-inverse_arrow_description = "描画中に Option キーを押すと動作が反転します。"
+inverse_arrow_description = "描画中に ⌥（Option）キーを押すと動作が反転します。"
+inverse_arrow_description_alt = "描画中に Alt キーを押すと動作が反転します。"
 show_color_names = "色の名前を表示"
 smooth_drawing = "なめらかに描画"
-title = "注釈"
+tools = "ツール"
 
 [screenshot_tools.spotlight]
 ellipse = "楕円"

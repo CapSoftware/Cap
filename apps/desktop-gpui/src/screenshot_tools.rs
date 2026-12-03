@@ -45,10 +45,127 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
-pub fn tool_for_key(key: &str) -> Option<Tool> {
-    Tool::ALL
+/// An editor key the user can re-record in Settings › Shortcuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySlot {
+    SizeUp,
+    SizeDown,
+    Tool(Tool),
+}
+
+impl KeySlot {
+    pub const ALL: [KeySlot; 14] = [
+        KeySlot::SizeUp,
+        KeySlot::SizeDown,
+        KeySlot::Tool(Tool::Select),
+        KeySlot::Tool(Tool::Draw),
+        KeySlot::Tool(Tool::Highlighter),
+        KeySlot::Tool(Tool::Line),
+        KeySlot::Tool(Tool::Text),
+        KeySlot::Tool(Tool::Arrow),
+        KeySlot::Tool(Tool::Counter),
+        KeySlot::Tool(Tool::Circle),
+        KeySlot::Tool(Tool::Mask),
+        KeySlot::Tool(Tool::Spotlight),
+        KeySlot::Tool(Tool::Rectangle),
+        KeySlot::Tool(Tool::FilledRectangle),
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            KeySlot::SizeUp => "sizeUp",
+            KeySlot::SizeDown => "sizeDown",
+            KeySlot::Tool(tool) => tool.id(),
+        }
+    }
+
+    pub fn default_key(self) -> String {
+        match self {
+            KeySlot::SizeUp => "=".into(),
+            KeySlot::SizeDown => "-".into(),
+            KeySlot::Tool(tool) => tool.shortcut().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::tr::screenshot_tools::keys;
+        match self {
+            KeySlot::SizeUp => keys::increase_size(),
+            KeySlot::SizeDown => keys::decrease_size(),
+            KeySlot::Tool(Tool::Select) => keys::move_tool(),
+            KeySlot::Tool(Tool::Rectangle) => keys::rectangle(),
+            KeySlot::Tool(Tool::FilledRectangle) => keys::filled_rectangle(),
+            KeySlot::Tool(Tool::Circle) => keys::ellipse(),
+            KeySlot::Tool(Tool::Line) => keys::line(),
+            KeySlot::Tool(Tool::Arrow) => keys::arrow(),
+            KeySlot::Tool(Tool::Text) => keys::text_tool(),
+            KeySlot::Tool(Tool::Mask) => keys::redact(),
+            KeySlot::Tool(Tool::Spotlight) => keys::spotlight(),
+            KeySlot::Tool(Tool::Counter) => keys::counter(),
+            KeySlot::Tool(Tool::Draw) => keys::draw(),
+            KeySlot::Tool(Tool::Highlighter) => keys::highlighter(),
+        }
+    }
+}
+
+/// One plain key the editor does not keep for itself: the size presets 1-6,
+/// Background (B), Crop (K) and the editing keys stay fixed.
+pub fn bindable_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '1'..='6' | 'b' | 'k')
+}
+
+/// The user's re-recorded editor keys; only changed slots are stored.
+pub fn stored_tool_keys() -> Map<String, Value> {
+    if cfg!(test) {
+        return Map::new();
+    }
+    crate::store::store_section(SECTION)
+        .get(keys::TOOL_KEYS)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub fn key_for(stored: &Map<String, Value>, slot: KeySlot) -> String {
+    stored
+        .get(slot.id())
+        .and_then(Value::as_str)
+        .filter(|key| bindable_key(key))
+        .map(str::to_string)
+        .unwrap_or_else(|| slot.default_key())
+}
+
+pub fn slot_for_key(stored: &Map<String, Value>, key: &str) -> Option<KeySlot> {
+    let key = key.to_lowercase();
+    KeySlot::ALL
         .into_iter()
-        .find(|tool| tool.shortcut().eq_ignore_ascii_case(key))
+        .find(|slot| key_for(stored, *slot) == key)
+}
+
+/// Gives `slot` the key `key`; a slot that held it takes `slot`'s old key, so
+/// no two slots share one. Slots back on their default are dropped.
+pub fn rebind_key(stored: &Map<String, Value>, slot: KeySlot, key: &str) -> Map<String, Value> {
+    let key = key.to_lowercase();
+    let previous = key_for(stored, slot);
+    let mut next = Map::new();
+    for other in KeySlot::ALL {
+        let current = key_for(stored, other);
+        let value = if other == slot {
+            key.clone()
+        } else if current == key {
+            previous.clone()
+        } else {
+            current
+        };
+        if value != other.default_key() {
+            next.insert(other.id().into(), Value::from(value));
+        }
+    }
+    next
 }
 
 pub fn size_index_for_key(key: &str) -> Option<usize> {
@@ -297,6 +414,7 @@ pub mod keys {
     pub const HIGHLIGHTER_OPACITY: &str = "highlighterOpacity";
     pub const LOCK_CANVAS: &str = "lockCanvas";
     pub const FAVORITES: &str = "favoriteColors";
+    pub const TOOL_KEYS: &str = "toolKeys";
     pub const INVERSE_ARROW: &str = "inverseArrowDirection";
     pub const SMOOTH_DRAWING: &str = "smoothDrawing";
     pub const DRAW_SHADOW: &str = "drawShadow";

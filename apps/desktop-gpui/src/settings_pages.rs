@@ -1896,6 +1896,7 @@ impl SettingsWindow {
                 vec![card("shortcuts-screenshots", screenshots, cx)],
             )
             .into_any_element(),
+            self.render_tool_keys_section(cx),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),

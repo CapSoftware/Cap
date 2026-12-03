@@ -107,6 +107,7 @@ screenshot = "截图"
 studio = "Studio"
 
 [settings.nav]
+annotate = "标注"
 automations = "自动化"
 changelog = "更新日志"
 cli = "CLI"
@@ -4704,6 +4705,24 @@ thickness = "粗细"
 size_label = "大小:"
 starting_number = "起始编号："
 
+[screenshot_tools.keys]
+arrow = "箭头工具"
+counter = "计数器工具"
+decrease_size = "减小工具尺寸"
+description = "截图编辑器中的按键。点击即可更改。"
+draw = "画笔工具"
+ellipse = "椭圆工具"
+filled_rectangle = "填充矩形工具"
+highlighter = "荧光笔工具"
+increase_size = "增大工具尺寸"
+line = "直线工具"
+move_tool = "移动工具"
+rectangle = "矩形工具"
+redact = "遮盖工具"
+spotlight = "聚光灯工具"
+text_tool = "文字工具"
+title = "标注工具"
+
 [screenshot_tools.redact]
 black_out = "涂黑"
 pixelate = "像素化"
@@ -4711,13 +4730,14 @@ secure_blur = "模糊（安全）"
 smooth_blur = "模糊（平滑）"
 
 [screenshot_tools.settings]
-description = "截图编辑器工具的绘制方式。"
+accessibility = "辅助功能"
 draw_shadow = "为对象添加阴影"
 inverse_arrow = "反转箭头方向"
-inverse_arrow_description = "绘制时按住 Option 可反转此行为。"
+inverse_arrow_description = "绘制时按 ⌥（Option）键可反转此行为。"
+inverse_arrow_description_alt = "绘制时按 Alt 键可反转此行为。"
 show_color_names = "显示颜色名称"
 smooth_drawing = "平滑绘制"
-title = "标注"
+tools = "工具"
 
 [screenshot_tools.spotlight]
 ellipse = "椭圆"

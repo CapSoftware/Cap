@@ -237,8 +237,12 @@ impl ScreenshotEditorWindow {
         self.tool = settings.tool;
         self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
+        self.annotation_state.tool_keys = tools::stored_tool_keys();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                // Keys may have been re-recorded in Settings meanwhile.
+                this.annotation_state.tool_keys = tools::stored_tool_keys();
+            } else {
                 this.annotation_state.shift_down = false;
                 if !this.annotation_state.color_alert {
                     this.dismiss_tool_popover(cx);
@@ -617,8 +621,9 @@ impl ScreenshotEditorWindow {
         if modifiers.alt || modifiers.function {
             return false;
         }
+        let slot = tools::slot_for_key(&self.annotation_state.tool_keys, key);
         if !modifiers.shift {
-            if let Some(tool) = tools::tool_for_key(key) {
+            if let Some(tools::KeySlot::Tool(tool)) = slot {
                 self.select_tool(tool, cx);
                 return true;
             }
@@ -633,9 +638,12 @@ impl ScreenshotEditorWindow {
                 return true;
             }
         }
-        let up = match key {
-            "=" | "+" => true,
-            "-" => false,
+        let plus_is_up = key == "+"
+            && tools::key_for(&self.annotation_state.tool_keys, tools::KeySlot::SizeUp) == "=";
+        let up = match slot {
+            Some(tools::KeySlot::SizeUp) => true,
+            Some(tools::KeySlot::SizeDown) => false,
+            _ if plus_is_up => true,
             _ => return false,
         };
         let tool = self.options_tool();
@@ -712,7 +720,7 @@ impl ScreenshotEditorWindow {
             }
             let active = self.tool == tool;
             let label = tool.label();
-            let key = tool.shortcut();
+            let key = self.tool_key_label(tool);
             group = group.child(
                 div()
                     .relative()
@@ -737,7 +745,7 @@ impl ScreenshotEditorWindow {
                                 this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
                                     move |_window, cx| {
                                         ToolTooltip::view(
-                                            tr::screenshot_tools::tool::with_key(label, key),
+                                            tr::screenshot_tools::tool::with_key(label, &key),
                                             theme,
                                             cx,
                                         )
@@ -807,9 +815,13 @@ impl ScreenshotEditorWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(tool.shortcut())
+                .child(self.tool_key_label(tool))
                 .into_any_element(),
         )
+    }
+
+    fn tool_key_label(&self, tool: Tool) -> String {
+        tools::key_for(&self.annotation_state.tool_keys, tools::KeySlot::Tool(tool)).to_uppercase()
     }
 
     fn begin_tool_hold(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 fn settings() -> ToolSettings {
     ToolSettings::default()
@@ -29,13 +29,41 @@ fn every_tool_answers_to_its_own_key() {
         ("d", Tool::Draw),
         ("m", Tool::Highlighter),
     ];
+    let stock = Map::new();
     for (key, tool) in expected {
-        assert_eq!(tool_for_key(key), Some(tool), "{key}");
+        assert_eq!(slot_for_key(&stock, key), Some(KeySlot::Tool(tool)), "{key}");
         assert_eq!(tool.shortcut().to_ascii_lowercase(), key);
     }
-    assert_eq!(tool_for_key("k"), None);
-    assert_eq!(tool_for_key("b"), None);
-    assert_eq!(tool_for_key("x"), None);
+    assert_eq!(slot_for_key(&stock, "k"), None);
+    assert_eq!(slot_for_key(&stock, "b"), None);
+    assert_eq!(slot_for_key(&stock, "x"), None);
+    assert_eq!(slot_for_key(&stock, "="), Some(KeySlot::SizeUp));
+    assert_eq!(slot_for_key(&stock, "-"), Some(KeySlot::SizeDown));
+}
+
+#[test]
+fn a_re_recorded_key_swaps_with_the_slot_that_held_it() {
+    let stored = rebind_key(&Map::new(), KeySlot::Tool(Tool::Rectangle), "a");
+    assert_eq!(slot_for_key(&stored, "a"), Some(KeySlot::Tool(Tool::Rectangle)));
+    assert_eq!(slot_for_key(&stored, "r"), Some(KeySlot::Tool(Tool::Arrow)));
+    assert_eq!(stored.len(), 2);
+
+    let back = rebind_key(&stored, KeySlot::Tool(Tool::Rectangle), "r");
+    assert!(back.is_empty(), "{back:?}");
+
+    let fresh = rebind_key(&Map::new(), KeySlot::SizeUp, "]");
+    assert_eq!(key_for(&fresh, KeySlot::SizeUp), "]");
+    assert_eq!(slot_for_key(&fresh, "="), None);
+
+    let mut broken = Map::new();
+    broken.insert("Rectangle".into(), Value::from("1"));
+    assert_eq!(key_for(&broken, KeySlot::Tool(Tool::Rectangle)), "r");
+    for key in ["1", "6", "b", "k", "", "ab", " "] {
+        assert!(!bindable_key(key), "{key:?}");
+    }
+    for key in ["7", "x", "=", "["] {
+        assert!(bindable_key(key), "{key:?}");
+    }
 }
 
 #[test]

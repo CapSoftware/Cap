@@ -1348,6 +1348,7 @@ pub struct AnnotationState {
     custom_cursor: bool,
     /// ⇧ as the last modifier change left it; drag events can carry no flags.
     shift_down: bool,
+    tool_keys: serde_json::Map<String, serde_json::Value>,
     caret_task: Option<gpui::Task<()>>,
 }
 
