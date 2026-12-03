@@ -69,6 +69,8 @@ pub const ALL: [ShotAction; 22] = [
 
 pub struct SettingsGroup {
     pub title: fn() -> &'static str,
+    /// The Settings card's element id.
+    pub id: &'static str,
     pub cards: &'static [&'static [ShotAction]],
 }
 
@@ -77,6 +79,7 @@ pub struct SettingsGroup {
 /// choice; the rest are their own sections.
 pub const SETTINGS_GENERAL: SettingsGroup = SettingsGroup {
     title: tr::shot_entry::sections::general,
+    id: "shortcuts-general",
     cards: &[&[
         ShotAction::AllInOne,
         ShotAction::ToggleDesktopIcons,
@@ -104,14 +107,17 @@ pub const SETTINGS_SCREENSHOTS: &[&[ShotAction]] = &[
 pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 5] = [
     SettingsGroup {
         title: tr::shot_entry::sections::scrolling,
+        id: "shortcuts-scrolling",
         cards: &[&[ShotAction::Scrolling]],
     },
     SettingsGroup {
         title: tr::shot_entry::sections::ocr,
+        id: "shortcuts-ocr",
         cards: &[&[ShotAction::Text]],
     },
     SettingsGroup {
         title: crate::screenshot_card::OverlayAction::group_title,
+        id: "shortcuts-quick-access",
         cards: &[&[
             ShotAction::ToggleOverlays,
             ShotAction::SaveAllOverlays,
@@ -120,10 +126,12 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 5] = [
     },
     SettingsGroup {
         title: tr::shot_entry::sections::pin,
+        id: "shortcuts-pin",
         cards: &[&[ShotAction::PinImage]],
     },
     SettingsGroup {
         title: tr::shot_entry::sections::annotate,
+        id: "shortcuts-annotate",
         cards: &[&[
             ShotAction::OpenFile,
             ShotAction::OpenFromClipboard,
@@ -707,6 +715,43 @@ mod tests {
                     format!("{}{}.", first.to_uppercase(), chars.as_str())
                 );
             }
+        }
+    }
+
+    /// KEY-005: after Screen Recording the Shortcuts tab lists Scrolling
+    /// Capture, OCR, Quick Access Overlay, Pin and Annotate, each in its own
+    /// card, so no group can be left out of the page.
+    #[test]
+    fn every_shortcuts_group_has_its_own_card_in_reference_order() {
+        let titles: Vec<&str> = SETTINGS_AFTER_RECORDING
+            .iter()
+            .map(|group| (group.title)())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                tr::shot_entry::sections::scrolling(),
+                tr::shot_entry::sections::ocr(),
+                crate::screenshot_card::OverlayAction::group_title(),
+                tr::shot_entry::sections::pin(),
+                tr::shot_entry::sections::annotate(),
+            ]
+        );
+        let mut ids: Vec<&str> = std::iter::once(SETTINGS_GENERAL.id)
+            .chain(SETTINGS_AFTER_RECORDING.iter().map(|group| group.id))
+            .collect();
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "every group has its own card id");
+        let annotate = SETTINGS_AFTER_RECORDING.last().unwrap();
+        for action in [
+            ShotAction::OpenFile,
+            ShotAction::OpenFromClipboard,
+            ShotAction::AnnotateLast,
+        ] {
+            assert!(annotate.cards[0].contains(&action), "{action:?}");
         }
     }
 

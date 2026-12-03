@@ -1929,21 +1929,23 @@ impl SettingsWindow {
         }
         screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
         let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
-        let later: Vec<(&'static str, Vec<gpui::AnyElement>)> = SETTINGS_AFTER_RECORDING
-            .iter()
-            .map(|group| {
-                (
-                    (group.title)(),
-                    rows_for(&shot_card_keys(group.cards[0]), cx),
-                )
-            })
-            .collect();
+        let later: Vec<(&'static str, &'static str, Vec<gpui::AnyElement>)> =
+            SETTINGS_AFTER_RECORDING
+                .iter()
+                .map(|group| {
+                    (
+                        (group.title)(),
+                        group.id,
+                        rows_for(&shot_card_keys(group.cards[0]), cx),
+                    )
+                })
+                .collect();
         if searching {
             let mut rows = general;
             rows.extend(screenshots);
             rows.extend(screenshot_combos);
             rows.extend(rows_for(&RECORDING_SHORTCUTS, cx));
-            rows.extend(later.into_iter().flat_map(|(_, rows)| rows));
+            rows.extend(later.into_iter().flat_map(|(_, _, rows)| rows));
             rows.extend(rows_for(WHILE_RECORDING_SHORTCUTS, cx));
             if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
                 rows.extend(rows_for(&MEETING_SHORTCUTS, cx));
@@ -2094,12 +2096,8 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
-        for ((title, rows), id) in later.into_iter().zip([
-            "shortcuts-scrolling",
-            "shortcuts-ocr",
-            "shortcuts-pin",
-            "shortcuts-annotate",
-        ]) {
+        // Each group carries its own card id, so none can be left out.
+        for (title, id, rows) in later {
             sections.push(
                 self.section(title, None, None, vec![card(id, rows, cx)])
                     .into_any_element(),
