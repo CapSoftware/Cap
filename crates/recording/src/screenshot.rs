@@ -840,10 +840,11 @@ fn windows_capture_settings(target: &ScreenCaptureTarget) -> anyhow::Result<(Set
         }
 
         let scale = physical.width() / logical.width();
-        let left = (bounds.position().x() * scale).floor();
-        let top = (bounds.position().y() * scale).floor();
-        let right = (left + bounds.size().width() * scale).ceil();
-        let bottom = (top + bounds.size().height() * scale).ceil();
+        let (left, top, right, bottom) = area_pixel_edges(
+            (bounds.position().x(), bounds.position().y()),
+            (bounds.size().width(), bounds.size().height()),
+            scale,
+        );
 
         let clamped_right = right.min(physical.width()).min(u32::MAX as f64).max(left);
         let clamped_bottom = bottom.min(physical.height()).min(u32::MAX as f64).max(top);
@@ -1696,6 +1697,20 @@ fn finalize_screenshot(image: RgbImage, target: &ScreenCaptureTarget) -> Dynamic
 }
 
 #[cfg(not(target_os = "linux"))]
+/// An area in points as whole-pixel edges. At 125% or 150% an area that is
+/// whole pixels lands a hair either side of them in floating point (266.67 pt
+/// is 399.99998 px, 333.33 pt is 500.00002 px), so the edges are rounded
+/// rather than truncated or rounded outward.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn area_pixel_edges(origin: (f64, f64), size: (f64, f64), scale: f64) -> (f64, f64, f64, f64) {
+    (
+        (origin.0 * scale).round(),
+        (origin.1 * scale).round(),
+        ((origin.0 + size.0) * scale).round(),
+        ((origin.1 + size.1) * scale).round(),
+    )
+}
+
 fn crop_area_if_needed(
     image: RgbImage,
     target: &ScreenCaptureTarget,
@@ -1728,15 +1743,14 @@ fn crop_area_if_needed(
         #[cfg(target_os = "linux")]
         let scale = 1.0;
 
-        // At 125% or 150% an area in points can end a hair short of a pixel
-        // (266.67 pt is 399.99998 px): Windows rounds the edges so the area
-        // keeps its whole pixels.
         #[cfg(target_os = "windows")]
         let (x, y, width, height) = {
-            let left = (bounds.position().x() * scale).round().max(0.0);
-            let top = (bounds.position().y() * scale).round().max(0.0);
-            let right = ((bounds.position().x() + bounds.size().width()) * scale).round();
-            let bottom = ((bounds.position().y() + bounds.size().height()) * scale).round();
+            let (left, top, right, bottom) = area_pixel_edges(
+                (bounds.position().x(), bounds.position().y()),
+                (bounds.size().width(), bounds.size().height()),
+                scale,
+            );
+            let (left, top) = (left.max(0.0), top.max(0.0));
             (
                 left as u32,
                 top as u32,
@@ -3467,5 +3481,34 @@ mod window_screenshot_tests {
         let mut image = RgbaImage::from_raw(1, 1, vec![200, 200, 200, 100]).unwrap();
         unpremultiply_rgba(&mut image);
         assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 100]);
+    }
+}
+
+#[cfg(test)]
+mod area_pixel_edge_tests {
+    use super::area_pixel_edges;
+
+    #[test]
+    fn areas_at_150_percent_keep_their_whole_pixels() {
+        let tall = f64::from(800f32 / 3.);
+        assert_eq!(
+            area_pixel_edges((280., 200.), (400., tall), 1.5),
+            (420., 300., 1020., 700.)
+        );
+        let square = f64::from(1000f32 / 3.);
+        let (left, top, right, bottom) = area_pixel_edges((10., 10.), (square, square), 1.5);
+        assert_eq!((right - left, bottom - top), (500., 500.));
+    }
+
+    #[test]
+    fn whole_point_areas_at_100_and_200_percent_are_unchanged() {
+        assert_eq!(
+            area_pixel_edges((600., 300.), (400., 300.), 1.),
+            (600., 300., 1000., 600.)
+        );
+        assert_eq!(
+            area_pixel_edges((600., 300.), (400., 300.), 2.),
+            (1200., 600., 2000., 1200.)
+        );
     }
 }
