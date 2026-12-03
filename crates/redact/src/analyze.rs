@@ -91,6 +91,13 @@ pub struct Stats {
     pub total: Duration,
     pub source_seconds: f64,
     pub hardware_decode: bool,
+    /// Lines read a second time from an upscale, the findings that added and
+    /// dropped, and the time in the upscale and in the second reads.
+    pub rereads: u64,
+    pub reread_added: u64,
+    pub reread_vetoed: u64,
+    pub enhance: Duration,
+    pub reread_recognize: Duration,
 }
 
 impl Stats {

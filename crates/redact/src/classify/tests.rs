@@ -344,6 +344,27 @@ fn a_phone_cut_short_over_an_address_cut_short_stays_two_values() {
 }
 
 #[test]
+fn a_phone_wrapped_onto_dotted_groups_joins_unless_they_are_an_address() {
+    let line = |text, y| LineContext {
+        text,
+        x: 0.1,
+        y,
+        w: 0.2,
+        h: 0.02,
+    };
+    for (upper, lower) in [("+32 2", "123.45.67"), ("+33", "6.12.34.56.78")] {
+        let lines = [line(upper, 0.10), line(lower, 0.125)];
+        let results = classify_frame(&lines);
+        assert!(
+            results
+                .iter()
+                .all(|found| found.iter().any(|f| f.category == Phone)),
+            "{upper:?} over {lower:?}: {results:?}"
+        );
+    }
+}
+
+#[test]
 fn wrapped_strings_are_found_on_both_lines() {
     let line = |text, y| LineContext {
         text,

@@ -813,18 +813,53 @@ impl Scan {
                 model.recognize(&rgb, &unread)?
             }
             .into_iter();
-            for ((slot, thumb), (rect, _)) in readings.iter_mut().zip(thumbs).zip(&targets) {
+            for ((slot, thumb), &(rect, target)) in readings.iter_mut().zip(thumbs).zip(&targets) {
                 if slot.is_some() {
                     continue;
                 }
                 let read = fresh.next().unwrap_or_default();
                 let width = rect.w.max(1.0);
                 let index = self.readings.len() as u32;
-                let own = if self.switches.alternatives {
+                let mut own = if self.switches.alternatives {
                     classify_line_with_alternatives(&read.text, &read.alternatives)
                 } else {
                     classify_line(&read.text)
                 };
+                let earlier = target.map(|live| {
+                    self.identities[self.live[live].identity]
+                        .findings
+                        .values()
+                        .flatten()
+                        .map(|f| f.category)
+                        .collect::<HashSet<_>>()
+                });
+                if crate::reread::worth_rereading(&read, &own, earlier.as_ref()) {
+                    stats.rereads += 1;
+                    let crop = crate::reread::crop_rect(&rgb, rect);
+                    if partial {
+                        frames::fill_rgb(&video, &mut rgb, &[crop]);
+                    }
+                    let enhance_started = Instant::now();
+                    let upscaled = crate::reread::upscaled_crop(&rgb, rect);
+                    stats.enhance += enhance_started.elapsed();
+                    if let Some((image, inside)) = upscaled {
+                        let reread_started = Instant::now();
+                        let again = model
+                            .recognize(&image, &[inside])?
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default();
+                        stats.reread_recognize += reread_started.elapsed();
+                        let decision = crate::reread::decide(
+                            &read,
+                            own,
+                            &crate::reread::to_frame(again, crop),
+                        );
+                        stats.reread_added += decision.added as u64;
+                        stats.reread_vetoed += decision.vetoed as u64;
+                        own = decision.own;
+                    }
+                }
                 self.readings.push(Reading {
                     own,
                     spans: read
