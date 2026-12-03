@@ -92,10 +92,11 @@ pub enum Exit {
     Close,
     /// After Copy's ✓: ~300 ms.
     Copied,
-    /// After Save's ✓: ~390 ms on Copy's curve.
+    /// After Save's ✓: exactly as Copy, ~300 ms on the same curve.
     Saved,
     /// A sideways swipe: the card is already moving with the fingers, so it
-    /// carries on and speeds up, gone ~320 ms after the swipe starts.
+    /// carries on and speeds up over 300 ms, gone ~340 ms after the swipe
+    /// starts (the reference: ~375 ms, sliding for the last ~185).
     Swiped,
 }
 
@@ -109,8 +110,8 @@ impl Exit {
         match self {
             Self::Close => LEAVE,
             Self::Copied => Duration::from_millis(300),
-            Self::Saved => Duration::from_millis(390),
-            Self::Swiped => Duration::from_millis(240),
+            Self::Saved => Duration::from_millis(300),
+            Self::Swiped => Duration::from_millis(300),
         }
     }
 
@@ -282,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn exits_start_slow_and_save_takes_longest() {
+    fn exits_start_slow_and_save_leaves_like_copy() {
         // A swiped card is already moving, so its curve does not start slow.
         let swipe = Exit::Swiped.curve();
         assert!(swipe.at(0.5) < 0.5 && swipe.at(1.) == 1.);
@@ -292,7 +293,8 @@ mod tests {
             assert_eq!(curve.at(1.), 1.);
         }
         assert!(Exit::Close.length() < Exit::Copied.length());
-        assert!(Exit::Copied.length() < Exit::Saved.length());
+        // Save leaves exactly as Copy does.
+        assert_eq!(Exit::Copied.length(), Exit::Saved.length());
     }
 
     #[test]

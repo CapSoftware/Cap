@@ -233,11 +233,24 @@ impl CardView {
             .collect();
         #[cfg(windows)]
         let hwnd = native::hwnd(window);
+        #[cfg(target_os = "macos")]
+        let stack_window = crate::platform::native_window(window);
         cx.spawn_in(window, async move |this, cx| {
             // The menu runs its own event loop: nothing of the app may be
             // borrowed while it is up, so it runs here between updates.
+            // The card sits above pop-up menus, so it steps under them while
+            // its own menu is up, or it would cover the menu.
             #[cfg(target_os = "macos")]
-            let picked = native::context_menu(&rows);
+            let picked = {
+                if let Some(native) = &stack_window {
+                    crate::platform::set_panel_level(native, super::POP_UP_MENU_LEVEL - 1);
+                }
+                let picked = native::context_menu(&rows);
+                if let Some(native) = &stack_window {
+                    crate::platform::set_panel_level(native, super::overlay_level());
+                }
+                picked
+            };
             #[cfg(windows)]
             let picked = hwnd.and_then(|hwnd| native::context_menu_for(hwnd, &rows));
             #[cfg(not(any(target_os = "macos", windows)))]

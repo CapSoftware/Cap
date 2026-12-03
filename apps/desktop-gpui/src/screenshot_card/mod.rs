@@ -1371,9 +1371,16 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
 /// replacement opens: long enough for the new one's first frame.
 const SWAP_OVERLAP: Duration = Duration::from_millis(400);
 
+/// `kCGPopUpMenuWindowLevel`: where macOS puts every pop-up menu.
+pub(crate) const POP_UP_MENU_LEVEL: isize = 101;
+
+/// On macOS the cards sit two levels above pop-up menus, as the reference's
+/// do, so other apps' floating panels never cover them. They are taken down
+/// for every capture, so Cap's own capture overlay below them is never
+/// covered, and a card steps under the menu level while its own menu is up.
 pub(crate) fn overlay_level() -> isize {
     if cfg!(target_os = "macos") {
-        platform::recording_area_level() - 1
+        POP_UP_MENU_LEVEL + 2
     } else {
         platform::recording_area_level()
     }
@@ -2103,21 +2110,29 @@ impl Stack {
             cx.notify();
             let distance = self.fold_distance;
             let this = cx.weak_entity();
-            let grown = self.window.is_some_and(|handle| {
-                grow_window(handle, distance, cx, move |cx| {
-                    this.update(cx, |stack, cx| {
-                        stack.extend = distance;
-                        if let Some(placed) = &mut stack.placed {
-                            placed.bounds.size.height += gpui::px(distance);
-                        }
-                        stack.start_fold_slide(true, cx);
+            let window = self.window;
+            // After this update: a swipe or the card's menu folds from inside
+            // the stack window's own update, where the window cannot be
+            // reached, and the slide would run without the room below it.
+            cx.defer(move |cx| {
+                let grown_this = this.clone();
+                let grown = window.is_some_and(|handle| {
+                    grow_window(handle, distance, cx, move |cx| {
+                        grown_this
+                            .update(cx, |stack, cx| {
+                                stack.extend = distance;
+                                if let Some(placed) = &mut stack.placed {
+                                    placed.bounds.size.height += gpui::px(distance);
+                                }
+                                stack.start_fold_slide(true, cx);
+                            })
+                            .ok();
                     })
-                    .ok();
-                })
+                });
+                if !grown {
+                    this.update(cx, |stack, cx| stack.start_fold_slide(true, cx)).ok();
+                }
             });
-            if !grown {
-                self.start_fold_slide(true, cx);
-            }
             return;
         }
         if !self.folded {
