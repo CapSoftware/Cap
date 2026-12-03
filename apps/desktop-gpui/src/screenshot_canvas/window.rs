@@ -78,7 +78,7 @@ impl ScreenshotEditorWindow {
 /// The window height the background panel needs. The reference grows a 503 pt
 /// window to 875 and keeps it there after the panel closes.
 const PANEL_WINDOW_HEIGHT: f32 = 875.;
-const MIN_WINDOW_WIDTH: f32 = 990.;
+const MIN_WINDOW_WIDTH: f32 = crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_WIDTH;
 const CANVAS_MARGIN: f32 = 50.;
 const CHROME_HEIGHT: f32 = 104.;
 
@@ -108,7 +108,8 @@ pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
     (
         (image_points.0 + CANVAS_MARGIN * 2.).max(MIN_WINDOW_WIDTH),
-        image_points.1 + CANVAS_MARGIN * 2. + CHROME_HEIGHT,
+        (image_points.1 + CANVAS_MARGIN * 2. + CHROME_HEIGHT)
+            .max(crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT),
     )
 }
 
@@ -137,6 +138,7 @@ mod tests {
     fn a_600_by_300_shot_opens_at_the_reference_size() {
         assert_eq!(super::opening_size((600., 300.)), (990., 504.));
         assert_eq!(super::opening_size((1400., 700.)), (1500., 904.));
+        assert_eq!(super::opening_size((200., 40.)), (990., 420.));
     }
 }
 

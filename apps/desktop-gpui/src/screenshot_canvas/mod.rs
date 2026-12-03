@@ -13,6 +13,7 @@ pub mod settings;
 #[cfg(target_os = "macos")]
 mod share_mac;
 pub mod window;
+mod zoom;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -176,6 +177,9 @@ pub struct CanvasUi {
     pub(crate) settings: settings::EditorSettings,
     pub(crate) presets: background::Presets,
     pub(crate) applied_on_top: Option<bool>,
+    pub(crate) zoom: zoom::ZoomState,
+    /// Done saves back into the capture; off when no card holds it.
+    pub(crate) save_in_place: bool,
 }
 
 impl CanvasUi {
@@ -207,6 +211,8 @@ impl CanvasUi {
             settings,
             presets: background::Presets::load(),
             applied_on_top: None,
+            zoom: zoom::ZoomState::default(),
+            save_in_place: true,
         }
     }
 
@@ -373,7 +379,11 @@ impl ScreenshotEditorWindow {
                     true
                 }
                 ("s", false, _) => {
-                    self.save_and_close(window, cx);
+                    if self.canvas.save_in_place {
+                        self.save_and_close(window, cx);
+                    } else {
+                        self.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
+                    }
                     true
                 }
                 ("c", true, _) => {
@@ -397,11 +407,19 @@ impl ScreenshotEditorWindow {
                     true
                 }
                 ("1", false, _) => {
-                    self.zoom_to_fit(cx);
+                    self.zoom_to(zoom::ZoomTarget::Fit, None, window, cx);
                     true
                 }
                 ("0", false, _) => {
-                    self.zoom_to_actual(1., window, cx);
+                    self.zoom_to(zoom::ZoomTarget::Actual(1.), None, window, cx);
+                    true
+                }
+                ("=" | "+", _, false) => {
+                    self.zoom_step(true, window, cx);
+                    true
+                }
+                ("-", false, false) => {
+                    self.zoom_step(false, window, cx);
                     true
                 }
                 _ => false,

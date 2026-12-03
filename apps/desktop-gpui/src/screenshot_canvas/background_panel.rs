@@ -436,6 +436,9 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn canvas_render_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.crop.is_none() {
+            self.zoom_tick(window);
+        }
         if self.frame.is_none() || self.canvas.reloading || self.canvas.crop.is_some() {
             return;
         }
