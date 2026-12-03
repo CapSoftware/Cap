@@ -14,7 +14,6 @@ use super::model::{self, CanvasEdit, CanvasFill, CropRatio, DragRules, Handle, I
 use super::{CanvasAnchor, CanvasMenu};
 use crate::i18n::tr;
 use crate::screenshot_editor::ScreenshotEditorWindow;
-use crate::theme::Theme;
 use crate::ui;
 
 const TOOLBAR_HEIGHT: f32 = 52.;
@@ -96,6 +95,8 @@ pub(crate) struct CropMode {
     area: super::BoundsCell,
     fields: Vec<(SizeField, Entity<ui::TextInputState>)>,
     image_size_open: bool,
+    /// The W and H boxes stay empty until the crop is first changed.
+    touched: bool,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -106,6 +107,7 @@ impl CropMode {
 
     pub(crate) fn set_rect(&mut self, rect: IRect) {
         self.rect = rect;
+        self.touched = true;
         self.resize = None;
     }
 
@@ -286,6 +288,7 @@ impl ScreenshotEditorWindow {
             area: super::BoundsCell::default(),
             fields,
             image_size_open: false,
+            touched: false,
             _subscriptions: subscriptions,
         });
         window.focus(&self.focus, cx);
@@ -380,6 +383,7 @@ impl ScreenshotEditorWindow {
         let flipped_once = mode.flip_horizontal != mode.flip_vertical;
         let step: u8 = if clockwise != flipped_once { 1 } else { 3 };
         mode.rect = model::turn_rect(mode.rect, canvas, clockwise);
+        mode.touched = true;
         mode.quarter_turns = (mode.quarter_turns + step) % 4;
         mode.resize = mode.resize.map(|(w, h)| (h, w));
         self.reorient_crop_image(window, cx);
@@ -392,6 +396,7 @@ impl ScreenshotEditorWindow {
         };
         let canvas = mode.oriented_size();
         mode.rect = model::flip_rect(mode.rect, canvas, horizontal);
+        mode.touched = true;
         if horizontal {
             mode.flip_horizontal = !mode.flip_horizontal;
         } else {
@@ -475,6 +480,7 @@ impl ScreenshotEditorWindow {
             },
         };
         mode.ratio = ratio;
+        mode.touched = true;
         if let Some(value) = ratio.value(mode.composed_size) {
             mode.rect = model::fit_ratio(mode.rect, value);
         }
@@ -556,6 +562,7 @@ impl ScreenshotEditorWindow {
             .filter(|value| value.is_finite() && *value >= 1.)
             .map(|value| (value.round() as u32).min(model::MAX_CANVAS));
         if let Some(value) = value {
+            mode.touched = true;
             match field {
                 SizeField::CropWidth | SizeField::CropHeight => {
                     let (mut w, mut h) = (mode.rect.width, mode.rect.height);
@@ -602,17 +609,19 @@ impl ScreenshotEditorWindow {
         let (out_w, out_h) = mode.output_size();
         let fields = mode.fields.clone();
         let rect = mode.rect;
+        let touched = mode.touched;
         for (field, input) in fields {
             if input.read(cx).focus_handle().is_focused(window) {
                 continue;
             }
             let expected = match field {
-                SizeField::CropWidth => rect.width,
-                SizeField::CropHeight => rect.height,
-                SizeField::ImageWidth => out_w,
-                SizeField::ImageHeight => out_h,
-            }
-            .to_string();
+                SizeField::CropWidth if !touched => String::new(),
+                SizeField::CropHeight if !touched => String::new(),
+                SizeField::CropWidth => rect.width.to_string(),
+                SizeField::CropHeight => rect.height.to_string(),
+                SizeField::ImageWidth => out_w.to_string(),
+                SizeField::ImageHeight => out_h.to_string(),
+            };
             if input.read(cx).text() != expected {
                 input.update(cx, |input, cx| input.set_text(expected, cx));
             }
@@ -669,6 +678,7 @@ impl ScreenshotEditorWindow {
             max_expand: image,
             image,
         };
+        mode.touched = true;
         mode.rect = match drag.handle {
             Some(handle) => model::drag_handle(drag.start_rect, handle, delta, rules),
             None => model::move_crop(drag.start_rect, delta, rules),

@@ -361,9 +361,9 @@ impl ScreenshotEditorWindow {
             super::anchored(
                 cell,
                 super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
-                    .left_icon("icons/save.svg")
-                    .icon_size(px(16.))
                     .label(tr::screenshot_canvas::save::save_as())
+                    .width(px(79.))
+                    .height(px(28.))
                     .disabled(busy)
                     .tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -371,13 +371,22 @@ impl ScreenshotEditorWindow {
                         this.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
                     }))),
             ),
-            ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
-                .label(tr::screenshot_editor::annotation::done())
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.save_and_close(window, cx);
-                }))
+            div()
+                .id("screenshot-canvas-done-tip")
+                .tooltip(move |_window, cx| {
+                    ui::Tooltip::new(&theme, tr::screenshot_canvas::save::done_tooltip()).view(cx)
+                })
+                .child(
+                    ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
+                        .label(tr::screenshot_editor::annotation::done())
+                        .width(px(53.))
+                        .height(px(28.))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.save_and_close(window, cx);
+                        })),
+                )
                 .into_any_element(),
         ]
     }

@@ -5292,7 +5292,11 @@ background = "Hintergrund hinzufügen (B)"
 crop_resize = "Zuschneiden & Größe ändern (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "Sichern und beenden (⌘S)"
+failed = "Beim Sichern deiner Datei ist etwas schiefgelaufen."
 project = "Cap-Projekt"
+redactions_detail = "Um ein Bildschirmfoto mit verborgenen sensiblen Daten zu teilen, sichere es stattdessen als Bild."
+redactions_title = "Schwärzungen bleiben bearbeitbar"
 save_as = "Sichern als…"
 save_as_tooltip = "Speicherort wählen (⇧⌘S)"
 

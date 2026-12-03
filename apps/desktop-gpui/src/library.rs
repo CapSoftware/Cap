@@ -1261,12 +1261,14 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         .into_iter()
         .filter_map(|(bundle, png, sort_time_millis)| {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
+            let thumbnail = crate::screenshot_canvas::output::edited_image(&bundle)
+                .unwrap_or_else(|| png.clone());
             Some(ScreenshotItem {
-                path: png.clone(),
+                path: png,
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
-                thumbnail_version: source_version(&png),
-                thumbnail: Some(png),
+                thumbnail_version: source_version(&thumbnail),
+                thumbnail: Some(thumbnail),
                 bundle,
             })
         })
@@ -1289,7 +1291,10 @@ fn screenshot_png(bundle: &Path) -> Option<(PathBuf, f64)> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))?;
+        .find(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && !crate::screenshot_canvas::output::is_canvas_file(path)
+        })?;
     let sort_time_millis = media_sort_time_millis(&png);
     Some((png, sort_time_millis))
 }
@@ -4739,6 +4744,29 @@ mod tests {
         assert_ne!(
             rewritten[0].thumbnail_version, items[0].thumbnail_version,
             "a length change bumps the version even at the same mtime"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_edited_screenshot_shows_its_edit_and_keeps_its_capture() {
+        let root = temp_dir("screenshot-edited");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        let png = bundle.join("shot.png");
+        let edited = bundle.join("edited.png");
+        std::fs::write(&edited, b"edited").unwrap();
+        std::fs::write(bundle.join("layer-1.png"), b"layer").unwrap();
+        for _ in 0..3 {
+            let items = list_screenshots_in(&root);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].path, png, "the capture stays the row's file");
+            assert_eq!(items[0].thumbnail.as_deref(), Some(edited.as_path()));
+            assert_eq!(items[0].thumbnail_version, source_version(&edited));
+        }
+        assert_eq!(
+            crate::screenshot_editor::bundle_image_path(&bundle).as_deref(),
+            Some(png.as_path())
         );
 
         std::fs::remove_dir_all(root).unwrap();

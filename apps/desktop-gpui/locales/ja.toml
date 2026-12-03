@@ -5292,7 +5292,11 @@ background = "背景を追加 (B)"
 crop_resize = "切り取りとサイズ変更 (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "保存して終了 (⌘S)"
+failed = "ファイルの保存中に問題が発生しました。"
 project = "Cap プロジェクト"
+redactions_detail = "機密データを隠したスクリーンショットを共有するには、画像として保存してください。"
+redactions_title = "墨消しは編集可能なまま残ります"
 save_as = "別名で保存…"
 save_as_tooltip = "書き出し先を選択 (⇧⌘S)"
 

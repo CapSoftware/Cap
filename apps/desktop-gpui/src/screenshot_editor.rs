@@ -126,9 +126,10 @@ pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
         return Some(original);
     }
     std::fs::read_dir(bundle).ok().and_then(|dir| {
-        dir.flatten()
-            .find(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("png"))
-            .map(|entry| entry.path())
+        dir.flatten().map(|entry| entry.path()).find(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && !crate::screenshot_canvas::output::is_canvas_file(path)
+        })
     })
 }
 

@@ -5292,7 +5292,11 @@ background = "添加背景 (B)"
 crop_resize = "裁剪和调整大小 (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "保存并退出 (⌘S)"
+failed = "保存文件时出错。"
 project = "Cap 项目"
+redactions_detail = "如需分享已隐藏敏感数据的截图，请将其另存为图片。"
+redactions_title = "遮挡内容将保持可编辑"
 save_as = "另存为…"
 save_as_tooltip = "选择导出位置 (⇧⌘S)"
 
