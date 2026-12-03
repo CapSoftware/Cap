@@ -447,7 +447,11 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 pub fn restore_last(cx: &mut App) {
     let model = model(cx);
     model.update(cx, |stack, cx| {
-        let on_screen: Vec<PathBuf> = stack.cards.iter().map(|card| card.png.clone()).collect();
+        // A card kept only while its save finishes is closed, not on screen.
+        let on_screen: Vec<PathBuf> = stack
+            .visible_cards()
+            .map(|card| card.png.clone())
+            .collect();
         let Some(png) = stack.closed.pop(&on_screen, |path| path.exists()) else {
             tracing::info!("no closed screenshot card to restore");
             // A modal runs its own event loop, so it waits for a clean borrow.
@@ -1158,8 +1162,26 @@ impl Stack {
 
     fn add(&mut self, png: PathBuf, visible: bool, cx: &mut Context<Self>) -> u64 {
         if let Some(existing) = self.cards.iter_mut().find(|card| card.png == png) {
+            let revived = visible && !existing.visible;
             existing.visible |= visible;
+            if revived {
+                // Back from a slide-out that was waiting on its save: it
+                // returns on top like any restored card.
+                existing.leaving = None;
+                existing.slot_bottom = None;
+                existing.drop = None;
+                existing.exit = anim::Exit::Close;
+                existing.hover = anim::Toggle::default();
+                existing.added = Instant::now();
+            }
             let id = existing.id;
+            if revived {
+                if let Some(index) = self.cards.iter().position(|card| card.id == id) {
+                    let card = self.cards.remove(index);
+                    self.cards.insert(0, card);
+                }
+                self.schedule_auto_close(id, cx);
+            }
             cx.notify();
             return id;
         }
