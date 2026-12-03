@@ -89,7 +89,8 @@ cold() { # cold <step> <name> <expect log>
 }
 store; cold cold-history history "capture history opened"; stop
 check "log:screenshot entry action=CaptureHistory" "log:capture history opened"
-store; cold cold-all-in-one all-in-one "All-In-One opened"; drag 600 300 1000 600; sleep 0.5; xdotool key a; waitlog "screenshot captured" 8; sleep 2; stop
+# All-In-One keeps the area from the step above; a new drag starts outside it (its corner is a resize handle).
+store; cold cold-all-in-one all-in-one "All-In-One opened"; drag 1100 300 1500 600; sleep 0.5; xdotool key a; waitlog "screenshot captured" 8; sleep 2; stop
 check file:png "log:screenshot entry action=AllInOne" "log:All-In-One opened" "log:screenshot captured"
 store; cold cold-fullscreen fullscreen "screenshot captured"; stop
 check file:png "log:screenshot entry action=Fullscreen" "log:screenshot captured"

@@ -150,7 +150,8 @@ function Cold($step, $name, $expect) {
 }
 Store @(); Cold "cold-history" "history" "capture history opened"
 Check @("log:screenshot entry action=CaptureHistory", "log:capture history opened"); Stop-App
-Store @(); Cold "cold-all-in-one" "all-in-one" "All-In-One opened"; Drag 600 300 1000 600; Start-Sleep -Milliseconds 500; Key 0x41; Start-Sleep 4
+# All-In-One keeps the area from the step above; a new drag starts outside it (its corner is a resize handle).
+Store @(); Cold "cold-all-in-one" "all-in-one" "All-In-One opened"; Drag 1100 300 1500 600; Start-Sleep -Milliseconds 500; Key 0x41; Start-Sleep 4
 Check @("file:png", "log:screenshot entry action=AllInOne", "log:All-In-One opened"); Stop-App
 Store @(); Cold "cold-fullscreen" "fullscreen" "screenshot captured"
 Check @("file:png", "log:screenshot entry action=Fullscreen", "log:screenshot captured"); Stop-App
