@@ -5135,6 +5135,7 @@ guide_trouble_body = "Por ahora, estas situaciones pueden interrumpir la captura
 guide_trouble_animation = "Cuando el área seleccionada tiene animaciones o vídeos."
 guide_trouble_straight = "Cuando no te desplazas totalmente en vertical u horizontal."
 guide_trouble_fast = "Cuando te desplazas demasiado rápido."
+guide_trouble_up = "Cuando empiezas a desplazarte hacia arriba."
 next = "Siguiente"
 start_capturing = "Empezar a capturar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
