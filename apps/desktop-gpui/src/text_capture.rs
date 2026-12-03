@@ -341,7 +341,7 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 }
 
 fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
-    crate::recordings_overlay::screenshot_captured(None, cx);
+    app_windows::restore_captures_after_capture(cx);
     let offer_link = deliver(result, cx);
 
     // Put the main window back only if it was on screen before the picker

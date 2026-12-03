@@ -2431,6 +2431,14 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
     studio || cards || history
 }
 
+/// A picker capture that another feature finishes itself (Capture Text) puts
+/// back what the picker cleared, as `screenshot_finished` does.
+pub fn restore_captures_after_capture(cx: &mut App) {
+    crate::recordings_overlay::screenshot_captured(None, cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    take_picker_cleared_history(cx);
+}
+
 /// A cancelled screenshot picker puts back what it cleared.
 fn restore_captures_after_cancel(cx: &mut App) {
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);

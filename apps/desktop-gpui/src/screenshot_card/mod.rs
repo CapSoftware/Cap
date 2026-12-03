@@ -3293,3 +3293,35 @@ mod editor_done_tests {
     }
 }
 
+#[cfg(test)]
+mod picker_capture_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// The picker takes the stack off screen; a capture another feature
+    /// finishes itself (Capture Text, with or without text) must put it back.
+    #[gpui::test]
+    fn the_stack_comes_back_after_a_capture_the_picker_handed_off(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        image::RgbaImage::new(4, 4).save(&png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(png.clone(), true, cx));
+            stack
+        });
+
+        cx.update(|cx| hide_for(Capture::Screenshot, cx));
+        stack.read_with(cx, |stack, _| {
+            assert!(stack.hidden(), "the picker hides it")
+        });
+
+        cx.update(crate::app_windows::restore_captures_after_capture);
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| {
+            assert!(!stack.hidden(), "the stack is back");
+            assert_eq!(stack.visible_cards().count(), 1);
+        });
+    }
+}
