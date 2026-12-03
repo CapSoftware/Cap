@@ -25,6 +25,7 @@ impl SettingsWindow {
                 settings.smooth_drawing,
                 cx,
             ),
+            crate::screenshot_canvas::settings::remember_background_row(self, cx),
             self.annotate_toggle(
                 "annotate-draw-shadow",
                 tr::screenshot_tools::settings::draw_shadow(),
@@ -33,6 +34,7 @@ impl SettingsWindow {
                 settings.draw_shadow,
                 cx,
             ),
+            crate::screenshot_canvas::settings::auto_expand_row(self, cx),
             self.annotate_toggle(
                 "annotate-color-names",
                 tr::screenshot_tools::settings::show_color_names(),

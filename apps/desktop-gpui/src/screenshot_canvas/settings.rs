@@ -119,51 +119,68 @@ impl Field {
     }
 }
 
-pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
+fn toggle_row(
+    view: &SettingsWindow,
+    id: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
+    field: Field,
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
     let current = EditorSettings::load();
-    let row = |id: &'static str,
-               label: &'static str,
-               description: Option<&'static str>,
-               field: Field,
-               cx: &mut Context<SettingsWindow>| {
-        view.setting_row(
-            label,
-            description,
-            view.toggle(id, label, field.get(&current), cx, move |_, cx| {
-                let mut next = EditorSettings::load();
-                field.flip(&mut next);
-                next.save();
-                crate::screenshot_canvas::window::apply_window_settings(next, cx);
-                cx.notify();
-            })
-            .into_any_element(),
-        )
-    };
-    let mut rows = vec![
-        row(
-            "screenshot-editor-remember-background",
-            tr::screenshot_canvas::settings::remember_background(),
-            None,
-            Field::RememberBackgroundTool,
-            cx,
-        ),
-        row(
-            "screenshot-editor-auto-expand",
-            tr::screenshot_canvas::settings::auto_expand(),
-            Some(tr::screenshot_canvas::settings::auto_expand_help()),
-            Field::AutoExpandCanvas,
-            cx,
-        ),
-        row(
-            "screenshot-editor-always-on-top",
-            tr::screenshot_canvas::settings::always_on_top(),
-            None,
-            Field::AlwaysOnTop,
-            cx,
-        ),
-    ];
+    view.setting_row(
+        label,
+        description,
+        view.toggle(id, label, field.get(&current), cx, move |_, cx| {
+            let mut next = EditorSettings::load();
+            field.flip(&mut next);
+            next.save();
+            crate::screenshot_canvas::window::apply_window_settings(next, cx);
+            cx.notify();
+        })
+        .into_any_element(),
+    )
+}
+
+/// "Remember if background tool was opened": an Annotate row, after
+/// "Smooth drawing" in the reference.
+pub fn remember_background_row(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> AnyElement {
+    toggle_row(
+        view,
+        "screenshot-editor-remember-background",
+        tr::screenshot_canvas::settings::remember_background(),
+        None,
+        Field::RememberBackgroundTool,
+        cx,
+    )
+}
+
+/// "Automatically expand canvas": an Annotate row, after "Draw shadow on
+/// objects" in the reference.
+pub fn auto_expand_row(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> AnyElement {
+    toggle_row(
+        view,
+        "screenshot-editor-auto-expand",
+        tr::screenshot_canvas::settings::auto_expand(),
+        Some(tr::screenshot_canvas::settings::auto_expand_help()),
+        Field::AutoExpandCanvas,
+        cx,
+    )
+}
+
+/// The reference's "Window" section: Always on top, and the Dock icon on macOS.
+pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
+    let mut rows = vec![toggle_row(
+        view,
+        "screenshot-editor-always-on-top",
+        tr::screenshot_canvas::settings::always_on_top(),
+        None,
+        Field::AlwaysOnTop,
+        cx,
+    )];
     if cfg!(target_os = "macos") {
-        rows.push(row(
+        rows.push(toggle_row(
+            view,
             "screenshot-editor-dock-icon",
             tr::screenshot_canvas::settings::dock_icon(),
             None,

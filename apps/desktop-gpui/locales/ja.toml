@@ -5364,7 +5364,7 @@ auto_expand = "キャンバスを自動で拡張"
 auto_expand_help = "すべての注釈が収まるようにキャンバスのサイズを変更します。"
 dock_icon = "Dock にアイコンを表示"
 remember_background = "背景ツールを開いていたかを記憶"
-title = "スクリーンショットエディタ"
+title = "ウインドウ"
 
 [screenshot_canvas.zoom]
 fit = "キャンバスに合わせる"
