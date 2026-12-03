@@ -999,9 +999,12 @@ impl Stack {
         if hovered {
             self.hide_tip(cx);
             self.tip_owner = Some(key.clone());
+            let due = Instant::now() + anim::TOOLTIP_DELAY;
             self.tip_pending = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(anim::TOOLTIP_DELAY).await;
-                this.update(cx, |stack, cx| stack.show_tip(&key, tip, cx)).ok();
+                cx.background_executor()
+                    .timer(anim::TOOLTIP_DELAY - anim::TOOLTIP_OPEN_EARLY)
+                    .await;
+                this.update(cx, |stack, cx| stack.show_tip(&key, tip, due, cx)).ok();
             }));
         } else if self.tip_owner.as_ref() == Some(&key) {
             self.tip_owner = None;
@@ -1013,6 +1016,7 @@ impl Stack {
         &mut self,
         key: &gpui::SharedString,
         (theme, label, chips): (crate::theme::Theme, &'static str, &'static [&'static str]),
+        due: Instant,
         cx: &mut Context<Self>,
     ) {
         self.tip_pending = None;
@@ -1024,7 +1028,7 @@ impl Stack {
         };
         let bounds = tooltip::bounds_for(pointer, placed.work_area);
         let tip = crate::ui::Tooltip::new(&theme, label).keys(chips.iter().copied());
-        self.tip_window = tooltip::open(tip, bounds, placed.display_id, cx);
+        self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
     }
 
     /// Fades the shown tooltip out, then closes it.
@@ -1242,7 +1246,7 @@ impl Stack {
             card.auto_close = None;
             return;
         }
-        let delay = Duration::from_secs(u64::from(prefs.auto_close_secs));
+        let delay = Duration::from_secs(u64::from(prefs.auto_close_secs)) + anim::AUTO_CLOSE_EXTRA;
         card.auto_close = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |stack, cx| stack.auto_close(id, cx)).ok();
@@ -2058,10 +2062,7 @@ impl Stack {
                 card.swipe_dy += dy;
                 // A swipe down hides the stack as soon as it reads as one,
                 // without waiting for the fingers to lift.
-                if matches!(
-                    layout::swipe(card.swipe_dx, card.swipe_dy, side),
-                    Some(layout::Swipe::Hide)
-                ) {
+                if layout::hides_early(card.swipe_dx, card.swipe_dy) {
                     tracing::info!(dy = card.swipe_dy, "screenshot card swipe hides the stack");
                     card.swiping = false;
                     card.swipe_dx = 0.;
