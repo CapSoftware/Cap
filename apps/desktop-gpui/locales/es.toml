@@ -4743,11 +4743,11 @@ show_overlays = "Mostrar superposiciones"
 toggle_label = "Ocultar/Mostrar superposiciones"
 save_all = "Guardar todas las superposiciones"
 close_all = "Cerrar todas las superposiciones"
-toggle_effect = { text = "ocultar o mostrar las tarjetas de captura", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_effect = "ocultar o mostrar las tarjetas de captura"
 toggle_sentence = "Oculta o muestra las tarjetas de captura."
-save_all_effect = { text = "guardar cada tarjeta de captura en tu ubicación de exportación", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_effect = "guardar cada tarjeta de captura en tu ubicación de exportación"
 save_all_sentence = "Guarda cada tarjeta de captura en tu ubicación de exportación."
-close_all_effect = { text = "cerrar cada tarjeta de captura", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_effect = "cerrar cada tarjeta de captura"
 close_all_sentence = "Cierra cada tarjeta de captura."
 
 

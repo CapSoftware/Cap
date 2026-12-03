@@ -4743,11 +4743,11 @@ show_overlays = "Afficher les superpositions"
 toggle_label = "Masquer/Afficher les superpositions"
 save_all = "Enregistrer toutes les superpositions"
 close_all = "Fermer toutes les superpositions"
-toggle_effect = { text = "masquer ou afficher les vignettes de capture", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_effect = "masquer ou afficher les vignettes de capture"
 toggle_sentence = "Masque ou affiche les vignettes de capture."
-save_all_effect = { text = "enregistrer chaque vignette de capture à votre emplacement d’exportation", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_effect = "enregistrer chaque vignette de capture à votre emplacement d’exportation"
 save_all_sentence = "Enregistre chaque vignette de capture à votre emplacement d’exportation."
-close_all_effect = { text = "fermer chaque vignette de capture", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_effect = "fermer chaque vignette de capture"
 close_all_sentence = "Ferme chaque vignette de capture."
 
 

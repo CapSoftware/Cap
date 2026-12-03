@@ -4743,11 +4743,11 @@ show_overlays = "オーバーレイを表示"
 toggle_label = "オーバーレイを隠す/表示"
 save_all = "すべてのオーバーレイを保存"
 close_all = "すべてのオーバーレイを閉じる"
-toggle_effect = { text = "スクリーンショットカードを隠すか表示する", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_effect = "スクリーンショットカードを隠すか表示する"
 toggle_sentence = "スクリーンショットカードを隠すか表示します。"
-save_all_effect = { text = "すべてのスクリーンショットカードを書き出し先に保存する", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_effect = "すべてのスクリーンショットカードを書き出し先に保存する"
 save_all_sentence = "すべてのスクリーンショットカードを書き出し先に保存します。"
-close_all_effect = { text = "すべてのスクリーンショットカードを閉じる", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_effect = "すべてのスクリーンショットカードを閉じる"
 close_all_sentence = "すべてのスクリーンショットカードを閉じます。"
 
 

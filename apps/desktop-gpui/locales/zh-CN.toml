@@ -4743,11 +4743,11 @@ show_overlays = "显示浮层"
 toggle_label = "隐藏/显示浮层"
 save_all = "保存所有浮层"
 close_all = "关闭所有浮层"
-toggle_effect = { text = "隐藏或显示截图卡片", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_effect = "隐藏或显示截图卡片"
 toggle_sentence = "隐藏或显示截图卡片。"
-save_all_effect = { text = "将每张截图卡片保存到导出位置", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_effect = "将每张截图卡片保存到导出位置"
 save_all_sentence = "将每张截图卡片保存到导出位置。"
-close_all_effect = { text = "关闭每张截图卡片", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_effect = "关闭每张截图卡片"
 close_all_sentence = "关闭每张截图卡片。"
 
 
