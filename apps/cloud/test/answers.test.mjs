@@ -542,15 +542,12 @@ test("the viewer hands a questions page the derived answer token, never the read
 		vm.runInNewContext(
 			readFileSync(new URL("../public/viewer.js", import.meta.url), "utf8"),
 			{
-				location: {
-					pathname: `/s/${id}`,
-					hash: "#readkey",
-					replace: (url) => replaced(url),
-				},
+				location: { pathname: `/s/${id}`, hash: "#readkey" },
 				document: {
 					title: "",
+					body: { replaceChildren: (frame) => replaced(frame.src) },
 					getElementById: () => ({ textContent: "" }),
-					createElement: () => ({}),
+					createElement: () => ({ setAttribute() {} }),
 				},
 				fetch: async (url) =>
 					url.endsWith("/metadata")

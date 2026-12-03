@@ -4,7 +4,7 @@ A standalone Cloudflare Worker, private R2 bucket and static viewer. No Cap acco
 
 ## Deploy your own
 
-Use Node 22 or newer and your own Cloudflare account. The Jacks Unlimited instance is `capux.jaxtrell.workers.dev`; its resources are isolated from onCall.
+Use Node 22 or newer and your own Cloudflare account. The Jacks Unlimited instance serves `review.jacks.med` (a Workers custom domain in `wrangler.jsonc`) and still answers on `capux.jaxtrell.workers.dev`, so older links keep working; its resources are isolated from onCall.
 
 ```sh
 cd apps/cloud
@@ -20,7 +20,7 @@ npx wrangler secret put UPLOAD_TOKEN
 
 At the secret prompt, supply a randomly generated credential of at least 32 characters. Save the same credential in Worm Settings → Sharing. Keep it in your password manager or system credential store; do not paste it into source, a recording, a URL or an issue. Requests to create shares return 503 until the secret is configured. Rotate it with the same secret command; existing links remain revocable with the new owner credential.
 
-Change the Worker and bucket names in `wrangler.jsonc` for another instance. Set the deployment's returned HTTPS origin in the app. A custom domain can route to this same Worker later; API and viewer must share an origin so scoped playback cookies work. Never make the R2 bucket public. The 31-day retention rule applies only to this sharing bucket; it leaves source recordings on the user's computer untouched.
+Change the Worker and bucket names, the `routes` custom domain and `SHARE_ORIGIN` in `wrangler.jsonc` for another instance (drop `routes` and `SHARE_ORIGIN` to serve only the workers.dev address). `SHARE_ORIGIN` is the origin the create response's `shareUrl` uses. Set the deployment's HTTPS origin in the app. A share opens on any origin the Worker serves; API and viewer must share an origin so scoped playback cookies work. Never make the R2 bucket public. The 31-day retention rule applies only to this sharing bucket; it leaves source recordings on the user's computer untouched.
 
 For local simulation, use the same config without remote bindings and a local `.dev.vars` containing only a synthetic UPLOAD_TOKEN. Tests run real workerd with ephemeral local R2 and assets; they do not call Cloudflare or upload personal recordings.
 
@@ -46,22 +46,22 @@ All JSON is bounded. Writes require `Authorization: Bearer <owner-upload-credent
 | Method and path | Result |
 | --- | --- |
 | GET /healthz | Product and protocol version |
-| POST /api/v1/shares | Accept title, contentType, size and expiresInDays; return id, partSize, sharePath and expiresAt. A `text/html` page is at most 8 MiB and may carry `questions` (see [Questions pages](#questions-pages)) |
+| POST /api/v1/shares | Accept title, contentType, size and expiresInDays; return id, partSize, sharePath, shareUrl (sharePath on `SHARE_ORIGIN`, or the request's origin) and expiresAt. A `text/html` page is at most 8 MiB and may carry `questions` (see [Questions pages](#questions-pages)) and a `description`, one plain line of at most 200 characters for its link preview |
 | PUT /api/v1/shares/ID/parts/N | Upload exactly the declared part size (final part can be smaller); return partNumber and etag |
 | POST /api/v1/shares/ID/complete | Accept ordered parts; validate final size before publishing |
 | DELETE /api/v1/shares/ID | Revoke access and remove the published media or abort an incomplete upload |
 | GET /api/v1/shares/ID/metadata | Read title, size, content type, expiry and whether captions and a card exist with a read capability |
 | PUT /api/v1/shares/ID/captions | Owner: store WebVTT captions (UTF-8, starting `WEBVTT`, at most 256 KiB) for a published video; replaces any earlier ones. DELETE removes them |
 | GET /api/v1/shares/ID/captions | Captions as `text/vtt` with the same bearer or cookie read access as the viewer. The `?token=` link and cross-origin playback that `/media` allows are not supported for captions. The viewer adds them as a `<track kind="captions">` when metadata says `captions: true` |
-| PUT /api/v1/shares/ID/card | Owner: store a preview card (JPEG or PNG by file signature, at most 2 MiB) for a published video or image share; replaces any earlier one. HTML page shares cannot have one. DELETE removes it. Revoking removes it too |
-| GET or HEAD /s/ID/card | The card image, with no credential, while the share is live and has a card. Unknown, uncarded, expired and revoked shares all get the same 404 |
+| PUT /api/v1/shares/ID/card | Owner: store a preview card (JPEG or PNG by file signature, at most 2 MiB) for a published video or image share; replaces any earlier one. An HTML page share takes a PNG of at most 1 MiB (1200x630 suits chat apps), before or after completion. DELETE removes it. Revoking removes it too |
+| GET or HEAD /s/ID/card | The card image, with no credential, while the share is live and has a card. A published page share without one gets a plain 1200x630 PNG drawn from its title and description. Unknown, uncarded, expired and revoked shares all get the same 404 |
 | GET or HEAD /api/v1/shares/ID/media | Authorized media; single byte ranges supported. Also accepts `?token=READ_TOKEN` for a cross-origin `<video src>`. An HTML page comes back as a sandboxed download, never rendered, and only with bearer or cookie access |
-| GET or HEAD /api/v1/shares/ID/page | An HTML page share, rendered, with the same bearer or cookie read access as the viewer (no `?token=`). The viewer opens it in place of itself |
+| GET or HEAD /api/v1/shares/ID/page | An HTML page share, rendered, with the same bearer or cookie read access as the viewer (no `?token=`). The viewer shows it in a sandboxed frame. Opened directly as a top-level page (a reload, a copied address) it redirects to `/s/ID`; any failure is a plain HTML page asking for the original link, never JSON |
 | POST /api/v1/shares/ID/access | Exchange the read capability for a scoped HttpOnly playback cookie bounded by link expiry |
 | POST or GET /api/v1/shares/ID/answers | The recipient's page saves one answer, or reads back its saved answers, with the answer token (see [Questions pages](#questions-pages)) |
 | GET /api/v1/answers | Owner: answers across shares, `?share=ID` for one share, `?state=pending` (default), `recorded` or `all`; at most 40 per call; with `more: true`, pass the returned `next` as `after=` for the following page |
 | POST /api/v1/answers/ID/ASK_ID/recorded | Owner: mark the answer recorded, naming the `revision` you recorded (409 if it changed since); the recipient can no longer change it |
-| GET /s/ID#READ_CAPABILITY | Viewer; the fragment is exchanged for playback access and never sent in the HTTP URL. Without a card its link preview is generic; with one it shows the share's title and card |
+| GET /s/ID#READ_CAPABILITY | Viewer; the fragment is exchanged for playback access and never sent in the HTTP URL. A video or image share's link preview is generic without a card and shows its title and card with one. A page share's preview always shows its title, description and card |
 | POST /api/v1/feedback | Multipart report (`key`, `note`, `evidence`, optional `screenshot` and `voice`) from a configured origin; returns its id |
 | GET /api/v1/feedback | Owner: list reports, newest first (`cursor` pages) |
 | GET /api/v1/feedback/ID | Owner: the report with its evidence |
@@ -69,7 +69,7 @@ All JSON is bounded. Writes require `Authorization: Bearer <owner-upload-credent
 | GET /rewind/ID | Replay page for a report's rewind. The page holds no report data; it asks for the owner credential and reads the rewind with it |
 | DELETE /api/v1/feedback/ID | Owner: delete the report and its attachments |
 
-Link previews are generic by default: a request without the key learns nothing about a share. A preview card is opt-in per share and publishes the share's title and that image to anyone who has the link's path, even without the key. Deleting the card or revoking the share stops new previews; chat apps keep their own copy of a preview they already showed.
+Video and image link previews are generic by default: a request without the key learns nothing about them. A preview card is opt-in per share and publishes the share's title and that image to anyone who has the link's path, even without the key. A page share always publishes its title, description and preview image that way, so the uploader must keep names and other private data out of all three. Deleting the card or revoking the share stops new previews; chat apps keep their own copy of a preview they already showed.
 
 Playback URL for another app's video player: share link `https://HOST/s/ID#TOKEN` becomes `https://HOST/api/v1/shares/ID/media?token=TOKEN`. The token is a bearer capability in the URL, so keep it out of logs. The viewer page is still not embeddable.
 
@@ -79,9 +79,11 @@ Supported media: video/mp4, image/png, image/jpeg and text/html. Maximum media s
 
 ## HTML pages
 
-An HTML page share is for one self-contained page you wrote, such as a set of questions for someone outside your team. Pages can hold names or health information, so they use the same unlisted link as a recording: whoever opens `https://HOST/s/ID#KEY` trades the key for a cookie scoped to that share that ends with the browser session, and the viewer then replaces itself with the page at `/api/v1/shares/ID/page`. Expiry (one day is allowed) and revocation apply on every load. The page must be UTF-8; completing an upload that is not ends the share with 415. The link preview stays generic, a page share cannot carry a preview card, and the server never logs page content.
+An HTML page share is for one self-contained page you wrote, such as a set of questions for someone outside your team. Pages can hold names or health information, so they use the same unlisted link as a recording: whoever opens `https://HOST/s/ID#KEY` trades the key for a cookie scoped to that share that ends with the browser session, and the viewer then shows the page from `/api/v1/shares/ID/page` in a full-window sandboxed frame. The address bar keeps `/s/ID#KEY`, so a reload or reopening the link in another app works. Expiry (one day is allowed) and revocation apply on every load. The page must be UTF-8; completing an upload that is not ends the share with 415. The server never logs page content.
 
-The page is served with its own Content Security Policy instead of the site's, including `sandbox allow-scripts allow-forms`: the page runs in an opaque origin, so its scripts cannot read or set this server's cookies, use local storage, or reach other shares open in the same browser. Beyond that: inline `<style>` and `style` attributes work; inline `<script>` blocks run because the server adds each one's SHA-256 to `script-src` (at most 32); scripts from any URL, event handler attributes and `eval` do not run; images, fonts and media load only from `data:` or `blob:`; `fetch` and form posts may go only to this server; the page cannot be framed, has no base URL override, is never cached and sends no referrer. Inline everything the page needs.
+The link preview (title tag, `og:title`, `og:description`, `og:image`) names the page by its share title and `description` (default: "Open the link to view this page."). Its image is the PNG uploaded to `PUT /api/v1/shares/ID/card`, or a plain card the server draws from the title and description (InstrumentSans glyphs prebuilt into `public/card-font.bin` by `scripts/card-font.py`). The title, description and image are readable without the key by anyone who has the link's path: **the uploader is responsible for keeping names and other private data out of them**.
+
+The page is served with its own Content Security Policy instead of the site's, including `sandbox allow-scripts allow-forms` (the viewer's frame carries the same sandbox): the page runs in an opaque origin, so its scripts cannot read or set this server's cookies, use local storage, or reach other shares open in the same browser. Beyond that: inline `<style>` and `style` attributes work; inline `<script>` blocks run because the server adds each one's SHA-256 to `script-src` (at most 32); scripts from any URL, event handler attributes and `eval` do not run; images, fonts and media load only from `data:` or `blob:`; `fetch` and form posts may go only to this server; only this server's own viewer can frame the page, it has no base URL override, is never cached and sends no referrer. Inline everything the page needs.
 
 ## Questions pages
 
@@ -111,7 +113,7 @@ The spec: `title`, optional `intro` (plain text) and `html`, and 1–20 `questio
 How it is protected:
 
 - `questions` on create is a list of `{askId, choices, allowText}`. Only those ask ids and choice keys (plus `needs_context`) are accepted, and written answers only where `allowText` is true or with `needs_context`.
-- The answer token is SHA-256 of `share-answer/1:` plus the link's key, as lowercase hex. The server keeps only its hash. The viewer works it out after the key exchange and opens the page as `/page#answer=TOKEN`, so the page never sees the link's key, and a recipient who reloads keeps answering. That page URL, with the answer token, stays in the browser's history until the link expires; it can only answer, not read the page. Requests send it as `Authorization: Bearer`. A wrong token is 401.
+- The answer token is SHA-256 of `share-answer/1:` plus the link's key, as lowercase hex. The server keeps only its hash. The viewer works it out after the key exchange and frames the page as `/page#answer=TOKEN`, so the page never sees the link's key, and a recipient who reloads the link keeps answering. The answer token can only answer, not read the page. Requests send it as `Authorization: Bearer`. A wrong token is 401.
 - The sandboxed page's requests have the origin `null`. The answer route accepts only `null` or this server's own origin, answers CORS preflight only for those, never sends credentials, and refuses all others with 403. Other sandboxed pages also send `null`, so the token is the real check. Each share and IP address can save about 30 answers a minute (`ANSWER_LIMIT`).
 - Written answers drop invisible characters (zero-width spaces, soft hyphens and other default-ignorable characters) the same way zm does, and refuse direction overrides and control characters. A later save replaces the earlier one (its `revision` goes up) until the owner marks it recorded; then the page shows it as received and saves are refused with 409.
 - Revoking or expiry ends answering (404). Answers already given stay readable to the owner until the bucket's 31-day rule removes them, so the owner can record them after revoking. They are stored under `answers/` in the private bucket and never logged.
