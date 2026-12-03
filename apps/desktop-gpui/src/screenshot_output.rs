@@ -127,13 +127,13 @@ fn take_skip_preset() -> bool {
         .is_some_and(|at| at.elapsed() <= SKIP_PRESET_WINDOW)
 }
 
-pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectConfiguration) {
+/// Returns whether another preset may still apply: ⇧ was not held and
+/// Settings names no background preset.
+pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectConfiguration) -> bool {
     let skip = take_skip_preset();
+    let chosen = OutputSettings::load().background_preset;
     if !skip
-        && let Some(preset) = OutputSettings::load()
-            .background_preset
-            .as_deref()
-            .and_then(presets::BackgroundPreset::from_id)
+        && let Some(preset) = chosen.as_deref().and_then(presets::BackgroundPreset::from_id)
         && !preset.apply(config)
     {
         tracing::warn!(preset = preset.id(), "background preset unavailable; skipped");
@@ -146,6 +146,7 @@ pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectCo
         }
         Err(error) => tracing::warn!("could not encode the capture details: {error}"),
     }
+    !skip && chosen.is_none()
 }
 
 // ---------------------------------------------------------------------------

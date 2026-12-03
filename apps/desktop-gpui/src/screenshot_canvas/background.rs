@@ -180,6 +180,9 @@ pub struct BackgroundPreset {
     pub alignment: Alignment,
     #[serde(default)]
     pub aspect_ratio: Option<AspectRatio>,
+    /// Presets saved before even padding read as proportional.
+    #[serde(default)]
+    pub padding_mode: cap_project::PaddingMode,
 }
 
 impl BackgroundPreset {
@@ -195,6 +198,7 @@ impl BackgroundPreset {
             inset: background.inset,
             alignment: Alignment::from_position(background.display_position.as_ref()),
             aspect_ratio: config.aspect_ratio.clone(),
+            padding_mode: background.padding_mode,
         }
     }
 
@@ -203,6 +207,7 @@ impl BackgroundPreset {
         background.source = self.source.clone();
         background.blur = self.blur;
         background.padding = self.padding;
+        background.padding_mode = self.padding_mode;
         background.rounding = self.rounding;
         background.shadow = self.shadow;
         background.inset = self.inset;
@@ -292,6 +297,19 @@ pub fn preset_names() -> Vec<String> {
         .collect()
 }
 
+/// A new screenshot starts with the default preset the user picked under
+/// Presets… > Default Preset, when there is one.
+pub fn apply_default_preset(config: &mut ProjectConfiguration) -> bool {
+    let presets = Presets::load();
+    match presets.default.as_deref().and_then(|name| presets.find(name)) {
+        Some(preset) => {
+            preset.apply(config);
+            true
+        }
+        None => false,
+    }
+}
+
 #[allow(dead_code)]
 pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool {
     match Presets::load().find(name) {
@@ -306,6 +324,24 @@ pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_keep_their_padding_mode_and_old_ones_read_as_proportional() {
+        let mut config = ProjectConfiguration::default();
+        config.background.padding = 29.34;
+        config.background.padding_mode = cap_project::PaddingMode::Even;
+        let preset = BackgroundPreset::capture("Even", &config);
+        let json = serde_json::to_value(&preset).unwrap();
+        let back: BackgroundPreset = serde_json::from_value(json.clone()).unwrap();
+        let mut fresh = ProjectConfiguration::default();
+        back.apply(&mut fresh);
+        assert_eq!(fresh.background.padding_mode, cap_project::PaddingMode::Even);
+
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("paddingMode");
+        let old: BackgroundPreset = serde_json::from_value(old).unwrap();
+        assert_eq!(old.padding_mode, cap_project::PaddingMode::Proportional);
+    }
 
     #[test]
     fn an_unstyled_background_opens_as_none_and_a_styled_one_is_kept() {

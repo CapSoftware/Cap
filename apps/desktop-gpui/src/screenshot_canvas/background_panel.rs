@@ -97,7 +97,7 @@ const SWATCH: f32 = 36.;
 /// The slider block sits tighter than the swatch sections, so the whole
 /// panel down to the alignment grid fits the 875 pt window.
 const SLIDER_LABEL_GAP: f32 = 4.;
-const SLIDER_SECTION_GAP: f32 = 9.;
+const SLIDER_SECTION_GAP: f32 = 8.;
 const COLOR_DOT: f32 = 16.;
 const COLOR_GAP: f32 = 9.5;
 const GRADIENT_ANGLE: u16 = 90;
@@ -860,16 +860,16 @@ impl ScreenshotEditorWindow {
         let blurred = div()
             .flex()
             .flex_row()
+            .gap(px(10.))
             .children(background::BLUR_LEVELS.iter().enumerate().map(|(index, level)| {
                 let level = *level;
                 let path = original.to_string_lossy().into_owned();
                 ring(blurred_current.is_some_and(|blur| (blur - level).abs() < 0.5))(
                     div()
                         .id(("screenshot-canvas-blurred", index))
-                        .w(px(44.))
-                        .h(px(40.))
-                        .when(index == 0, |tile| tile.rounded_l(px(6.)))
-                        .when(index + 1 == background::BLUR_LEVELS.len(), |tile| tile.rounded_r(px(6.)))
+                        .w(px(SWATCH))
+                        .h(px(34.))
+                        .rounded(px(8.))
                         .overflow_hidden()
                         .cursor_pointer()
                         .bg(theme.gray_5)
@@ -1159,7 +1159,7 @@ impl ScreenshotEditorWindow {
                 Popover::Border,
                 Anchor::Border,
                 Popover::Border.id(),
-                Popover::Border.icon(),
+                "icons/square.svg",
                 Popover::Border.tooltip(),
             ));
 
@@ -1201,7 +1201,7 @@ impl ScreenshotEditorWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(5.))
                     .child(heading(tr::screenshot_canvas::background::wallpapers()))
                     .child(wallpapers),
             )
@@ -1209,7 +1209,7 @@ impl ScreenshotEditorWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(5.))
                     .child(heading(tr::screenshot_canvas::background::blurred()))
                     .child(blurred),
             )

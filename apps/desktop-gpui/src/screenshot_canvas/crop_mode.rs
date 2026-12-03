@@ -18,7 +18,9 @@ use crate::ui;
 
 const IMAGE_SIZE_POPOVER_WIDTH: f32 = 336.;
 const TOOLBAR_HEIGHT: f32 = 52.;
-const CANVAS_MARGIN: f32 = 40.;
+/// Room kept around the image in Crop & Resize: a 600 x 300 shot in the
+/// reference's 990 x 399 crop canvas shows at 87 %.
+const CANVAS_MARGIN: f32 = 69.;
 const HANDLE_HIT: f32 = 16.;
 const SNAP_SCREEN_DISTANCE: f64 = 8.;
 
@@ -626,27 +628,32 @@ impl ScreenshotEditorWindow {
         else {
             return;
         };
-        let value = input
+        let typed = input
             .read(cx)
             .text()
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|value| value.is_finite() && *value >= 1.)
-            .map(|value| (value.round() as u32).min(model::MAX_CANVAS));
+            .filter(|value| value.is_finite() && *value > 0.);
+        let percent = mode.size_percent
+            && matches!(field, SizeField::ImageWidth | SizeField::ImageHeight);
+        let value = typed
+            .filter(|value| percent || *value >= 1.)
+            .map(|value| if percent { value.min(f64::from(model::MAX_CANVAS)) } else { value });
         if let Some(value) = value {
+            let whole = (value.round() as u32).clamp(1, model::MAX_CANVAS);
             mode.touched = true;
             match field {
                 SizeField::CropWidth | SizeField::CropHeight => {
                     let (mut w, mut h) = (mode.rect.width, mode.rect.height);
                     let ratio = mode.ratio.value(mode.composed_size);
                     if field == SizeField::CropWidth {
-                        w = value;
+                        w = whole;
                         if let Some(ratio) = ratio {
                             h = ((f64::from(w) / ratio).round() as u32).max(1);
                         }
                     } else {
-                        h = value;
+                        h = whole;
                         if let Some(ratio) = ratio {
                             w = ((f64::from(h) * ratio).round() as u32).max(1);
                         }
@@ -659,10 +666,10 @@ impl ScreenshotEditorWindow {
                 SizeField::ImageWidth | SizeField::ImageHeight => {
                     let width = field == SizeField::ImageWidth;
                     let base = if width { mode.rect.width } else { mode.rect.height };
-                    let pixels = if mode.size_percent {
-                        ((f64::from(base) * f64::from(value) / 100.).round() as u32).clamp(1, model::MAX_CANVAS)
+                    let pixels = if percent {
+                        ((f64::from(base) * value / 100.).round() as u32).clamp(1, model::MAX_CANVAS)
                     } else {
-                        value
+                        whole
                     };
                     let (out_w, out_h) = mode.output_size();
                     mode.resize = Some(match (mode.size_locked, width) {
@@ -1289,6 +1296,7 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-canvas-image-size-flatten")
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
@@ -1302,6 +1310,7 @@ impl ScreenshotEditorWindow {
                 .child(
                     div()
                         .size(px(14.))
+                        .flex_shrink_0()
                         .rounded(px(3.))
                         .border_1()
                         .border_color(if flatten { theme.blue_9 } else { theme.gray_7 })
@@ -1391,7 +1400,7 @@ impl ScreenshotEditorWindow {
                                                 ),
                                             ))),
                                     )
-                                    .child(div().pl(px(72.)).child(checkbox)),
+                                    .child(div().w_full().pl(px(72.)).child(checkbox)),
                             )
                             .child(div().h(px(1.)).w_full().bg(theme.gray_4))
                             .child(
@@ -1544,5 +1553,9 @@ mod tests {
 
         let wide = fit_view(area, (1200, 300), IRect::new(0, 0, 1300, 300));
         assert!(wide.scale < view.scale);
+
+        let reference = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(990.), px(399.)));
+        let fitted = fit_view(reference, (600, 300), IRect::of_size((600, 300)));
+        assert!((fitted.scale - 0.87).abs() < 0.005, "{fitted:?}");
     }
 }
