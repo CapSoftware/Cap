@@ -2733,7 +2733,21 @@ impl SettingsWindow {
             )
             .into_any_element(),
         ];
-        sections.push(crate::screenshot_canvas::settings::annotate_section(self, cx));
+        // The two canvas rows read as Annotate options; a branch with the
+        // tools' Annotate section puts them there instead.
+        let annotate = vec![
+            crate::screenshot_canvas::settings::remember_background_row(self, cx),
+            crate::screenshot_canvas::settings::auto_expand_row(self, cx),
+        ];
+        sections.push(
+            self.section(
+                tr::screenshot_tools::settings::title(),
+                None,
+                None,
+                vec![self.rows(annotate).into_any_element()],
+            )
+            .into_any_element(),
+        );
         sections.extend(crate::screenshot_canvas::settings::section(self, cx));
         sections
     }

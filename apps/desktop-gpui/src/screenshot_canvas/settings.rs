@@ -168,19 +168,6 @@ pub fn auto_expand_row(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) 
     )
 }
 
-/// The two canvas rows under the Annotate title, where no other section
-/// hosts them.
-pub fn annotate_section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> AnyElement {
-    let rows = vec![remember_background_row(view, cx), auto_expand_row(view, cx)];
-    view.section(
-        tr::screenshot_tools::settings::title(),
-        None,
-        None,
-        vec![view.rows(rows).into_any_element()],
-    )
-    .into_any_element()
-}
-
 /// The reference's "Window" section: Always on top, and the Dock icon on macOS.
 pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
     let mut rows = vec![toggle_row(
