@@ -5011,10 +5011,10 @@ language = "Language"
 title = "Text recognition"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capture Text With Line Breaks"
+with_line_breaks = "Capture text with line breaks"
 with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
 with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
-without_line_breaks = "Capture Text Without Line Breaks"
+without_line_breaks = "Capture text without line breaks"
 without_line_breaks_effect = "copy the text in an area as joined paragraphs"
 without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
@@ -5053,13 +5053,13 @@ shadow = "Shadow"
 title = "Pinned screenshots"
 
 [pinned_screenshots.shortcuts]
-close_all = "Close All Pins"
+close_all = "Close all pins"
 close_all_effect = "close every pinned screenshot"
 close_all_sentence = "Close every pinned screenshot."
-pin_last = "Pin Last Screenshot"
+pin_last = "Pin last screenshot"
 pin_last_effect = "pin your last screenshot to the screen"
 pin_last_sentence = "Pin your last screenshot to the screen."
-toggle = "Toggle Pins Visibility"
+toggle = "Toggle pins visibility"
 toggle_effect = "show or hide your pinned screenshots"
 toggle_sentence = "Show or hide your pinned screenshots."
 
