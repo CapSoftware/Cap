@@ -58,6 +58,7 @@ pub struct PreviewView {
     on_close: Box<dyn Fn(&mut App)>,
     shown_at: Instant,
     closing: Option<Instant>,
+    ticker: Option<gpui::Task<()>>,
     /// Drawn empty for a Wayland screenshot, before the window closes.
     pub empty: bool,
 }
@@ -91,6 +92,7 @@ impl Render for PreviewView {
         if moving {
             window.request_animation_frame();
         }
+        anim::tick_while(moving, &mut self.ticker, cx);
         let arrow_top = (self.arrow_y - ARROW).clamp(RADIUS, HEIGHT - RADIUS - ARROW * 2.);
         let arrow = div()
             .absolute()
@@ -180,6 +182,7 @@ pub fn open(
                     on_close: Box::new(on_close),
                     shown_at: Instant::now(),
                     closing: None,
+                    ticker: None,
                     empty: false,
                 })
             },
