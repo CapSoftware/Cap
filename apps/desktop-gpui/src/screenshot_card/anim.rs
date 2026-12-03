@@ -95,7 +95,8 @@ pub enum Exit {
     /// After Save's ✓: exactly as Copy, ~300 ms on the same curve.
     Saved,
     /// A sideways swipe: the card is already moving with the fingers, so it
-    /// carries on and speeds up, gone ~320 ms after the swipe starts.
+    /// carries on and speeds up over 300 ms, gone ~340 ms after the swipe
+    /// starts (the reference: ~375 ms, sliding for the last ~185).
     Swiped,
 }
 
@@ -110,7 +111,7 @@ impl Exit {
             Self::Close => LEAVE,
             Self::Copied => Duration::from_millis(300),
             Self::Saved => Duration::from_millis(300),
-            Self::Swiped => Duration::from_millis(240),
+            Self::Swiped => Duration::from_millis(300),
         }
     }
 
