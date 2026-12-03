@@ -90,8 +90,8 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
         ) {
             nextNs += (wokeNs - nextNs - REPEAT_WINDOW_NS) / interval * interval
         }
-        while (true) {
-            val slot = held(wokeNs) ?: return
+        repeat((REPEAT_WINDOW_NS / (interval ?: REPEAT_WINDOW_NS)).toInt() + 1) {
+            val slot = held(nowNs()) ?: return
             if (!encode(slot)) return
         }
     }
