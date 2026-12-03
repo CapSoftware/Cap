@@ -107,6 +107,7 @@ screenshot = "Capture d'écran"
 studio = "Studio"
 
 [settings.nav]
+annotate = "Annoter"
 automations = "Automatisations"
 changelog = "Nouveautés"
 cli = "CLI"
@@ -5214,6 +5215,24 @@ thickness = "Épaisseur"
 size_label = "Taille :"
 starting_number = "Numéro de départ :"
 
+[screenshot_tools.keys]
+arrow = "Outil Flèche"
+counter = "Outil Compteur"
+decrease_size = "Réduire la taille de l'outil"
+description = "Touches de l'éditeur de captures. Cliquez sur une touche pour la modifier."
+draw = "Outil Dessin"
+ellipse = "Outil Ellipse"
+filled_rectangle = "Outil Rectangle plein"
+highlighter = "Outil Surligneur"
+increase_size = "Augmenter la taille de l'outil"
+line = "Outil Ligne"
+move_tool = "Outil Déplacer"
+rectangle = "Outil Rectangle"
+redact = "Outil Masquer"
+spotlight = "Outil Projecteur"
+text_tool = "Outil Texte"
+title = "Outils d'annotation"
+
 [screenshot_tools.redact]
 black_out = "Noircir"
 pixelate = "Pixeliser"
@@ -5221,13 +5240,14 @@ secure_blur = "Flou (sûr)"
 smooth_blur = "Flou (doux)"
 
 [screenshot_tools.settings]
-description = "Comment dessinent les outils de l'éditeur de captures."
+accessibility = "Accessibilité"
 draw_shadow = "Ombre sous les objets"
 inverse_arrow = "Inverser le sens des flèches"
-inverse_arrow_description = "Maintenez Option en dessinant pour inverser le comportement."
+inverse_arrow_description = "Appuyez sur ⌥ (Option) en dessinant pour inverser le comportement."
+inverse_arrow_description_alt = "Appuyez sur Alt en dessinant pour inverser le comportement."
 show_color_names = "Afficher le nom des couleurs"
 smooth_drawing = "Dessin lissé"
-title = "Annoter"
+tools = "Outils"
 
 [screenshot_tools.spotlight]
 ellipse = "Ellipse"

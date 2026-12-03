@@ -94,6 +94,7 @@ pub enum Page {
     Cli,
     Recordings,
     Screenshots,
+    Annotate,
     Meetings,
     Automations,
     Transcription,
@@ -112,6 +113,7 @@ impl Page {
         Page::Cli,
         Page::Recordings,
         Page::Screenshots,
+        Page::Annotate,
         Page::Meetings,
         Page::Automations,
         Page::Transcription,
@@ -132,6 +134,7 @@ impl Page {
             Self::Cli => tr::settings::nav::cli(),
             Self::Recordings => tr::settings::nav::recordings(),
             Self::Screenshots => tr::settings::nav::screenshots(),
+            Self::Annotate => tr::settings::nav::annotate(),
             Self::Meetings => tr::settings::meetings::nav(),
             Self::Automations => tr::settings::nav::automations(),
             Self::Transcription => tr::settings::nav::transcription(),
@@ -152,6 +155,7 @@ impl Page {
             Self::Cli => "cli",
             Self::Recordings => "recordings",
             Self::Screenshots => "screenshots",
+            Self::Annotate => "annotate",
             Self::Meetings => "meetings",
             Self::Automations => "automations",
             Self::Transcription => "transcription",
@@ -176,6 +180,7 @@ impl Page {
             Self::Quality => "icons/gauge.svg",
             Self::Recordings => "icons/square-play.svg",
             Self::Screenshots => "icons/image.svg",
+            Self::Annotate => "icons/pencil.svg",
             Self::Meetings => "icons/users.svg",
             Self::Automations => "icons/zap.svg",
             Self::Transcription => "icons/captions.svg",
@@ -904,6 +909,7 @@ pub struct SettingsWindow {
     has_cap_pro: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
+    tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
     instant_quality_notice: Option<InstantQualityNotice>,
     studio_quality_save_failed: bool,
     studio_resolution: Option<StudioResolution>,
@@ -1086,6 +1092,7 @@ impl SettingsWindow {
             has_cap_pro: store::auth_snapshot().is_upgraded(),
             plan_refresh_pending: false,
             plan_refresh_failed: false,
+            tool_key_listening: None,
             instant_quality_notice: None,
             studio_quality_save_failed: false,
             #[cfg(not(target_os = "linux"))]
@@ -1161,6 +1168,7 @@ impl SettingsWindow {
         }
         self.has_cap_pro = store::auth_snapshot().is_upgraded();
         self.shortcuts_cancel(cx);
+        self.tool_key_listening = None;
         self.page = page;
         self.menu = None;
         // The store may have changed under us while the window was in the
@@ -2062,6 +2070,9 @@ impl Render for SettingsWindow {
                 if this.shortcuts_capture_key(keystroke, cx) {
                     return;
                 }
+                if this.tool_key_capture(keystroke, cx) {
+                    return;
+                }
                 // Ctrl+W on Linux, where the platform modifier is Super.
                 let close = if cfg!(target_os = "linux") {
                     keystroke.modifiers.control
@@ -2679,6 +2690,7 @@ impl SettingsWindow {
                         Page::Quality => self.render_recording_quality(cx),
                         Page::Recordings => self.render_recordings(cx),
                         Page::Screenshots => self.render_screenshots(cx),
+                        Page::Annotate => self.render_annotate_page(cx),
                         Page::Meetings => self.render_meetings(window, cx),
                         Page::Shortcuts => self.render_shortcuts(cx),
                         Page::Cli => self.render_cli(cx),
@@ -2792,8 +2804,6 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
-        sections.push(self.render_annotate_settings(cx));
-        sections.extend(crate::screenshot_canvas::settings::section(self, cx));
         sections
     }
 
@@ -5920,7 +5930,7 @@ mod tests {
     /// addresses by slug.
     #[test]
     fn every_page_round_trips_through_its_slug() {
-        assert_eq!(Page::ALL.len(), 14);
+        assert_eq!(Page::ALL.len(), 15);
         for page in Page::ALL {
             assert_eq!(Page::from_slug(page.slug()), Some(*page));
         }

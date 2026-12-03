@@ -235,9 +235,16 @@ impl ScreenshotEditorWindow {
         self.tool = settings.tool;
         self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
+        self.annotation_state.tool_keys = tools::stored_tool_keys();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && !this.annotation_state.color_alert {
-                this.dismiss_tool_popover(cx);
+            if window.is_window_active() {
+                // Keys may have been re-recorded in Settings meanwhile.
+                this.annotation_state.tool_keys = tools::stored_tool_keys();
+            } else {
+                this.annotation_state.shift_down = false;
+                if !this.annotation_state.color_alert {
+                    this.dismiss_tool_popover(cx);
+                }
             }
         })
         .detach();
@@ -612,8 +619,9 @@ impl ScreenshotEditorWindow {
         if modifiers.alt || modifiers.function {
             return false;
         }
+        let slot = tools::slot_for_key(&self.annotation_state.tool_keys, key);
         if !modifiers.shift {
-            if let Some(tool) = tools::tool_for_key(key) {
+            if let Some(tools::KeySlot::Tool(tool)) = slot {
                 self.select_tool(tool, cx);
                 return true;
             }
@@ -628,9 +636,12 @@ impl ScreenshotEditorWindow {
                 return true;
             }
         }
-        let up = match key {
-            "=" | "+" => true,
-            "-" => false,
+        let plus_is_up = key == "+"
+            && tools::key_for(&self.annotation_state.tool_keys, tools::KeySlot::SizeUp) == "=";
+        let up = match slot {
+            Some(tools::KeySlot::SizeUp) => true,
+            Some(tools::KeySlot::SizeDown) => false,
+            _ if plus_is_up => true,
             _ => return false,
         };
         let tool = self.options_tool();
@@ -707,7 +718,7 @@ impl ScreenshotEditorWindow {
             }
             let active = self.tool == tool;
             let label = tool.label();
-            let key = tool.shortcut();
+            let key = self.tool_key_label(tool);
             group = group.child(
                 div()
                     .relative()
@@ -732,7 +743,7 @@ impl ScreenshotEditorWindow {
                                 this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
                                     move |_window, cx| {
                                         ToolTooltip::view(
-                                            tr::screenshot_tools::tool::with_key(label, key),
+                                            tr::screenshot_tools::tool::with_key(label, &key),
                                             theme,
                                             cx,
                                         )
@@ -802,9 +813,13 @@ impl ScreenshotEditorWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(tool.shortcut())
+                .child(self.tool_key_label(tool))
                 .into_any_element(),
         )
+    }
+
+    fn tool_key_label(&self, tool: Tool) -> String {
+        tools::key_for(&self.annotation_state.tool_keys, tools::KeySlot::Tool(tool)).to_uppercase()
     }
 
     fn begin_tool_hold(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -912,12 +927,7 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.favorite_hover = None;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
-                // Another editor may have changed the saved colours since this one loaded them.
-                self.annotation_state.tools.favorites = ToolSettings::load().favorites;
-                self.annotation_state.tools_saved.insert(
-                    tools::keys::FAVORITES.into(),
-                    serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
-                );
+                self.sync_favorites();
                 if popover == ToolPopover::Color
                     && let Some(input) = self.annotation_state.hex_input.clone()
                 {
@@ -1929,7 +1939,18 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    // Another editor may have changed the saved colours since this one loaded them.
+    fn sync_favorites(&mut self) {
+        self.annotation_state.tools.favorites = ToolSettings::stored_favorites();
+        self.annotation_state.tools_saved.insert(
+            tools::keys::FAVORITES.into(),
+            serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
+        );
+    }
+
     fn add_current_to_favorites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The limit counts the shared list, so a colour accepted here is never dropped on save.
+        self.sync_favorites();
         let color = self.current_color();
         let favorites = &mut self.annotation_state.tools.favorites;
         if tools::add_favorite(favorites, &color).is_ok() {
@@ -2655,7 +2676,7 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         static SAMPLER: std::cell::RefCell<Option<objc2::rc::Retained<AnyObject>>> =
             const { std::cell::RefCell::new(None) };
     }
-    // One sampler per thread, reused for every pick rather than one per pick.
+    // The sampler must outlive this call while its loupe is on screen; keeping one avoids leaking one per pick.
     SAMPLER.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
@@ -2812,7 +2833,6 @@ pub(super) fn set_system_cursor(_crosshair: bool) {}
 pub(super) fn cursor_svg(cursor: EditorCursor) -> (String, (f64, f64), (f64, f64)) {
     match cursor {
         EditorCursor::Pen(width, height) => {
-            // One point of room around the ring for its light outline.
             let (outer_width, outer_height) = (width + 2., height + 2.);
             let radius = (width - 1.).min(height - 1.).max(1.) / 2.;
             let ring = format!(

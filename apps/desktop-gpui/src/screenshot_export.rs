@@ -127,7 +127,8 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
                 include(center.0 - width / 2., center.1 - size * 0.75, width, size * 1.5);
             }
             if annotation.annotation_type == AnnotationType::Text {
-                if let Some(rect) = tools::ops_bounds(&styled_text_box_ops(annotation, unit)) {
+                let text_box = tools::ops_bounds(&styled_text_box_ops(annotation, unit));
+                if let Some(rect) = text_box {
                     include(rect.x, rect.y, rect.width, rect.height);
                 }
                 let boxed = styled_text(annotation, unit, |at, size, color| {

@@ -1423,6 +1423,9 @@ pub struct AnnotationState {
     counter_size_row: BoundsCell,
     hex_edited: bool,
     custom_cursor: bool,
+    /// ⇧ as the last modifier change left it; drag events can carry no flags.
+    shift_down: bool,
+    tool_keys: serde_json::Map<String, serde_json::Value>,
     caret_task: Option<gpui::Task<()>>,
 }
 
@@ -1891,6 +1894,10 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    pub(crate) fn annotation_modifiers_changed(&mut self, modifiers: &gpui::Modifiers) {
+        self.annotation_state.shift_down = modifiers.shift;
+    }
+
     /// A drag move while the annotation layer owns the pointer.
     pub(crate) fn annotation_mouse_move(
         &mut self,
@@ -1906,7 +1913,7 @@ impl ScreenshotEditorWindow {
         };
         // `handleMouseMove` reads `e.shiftKey` off the event; gpui's drag layer
         // hands the position only, so the modifier comes off the window.
-        let shift = tool_bar::shift_held(window);
+        let shift = self.annotation_state.shift_down || tool_bar::shift_held(window);
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
@@ -4245,8 +4252,30 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         all.push(temp.clone());
     }
     let labels = crate::screenshot_tools::counter_labels(&all);
-    let mut dimmed = false;
-    for layer in crate::screenshot_tools::paint_layers(&paint.annotations) {
+    let mut layers = crate::screenshot_tools::paint_layers(&paint.annotations);
+    let drawing_spotlight = paint
+        .temp
+        .as_ref()
+        .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight));
+    if drawing_spotlight
+        && !layers
+            .iter()
+            .any(|layer| matches!(layer, crate::screenshot_tools::Layer::Spotlight))
+    {
+        // The first spotlight's dim sits under counters, as it will once released.
+        let under_counters = layers
+            .iter()
+            .position(|layer| match layer {
+                crate::screenshot_tools::Layer::At(index) => crate::screenshot_tools::is_kind(
+                    &paint.annotations[*index],
+                    AnnotationKind::Counter,
+                ),
+                crate::screenshot_tools::Layer::Spotlight => false,
+            })
+            .unwrap_or(layers.len());
+        layers.insert(under_counters, crate::screenshot_tools::Layer::Spotlight);
+    }
+    for layer in layers {
         match layer {
             crate::screenshot_tools::Layer::At(index) => {
                 let annotation = &paint.annotations[index];
@@ -4272,18 +4301,9 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                 }
             }
             crate::screenshot_tools::Layer::Spotlight => {
-                dimmed = true;
                 paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
             }
         }
-    }
-    if !dimmed
-        && paint
-            .temp
-            .as_ref()
-            .is_some_and(|temp| crate::screenshot_tools::is_kind(temp, AnnotationKind::Spotlight))
-    {
-        paint_spotlights(&all, bounds, scale, &paint.spotlight_cache, window);
     }
 
     if paint.select_tool && paint.editing.is_none() {
@@ -6606,6 +6626,29 @@ mod tests {
                     }
                 });
             }
+        }
+
+        #[gpui::test]
+        fn shift_stays_down_through_flagless_drag_events(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update(cx, |editor, _| editor.ready = true);
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let shift_down = |cx: &mut gpui::VisualTestContext| {
+                editor.read_with(cx, |editor, _| editor.annotation_state.shift_down)
+            };
+            cx.simulate_modifiers_change(gpui::Modifiers::shift());
+            assert!(shift_down(cx));
+            cx.simulate_mouse_move(
+                point(px(200.), px(200.)),
+                Some(gpui::MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            assert!(shift_down(cx));
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            assert!(!shift_down(cx));
         }
     }
 }

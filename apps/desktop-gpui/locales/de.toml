@@ -107,6 +107,7 @@ screenshot = "Bildschirmfoto"
 studio = "Studio"
 
 [settings.nav]
+annotate = "Annotieren"
 automations = "Automatisierungen"
 changelog = "Änderungsprotokoll"
 cli = "CLI"
@@ -5214,6 +5215,24 @@ thickness = "Linienstärke"
 size_label = "Größe:"
 starting_number = "Startnummer:"
 
+[screenshot_tools.keys]
+arrow = "Pfeil-Werkzeug"
+counter = "Zähler-Werkzeug"
+decrease_size = "Werkzeuggröße verringern"
+description = "Tasten im Screenshot-Editor. Klicke auf eine, um sie zu ändern."
+draw = "Zeichnen-Werkzeug"
+ellipse = "Ellipse-Werkzeug"
+filled_rectangle = "Gefülltes Rechteck-Werkzeug"
+highlighter = "Textmarker-Werkzeug"
+increase_size = "Werkzeuggröße erhöhen"
+line = "Linie-Werkzeug"
+move_tool = "Bewegen-Werkzeug"
+rectangle = "Rechteck-Werkzeug"
+redact = "Schwärzen-Werkzeug"
+spotlight = "Spotlight-Werkzeug"
+text_tool = "Text-Werkzeug"
+title = "Werkzeuge zum Annotieren"
+
 [screenshot_tools.redact]
 black_out = "Schwärzen"
 pixelate = "Verpixeln"
@@ -5221,13 +5240,14 @@ secure_blur = "Unschärfe (sicher)"
 smooth_blur = "Unschärfe (weich)"
 
 [screenshot_tools.settings]
-description = "Wie die Werkzeuge des Screenshot-Editors zeichnen."
+accessibility = "Bedienungshilfen"
 draw_shadow = "Schatten unter Objekten"
 inverse_arrow = "Pfeilrichtung umkehren"
-inverse_arrow_description = "Halte beim Zeichnen die Wahltaste gedrückt, um das Verhalten umzukehren."
+inverse_arrow_description = "Drücke beim Zeichnen ⌥ (Wahltaste), um das Verhalten umzukehren."
+inverse_arrow_description_alt = "Drücke beim Zeichnen Alt, um das Verhalten umzukehren."
 show_color_names = "Farbnamen anzeigen"
 smooth_drawing = "Glattes Zeichnen"
-title = "Annotieren"
+tools = "Werkzeuge"
 
 [screenshot_tools.spotlight]
 ellipse = "Ellipse"

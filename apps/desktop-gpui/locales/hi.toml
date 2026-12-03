@@ -107,6 +107,7 @@ screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
 [settings.nav]
+annotate = "एनोटेट"
 automations = "ऑटोमेशन"
 changelog = "चेंजलॉग"
 cli = "CLI"
@@ -5214,6 +5215,24 @@ thickness = "मोटाई"
 size_label = "आकार:"
 starting_number = "शुरुआती संख्या:"
 
+[screenshot_tools.keys]
+arrow = "तीर टूल"
+counter = "काउंटर टूल"
+decrease_size = "टूल का आकार घटाएँ"
+description = "स्क्रीनशॉट एडिटर की कुंजियाँ। बदलने के लिए किसी पर क्लिक करें।"
+draw = "ड्रॉ टूल"
+ellipse = "दीर्घवृत्त टूल"
+filled_rectangle = "भरा हुआ आयत टूल"
+highlighter = "हाइलाइटर टूल"
+increase_size = "टूल का आकार बढ़ाएँ"
+line = "रेखा टूल"
+move_tool = "खिसकाएँ टूल"
+rectangle = "आयत टूल"
+redact = "छिपाएँ टूल"
+spotlight = "स्पॉटलाइट टूल"
+text_tool = "टेक्स्ट टूल"
+title = "एनोटेट टूल"
+
 [screenshot_tools.redact]
 black_out = "काला करें"
 pixelate = "पिक्सलेट"
@@ -5221,13 +5240,14 @@ secure_blur = "धुंधला (सुरक्षित)"
 smooth_blur = "धुंधला (मुलायम)"
 
 [screenshot_tools.settings]
-description = "स्क्रीनशॉट एडिटर के टूल कैसे बनाते हैं।"
+accessibility = "सुलभता"
 draw_shadow = "ऑब्जेक्ट पर छाया"
 inverse_arrow = "तीर की दिशा उलटें"
-inverse_arrow_description = "बनाते समय Option दबाकर व्यवहार उलटें।"
+inverse_arrow_description = "बनाते समय ⌥ (Option) दबाकर व्यवहार उलटें।"
+inverse_arrow_description_alt = "बनाते समय Alt दबाकर व्यवहार उलटें।"
 show_color_names = "रंगों के नाम दिखाएँ"
 smooth_drawing = "स्मूद ड्रॉइंग"
-title = "एनोटेट"
+tools = "टूल"
 
 [screenshot_tools.spotlight]
 ellipse = "दीर्घवृत्त"

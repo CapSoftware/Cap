@@ -109,6 +109,7 @@ studio = { text = "Studio", context = "Recording mode name." }
 [settings.nav]
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
+annotate = { text = "Annotate", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
 cli = { text = "CLI", max_px = 171, size = 13 }
@@ -5216,6 +5217,24 @@ thickness = "Thickness"
 size_label = "Size:"
 starting_number = "Starting number:"
 
+[screenshot_tools.keys]
+arrow = "Arrow Tool"
+counter = "Counter Tool"
+decrease_size = "Decrease Tool Size"
+description = "Keys for the screenshot editor. Click one to change it."
+draw = "Draw Tool"
+ellipse = "Ellipse Tool"
+filled_rectangle = "Filled Rectangle Tool"
+highlighter = "Highlighter Tool"
+increase_size = "Increase Tool Size"
+line = "Line Tool"
+move_tool = "Move Tool"
+rectangle = "Rectangle Tool"
+redact = "Redact Tool"
+spotlight = "Spotlight Tool"
+text_tool = "Text Tool"
+title = "Annotate tools"
+
 [screenshot_tools.redact]
 black_out = "Black Out"
 pixelate = "Pixelate"
@@ -5223,13 +5242,14 @@ secure_blur = "Blur (secure)"
 smooth_blur = "Blur (smooth)"
 
 [screenshot_tools.settings]
-description = "How the screenshot editor's tools draw."
+accessibility = "Accessibility"
 draw_shadow = "Draw shadow on objects"
 inverse_arrow = "Inverse arrow direction"
-inverse_arrow_description = "Press Option while drawing to invert the behavior."
+inverse_arrow_description = "Press ⌥ (option) when drawing to invert the behavior."
+inverse_arrow_description_alt = "Press Alt when drawing to invert the behavior."
 show_color_names = "Show color names"
 smooth_drawing = "Smooth drawing"
-title = "Annotate"
+tools = "Tools"
 
 [screenshot_tools.spotlight]
 ellipse = "Ellipse"

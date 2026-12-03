@@ -31,6 +31,7 @@ pub(crate) fn settings_fixture(
         has_cap_pro: false,
         plan_refresh_pending: false,
         plan_refresh_failed: false,
+        tool_key_listening: None,
         instant_quality_notice: None,
         studio_quality_save_failed: false,
         studio_resolution: None,

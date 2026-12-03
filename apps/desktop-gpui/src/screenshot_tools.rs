@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cap_project::{
     Annotation, AnnotationKind, AnnotationStyle, AnnotationType, ArrowStyle, CounterStyle,
@@ -45,10 +46,123 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
-pub fn tool_for_key(key: &str) -> Option<Tool> {
-    Tool::ALL
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySlot {
+    SizeUp,
+    SizeDown,
+    Tool(Tool),
+}
+
+impl KeySlot {
+    pub const ALL: [KeySlot; 14] = [
+        KeySlot::SizeUp,
+        KeySlot::SizeDown,
+        KeySlot::Tool(Tool::Select),
+        KeySlot::Tool(Tool::Draw),
+        KeySlot::Tool(Tool::Highlighter),
+        KeySlot::Tool(Tool::Line),
+        KeySlot::Tool(Tool::Text),
+        KeySlot::Tool(Tool::Arrow),
+        KeySlot::Tool(Tool::Counter),
+        KeySlot::Tool(Tool::Circle),
+        KeySlot::Tool(Tool::Mask),
+        KeySlot::Tool(Tool::Spotlight),
+        KeySlot::Tool(Tool::Rectangle),
+        KeySlot::Tool(Tool::FilledRectangle),
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            KeySlot::SizeUp => "sizeUp",
+            KeySlot::SizeDown => "sizeDown",
+            KeySlot::Tool(tool) => tool.id(),
+        }
+    }
+
+    pub fn default_key(self) -> String {
+        match self {
+            KeySlot::SizeUp => "=".into(),
+            KeySlot::SizeDown => "-".into(),
+            KeySlot::Tool(tool) => tool.shortcut().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::tr;
+        match self {
+            KeySlot::SizeUp => tr::screenshot_tools::keys::increase_size(),
+            KeySlot::SizeDown => tr::screenshot_tools::keys::decrease_size(),
+            KeySlot::Tool(Tool::Select) => tr::screenshot_tools::keys::move_tool(),
+            KeySlot::Tool(Tool::Rectangle) => tr::screenshot_tools::keys::rectangle(),
+            KeySlot::Tool(Tool::FilledRectangle) => tr::screenshot_tools::keys::filled_rectangle(),
+            KeySlot::Tool(Tool::Circle) => tr::screenshot_tools::keys::ellipse(),
+            KeySlot::Tool(Tool::Line) => tr::screenshot_tools::keys::line(),
+            KeySlot::Tool(Tool::Arrow) => tr::screenshot_tools::keys::arrow(),
+            KeySlot::Tool(Tool::Text) => tr::screenshot_tools::keys::text_tool(),
+            KeySlot::Tool(Tool::Mask) => tr::screenshot_tools::keys::redact(),
+            KeySlot::Tool(Tool::Spotlight) => tr::screenshot_tools::keys::spotlight(),
+            KeySlot::Tool(Tool::Counter) => tr::screenshot_tools::keys::counter(),
+            KeySlot::Tool(Tool::Draw) => tr::screenshot_tools::keys::draw(),
+            KeySlot::Tool(Tool::Highlighter) => tr::screenshot_tools::keys::highlighter(),
+        }
+    }
+}
+
+/// One plain key the editor does not keep for itself: the size presets 1-6,
+/// Background (B), Crop (K) and the editing keys stay fixed.
+pub fn bindable_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    !ch.is_whitespace() && !ch.is_control() && !matches!(ch, '1'..='6' | 'b' | 'k')
+}
+
+pub fn stored_tool_keys() -> Map<String, Value> {
+    if cfg!(test) {
+        return Map::new();
+    }
+    crate::store::store_section(SECTION)
+        .get(keys::TOOL_KEYS)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub fn key_for(stored: &Map<String, Value>, slot: KeySlot) -> String {
+    stored
+        .get(slot.id())
+        .and_then(Value::as_str)
+        .filter(|key| bindable_key(key))
+        .map(str::to_string)
+        .unwrap_or_else(|| slot.default_key())
+}
+
+pub fn slot_for_key(stored: &Map<String, Value>, key: &str) -> Option<KeySlot> {
+    let key = key.to_lowercase();
+    KeySlot::ALL
         .into_iter()
-        .find(|tool| tool.shortcut().eq_ignore_ascii_case(key))
+        .find(|slot| key_for(stored, *slot) == key)
+}
+
+pub fn rebind_key(stored: &Map<String, Value>, slot: KeySlot, key: &str) -> Map<String, Value> {
+    let key = key.to_lowercase();
+    let previous = key_for(stored, slot);
+    let mut next = Map::new();
+    for other in KeySlot::ALL {
+        let current = key_for(stored, other);
+        let value = if other == slot {
+            key.clone()
+        } else if current == key {
+            previous.clone()
+        } else {
+            current
+        };
+        if value != other.default_key() {
+            next.insert(other.id().into(), Value::from(value));
+        }
+    }
+    next
 }
 
 pub fn size_index_for_key(key: &str) -> Option<usize> {
@@ -108,19 +222,20 @@ pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
 pub const DUPLICATE_OFFSET: f64 = 20.;
 
+// The reference draws a 14 pt band at width 7.
 pub fn highlighter_band(width: f64) -> f64 {
-    width * 2. + 2.
+    width * 2.
 }
 
 pub fn highlighter_width(band: f64) -> f64 {
-    ((band - 2.) / 2.).max(1.)
+    (band / 2.).max(1.)
 }
 
 pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
     let across = width * zoom + 2.;
     match tool {
         Tool::Draw => Some((across, across)),
-        Tool::Highlighter => Some((across, highlighter_band(width) * zoom)),
+        Tool::Highlighter => Some((across, (width * 2. + 2.) * zoom)),
         _ => None,
     }
 }
@@ -296,6 +411,7 @@ pub mod keys {
     pub const HIGHLIGHTER_OPACITY: &str = "highlighterOpacity";
     pub const LOCK_CANVAS: &str = "lockCanvas";
     pub const FAVORITES: &str = "favoriteColors";
+    pub const TOOL_KEYS: &str = "toolKeys";
     pub const INVERSE_ARROW: &str = "inverseArrowDirection";
     pub const SMOOTH_DRAWING: &str = "smoothDrawing";
     pub const DRAW_SHADOW: &str = "drawShadow";
@@ -304,11 +420,14 @@ pub mod keys {
 
 type PendingSave = (Map<String, Value>, Vec<FavoriteOp>);
 static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
+// Saved-colour changes the writer has taken but not yet written; only touched under SAVE_PENDING.
+static SAVE_IN_FLIGHT: Mutex<Vec<FavoriteOp>> = Mutex::new(Vec::new());
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FavoriteOp {
     Add(String),
     Remove(String),
+    Replace(String, String),
 }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
@@ -319,18 +438,32 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 pub fn favorite_ops(before: &[String], after: &[String]) -> Vec<FavoriteOp> {
-    let mut ops: Vec<FavoriteOp> = before
+    // A colour swapped in place keeps its slot.
+    let replaced = |index: usize| {
+        let (old, new) = (before.get(index)?, after.get(index)?);
+        (!after.contains(old) && !before.contains(new)).then(|| (old.clone(), new.clone()))
+    };
+    let mut ops: Vec<FavoriteOp> = (0..before.len().min(after.len()))
+        .filter_map(replaced)
+        .map(|(old, new)| FavoriteOp::Replace(old, new))
+        .collect();
+    let swapped = |color: &String| {
+        ops.iter()
+            .any(|op| matches!(op, FavoriteOp::Replace(old, new) if old == color || new == color))
+    };
+    let mut rest: Vec<FavoriteOp> = before
         .iter()
-        .filter(|color| !after.contains(color))
+        .filter(|color| !after.contains(color) && !swapped(color))
         .map(|color| FavoriteOp::Remove(color.clone()))
         .collect();
-    ops.extend(
+    rest.extend(
         after
             .iter()
             .rev()
-            .filter(|color| !before.contains(color))
+            .filter(|color| !before.contains(color) && !swapped(color))
             .map(|color| FavoriteOp::Add(color.clone())),
     );
+    ops.extend(rest);
     ops
 }
 
@@ -343,10 +476,63 @@ pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
                     list.insert(0, color.clone());
                 }
             }
+            FavoriteOp::Replace(old, new) => match list.iter().position(|entry| entry == old) {
+                Some(index) if !list.contains(new) => list[index] = new.clone(),
+                Some(index) => {
+                    list.remove(index);
+                }
+                None => apply_favorite_ops(list, &[FavoriteOp::Add(new.clone())]),
+            },
         }
     }
 }
-static SAVE_WRITER: Mutex<()> = Mutex::new(());
+static SAVE_WRITER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn drain_saves() {
+    loop {
+        let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| {
+            let Some(taken) = pending.take() else {
+                SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+                return None;
+            };
+            if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+                in_flight.clone_from(&taken.1);
+            }
+            Some(taken)
+        }) else {
+            return;
+        };
+        let written = crate::store::update_store_section(SECTION, |section| {
+            for (key, value) in &map {
+                section.insert(key.clone(), value.clone());
+            }
+            if !ops.is_empty() {
+                let mut list = string_list(section.get(keys::FAVORITES));
+                apply_favorite_ops(&mut list, &ops);
+                section.insert(keys::FAVORITES.into(), Value::from(list));
+            }
+            true
+        });
+        let Ok(mut pending) = SAVE_PENDING.lock() else {
+            SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+            return;
+        };
+        if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
+            in_flight.clear();
+        }
+        // A failed write goes back ahead of newer changes; the next save retries it.
+        if !written {
+            let (mut map, mut ops) = (map, ops);
+            if let Some((newer, newer_ops)) = pending.take() {
+                map.extend(newer);
+                ops.extend(newer_ops);
+            }
+            *pending = Some((map, ops));
+            SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
+    }
+}
 
 pub const SETTINGS_KEYS: [&str; 4] = [
     keys::INVERSE_ARROW,
@@ -480,7 +666,9 @@ impl ToolSettings {
             written.push(keys::FAVORITES.to_string());
             saved.insert(keys::FAVORITES.into(), Value::from(self.favorites.clone()));
         }
-        if written.is_empty() {
+        // A write that failed earlier is still queued; any save retries it.
+        let retry = SAVE_PENDING.lock().is_ok_and(|pending| pending.is_some());
+        if written.is_empty() && !retry {
             return written;
         }
         for (key, value) in &map {
@@ -498,26 +686,31 @@ impl ToolSettings {
                 queued.insert(key, value);
             }
             queued_ops.extend(ops);
+            // Under the queue lock, so the writer cannot stop between this and its last look.
+            if !SAVE_WRITER_RUNNING.swap(true, Ordering::SeqCst) {
+                std::thread::spawn(drain_saves);
+            }
         }
-        std::thread::spawn(|| {
-            let _writer = SAVE_WRITER.lock();
-            let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take())
-            else {
-                return;
-            };
-            crate::store::update_store_section(SECTION, |section| {
-                for (key, value) in map {
-                    section.insert(key, value);
-                }
-                if !ops.is_empty() {
-                    let mut list = string_list(section.get(keys::FAVORITES));
-                    apply_favorite_ops(&mut list, &ops);
-                    section.insert(keys::FAVORITES.into(), Value::from(list));
-                }
-                true
-            });
-        });
         written
+    }
+
+    /// The stored saved colours with this app's unwritten changes on top, so a
+    /// reload never undoes a change still on its way to disk.
+    pub fn stored_favorites() -> Vec<String> {
+        // Changes are snapshotted before the file is read; each applies cleanly twice, so one
+        // the writer lands in between is harmless. No wait on the writer's disk work.
+        let mut ops = Vec::new();
+        if let Ok(pending) = SAVE_PENDING.lock() {
+            if let Ok(in_flight) = SAVE_IN_FLIGHT.lock() {
+                ops.extend(in_flight.iter().cloned());
+            }
+            if let Some((_, queued)) = pending.as_ref() {
+                ops.extend(queued.iter().cloned());
+            }
+        }
+        let mut list = Self::load().favorites;
+        apply_favorite_ops(&mut list, &ops);
+        list
     }
 
     pub fn refresh_settings(&mut self) {
