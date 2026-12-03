@@ -283,15 +283,8 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
 /// The output every screenshot sound plays through, kept open while sounds
 /// keep coming: the picker opens it, so the shutter does not wait on a device,
 /// and the card's Copy and Save and text recognition right after reuse it.
-static OUTPUT: std::sync::Mutex<Option<Open>> = std::sync::Mutex::new(None);
-
-/// A running output: its worker's generation, its queue, and the default
-/// device it opened on.
-struct Open {
-    generation: u64,
-    sender: std::sync::mpsc::Sender<Cue>,
-    device: Option<String>,
-}
+static OUTPUT: std::sync::Mutex<OutputSlot> = std::sync::Mutex::new(None);
+type OutputSlot = Option<(u64, std::sync::mpsc::Sender<Cue>)>;
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How long the output stays open after its last sound, or with a picker up.
@@ -342,19 +335,8 @@ fn send(cue: Cue) {
     tracing::warn!(?cue, "screenshot sound unavailable: no output");
 }
 
-/// The running output's sender, starting one if none is running. An output
-/// opened on a device that is no longer the default finishes what it is
-/// playing and a new one opens, so sounds follow the default the way a fresh
-/// output per sound did.
-fn opened(slot: &mut Option<Open>) -> Option<&std::sync::mpsc::Sender<Cue>> {
-    let device = default_output();
-    if slot.as_ref().is_some_and(|open| open.device != device) {
-        tracing::info!(
-            ?device,
-            "default output changed; reopening the screenshot sound output"
-        );
-        slot.take();
-    }
+/// The running output's sender, starting one if none is running.
+fn opened(slot: &mut OutputSlot) -> Option<&std::sync::mpsc::Sender<Cue>> {
     if slot.is_none() {
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (sender, cues) = std::sync::mpsc::channel();
@@ -363,30 +345,9 @@ fn opened(slot: &mut Option<Open>) -> Option<&std::sync::mpsc::Sender<Cue>> {
             .spawn(move || run_output(generation, cues))
             .map_err(|error| tracing::warn!(%error, "could not start the screenshot sound output"))
             .ok()?;
-        *slot = Some(Open {
-            generation,
-            sender,
-            device,
-        });
+        *slot = Some((generation, sender));
     }
-    slot.as_ref().map(|open| &open.sender)
-}
-
-/// The default output's name. Linux's sound server moves open streams to a
-/// new default itself, and looking devices up there can open the sound card,
-/// so it is not asked.
-fn default_output() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        use rodio::cpal::traits::{DeviceTrait, HostTrait};
-        rodio::cpal::default_host()
-            .default_output_device()
-            .and_then(|device| device.name().ok())
-    }
+    slot.as_ref().map(|(_, sender)| sender)
 }
 
 fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
@@ -422,7 +383,7 @@ fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
                 };
                 if slot
                     .as_ref()
-                    .is_some_and(|open| open.generation == generation)
+                    .is_some_and(|(current, _)| *current == generation)
                 {
                     slot.take();
                 }
@@ -445,7 +406,7 @@ fn retire(generation: u64) {
     if let Ok(mut slot) = OUTPUT.lock()
         && slot
             .as_ref()
-            .is_some_and(|open| open.generation == generation)
+            .is_some_and(|(current, _)| *current == generation)
     {
         slot.take();
     }
