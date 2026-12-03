@@ -384,9 +384,7 @@ impl ScreenshotEditorWindow {
     fn set_text_style(&mut self, style: TextStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.text_style = style;
         self.save_tools();
-        if self.selection_is(Tool::Text)
-            && self.selected().is_some_and(|annotation| annotation.style.is_some())
-        {
+        if self.selection_is(Tool::Text) {
             self.edit_selected_text(
                 move |annotation| {
                     let entry = annotation.style.get_or_insert_with(Default::default);
@@ -437,8 +435,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// The counters on the canvas decide the menu; saved choices only seed an
-    /// empty canvas.
     fn counter_choice(&self) -> (CounterStyle, i64) {
         let settings = &self.annotation_state.tools;
         tools::counter_sequence(&self.project.annotations)
@@ -906,6 +902,7 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
                 // Another editor may have changed the saved colours since this one loaded them.
+                self.annotation_state.tools.favorites = ToolSettings::load().favorites;
                 self.annotation_state.tools_saved.insert(
                     tools::keys::FAVORITES.into(),
                     serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
