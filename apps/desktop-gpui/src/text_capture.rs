@@ -10,6 +10,8 @@ mod sound;
 mod toast;
 
 #[cfg(target_os = "macos")]
+mod child;
+#[cfg(target_os = "macos")]
 #[path = "text_capture/engine_macos.rs"]
 mod engine;
 #[cfg(windows)]
@@ -216,7 +218,29 @@ fn warm_up() -> Result<(), String> {
         .map_err(|error| format!("Could not stage the warm-up image: {error}"))?;
     std::fs::write(file.path(), IMAGE)
         .map_err(|error| format!("Could not stage the warm-up image: {error}"))?;
-    engine::recognize_file(file.path(), None).map(|_| ())
+    recognize_path(file.path(), None, true).map(|_| ())
+}
+
+/// In a copy of Cap started to read one image: does that and returns its exit
+/// code, before anything else in `main` runs.
+#[cfg(target_os = "macos")]
+pub fn run_recognition_child() -> Option<i32> {
+    child::run_from_args()
+}
+
+/// Vision runs in a short-lived copy of Cap (`child`), so its model never stays
+/// in this process. Tests run it in place: the test binary is not Cap.
+#[cfg(target_os = "macos")]
+fn recognize_path(path: &Path, language: Option<&str>, background: bool) -> Result<Recognized, String> {
+    #[cfg(test)]
+    {
+        let _ = background;
+        engine::recognize_file(path, language)
+    }
+    #[cfg(not(test))]
+    {
+        child::recognize(path, language, background)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -463,7 +487,7 @@ fn recognize_image(
         height = image.height(),
         "text capture staged the selection"
     );
-    engine::recognize_file(file.path(), language)
+    recognize_path(file.path(), language, false)
 }
 
 #[cfg(windows)]
@@ -495,6 +519,9 @@ pub fn clip_from_file(path: &Path) -> Result<Option<Clip>, String> {
 pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Option<Clip>, String> {
     #[cfg(any(target_os = "macos", windows))]
     {
+        #[cfg(target_os = "macos")]
+        let found = recognize_path(path, settings.language.as_deref(), false)?;
+        #[cfg(windows)]
         let found = engine::recognize_file(path, settings.language.as_deref())?;
         Ok(clip_for(
             &found,

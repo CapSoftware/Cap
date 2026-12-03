@@ -562,3 +562,13 @@ fn the_warm_up_image_runs_the_text_recogniser() {
         "{found:?}"
     );
 }
+
+#[test]
+fn recognised_text_survives_the_trip_from_the_recognition_process() {
+    let found = Recognized {
+        lines: vec![line("Sample text", 40., 0.), line("Second line", 40., 1.)],
+        codes: vec![Code::new("https://cap.so/s/abc")],
+    };
+    let json = serde_json::to_string(&found).unwrap();
+    assert_eq!(serde_json::from_str::<Recognized>(&json).unwrap(), found);
+}
