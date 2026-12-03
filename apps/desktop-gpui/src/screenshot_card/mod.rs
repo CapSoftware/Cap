@@ -230,6 +230,8 @@ pub(crate) struct Stack {
     /// window last went.
     note: Option<tips::Tip>,
     note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
+    /// The note's own height once it has drawn; until then `tips::HEIGHT`.
+    note_height: Option<f32>,
     /// Every card window is left out of screen captures (while recording).
     capture_excluded: bool,
     /// Where the pointer last was over the stack, in screen points.
@@ -644,14 +646,17 @@ pub fn restore_last(cx: &mut App) {
         return;
     }
     let model = model(cx);
-    let plan = model.update(cx, |stack, _| {
+    let (plan, on_screen) = model.update(cx, |stack, _| {
         // A card kept only while its save finishes is closed, not on screen.
         let on_screen: Vec<PathBuf> = stack
             .visible_cards()
             .map(|card| card.png.clone())
             .collect();
         let session = stack.closed.pop(&on_screen, |path| path.exists());
-        plan_restore(session, hooks.latest_capture.is_some(), || latest_capture(&on_screen))
+        (
+            plan_restore(session, hooks.latest_capture.is_some()),
+            on_screen,
+        )
     });
     match plan {
         RestorePlan::Card(png) => bring_back_card(&model, png, cx),
@@ -669,13 +674,32 @@ pub fn restore_last(cx: &mut App) {
             })
             .detach();
         }
-        RestorePlan::Nothing => {
-            tracing::info!("no closed screenshot card to restore");
-            show_alert(
-                tr::screenshot_card::nothing_to_restore(),
-                tr::screenshot_card::nothing_to_restore_body(),
-                cx,
-            );
+        RestorePlan::AskLibrary => {
+            // Reading the library walks every bundle, so it runs off the
+            // main thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move { latest_capture(&on_screen) });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match found {
+                    Some(png) => {
+                        let showing = model.read(cx).visible_cards().any(|card| card.png == png);
+                        if !showing {
+                            bring_back_card(&model, png, cx);
+                        }
+                    }
+                    None => {
+                        tracing::info!("no closed screenshot card to restore");
+                        show_alert(
+                            tr::screenshot_card::nothing_to_restore(),
+                            tr::screenshot_card::nothing_to_restore_body(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
         }
     }
 }
@@ -687,24 +711,19 @@ enum RestorePlan {
     Card(PathBuf),
     /// History decides, off the main thread.
     AskHistory,
-    Nothing,
+    /// The newest library capture comes back, read off the main thread.
+    AskLibrary,
 }
 
 /// A card closed this session comes back first. After that History decides
 /// when it is there; only without it does the newest library capture come
 /// back.
-fn plan_restore(
-    session: Option<PathBuf>,
-    history: bool,
-    library: impl FnOnce() -> Option<PathBuf>,
-) -> RestorePlan {
-    if let Some(png) = session {
-        return RestorePlan::Card(png);
+fn plan_restore(session: Option<PathBuf>, history: bool) -> RestorePlan {
+    match (session, history) {
+        (Some(png), _) => RestorePlan::Card(png),
+        (None, true) => RestorePlan::AskHistory,
+        (None, false) => RestorePlan::AskLibrary,
     }
-    if history {
-        return RestorePlan::AskHistory;
-    }
-    library().map_or(RestorePlan::Nothing, RestorePlan::Card)
 }
 
 enum RestoreOutcome {
@@ -952,15 +971,29 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
         return Vec::new();
     };
     let mut shown = Vec::new();
-    let (window, preview, tips) = {
+    let (window, preview, tips, note) = {
         let stack = model.read(cx);
         let tips: Vec<_> = stack
             .tip_window
             .into_iter()
             .chain(stack.tip_fading.iter().copied())
             .collect();
-        (stack.window, stack.preview, tips)
+        (
+            stack.window,
+            stack.preview,
+            tips,
+            stack.note_window.map(|(handle, _)| handle),
+        )
     };
+    if let Some(handle) = note
+        && let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        })
+    {
+        shown.push(receiver);
+    }
     for handle in tips {
         if let Ok(receiver) = handle.update(cx, |view, window, cx| {
             view.empty = true;
@@ -1074,7 +1107,12 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
             }
             let placed = stack.placed?;
             let card = stack.card_rect(top, placed.bounds)?;
-            Some((tip, tips::bounds_above(card), placed.display_id))
+            let height = stack.note_height.unwrap_or(tips::HEIGHT);
+            Some((
+                tip,
+                tips::bounds_above(card, placed.work_area, height),
+                placed.display_id,
+            ))
         });
         (place, stack.note_window, stack.capture_excluded)
     };
@@ -1089,14 +1127,30 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
         }
         (Some((tip, bounds, display_id)), None) => {
             let weak = model.downgrade();
-            let handle = tips::open(tip, bounds, display_id, excluded, move |cx| {
-                if let Some(model) = weak.upgrade() {
-                    model.update(cx, |stack, cx| {
-                        stack.note = None;
-                        cx.notify();
-                    });
-                }
-            }, cx);
+            let measured = model.downgrade();
+            let handle = tips::open(
+                tip,
+                bounds,
+                display_id,
+                excluded,
+                move |cx| {
+                    if let Some(model) = weak.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note = None;
+                            cx.notify();
+                        });
+                    }
+                },
+                move |height, cx| {
+                    if let Some(model) = measured.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note_height = Some(height);
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            );
             model.update(cx, |stack, _| {
                 stack.note_window = handle.map(|handle| (handle, bounds));
             });
@@ -2753,6 +2807,7 @@ impl Stack {
         }
         settings::mark_tip_shown(tip.key());
         self.note = Some(tip);
+        self.note_height = None;
         cx.notify();
     }
 
@@ -2799,12 +2854,40 @@ enum SaveTarget {
 }
 
 /// `stem.png` in `dir`, numbered when that name is taken.
+/// Copies `png` into `dir` as `<stem>.png`, or `<stem> 2.png` and so on
+/// when taken. Each name is claimed with `create_new`, so saves running at
+/// once (Save All, cards with the same name) never land on the same file.
 fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("Could not create the folder: {error}"))?;
-    let destination = layout::unique_path(dir, stem, "png", Path::exists);
-    std::fs::copy(png, &destination)
-        .map(|_| destination)
-        .map_err(|error| error.to_string())
+    use std::io::ErrorKind;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not create the folder: {error}"))?;
+    for n in 1..=1000u32 {
+        let candidate = if n == 1 {
+            dir.join(format!("{stem}.png"))
+        } else {
+            dir.join(format!("{stem} {n}.png"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let copied = std::fs::File::open(png)
+                    .and_then(|mut source| std::io::copy(&mut source, &mut file));
+                return match copied {
+                    Ok(_) => Ok(candidate),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&candidate);
+                        Err(error.to_string())
+                    }
+                };
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(format!("No free name for {stem} in {}", dir.display()))
 }
 
 struct Thumbnails {
@@ -2857,6 +2940,28 @@ fn forget_thumbnails(card: &Card) {
 }
 
 #[cfg(test)]
+mod write_into_folder_tests {
+    use super::*;
+
+    #[test]
+    fn saves_with_the_same_name_each_get_their_own_file() {
+        let root = std::env::temp_dir().join(format!("cap-card-save-{}", std::process::id()));
+        let source = root.join("capture.png");
+        let export = root.join("export");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&source, b"png bytes").unwrap();
+        let first = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let second = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let third = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        assert_eq!(first, export.join("Display 03.58.png"));
+        assert_eq!(second, export.join("Display 03.58 2.png"));
+        assert_eq!(third, export.join("Display 03.58 3.png"));
+        assert_eq!(std::fs::read(&third).unwrap(), b"png bytes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
 mod restore_last_tests {
     use super::*;
 
@@ -2875,7 +2980,7 @@ mod restore_last_tests {
     fn a_card_closed_this_session_comes_back_first() {
         for history in [true, false] {
             assert_eq!(
-                plan_restore(Some(png("closed")), history, || panic!("not asked")),
+                plan_restore(Some(png("closed")), history),
                 RestorePlan::Card(png("closed"))
             );
         }
@@ -2883,19 +2988,12 @@ mod restore_last_tests {
 
     #[test]
     fn with_history_it_decides_and_the_library_is_never_read() {
-        assert_eq!(
-            plan_restore(None, true, || panic!("the library must not be read")),
-            RestorePlan::AskHistory
-        );
+        assert_eq!(plan_restore(None, true), RestorePlan::AskHistory);
     }
 
     #[test]
     fn without_history_the_library_fallback_decides() {
-        assert_eq!(
-            plan_restore(None, false, || Some(png("newest"))),
-            RestorePlan::Card(png("newest"))
-        );
-        assert_eq!(plan_restore(None, false, || None), RestorePlan::Nothing);
+        assert_eq!(plan_restore(None, false), RestorePlan::AskLibrary);
     }
 
     #[test]

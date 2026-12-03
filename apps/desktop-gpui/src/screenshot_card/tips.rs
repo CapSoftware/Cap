@@ -2,7 +2,7 @@
 //! once. They appear and move with no animation, and "Got it!" dismisses
 //! them.
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FontWeight, HighlightStyle, InteractiveElement as _,
@@ -79,12 +79,16 @@ pub fn for_capture(shown: &[String], cards: usize) -> Option<Tip> {
         .find(|tip| new(*tip))
 }
 
-/// Room the note's window takes; the note itself sits at its bottom.
+/// The note's window height before the note has drawn and reported its
+/// own; the note sits at the window's bottom either way.
 pub const HEIGHT: f32 = 170.;
 
 pub struct TipNoteView {
     tip: Tip,
     on_done: Box<dyn Fn(&mut App)>,
+    /// Told the note's height whenever it changes, so the window can fit it.
+    on_height: Rc<dyn Fn(f32, &mut App)>,
+    reported: Rc<Cell<f32>>,
     pub empty: bool,
 }
 
@@ -108,20 +112,38 @@ impl Render for TipNoteView {
             return div().id("screenshot-card-tip").size_full();
         }
         let (plain, bold) = bold_ranges(self.tip.body());
+        let (on_height, reported) = (self.on_height.clone(), self.reported.clone());
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height).ceil();
+                if height > 0. && height != reported.get() {
+                    reported.set(height);
+                    let on_height = on_height.clone();
+                    cx.defer(move |cx| on_height(height, cx));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let body = div()
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(gpui::white().opacity(0.9))
-            .child(StyledText::new(plain).with_highlights(bold.into_iter().map(|range| {
-                (
-                    range,
-                    HighlightStyle {
-                        font_weight: Some(FontWeight::BOLD),
-                        color: Some(gpui::white()),
-                        ..Default::default()
-                    },
-                )
-            })));
+            .child(
+                StyledText::new(plain).with_highlights(bold.into_iter().map(|range| {
+                    (
+                        range,
+                        HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            color: Some(gpui::white()),
+                            ..Default::default()
+                        },
+                    )
+                })),
+            );
         div()
             .id("screenshot-card-tip")
             .size_full()
@@ -131,6 +153,8 @@ impl Render for TipNoteView {
             .font_family(crate::theme::UI_FONT)
             .child(
                 div()
+                    .relative()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -162,20 +186,25 @@ impl Render for TipNoteView {
                             .text_color(gpui::white())
                             .child(tr::screenshot_card::tips::got_it())
                             .on_click(cx.listener(|this, _, _, cx| (this.on_done)(cx))),
-                    ),
+                    )
+                    .child(measure),
             )
     }
 }
 
-/// Where the note goes for a top card at `card` (screen bounds): its width,
-/// just above it.
-pub fn bounds_above(card: Bounds<Pixels>) -> Bounds<Pixels> {
+/// Where a note `height` tall goes for a top card at `card` (screen
+/// bounds): its width, just above it. Its top never goes above the work
+/// area, so on a stack too tall for the note to fit above, it comes down
+/// over the top card and stays whole on screen.
+pub fn bounds_above(
+    card: Bounds<Pixels>,
+    work_area: Bounds<Pixels>,
+    height: f32,
+) -> Bounds<Pixels> {
+    let above = card.origin.y - px(super::layout::GAP) - px(height);
     Bounds {
-        origin: point(
-            card.origin.x,
-            card.origin.y - px(super::layout::GAP) - px(HEIGHT),
-        ),
-        size: size(card.size.width, px(HEIGHT)),
+        origin: point(card.origin.x, above.max(work_area.origin.y)),
+        size: size(card.size.width, px(height)),
     }
 }
 
@@ -185,6 +214,7 @@ pub fn open(
     display_id: Option<gpui::DisplayId>,
     excluded: bool,
     on_done: impl Fn(&mut App) + 'static,
+    on_height: impl Fn(f32, &mut App) + 'static,
     cx: &mut App,
 ) -> Option<WindowHandle<TipNoteView>> {
     let handle = cx
@@ -207,6 +237,8 @@ pub fn open(
                 cx.new(|_| TipNoteView {
                     tip,
                     on_done: Box::new(on_done),
+                    on_height: Rc::new(on_height),
+                    reported: Rc::new(Cell::new(0.)),
                     empty: false,
                 })
             },
@@ -275,8 +307,75 @@ mod tests {
         }
         assert_eq!(
             order,
-            [Tip::FirstCapture, Tip::SwipeDown, Tip::RightClick, Tip::Space, Tip::DoubleClick]
+            [
+                Tip::FirstCapture,
+                Tip::SwipeDown,
+                Tip::RightClick,
+                Tip::Space,
+                Tip::DoubleClick
+            ]
         );
+    }
+
+    fn card(top: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(40.), px(top)),
+            size: size(px(width), px(height)),
+        }
+    }
+
+    #[test]
+    fn the_note_sits_just_above_the_top_card_when_there_is_room() {
+        let work_area = Bounds {
+            origin: point(px(0.), px(25.)),
+            size: size(px(1440.), px(875.)),
+        };
+        let note = bounds_above(card(649., 210., 150.), work_area, 140.);
+        assert_eq!(note.origin, point(px(40.), px(649. - 10. - 140.)));
+        assert_eq!(note.size, size(px(210.), px(140.)));
+    }
+
+    /// Every card size, every stack height up to a full stack, and notes as
+    /// tall as long translations make them: the note is always whole on
+    /// screen.
+    #[test]
+    fn the_note_stays_on_screen_over_a_full_stack() {
+        use super::super::{layout, settings};
+        // Screen height, menu bar, and a visible Dock's height.
+        for (screen, menu_bar, dock) in [
+            (900., 25., 0.),
+            (900., 25., 70.),
+            (1080., 25., 0.),
+            (1117., 37., 0.),
+        ] {
+            let work_area = Bounds {
+                origin: point(px(0.), px(menu_bar)),
+                size: size(px(1440.), px(screen - menu_bar - dock)),
+            };
+            for (width, height) in settings::SIZE_STEPS.iter().zip(settings::SIZE_HEIGHTS) {
+                let limit = layout::max_cards(work_area, px(screen), height, 0.);
+                assert!(limit >= 1);
+                let first_top =
+                    f32::from(layout::first_card_bottom(work_area, px(screen))) - height;
+                for cards in 1..=limit {
+                    let top = first_top - (cards - 1) as f32 * (height + layout::GAP);
+                    assert!(top >= menu_bar, "{cards} cards of {height} on {screen}");
+                    for note in [100., HEIGHT, 230., 320.] {
+                        let bounds = bounds_above(card(top, *width, height), work_area, note);
+                        assert!(
+                            bounds.origin.y >= work_area.origin.y,
+                            "{note} over {cards} cards"
+                        );
+                        assert!(
+                            bounds.origin.y + bounds.size.height
+                                <= work_area.origin.y + work_area.size.height,
+                            "{note} over {cards} cards"
+                        );
+                        assert_eq!(bounds.size.height, px(note));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
