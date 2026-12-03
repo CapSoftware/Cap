@@ -619,6 +619,21 @@ pub fn close(cx: &mut App) {
 
 /// Takes the band down at once, without its animation: the screenshot
 /// picker grabs the screen right after. True when it was open.
+/// The band and its preview on screen now, for a picker that orders them
+/// out before its freeze grab.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    cx.try_global::<HistoryWindows>()
+        .map(|windows| {
+            windows
+                .band
+                .map(Into::into)
+                .into_iter()
+                .chain(windows.preview.map(Into::into))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn close_now(cx: &mut App) -> bool {
     close_preview(cx);
     let Some(handle) = cx

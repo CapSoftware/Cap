@@ -621,6 +621,22 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     visible
 }
 
+/// The stack's windows on screen now (the cards, their tip and preview),
+/// for a picker that orders them out before its freeze grab.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let Some(model) = existing_model(cx) else {
+        return Vec::new();
+    };
+    let stack = model.read(cx);
+    stack
+        .window
+        .map(Into::into)
+        .into_iter()
+        .chain(stack.tip_window.map(Into::into))
+        .chain(stack.preview.map(|(_, preview)| preview.into()))
+        .collect()
+}
+
 pub fn show_after(capture: Capture, cx: &mut App) {
     if let Some(model) = existing_model(cx) {
         // After the Studio stack has had its turn, so this one can sit above it.

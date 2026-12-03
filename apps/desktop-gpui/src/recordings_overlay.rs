@@ -407,6 +407,16 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     visible
 }
 
+/// The stack's window on screen now, for a picker that orders it out before
+/// its freeze grab.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    existing_model(cx)
+        .and_then(|model| model.read(cx).window)
+        .map(Into::into)
+        .into_iter()
+        .collect()
+}
+
 pub fn show_after(capture: Capture, cx: &mut App) {
     if let Some(model) = existing_model(cx) {
         model.update(cx, |overlay, cx| overlay.set_hidden(capture, false, cx));

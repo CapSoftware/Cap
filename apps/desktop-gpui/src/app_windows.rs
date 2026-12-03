@@ -2282,7 +2282,7 @@ fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         return PreparedScreen::default();
     }
-    let cleared = clear_captures_for_picker(cx);
+    let (cleared, ordered_out) = clear_captures_for_picker(cx);
     let hides_icons = crate::desktop_icons::hide_while_capturing();
     let icons_painted = if hides_icons {
         cx.default_global::<PickerIconsHeld>().0 = true;
@@ -2292,7 +2292,29 @@ fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
     };
     PreparedScreen {
         cleared: cleared || icons_painted.is_some(),
-        icons_painted,
+        icons_painted: both_done(ordered_out, icons_painted, cx),
+    }
+}
+
+/// One signal for two: resolves once both have (or their senders are gone).
+fn both_done(
+    first: Option<flume::Receiver<()>>,
+    second: Option<flume::Receiver<()>>,
+    cx: &App,
+) -> Option<flume::Receiver<()>> {
+    match (first, second) {
+        (None, only) | (only, None) => only,
+        (Some(first), Some(second)) => {
+            let (done, both) = flume::bounded(1);
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = first.recv_async().await;
+                    let _ = second.recv_async().await;
+                    let _ = done.send(());
+                })
+                .detach();
+            Some(both)
+        }
     }
 }
 
@@ -2320,8 +2342,22 @@ struct PickerClearedHistory(bool);
 impl Global for PickerClearedHistory {}
 
 /// Hides the screenshot cards, the Studio stack and the capture history band
-/// for a screenshot picker. True when something was on screen.
-fn clear_captures_for_picker(cx: &mut App) -> bool {
+/// for a screenshot picker. Where the platform can order those windows out
+/// at once (macOS), it does, and the receiver resolves a frame later, so the
+/// freeze grab need not wait for their closes; otherwise the bool says
+/// something was on screen and the grab waits for it to leave.
+fn clear_captures_for_picker(cx: &mut App) -> (bool, Option<flume::Receiver<()>>) {
+    let natives: Vec<platform::NativeWindow> = crate::screenshot_card::windows_on_screen(cx)
+        .into_iter()
+        .chain(crate::capture_history::windows_on_screen(cx))
+        .chain(crate::recordings_overlay::windows_on_screen(cx))
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten()
+        })
+        .collect();
     let studio =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
     let cards = crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx);
@@ -2329,7 +2365,25 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
     if history {
         cx.default_global::<PickerClearedHistory>().0 = true;
     }
-    studio || cards || history
+    let cleared = studio || cards || history;
+    // Measured on macOS only; elsewhere the grab still waits for the closes.
+    if !cleared || natives.is_empty() || !cfg!(target_os = "macos") {
+        return (cleared, None);
+    }
+    let (done, ordered_out) = flume::bounded(1);
+    // Ordering re-enters gpui's window callbacks: no borrow may be held.
+    cx.spawn(async move |cx| {
+        for native in &natives {
+            platform::hide_native(native);
+        }
+        // One frame for the compositor to drop them from the screen.
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(17))
+            .await;
+        let _ = done.send(());
+    })
+    .detach();
+    (false, Some(ordered_out))
 }
 
 /// A cancelled screenshot picker puts back what it cleared.
