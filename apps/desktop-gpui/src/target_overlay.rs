@@ -2038,7 +2038,10 @@ impl OverlayWindow {
     /// shows controls, and let it go when it does not. A capture is taken
     /// only when the overlay draws, so a picker left alone takes none.
     fn sync_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The scrolling picker draws no glass, and a grab hides it from
+        // screen recordings while it runs.
         let showing = crate::overlay_backdrop::enabled()
+            && !crate::scrolling_capture::picker_armed()
             && !self.recording_area
             && backdrop_suits(self.select.read(cx).mode)
             && self.is_active_display(window, cx);

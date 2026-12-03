@@ -58,9 +58,11 @@ const INDICATOR_INSET: f32 = 15.;
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 const OVERLAY_FADE: Duration = Duration::from_millis(155);
-/// How long the picker stays up after Start Capture: the session's dim is
-/// ordered in on the next turn and drawn on the frame after.
-const PICKER_HANDOFF: Duration = Duration::from_millis(34);
+/// The longest the picker stays up after Start Capture when the session's
+/// dim never reports a frame on screen.
+const PICKER_HANDOFF: Duration = Duration::from_millis(250);
+/// The longest the fade waits for the picker to be placed on screen.
+const PICKER_PLACEMENT: Duration = Duration::from_millis(150);
 const PREVIEW_FADE: Duration = Duration::from_millis(330);
 const PREVIEW_WIDTH: f32 = 300.;
 const PREVIEW_GAP: f32 = 10.;
@@ -87,9 +89,7 @@ const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
 const IN_REGION_PANELS: bool = cfg!(target_os = "macos");
 
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
-/// The picker's fade clock: `Some(None)` once armed, started by the first
-/// frame the picker draws.
-static PICKER_ARMED_AT: Mutex<Option<Option<Instant>>> = Mutex::new(None);
+static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 /// Set while a started session's dim replaces the picker's.
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
 
@@ -117,12 +117,30 @@ pub fn start(cx: &mut App) {
     choose_area(cx);
 }
 
+/// The picker's fade starts once its window is on screen: it draws its
+/// first frame while still hidden.
+#[derive(Clone, Copy)]
+enum FadeClock {
+    /// Armed; holds the first frame drawn, if any.
+    Waiting(Option<Instant>),
+    Since(Instant),
+}
+
 fn choose_area(cx: &mut App) {
     tracing::info!("scrolling capture: choose the area");
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     PICKER_ARMED.store(true, Ordering::Release);
-    if let Ok(mut armed_at) = PICKER_ARMED_AT.lock() {
-        *armed_at = Some(None);
+    if let Ok(mut clock) = FADE_CLOCK.lock() {
+        *clock = Some(FadeClock::Waiting(None));
+    }
+}
+
+/// A picker window was placed on screen.
+pub(crate) fn picker_placed() {
+    if let Ok(mut clock) = FADE_CLOCK.lock()
+        && matches!(*clock, Some(FadeClock::Waiting(_)))
+    {
+        *clock = Some(FadeClock::Since(Instant::now()));
     }
 }
 
@@ -179,6 +197,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
                 app_windows::prepare_for_screenshot_capture(cx);
                 return;
             }
+            // The backdrop ends it from its first frame on screen.
             HANDING_OFF.store(true, Ordering::Release);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(PICKER_HANDOFF).await;
@@ -219,11 +238,24 @@ pub(crate) fn picker_dim_progress() -> Option<f32> {
     if HANDING_OFF.load(Ordering::Acquire) {
         return None;
     }
-    let armed_at = {
-        let mut clock = PICKER_ARMED_AT.lock().ok()?;
-        *clock.as_mut()?.get_or_insert_with(Instant::now)
+    let since = {
+        let mut clock = FADE_CLOCK.lock().ok()?;
+        let state = clock.as_mut()?;
+        let now = Instant::now();
+        match *state {
+            FadeClock::Since(since) => since,
+            FadeClock::Waiting(first) => {
+                let first = first.unwrap_or(now);
+                if now.duration_since(first) < PICKER_PLACEMENT {
+                    *state = FadeClock::Waiting(Some(first));
+                    return Some(0.);
+                }
+                *state = FadeClock::Since(now);
+                now
+            }
+        }
     };
-    let t = armed_at.elapsed().as_secs_f32() / OVERLAY_FADE.as_secs_f32();
+    let t = since.elapsed().as_secs_f32() / OVERLAY_FADE.as_secs_f32();
     (t < 1.).then(|| ease(t, (0.42, 0., 0.58, 1.)))
 }
 
@@ -1585,6 +1617,7 @@ fn escape_still_needed(cx: &App) -> bool {
 }
 
 fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
+    end_handoff(cx);
     let (session, windows) = cx
         .try_global::<SessionWindows>()
         .map(|current| (current.session.clone(), current.windows.clone()))?;
@@ -1797,7 +1830,11 @@ impl Backdrop {
 }
 
 impl Render for Backdrop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The picker's dim stays until this one has been on screen a frame.
+        if HANDING_OFF.load(Ordering::Acquire) && platform::window_is_visible(window) {
+            window.on_next_frame(|_, cx| cx.defer(end_handoff));
+        }
         let session = self.session.read(cx);
         let display = session.region.display_bounds;
         let s = session.region.local;
@@ -2944,6 +2981,15 @@ mod tests {
         assert_eq!(picker_dim_progress(), None);
         disarm_picker();
         assert!(!picker_armed());
+        // The fade holds at nothing until the picker is on screen.
+        *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
+        assert_eq!(picker_dim_progress(), Some(0.));
+        picker_placed();
+        assert!(matches!(
+            *FADE_CLOCK.lock().unwrap(),
+            Some(FadeClock::Since(_))
+        ));
+        *FADE_CLOCK.lock().unwrap() = None;
     }
 
     #[test]
