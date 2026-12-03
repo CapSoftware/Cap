@@ -319,7 +319,17 @@ mod pointer_hits {
             .map(|hit| hit.window.clone())
     }
 
-    fn apply(select: &Entity<TargetSelect>, hovered: Option<HoveredWindow>, cx: &mut App) {
+    /// Same windows, in the same order, at the same places.
+    pub fn same_layout(a: &[Hit], b: &[Hit]) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                a.window.id.to_string() == b.window.id.to_string()
+                    && (a.x, a.y, a.width, a.height) == (b.x, b.y, b.width, b.height)
+            })
+    }
+
+    /// True when the hovered window changed (and the overlays were redrawn).
+    fn apply(select: &Entity<TargetSelect>, hovered: Option<HoveredWindow>, cx: &mut App) -> bool {
         let changed = select.update(cx, |select, cx| {
             if select.hovered_window == hovered {
                 return false;
@@ -331,6 +341,7 @@ mod pointer_hits {
         if changed {
             crate::app_windows::refresh_target_overlays(cx);
         }
+        changed
     }
 
     pub fn follow_pointer(
@@ -401,8 +412,14 @@ mod pointer_hits {
                     .await;
                 cx.update(|cx| {
                     let hovered = at.and_then(|(x, y)| hit_at(&windows, x, y));
-                    cx.default_global::<Hits>().windows = windows;
-                    apply(&select, hovered, cx);
+                    let hits = cx.default_global::<Hits>();
+                    let moved = !same_layout(&hits.windows, &windows);
+                    hits.windows = windows;
+                    // The tint's shape depends on every window in front of the
+                    // hovered one, not only on which window is hovered.
+                    if !apply(&select, hovered, cx) && moved {
+                        crate::app_windows::refresh_target_overlays(cx);
+                    }
                 });
                 cx.background_executor().timer(REFRESH).await;
             }
@@ -437,6 +454,20 @@ mod pointer_hits {
                     },
                 },
             }
+        }
+
+        #[test]
+        fn a_moved_or_reordered_window_changes_the_layout() {
+            let a = hit(0., 0., 100., 100., "a");
+            let b = hit(50., 50., 100., 100., "b");
+            assert!(same_layout(
+                &[a.clone(), b.clone()],
+                &[a.clone(), b.clone()]
+            ));
+            let mut moved = b.clone();
+            moved.x = 60.;
+            assert!(!same_layout(&[a.clone(), b.clone()], &[a.clone(), moved]));
+            assert!(!same_layout(&[a.clone(), b.clone()], &[a.clone()]));
         }
 
         #[test]
