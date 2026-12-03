@@ -118,9 +118,17 @@ impl ScreenshotEditorWindow {
             return;
         };
         tracing::info!(rendered = self.ready, "screenshot editor revealed");
+        let handle = window.window_handle();
         // The main window hides and the editor shows in one run-loop turn, so
-        // they change on screen together.
-        crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
+        // they change on screen together. The editor draws right there through
+        // its layer's display pass, which presents with the Core Animation
+        // transaction: that frame and the alpha change reach the screen in the
+        // same composite, whatever the display link last presented.
+        crate::app_windows::hide_main_window_then(cx, move |cx| {
+            handle.update(cx, |_, window, _| window.refresh()).ok();
+            native.draw_now();
+            native.set(1.);
+        });
     }
 
     /// The hidden window is now on screen: draw again, so the first image
@@ -131,8 +139,8 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// Reveal on the frame after the first image (or an error) was painted
-    /// on screen.
+    /// Reveal once the first image (or an error) is there and the window is
+    /// on screen; [`Self::reveal_window`] draws that frame as it shows.
     pub(crate) fn reveal_after_first_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.revealed || self.canvas.reveal_scheduled || !self.canvas.window_shown {
             return;
@@ -141,10 +149,7 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.canvas.reveal_scheduled = true;
-        let entity = cx.entity().downgrade();
-        window.on_next_frame(move |window, cx| {
-            entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
-        });
+        self.reveal_window(window, cx);
     }
 
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -293,6 +298,20 @@ impl FadeHandle {
             let _: () = objc2::msg_send![&*self.0, setAlphaValue: alpha];
         }
     }
+
+    /// Draws the window now, through its view's layer display pass (gpui's
+    /// `displayLayer:`), which presents with the current transaction. Only
+    /// call with no app borrow held: the draw re-enters gpui.
+    pub(crate) fn draw_now(&self) {
+        unsafe {
+            let view: *mut objc2::runtime::AnyObject = objc2::msg_send![&*self.0, contentView];
+            if view.is_null() {
+                return;
+            }
+            let _: () = objc2::msg_send![view, setNeedsDisplay: true];
+            let _: () = objc2::msg_send![view, displayIfNeeded];
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -306,6 +325,8 @@ pub(crate) struct FadeHandle;
 #[cfg(not(target_os = "macos"))]
 impl FadeHandle {
     pub(crate) fn set(&self, _alpha: f64) {}
+    #[allow(dead_code)]
+    pub(crate) fn draw_now(&self) {}
 }
 
 #[cfg(not(target_os = "macos"))]
