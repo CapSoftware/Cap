@@ -605,7 +605,7 @@ pub fn active_material(cx: &gpui::App) -> Option<MaterialKind> {
         .and_then(|material| material.0)
 }
 
-fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+pub(crate) fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let path = std::path::absolute(path)
         .map_err(|error| format!("Could not resolve the clipboard file: {error}"))?;
     let metadata = std::fs::metadata(&path)

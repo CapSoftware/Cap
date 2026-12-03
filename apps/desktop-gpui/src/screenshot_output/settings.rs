@@ -111,10 +111,10 @@ impl ClipboardFormat {
         matches!(self, Self::FileAndImage | Self::Image)
     }
 
-    /// Linux has no clipboard path for files or images through gpui yet, so
-    /// the choice is only offered where it does something.
+    /// Every desktop Cap runs on can put a file and an image on the
+    /// clipboard together (Linux through gpui's X11 and Wayland clipboards).
     pub fn choosable() -> bool {
-        cfg!(any(target_os = "macos", target_os = "windows"))
+        cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
     }
 }
 
@@ -192,8 +192,6 @@ impl Default for OutputSettings {
             increment_next: 1,
             ask_for_name: false,
             retina_suffix: false,
-            // Linux copies the image alone until it can put files on the
-            // clipboard.
             clipboard_format: if ClipboardFormat::choosable() {
                 ClipboardFormat::FileAndImage
             } else {
