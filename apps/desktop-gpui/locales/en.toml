@@ -1896,7 +1896,6 @@ upload_task = { text = "The upload task failed: {error}", context = "{error} is 
 [screenshot_editor.header]
 aspect_ratio = "Aspect Ratio"
 copy = "Copy to Clipboard"
-more_actions = "More Actions"
 
 [screenshot_editor.layers]
 empty = "No layers yet"

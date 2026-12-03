@@ -932,10 +932,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Aspect Ratio",
         ),
         (tr::screenshot_editor::header::copy(), "Copy to Clipboard"),
-        (
-            tr::screenshot_editor::header::more_actions(),
-            "More Actions",
-        ),
         (tr::screenshot_editor::layers::empty(), "No layers yet"),
         (
             tr::screenshot_editor::layers::empty_hint(),

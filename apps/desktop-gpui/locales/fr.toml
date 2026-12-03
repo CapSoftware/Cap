@@ -1894,7 +1894,6 @@ upload_task = "La tâche d'envoi a échoué : {error}"
 [screenshot_editor.header]
 aspect_ratio = "Format d'image"
 copy = "Copier dans le presse-papiers"
-more_actions = "Plus d'actions"
 
 [screenshot_editor.layers]
 empty = "Aucun calque pour l'instant"

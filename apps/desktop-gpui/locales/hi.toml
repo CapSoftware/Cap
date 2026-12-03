@@ -1894,7 +1894,6 @@ upload_task = "अपलोड टास्क विफल रहा: {error}"
 [screenshot_editor.header]
 aspect_ratio = "आस्पेक्ट रेशियो"
 copy = "क्लिपबोर्ड पर कॉपी करें"
-more_actions = "और कार्रवाइयाँ"
 
 [screenshot_editor.layers]
 empty = "अभी कोई लेयर नहीं"

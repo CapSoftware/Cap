@@ -1894,7 +1894,6 @@ upload_task = "La tarea de subida falló: {error}"
 [screenshot_editor.header]
 aspect_ratio = "Relación de aspecto"
 copy = "Copiar al portapapeles"
-more_actions = "Más acciones"
 
 [screenshot_editor.layers]
 empty = "Aún no hay capas"

@@ -1894,7 +1894,6 @@ upload_task = "上传任务失败：{error}"
 [screenshot_editor.header]
 aspect_ratio = "宽高比"
 copy = "复制到剪贴板"
-more_actions = "更多操作"
 
 [screenshot_editor.layers]
 empty = "还没有图层"

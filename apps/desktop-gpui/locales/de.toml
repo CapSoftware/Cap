@@ -1894,7 +1894,6 @@ upload_task = "Der Upload ist fehlgeschlagen: {error}"
 [screenshot_editor.header]
 aspect_ratio = "Seitenverhältnis"
 copy = "In die Zwischenablage kopieren"
-more_actions = "Weitere Aktionen"
 
 [screenshot_editor.layers]
 empty = "Noch keine Ebenen"
