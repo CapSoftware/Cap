@@ -393,3 +393,29 @@ fn harness_steps_parse() {
         ]
     );
 }
+
+#[test]
+fn small_pins_drop_the_controls_that_do_not_fit() {
+    let all = controls_fit((600., 300.));
+    assert_eq!(
+        all,
+        ControlsFit {
+            buttons: true,
+            badge: true,
+            handle: true,
+        }
+    );
+    let floor = controls_fit((64., 20.));
+    assert_eq!(
+        floor,
+        ControlsFit {
+            buttons: false,
+            badge: false,
+            handle: false,
+        }
+    );
+    let short = controls_fit((300., 50.));
+    assert!(short.buttons && short.badge && !short.handle);
+    let narrow = controls_fit((70., 200.));
+    assert!(narrow.buttons && !narrow.badge && !narrow.handle);
+}
