@@ -12,13 +12,11 @@ use crate::{i18n::tr, screenshot_entry::ShotAction, store::Hotkey};
 
 pub const SUPPORTED: bool = cfg!(windows);
 
-/// Windows Settings › Accessibility › Keyboard, where the switch lives.
 pub const KEYBOARD_SETTINGS_URL: &str = "ms-settings:easeofaccess-keyboard";
 
-/// Windows 11's first build; from there the switch defaults to on.
+/// Windows 11's first build; the switch defaults to on from there.
 const FIRST_DEFAULT_ON_BUILD: u32 = 22000;
 
-/// What Capture Area is bound to once Cap has the key: Print Screen alone.
 pub fn hotkey() -> Hotkey {
     Hotkey {
         code: "PrintScreen".into(),
@@ -29,8 +27,6 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
-/// Whether Windows answers Print Screen itself: the per-user value when it
-/// has been set, otherwise the default of the running build.
 pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     match value {
         Some(value) => value != 0,
@@ -38,8 +34,6 @@ pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     }
 }
 
-/// Asks, turns the Windows switch off, and binds Print Screen to Capture
-/// Area. Ends when the flow is over.
 pub fn run(cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         // The dialog runs its own modal loop: keep it out of any gpui borrow.
@@ -47,12 +41,23 @@ pub fn run(cx: &mut App) -> Task<()> {
             tracing::info!("print screen takeover declined");
             return;
         }
+        let switch_before = imp::switch_value();
         match imp::release_key() {
             Ok(()) => {
-                cx.update(take_key);
-                tracing::info!(
-                    owned_after = imp::system_owns_key_now(),
-                    "print screen takeover done"
+                if cx.update(take_key) {
+                    tracing::info!(
+                        owned_after = imp::system_owns_key_now(),
+                        "print screen takeover done"
+                    );
+                    return;
+                }
+                // Another app holds Print Screen: leave Windows and Cap's
+                // shortcuts exactly as they were.
+                imp::restore_switch(switch_before);
+                tracing::warn!("print screen is registered by another app; takeover undone");
+                crate::platform::alert_dialog(
+                    tr::print_screen::in_use_title(),
+                    tr::print_screen::in_use_message(),
                 );
             }
             Err(error) => {
@@ -86,14 +91,20 @@ fn ask() -> bool {
     )
 }
 
-fn take_key(cx: &mut App) {
-    let mut bindings = crate::store::hotkeys_raw();
+/// False, with the previous bindings back in place, when Print Screen could
+/// not be registered.
+fn take_key(cx: &mut App) -> bool {
+    let before = crate::store::hotkeys_raw();
+    let mut bindings = before.clone();
     crate::screenshot_shortcuts::assign(&mut bindings, ShotAction::Area, &hotkey());
     crate::screenshot_shortcuts::save(&bindings, cx);
+    let registered = !crate::hotkeys::unavailable_actions(cx).contains(&ShotAction::Area.store_key());
+    if !registered {
+        crate::screenshot_shortcuts::save(&before, cx);
+    }
+    registered
 }
 
-/// `CAP_GPUI_AUTO_PRINT_SCREEN=accept|decline` (debug builds): runs the flow
-/// at launch with that answer, for the end-to-end run.
 #[cfg(debug_assertions)]
 pub fn demo_from_env(cx: &mut App) {
     if SUPPORTED && std::env::var_os("CAP_GPUI_AUTO_PRINT_SCREEN").is_some() {
@@ -104,10 +115,10 @@ pub fn demo_from_env(cx: &mut App) {
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
-        RegSetKeyValueW,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -118,6 +129,10 @@ mod imp {
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub fn switch_value() -> Option<u32> {
+        read_value()
     }
 
     fn read_value() -> Option<u32> {
@@ -167,11 +182,32 @@ mod imp {
         super::system_owns_key(read_value(), build())
     }
 
-    /// Turns the switch off for this user, as its Settings page does, and
-    /// tells running apps the keyboard settings changed.
     pub fn release_key() -> Result<(), String> {
+        write_value(Some(0))?;
+        if read_value() == Some(0) {
+            Ok(())
+        } else {
+            Err("the keyboard setting did not change".into())
+        }
+    }
+
+    pub fn restore_switch(previous: Option<u32>) {
+        if let Err(error) = write_value(previous) {
+            tracing::warn!(%error, "restoring the Print Screen switch failed");
+        }
+    }
+
+    /// `None` removes the value, which puts the switch back on its default.
+    fn write_value(value: Option<u32>) -> Result<(), String> {
         let (key, name) = (wide(KEYBOARD), wide(VALUE));
-        let off = 0u32;
+        let Some(value) = value else {
+            // SAFETY: deletes one value under the current user's keyboard key.
+            let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            broadcast();
+            return (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND)
+                .then_some(())
+                .ok_or_else(|| format!("removing the keyboard setting failed ({status})"));
+        };
         // SAFETY: writes one DWORD under the current user's keyboard key.
         let status = unsafe {
             RegSetKeyValueW(
@@ -179,13 +215,18 @@ mod imp {
                 key.as_ptr(),
                 name.as_ptr(),
                 REG_DWORD,
-                (&off as *const u32).cast(),
+                (&value as *const u32).cast(),
                 std::mem::size_of::<u32>() as u32,
             )
         };
         if status != ERROR_SUCCESS {
             return Err(format!("writing the keyboard setting failed ({status})"));
         }
+        broadcast();
+        Ok(())
+    }
+
+    fn broadcast() {
         let area = wide("Keyboard");
         let mut result = 0usize;
         // SAFETY: a broadcast with a string that outlives the call.
@@ -200,11 +241,6 @@ mod imp {
                 &mut result,
             );
         }
-        if read_value() == Some(0) {
-            Ok(())
-        } else {
-            Err("the keyboard setting did not change".into())
-        }
     }
 }
 
@@ -213,6 +249,12 @@ mod imp {
     pub fn system_owns_key_now() -> bool {
         false
     }
+
+    pub fn switch_value() -> Option<u32> {
+        None
+    }
+
+    pub fn restore_switch(_previous: Option<u32>) {}
 
     pub fn release_key() -> Result<(), String> {
         Err("Print Screen belongs to the system here".into())

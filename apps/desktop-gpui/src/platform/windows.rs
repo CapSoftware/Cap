@@ -875,8 +875,6 @@ mod tests {
     }
 }
 
-/// Drags `path` out of the window from the press being handled now, with the
-/// file's own icon following the pointer.
 pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
     native_handle(window)
         .is_some_and(|hwnd| file_drag::begin(hwnd, path, None, false, |_| {}))

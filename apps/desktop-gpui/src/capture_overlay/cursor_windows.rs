@@ -46,7 +46,6 @@ pub fn snapshot() -> Option<CursorShot> {
     })
 }
 
-/// The scale of the display under `point`, 1 when it cannot be read.
 fn scale_at(point: POINT) -> f64 {
     // SAFETY: plain queries.
     unsafe {
@@ -62,8 +61,7 @@ fn scale_at(point: POINT) -> f64 {
     }
 }
 
-/// The cursor's size in pixels and its hotspot, from its bitmaps. A
-/// monochrome cursor's mask holds the AND and XOR halves stacked.
+/// A monochrome cursor's mask holds the AND and XOR halves stacked.
 fn cursor_geometry(cursor: HICON) -> Option<(i32, i32, (i32, i32))> {
     let mut icon = ICONINFO {
         fIcon: 0,
@@ -128,7 +126,6 @@ fn render(cursor: HICON, width: i32, height: i32) -> Option<image::RgbaImage> {
     Some(out)
 }
 
-/// Premultiplied RGBA from one pixel drawn over black and over white.
 fn unmix(black: [u8; 3], white: [u8; 3]) -> [u8; 4] {
     let inverted = (0..3).all(|channel| white[channel] < black[channel]);
     if inverted {
@@ -150,8 +147,6 @@ fn unmix(black: [u8; 3], white: [u8; 3]) -> [u8; 4] {
     ]
 }
 
-/// The cursor drawn with `DrawIconEx` over a `background`-filled 32-bit
-/// top-down DIB, as BGRA bytes.
 fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec<u8>> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {

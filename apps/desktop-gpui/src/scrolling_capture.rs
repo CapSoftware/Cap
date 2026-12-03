@@ -105,10 +105,8 @@ fn auto_scroll_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
-/// Whether Cap's panels can sit inside the region and stay out of the
-/// frames: always on macOS (frames come from beneath them); on Windows where
-/// capture exclusion holds (Windows 10 2004 and later, not a remote or
-/// streamed desktop). Elsewhere the region ends above the controls.
+/// macOS grabs frames from beneath the panels; Windows relies on capture
+/// exclusion, which remote and streamed desktops and builds before 19041 lack.
 fn panels_excluded_from_frames() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -984,8 +982,7 @@ fn run_capture(
         let mut cursor_outside = false;
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
-            cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y))
-                || pointer_over_own_window();
+            cursor_outside = pointer_outside(&region);
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
@@ -1125,31 +1122,26 @@ fn cursor_position() -> Option<(f64, f64)> {
     {
         mac::cursor_position()
     }
-    #[cfg(target_os = "windows")]
-    {
-        win::cursor_position()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     {
         None
     }
 }
 
-/// A wheel turn under the pointer would land on Cap's own chip or bar
-/// (Windows), so Auto-Scroll waits for the pointer as if it were outside.
-fn pointer_over_own_window() -> bool {
+/// On Windows the wheel turns under the pointer, so Auto-Scroll also waits
+/// while the pointer is over Cap's own chip or bar.
+fn pointer_outside(region: &Region) -> bool {
     #[cfg(target_os = "windows")]
     {
-        win::pointer_over_cap()
+        !win::pointer_inside(&region.display, region.local) || win::pointer_over_cap()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        let global = region.global();
+        cursor_position().is_some_and(|(x, y)| !global.contains(x, y))
     }
 }
 
-/// Windows turns the wheel under the pointer, which is inside the region
-/// whenever this is called; macOS posts the event at `at`.
 fn post_scroll(at: (f64, f64), points: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -1523,8 +1515,6 @@ pub struct ScrollSession {
     status_top: Option<f64>,
     pointer: Option<(f64, f64)>,
     chip: Option<gpui::AnyWindowHandle>,
-    /// The bar, chip and indicator may sit inside the region: their pixels
-    /// never reach the frames.
     panels_in_region: bool,
     finish_on_return: Option<Task<()>>,
     _tick: Task<()>,
@@ -1776,9 +1766,8 @@ fn open(
         move |_, cx| Bar::new(session, cx)
     }) {
         Some(handle) => {
-            // Windows can refuse exclusion for one window (a display it
-            // cannot keep it off): then the region ends above the bar after
-            // all, as it did before exclusion was trusted.
+            // Windows can still refuse exclusion for this one window: then
+            // the region ends above the bar, as it did before.
             #[cfg(target_os = "windows")]
             if panels_excluded
                 && !handle
@@ -1794,9 +1783,11 @@ fn open(
                     height = trimmed.local.height,
                     "scrolling capture bar is not excluded from capture; the region ends above it"
                 );
+                let trimmed_status = status_top(display, trimmed.local, controls, false);
                 session.update(cx, |session, _| {
                     session.region = trimmed;
                     session.target = trimmed_target;
+                    session.status_top = trimmed_status;
                     session.panels_in_region = false;
                 });
             }

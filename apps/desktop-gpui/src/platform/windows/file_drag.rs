@@ -28,18 +28,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetTimer, WindowFromPoint,
 };
 
-/// How a drag ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ended {
-    /// Another app took the file.
     pub dropped: bool,
-    /// Alt was held as it ended.
     pub alt: bool,
 }
 
-/// What follows the pointer: an image file drawn at `size` (logical
-/// pixels), centred on the pointer. Without one the shell draws the file's
-/// icon.
+/// Drawn at `size` logical pixels, centred on the pointer. Without one the
+/// shell draws the file's icon.
 pub struct Picture<'a> {
     pub path: &'a Path,
     pub size: (f64, f64),
@@ -58,11 +54,8 @@ thread_local! {
     static TIMER: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Starts dragging `file` from the press being handled now; `on_end` runs on
-/// this thread once the drag is over. False when no drag can start (button
-/// already up, missing file, a drag already pending). With `wait_for_move`
-/// the drag starts only once the pointer leaves the system drag rectangle
-/// around that screen point, so a plain click does not drop the file in place.
+/// With `wait_for_move` the drag starts only once the pointer leaves the
+/// system drag rectangle, so a plain click does not drop the file in place.
 pub fn begin(
     hwnd: isize,
     file: &Path,
@@ -149,8 +142,9 @@ fn drag(request: &Request) -> windows::core::Result<DROPEFFECT> {
     }
 }
 
-/// Hands the drag-image manager a premultiplied 32-bit bitmap of `path`.
 unsafe fn set_picture(data: &IDataObject, path: &Path, size: (f64, f64), hwnd: isize) -> Result<(), String> {
+    let helper: IDragSourceHelper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|error| error.to_string())?;
     let scale = window_scale(hwnd);
     let width = ((size.0 * scale).round() as u32).clamp(1, 1024);
     let height = ((size.1 * scale).round() as u32).clamp(1, 1024);
@@ -175,8 +169,6 @@ unsafe fn set_picture(data: &IDataObject, path: &Path, size: (f64, f64), hwnd: i
         // CLR_NONE: the bitmap's alpha is used.
         crColorKey: COLORREF(0xFFFF_FFFF),
     };
-    let helper: IDragSourceHelper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|error| error.to_string())?;
     // On success the drag-image manager owns the bitmap.
     if let Err(error) = unsafe { helper.InitializeFromBitmap(&picture, data) } {
         let _ = unsafe { DeleteObject(bitmap.into()) };
@@ -247,7 +239,6 @@ fn cursor() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
 }
 
-/// The primary button, which is the right one when the buttons are swapped.
 fn primary_button_down() -> bool {
     // SAFETY: plain query.
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;

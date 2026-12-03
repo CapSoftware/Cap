@@ -23,13 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-/// Room around the pin for its shadow to fall off, in points.
 pub const SHADOW_MARGIN: f64 = 28.;
 const SHADOW_OPACITY: f64 = 0.34;
 /// The blur radius the macOS layer uses; its falloff is a Gaussian with half
 /// this as its deviation.
 const SHADOW_RADIUS: f64 = 7.;
-/// Down, in points.
 const SHADOW_OFFSET_Y: f64 = 2.;
 
 const SUBCLASS_ID: usize = 0x4341_5053;
@@ -38,9 +36,7 @@ const CLASS_NAME: &str = "CapPinShadow";
 pub struct ShadowWindow {
     pin: HWND,
     shadow: HWND,
-    /// What the bitmap was last drawn for: pixel size, scale, radius.
     drawn: Option<(i32, i32, i64, i64)>,
-    /// Opacity, shadow on, as last pushed.
     shown: Option<(u8, bool)>,
 }
 
@@ -65,9 +61,7 @@ impl ShadowWindow {
         })
     }
 
-    /// Follow the pin's drawn scale about its centre, corner radius, opacity
-    /// and the Shadow setting. The border is drawn inside the pin itself on
-    /// Windows, so `_border` changes nothing here.
+    /// The border is drawn inside the pin itself on Windows.
     pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, shadow: bool, _border: bool) {
         let dpi = f64::from(unsafe { GetDpiForWindow(self.pin) }.max(96)) / 96.;
         let Some((x, y, width, height)) = window_rect(self.pin) else {
@@ -184,8 +178,6 @@ fn window_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
         .then_some((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
 }
 
-/// The shadow right under the pin, framed around it, shown when the pin is,
-/// and left out of screen captures when the pin is.
 fn place(pin: HWND, shadow: HWND) {
     // SAFETY: plain window calls on live handles.
     unsafe {
@@ -250,9 +242,6 @@ unsafe extern "system" fn follow(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-/// Premultiplied BGRA (black, so only alpha is non-zero) for a `size`
-/// window with the pin's `pin`-sized frame `margin` in from each edge, the
-/// drawn pin scaled by `scale` about its centre.
 fn shadow_pixels(
     size: (i32, i32),
     margin: i32,
@@ -296,7 +285,6 @@ fn shadow_pixels(
     out
 }
 
-/// Signed distance from a rounded rectangle centred on the origin.
 fn rounded_distance(x: f64, y: f64, half: (f64, f64), radius: f64) -> f64 {
     let qx = x.abs() - (half.0 - radius);
     let qy = y.abs() - (half.1 - radius);
@@ -304,7 +292,6 @@ fn rounded_distance(x: f64, y: f64, half: (f64, f64), radius: f64) -> f64 {
     outside + qx.max(qy).min(0.) - radius
 }
 
-/// How much of a Gaussian-blurred edge covers a point `distance` outside it.
 fn coverage(distance: f64, sigma: f64) -> f64 {
     0.5 * erfc(distance / (sigma * std::f64::consts::SQRT_2))
 }
