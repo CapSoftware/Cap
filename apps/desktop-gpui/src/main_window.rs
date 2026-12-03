@@ -2823,8 +2823,15 @@ impl MainWindow {
                         tracing::error!("auto-record selected window is no longer available");
                         return;
                     }
+                    // `CAP_GPUI_AUTO_OVERLAY_WAIT_MS`: how long the overlays
+                    // stay up before the start, for a harness that changes the
+                    // screen under a frozen picker.
+                    let wait = std::env::var("CAP_GPUI_AUTO_OVERLAY_WAIT_MS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(1500);
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(1500))
+                        .timer(std::time::Duration::from_millis(wait))
                         .await;
                     if let Some(area) = area {
                         tracing::info!(?area, "seeding area selection");

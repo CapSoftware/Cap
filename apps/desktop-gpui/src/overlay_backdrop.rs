@@ -52,18 +52,80 @@ pub fn enabled() -> bool {
 }
 
 /// Whether a display can be grabbed before a picker opens over it
-/// ([`capture_display_bgra`]): everywhere the backdrop works, and on X11,
-/// where nothing has to be left out of a grab taken before the picker maps.
-/// The Wayland screenshot portal is not used for this.
+/// ([`capture_display_bgra`]): everywhere the backdrop works, and on Linux,
+/// where nothing has to be left out of a grab taken before the picker maps
+/// (X11 directly, Wayland through one portal screenshot of the desktop).
 pub fn still_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
-        !cap_recording::screenshot::uses_wayland_portal()
+        true
     }
     #[cfg(not(target_os = "linux"))]
     {
         SUPPORTED
     }
+}
+
+/// [`capture_display_bgra`] for every display. On Wayland one portal
+/// screenshot covers them all, so the picker waits for one round trip.
+pub async fn capture_displays_bgra(
+    displays: Vec<DisplayId>,
+    cx: &mut AsyncApp,
+) -> Vec<(DisplayId, image::RgbaImage)> {
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return capture_wayland_bgra(displays, cx).await;
+    }
+    let mut grabbed = Vec::new();
+    for display in displays {
+        if let Some(image) = capture_display_bgra(display.clone(), cx).await {
+            grabbed.push((display, image));
+        }
+    }
+    grabbed
+}
+
+#[cfg(target_os = "linux")]
+async fn capture_wayland_bgra(
+    displays: Vec<DisplayId>,
+    cx: &mut AsyncApp,
+) -> Vec<(DisplayId, image::RgbaImage)> {
+    let captured = gpui_tokio::Tokio::spawn(cx, async move {
+        tokio::time::timeout(
+            TIMEOUT,
+            cap_recording::screenshot::capture_wayland_displays(),
+        )
+        .await
+    })
+    .await;
+    let images = match captured {
+        Ok(Ok(Ok(images))) => images,
+        Ok(Ok(Err(error))) => {
+            tracing::info!("overlay backdrop: Wayland desktop capture failed: {error:#}");
+            return Vec::new();
+        }
+        Ok(Err(_)) => {
+            tracing::info!("overlay backdrop: Wayland desktop capture timed out");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::debug!(%error, "overlay backdrop: capture task failed");
+            return Vec::new();
+        }
+    };
+    cx.background_executor()
+        .spawn(async move {
+            images
+                .into_iter()
+                .filter(|(id, _)| displays.contains(id))
+                .map(|(id, image)| {
+                    let mut image = image::DynamicImage::ImageRgb8(image).into_rgba8();
+                    cap_gpui_kernels::frame::swap_red_blue(&mut image);
+                    (id, image)
+                })
+                .collect()
+        })
+        .await
 }
 
 #[cfg(debug_assertions)]

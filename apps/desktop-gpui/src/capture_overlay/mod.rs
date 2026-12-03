@@ -720,12 +720,9 @@ pub fn freeze_first(
             Vec::new()
         };
         let mut frozen = HashMap::new();
-        for display in displays {
-            let id = display.id();
-            if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
-            {
-                frozen.insert(id.to_string(), still_image(image));
-            }
+        let ids = displays.iter().map(|display| display.id()).collect();
+        for (id, image) in crate::overlay_backdrop::capture_displays_bgra(ids, cx).await {
+            frozen.insert(id.to_string(), still_image(image));
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         cx.update(|cx| entry_mark("still ready", cx));

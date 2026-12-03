@@ -9,7 +9,8 @@
 #   GNOME's dialog, pressed with Mutter's virtual keyboard, and pressed again
 #   after a relaunch without asking again.
 # PORTAL_FALLBACK=1 instead launches Cap with no app id, which the portal
-# refuses, and checks screenshots still work. GNOME needs GNOME_UNSAFE=1.
+# refuses, and checks screenshots still work. STEPS runs the picker features
+# in wayland-feature-steps.sh instead. GNOME needs GNOME_UNSAFE=1.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -251,6 +252,14 @@ shoot() {
   result "$name" "$([[ $changed == 0 ]] && echo pixels-match || echo "$diff")"
   result "${name}_size" "$(sed -n 's/^size=\([0-9x]*\).*/\1/p' <<<"$diff")"
 }
+
+# STEPS="freeze magnifier text" runs the picker features instead
+# (wayland-feature-steps.sh).
+if [[ -n ${STEPS:-} ]]; then
+  # shellcheck source=wayland-feature-steps.sh
+  . "$here/wayland-feature-steps.sh"
+  exit 0
+fi
 
 if [[ ${PORTAL_FALLBACK:-} == 1 ]]; then
   LAUNCH=terminal

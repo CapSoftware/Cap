@@ -14,6 +14,7 @@ RUN sh /usr/local/bin/apt-install.sh --no-install-recommends \
       gnome-shell-extension-appindicator pipewire wireplumber pipewire-pulse \
       mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 python3 python3-gi gir1.2-glib-2.0 \
       at-spi2-core gir1.2-atspi-2.0 gnome-backgrounds gjs gir1.2-gtk-4.0 \
+      tesseract-ocr tesseract-ocr-eng python3-pil python3-qrcode fonts-dejavu-core wl-clipboard \
       procps psmisc ca-certificates xdg-utils \
     && apt-get clean
 RUN useradd -m -u 1001 tester \

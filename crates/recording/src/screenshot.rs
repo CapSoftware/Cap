@@ -1302,6 +1302,34 @@ async fn capture_wayland_layout_display(
         .context("Wayland screenshot crop task failed")
 }
 
+/// Every display, cut from one portal screenshot of the whole desktop: a
+/// picker that freezes the screen grabs it once before it opens.
+#[cfg(target_os = "linux")]
+pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
+{
+    let displays = scap_targets::Display::list();
+    anyhow::ensure!(!displays.is_empty(), "No Wayland displays to capture");
+    let outputs = displays
+        .iter()
+        .map(wayland_output_layout)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let image = take_wayland_portal_screenshot().await?;
+    let crops = (0..outputs.len())
+        .map(|selected| {
+            wayland_layout_crop(&outputs, selected, image.width(), image.height(), None)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let ids: Vec<_> = displays.iter().map(|display| display.id()).collect();
+    tokio::task::spawn_blocking(move || {
+        ids.into_iter()
+            .zip(crops)
+            .map(|(id, crop)| (id, crop.apply(&image)))
+            .collect()
+    })
+    .await
+    .context("Wayland desktop crop task failed")
+}
+
 #[cfg(target_os = "linux")]
 fn wayland_output_layout(display: &scap_targets::Display) -> anyhow::Result<WaylandOutputLayout> {
     let logical = display

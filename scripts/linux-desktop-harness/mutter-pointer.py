@@ -8,6 +8,7 @@ app. Needs GNOME_UNSAFE=1 for window lookups.
 Usage: mutter-pointer.py, then one command per line on stdin:
   click <window title regex> <x fraction> <y fraction> [dx dy]
   click-at <x> <y>
+  move-to <x> <y>    (moves without clicking)
 Each command prints one line. Stays up until stdin closes.
 """
 import json
@@ -65,6 +66,10 @@ def main() -> int:
     for line in sys.stdin:
         parts = line.split()
         if not parts:
+            continue
+        if parts[0] == "move-to" and len(parts) == 3:
+            remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, float(parts[1]), float(parts[2]))))
+            print(f"moved to {parts[1]},{parts[2]}", flush=True)
             continue
         if parts[0] == "click-at" and len(parts) == 3:
             x, y = float(parts[1]), float(parts[2])
