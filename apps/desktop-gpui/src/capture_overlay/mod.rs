@@ -1468,6 +1468,25 @@ pub fn big_enough_to_capture(width: f32, height: f32) -> bool {
     width.round() >= MIN_CAPTURE_SIZE && height.round() >= MIN_CAPTURE_SIZE
 }
 
+/// Whether letting go at `release` takes the screenshot, for a selection
+/// pressed at `anchor`: the size as drawn (the moving corner held on one
+/// axis by ⇧ since `lock`, doubled about the anchor by ⌥), in whole points.
+pub fn release_takes_capture(
+    anchor: (f32, f32),
+    release: (f32, f32),
+    lock: Option<(f32, f32)>,
+    alt: bool,
+    display: (f32, f32),
+) -> bool {
+    let point = (release.0.clamp(0., display.0), release.1.clamp(0., display.1));
+    let (x, y) = match lock {
+        Some(from) => axis_locked(from, point),
+        None => point,
+    };
+    let grow = if alt { 2. } else { 1. };
+    big_enough_to_capture((x - anchor.0).abs() * grow, (y - anchor.1).abs() * grow)
+}
+
 /// The selection's moving corner with ⇧ held since `from`: whichever axis
 /// has moved further since then moves, the other stays where it was.
 pub fn axis_locked(from: (f32, f32), point: (f32, f32)) -> (f32, f32) {
