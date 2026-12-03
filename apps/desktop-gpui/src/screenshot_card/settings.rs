@@ -372,7 +372,7 @@ impl Settings {
         Self::parse(
             &store::store_section(SECTION),
             legacy_choice(&general),
-            existing_install(&general),
+            keeps_older_behaviour(&general),
         )
     }
 }
@@ -383,9 +383,7 @@ pub fn after_capture_in(section: &Map<String, Value>) -> Option<AfterCapture> {
 }
 
 fn first_choice(legacy: Option<PostScreenshotBehaviour>, existing_install: bool) -> AfterCapture {
-    // A stored older choice was made in an earlier version: it is kept even
-    // where a store reset or a skipped onboarding left the flags unset.
-    if existing_install || legacy.is_some() {
+    if existing_install {
         AfterCapture::from_legacy(legacy)
     } else {
         AfterCapture::NEW_INSTALL
@@ -396,6 +394,14 @@ fn first_choice(legacy: Option<PostScreenshotBehaviour>, existing_install: bool)
 /// screenshot feature's migration uses.
 fn existing_install(general: &Map<String, Value>) -> bool {
     store::is_existing_install(general)
+}
+
+/// Whether the first after-capture choice follows the older behaviour: an
+/// existing install, or a stored "After a screenshot" value of any kind,
+/// which an earlier version wrote even where a store reset or a skipped
+/// onboarding left the flags unset.
+fn keeps_older_behaviour(general: &Map<String, Value>) -> bool {
+    existing_install(general) || general.contains_key(LEGACY_KEY)
 }
 
 fn legacy_choice(general: &Map<String, Value>) -> Option<PostScreenshotBehaviour> {
@@ -414,7 +420,7 @@ pub fn migrated_section(
         return None;
     }
     let mut next = section.clone();
-    first_choice(legacy_choice(general), existing_install(general)).write(&mut next);
+    first_choice(legacy_choice(general), keeps_older_behaviour(general)).write(&mut next);
     Some(next)
 }
 
@@ -672,7 +678,7 @@ mod tests {
             map(json!({ "postScreenshotBehaviour": "copyAndOpenEditor" })),
         ] {
             let migrated = migrated_section(&Map::new(), &general).expect("written");
-            let existing = existing_install(&general);
+            let existing = keeps_older_behaviour(&general);
             assert_eq!(
                 Settings::parse(&Map::new(), legacy_choice(&general), existing),
                 Settings::parse(&migrated, None, false)
