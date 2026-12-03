@@ -480,7 +480,7 @@ fn english_strings_read_as_written() {
             t::toast::initializing(),
             "Initializing text recognition. This may take up to a minute…",
         ),
-        (t::settings::title(), "Text recognition"),
+        (t::settings::title(), "Text Recognition"),
         (
             t::settings::description(),
             "How Capture Text reads a selection. Recognition runs on this device.",

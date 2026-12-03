@@ -4685,7 +4685,7 @@ detect_links_description = "When the text is a single link, copy it as a link."
 keep_line_breaks = "Keep line breaks"
 keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
 language = "Language"
-title = "Text recognition"
+title = "Text Recognition"
 
 [text_capture.shortcuts]
 capture_text = "Capture text"
