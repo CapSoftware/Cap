@@ -3050,7 +3050,16 @@ impl OverlayWindow {
     }
 
     fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.window_stack.is_none() {
+        // Listed as the picker was asked for, when that has landed.
+        if !self.window_stack_loaded
+            && let Some(stack) =
+                crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
+        {
+            self.window_stack = Some(stack);
+            self.window_stack_loaded = true;
+            self.update_window_hover();
+        }
+        if self.window_stack.is_none() && !crate::capture_overlay::window_stacks_pending(cx) {
             self.window_stack = Some(Vec::new());
             let display = self.display_id.clone();
             cx.spawn(async move |this, cx| {
