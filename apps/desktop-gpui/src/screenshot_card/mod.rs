@@ -443,6 +443,57 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     .detach();
 }
 
+/// Uploads a capture the way the card's Upload does, for callers with no
+/// card (a pinned screenshot): its existing link when it has one, sign-in or
+/// the upgrade page when needed, then the same private share, with the link
+/// on the clipboard.
+pub fn upload_capture(png: PathBuf, cx: &mut App) {
+    let Some(bundle) = png
+        .parent()
+        .filter(|parent| parent.extension().and_then(|ext| ext.to_str()) == Some("cap"))
+        .map(Path::to_path_buf)
+    else {
+        tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
+        return;
+    };
+    let existing = RecordingMeta::load_for_project(&bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+        .map(|sharing| sharing.link);
+    if let Some(link) = existing {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        return;
+    }
+    let auth = crate::store::auth_snapshot();
+    if !auth.signed_in() {
+        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+        });
+        return;
+    }
+    if !auth.is_upgraded() {
+        cx.open_url(crate::auth::PRICING_URL);
+        return;
+    }
+    cx.spawn(async move |cx| {
+        match crate::recordings_overlay::share_screenshot(png, bundle, cx).await {
+            Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
+            }
+            Ok(crate::recordings_overlay::ShareOutcome::SignIn) => cx.update(|cx| {
+                crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                    sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+                });
+            }),
+            Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
+                cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            }
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        }
+    })
+    .detach();
+}
+
 /// Shows a card for this capture again: Capture History's Restore.
 pub fn restore(png: PathBuf, cx: &mut App) {
     if !png.exists() {

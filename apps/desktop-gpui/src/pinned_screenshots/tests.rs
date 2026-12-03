@@ -205,8 +205,26 @@ fn picked(rows: &[MenuRow]) -> Vec<MenuAction> {
 #[test]
 fn the_menu_matches_the_reference_layout() {
     let rows = menu_rows(state(false, PinSettings::default()));
+    let mut middle = vec![MenuAction::Upload];
+    if crate::text_capture::SUPPORTED {
+        middle.push(MenuAction::ExtractText);
+    }
+    let mut expected = vec![
+        MenuAction::Close,
+        MenuAction::OpenInEditor,
+        MenuAction::Copy,
+    ];
+    expected.extend(middle);
     assert_eq!(
-        picked(&rows),
+        picked(&rows)[..expected.len()],
+        expected[..],
+        "Upload to Cloud and Extract text follow Copy"
+    );
+    assert_eq!(
+        picked(&rows)
+            .into_iter()
+            .filter(|action| !matches!(action, MenuAction::Upload | MenuAction::ExtractText))
+            .collect::<Vec<_>>(),
         vec![
             MenuAction::Close,
             MenuAction::OpenInEditor,

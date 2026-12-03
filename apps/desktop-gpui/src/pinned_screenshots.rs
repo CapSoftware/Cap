@@ -651,6 +651,27 @@ fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App
     }
 }
 
+/// The editor's Done wrote `edited` for the capture at `original`: an open
+/// pin of that capture shows the edit, the way the card follows it.
+pub fn edited(original: &Path, edited: &Path, cx: &mut App) {
+    let bundle = owning_bundle(original);
+    let same_capture = |png: &Path| {
+        png == original || png == edited || (bundle.is_some() && owning_bundle(png) == bundle)
+    };
+    // Done may have rewritten the file a pin already shows: drop its decode.
+    gpui::ImageSource::from(edited.to_path_buf()).remove_asset(cx);
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    for handle in handles {
+        handle
+            .update(cx, |view, window, cx| {
+                if same_capture(&view.png) {
+                    view.show_image(edited.to_path_buf(), window, cx);
+                }
+            })
+            .ok();
+    }
+}
+
 fn mark_locked(id: u64, locked: bool, cx: &mut App) {
     if let Some(entry) = pins(cx).entries.iter_mut().find(|entry| entry.id == id) {
         entry.locked = locked;
@@ -946,6 +967,10 @@ pub enum MenuAction {
     Shadow,
     RoundedCorners,
     Border,
+    /// Upload to Cap, as the card's Upload does.
+    Upload,
+    /// Text recognition on the pinned image, as Capture Text does.
+    ExtractText,
 }
 
 pub const ZOOM_PRESETS: [u32; 3] = [50, 100, 200];
@@ -964,6 +989,8 @@ impl MenuAction {
             Self::Shadow => 6,
             Self::RoundedCorners => 7,
             Self::Border => 8,
+            Self::Upload => 9,
+            Self::ExtractText => 10,
             Self::Zoom(percent) => ZOOM_ID_BASE + percent,
             Self::Opacity(percent) => OPACITY_ID_BASE + percent,
         }
@@ -979,6 +1006,8 @@ impl MenuAction {
             Self::Shadow,
             Self::RoundedCorners,
             Self::Border,
+            Self::Upload,
+            Self::ExtractText,
         ];
         if let Some(action) = fixed.into_iter().find(|action| action.id() == id) {
             return Some(action);
@@ -1059,6 +1088,22 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
             command("c"),
         ),
         item(
+            MenuAction::Upload,
+            tr::screenshot_canvas::bottom::upload().into(),
+            false,
+            command("u"),
+        ),
+    ];
+    if crate::text_capture::SUPPORTED {
+        rows.push(item(
+            MenuAction::ExtractText,
+            tr::pinned_screenshots::menu::extract_text().into(),
+            false,
+            None,
+        ));
+    }
+    rows.extend([
+        item(
             MenuAction::Save,
             tr::pinned_screenshots::menu::save().into(),
             false,
@@ -1077,7 +1122,7 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         ),
         MenuRow::Separator,
         MenuRow::Header(tr::pinned_screenshots::menu::zoom().into()),
-    ];
+    ]);
     for percent in ZOOM_PRESETS {
         let key = if percent == 100 { command("0") } else { None };
         rows.push(item(
@@ -1272,6 +1317,22 @@ impl PinView {
 
     /// Start a gesture from where the window really is, unless a frame this
     /// view asked for is still on its way (then that one is newer).
+    /// Shows another image of the same capture (the editor's edit), sized
+    /// from its pixels at the current zoom.
+    fn show_image(&mut self, png: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.png = png;
+        if let Ok(pixels) = image::image_dimensions(&self.png) {
+            let base = point_size(pixels, window.scale_factor());
+            if base != self.base {
+                self.sync_frame(window);
+                self.base = base;
+                let origin = self.origin();
+                self.set_frame(origin, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn sync_frame(&mut self, window: &Window) {
         if self.applied.get() == self.generation.get() {
             self.frame = window.bounds();
@@ -1387,6 +1448,7 @@ impl PinView {
         match (keystroke.key.as_str(), command) {
             ("escape", _) | ("w", true) => self.close(window, cx),
             ("c", true) => self.copy(cx),
+            ("u", true) => self.upload(cx),
             ("s", true) => self.save(window, cx),
             ("e", true) => self.open_in_editor(cx),
             ("l", true) => self.set_locked(!self.locked, window, cx),
@@ -1443,6 +1505,19 @@ impl PinView {
             }
         })
         .detach();
+    }
+
+    /// ⌘U and the menu's Upload: the card's upload, private by default,
+    /// with the link on the clipboard.
+    fn upload(&mut self, cx: &mut Context<Self>) {
+        let png = self.png.clone();
+        cx.defer(move |cx| crate::screenshot_card::upload_capture(png, cx));
+    }
+
+    /// The menu's Extract text: Capture Text's recognition on this image.
+    fn extract_text(&mut self, cx: &mut Context<Self>) {
+        let png = self.png.clone();
+        cx.defer(move |cx| crate::text_capture::recognize_file(png, cx));
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1597,6 +1672,8 @@ impl PinView {
             MenuAction::Close => self.close(window, cx),
             MenuAction::OpenInEditor => self.open_in_editor(cx),
             MenuAction::Copy => self.copy(cx),
+            MenuAction::Upload => self.upload(cx),
+            MenuAction::ExtractText => self.extract_text(cx),
             MenuAction::Save => self.save(window, cx),
             MenuAction::Lock => self.set_locked(!self.locked, window, cx),
             MenuAction::Zoom(percent) => self.zoom_to(percent as f32 / 100., window, cx),

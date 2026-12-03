@@ -5001,6 +5001,7 @@ tooltip_unlock = "अनलॉक करें"
 [pinned_screenshots.menu]
 close = "बंद करें"
 copy = "क्लिपबोर्ड पर कॉपी करें"
+extract_text = "टेक्स्ट निकालें"
 lock = "लॉक करें"
 open_in_editor = "एडिटर में खोलें"
 save = "इस रूप में सेव करें..."

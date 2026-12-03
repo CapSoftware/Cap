@@ -5001,6 +5001,7 @@ tooltip_unlock = "解锁"
 [pinned_screenshots.menu]
 close = "关闭"
 copy = "复制到剪贴板"
+extract_text = "提取文字"
 lock = "锁定"
 open_in_editor = "在编辑器中打开"
 save = "另存为..."

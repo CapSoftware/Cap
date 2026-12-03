@@ -5001,6 +5001,7 @@ tooltip_unlock = "Entsperren"
 [pinned_screenshots.menu]
 close = "Schließen"
 copy = "In die Zwischenablage kopieren"
+extract_text = "Text extrahieren"
 lock = "Sperren"
 open_in_editor = "Im Editor öffnen"
 save = "Sichern unter..."
