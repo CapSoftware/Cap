@@ -2112,6 +2112,7 @@ impl ScreenshotEditorWindow {
                     }
                     this.exporting = false;
                     this.export_status = ExportStatus::Idle;
+                    this.canvas_export_settled(window, cx);
                     cx.notify();
                 })
                 .ok();
