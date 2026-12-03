@@ -18,7 +18,9 @@ use crate::ui;
 
 const IMAGE_SIZE_POPOVER_WIDTH: f32 = 336.;
 const TOOLBAR_HEIGHT: f32 = 52.;
-const CANVAS_MARGIN: f32 = 40.;
+/// Room kept around the image in Crop & Resize: a 600 x 300 shot in the
+/// reference's 990 x 399 crop canvas shows at 87 %.
+const CANVAS_MARGIN: f32 = 69.;
 const HANDLE_HIT: f32 = 16.;
 const SNAP_SCREEN_DISTANCE: f64 = 8.;
 
@@ -1545,5 +1547,9 @@ mod tests {
 
         let wide = fit_view(area, (1200, 300), IRect::new(0, 0, 1300, 300));
         assert!(wide.scale < view.scale);
+
+        let reference = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(990.), px(399.)));
+        let fitted = fit_view(reference, (600, 300), IRect::of_size((600, 300)));
+        assert!((fitted.scale - 0.87).abs() < 0.005, "{fitted:?}");
     }
 }
