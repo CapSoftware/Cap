@@ -34,6 +34,18 @@ pub fn write_clipboard_file(copy: u64, name: &str, bytes: &[u8]) -> Result<PathB
     Ok(path)
 }
 
+/// [`write_clipboard_file`] for a file already on disk: a copy (a clone on
+/// APFS) instead of writing its bytes again.
+pub fn clone_clipboard_file(copy: u64, name: &str, source: &Path) -> Result<PathBuf, String> {
+    let root = clipboard_dir();
+    let dir = root.join(format!("{}-{copy}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(name);
+    std::fs::copy(source, &path).map_err(|error| error.to_string())?;
+    remove_old_copies(&root, copy);
+    Ok(path)
+}
+
 fn remove_old_copies(root: &Path, copy: u64) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -75,12 +87,64 @@ pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::cell::RefCell;
     use std::path::Path;
 
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
-    use objc2_foundation::{NSData, NSString};
+    use objc2::{DefinedClass, class, define_class, msg_send};
+    use objc2_foundation::{NSArray, NSData, NSObject, NSString};
+
+    struct TiffIvars {
+        png: Retained<NSData>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements; the ivar is an
+        // immutable NSData.
+        #[unsafe(super(NSObject))]
+        #[name = "CapClipboardTiffProvider"]
+        #[ivars = TiffIvars]
+        struct TiffProvider;
+
+        impl TiffProvider {
+            /// A paste asked for TIFF: draw it from the copy's PNG now.
+            #[unsafe(method(pasteboard:item:provideDataForType:))]
+            fn provide(
+                &self,
+                _pasteboard: *mut AnyObject,
+                item: *mut AnyObject,
+                kind: *mut AnyObject,
+            ) {
+                unsafe {
+                    let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+                    let image: *mut AnyObject = msg_send![image, initWithData: &*self.ivars().png];
+                    if let Some(image) = Retained::<AnyObject>::from_raw(image) {
+                        let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
+                        if !tiff.is_null() {
+                            let _: Bool = msg_send![item, setData: tiff, forType: kind];
+                        }
+                    }
+                }
+            }
+
+            #[unsafe(method(pasteboardFinishedWithDataProvider:))]
+            fn finished(&self, _pasteboard: *mut AnyObject) {}
+        }
+    );
+
+    impl TiffProvider {
+        fn new(png: Retained<NSData>) -> Retained<Self> {
+            let this = <Self as objc2::AnyThread>::alloc().set_ivars(TiffIvars { png });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    thread_local! {
+        /// The provider behind the clipboard's TIFF, alive until the next copy.
+        static TIFF_PROVIDER: RefCell<Option<Retained<TiffProvider>>> =
+            const { RefCell::new(None) };
+    }
 
     pub fn write_file_and_image(path: &Path, png: &[u8]) -> Result<(), String> {
         let path = path
@@ -108,16 +172,13 @@ mod mac {
             let png_type = NSString::from_str("public.png");
             let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
 
-            // Plenty of apps only read TIFF images off the clipboard.
-            let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
-            let image: *mut AnyObject = msg_send![image, initWithData: &*data];
-            if let Some(image) = Retained::<AnyObject>::from_raw(image) {
-                let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
-                if !tiff.is_null() {
-                    let tiff_type = NSString::from_str("public.tiff");
-                    let _: Bool = msg_send![&*item, setData: tiff, forType: &*tiff_type];
-                }
-            }
+            // Plenty of apps only read TIFF images off the clipboard. It is
+            // promised, and drawn from the PNG only when a paste asks for it,
+            // so a copy never decodes the image on the main thread.
+            let provider = TiffProvider::new(data.clone());
+            let tiff_type = NSArray::from_retained_slice(&[NSString::from_str("public.tiff")]);
+            let _: Bool = msg_send![&*item, setDataProvider: &*provider, forTypes: &*tiff_type];
+            TIFF_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
 
             let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
             let _: isize = msg_send![pasteboard, clearContents];

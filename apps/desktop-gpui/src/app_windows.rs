@@ -8641,6 +8641,19 @@ pub fn screenshot_finished(
     if let Some(after) = after_capture {
         card_settings.after = after.card_actions(card_settings.after);
     }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says. First, so the clipboard does not wait on the card and the
+    // other follow-up work below.
+    if card_settings.after.copy || options.copy_to_clipboard {
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = copied.await {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
+    }
     // With its own card on, a screenshot no longer joins the Studio stack.
     let studio_card = !rule_deletes && !card_settings.after.show_card;
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
@@ -8663,18 +8676,6 @@ pub fn screenshot_finished(
     }
     if !rule_deletes {
         crate::screenshot_card::captured(&png, &card_settings, cx);
-    }
-    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
-    // setting says.
-    if card_settings.after.copy || options.copy_to_clipboard {
-        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = copied.await {
-                tracing::error!("copying the screenshot to the clipboard failed: {error}");
-            }
-        })
-        .detach();
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
