@@ -2101,6 +2101,8 @@ impl ScreenshotEditorWindow {
                     }
                     this.exporting = false;
                     this.export_status = ExportStatus::Idle;
+                    // A copy that closes the editor fades it out from here.
+                    this.canvas_export_settled(window, cx);
                     cx.notify();
                 })
                 .ok();
