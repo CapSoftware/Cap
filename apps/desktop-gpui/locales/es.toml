@@ -4726,6 +4726,8 @@ save_to_export_location = "Guardar en «Ubicación de exportación»"
 seconds = { one = "{count} segundo", many = "{count} de segundos", other = "{count} segundos" }
 card_size = "Tamaño de la tarjeta"
 save_button_description_alt = "Pulsa con Alt para elegir el destino."
+save_button_description_ask = "Pulsa con ⌥ (opción) para guardar en la ubicación de exportación."
+save_button_description_ask_alt = "Pulsa con Alt para guardar en la ubicación de exportación."
 appearance_title = "Apariencia de la superposición"
 behavior_title = "Comportamiento de la superposición"
 

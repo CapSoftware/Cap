@@ -58,6 +58,23 @@ fn auto_close_action_label(action: AutoCloseAction) -> &'static str {
     }
 }
 
+/// ⌥ (Alt elsewhere) on Save does the other choice, so the hint names
+/// whichever one that is.
+fn save_button_hint(button: SaveButton) -> &'static str {
+    match (button, cfg!(target_os = "macos")) {
+        (SaveButton::ExportLocation, true) => {
+            tr::screenshot_card::settings::save_button_description()
+        }
+        (SaveButton::ExportLocation, false) => {
+            tr::screenshot_card::settings::save_button_description_alt()
+        }
+        (SaveButton::Ask, true) => tr::screenshot_card::settings::save_button_description_ask(),
+        (SaveButton::Ask, false) => {
+            tr::screenshot_card::settings::save_button_description_ask_alt()
+        }
+    }
+}
+
 fn save_button_label(button: SaveButton) -> &'static str {
     match button {
         SaveButton::ExportLocation => tr::screenshot_card::settings::save_to_export_location(),
@@ -326,11 +343,7 @@ impl SettingsWindow {
         closing.push(
             self.setting_row(
                 tr::screenshot_card::settings::save_button(),
-                Some(if cfg!(target_os = "macos") {
-                    tr::screenshot_card::settings::save_button_description()
-                } else {
-                    tr::screenshot_card::settings::save_button_description_alt()
-                }),
+                Some(save_button_hint(prefs.save_button)),
                 self.select(
                     "screenshot-card-save-button",
                     save_button_label(prefs.save_button),

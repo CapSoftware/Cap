@@ -4726,6 +4726,8 @@ save_to_export_location = "「書き出し先」に保存"
 seconds = { other = "{count}秒" }
 card_size = "カードのサイズ"
 save_button_description_alt = "Altを押しながらクリックすると保存先を選べます。"
+save_button_description_ask = "⌥（option）を押しながらクリックすると書き出し先に保存します。"
+save_button_description_ask_alt = "Altを押しながらクリックすると書き出し先に保存します。"
 appearance_title = "オーバーレイの外観"
 behavior_title = "オーバーレイの動作"
 
