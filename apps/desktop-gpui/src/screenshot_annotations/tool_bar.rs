@@ -227,6 +227,13 @@ impl ScreenshotEditorWindow {
         self.tool = settings.tool;
         self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
+        // A tool popover does not outlive the editor losing key status.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.dismiss_tool_popover(cx);
+            }
+        })
+        .detach();
         for control in ALL_CONTROLS {
             self.annotation_state
                 .tool_anchors

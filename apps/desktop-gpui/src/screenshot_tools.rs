@@ -1885,9 +1885,9 @@ pub const POPOVER_FADE: std::time::Duration = std::time::Duration::from_millis(2
 // (about 35 ms, measured) comes on top of the timer.
 pub const OWN_BUTTON_CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(115);
 pub const POPOVER_FADE_CURVE: (f64, f64, f64, f64) = (0.25, 0.42, 0.35, 0.94);
-// The reference shows a tool's tooltip about 1.59 s after the pointer rests; Cap's hover-to-frame
-// path adds about 60 ms on top of the timer.
-pub const TOOL_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(1530);
+// The reference shows a tool's tooltip about 1.59 s after the pointer rests; with this timer Cap
+// measured 1.66 s at 1530 ms, so the hover-to-frame path adds about 130 ms.
+pub const TOOL_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(1460);
 
 pub fn nudge(key: &str, shift: bool) -> Option<(f64, f64)> {
     let step = if shift { 10. } else { 1. };
