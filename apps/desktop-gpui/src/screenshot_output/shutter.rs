@@ -439,8 +439,9 @@ mod tests {
             ms(loud(&whole.samples)) > 100,
             "the cue no longer has a lead-in"
         );
+        // 2 ms kept before the click, then its own ~4 ms rise to half its peak.
         assert!(
-            ms(loud(&trimmed.samples)) <= 5,
+            ms(loud(&trimmed.samples)) <= 10,
             "the click starts {} ms in",
             ms(loud(&trimmed.samples))
         );
