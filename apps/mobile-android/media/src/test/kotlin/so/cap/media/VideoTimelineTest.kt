@@ -1,7 +1,9 @@
 package so.cap.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoTimelineTest {
@@ -114,6 +116,37 @@ class VideoTimelineTest {
         assertEquals(4_500_000L, screen.pausedUs)
         assertEquals(screen.pausedUs, camera.pausedUs)
         assertEquals(camera.ticks(9_500_000), screen.ticks(9_500_000))
+    }
+
+    @Test
+    fun aFrameCapturedBeforeThePauseIsKeptWhenItArrivesDuringIt() {
+        timeline.ticks(1_000_000)
+        timeline.pause(1_100_000)
+        assertTrue(timeline.takes(1_066_666))
+        assertFalse(timeline.takes(1_100_000))
+        assertEquals(6_000L, timeline.ticks(1_066_666))
+        assertEquals(100_000L, timeline.endUs)
+        timeline.resume(5_000_000)
+        assertEquals(3_900_000L, timeline.pausedUs)
+    }
+
+    @Test
+    fun aFrameCapturedDuringThePauseIsDroppedWhenItArrivesAfterTheResume() {
+        timeline.ticks(1_000_000)
+        timeline.pause(2_000_000)
+        timeline.resume(5_000_000)
+        assertFalse(timeline.takes(4_990_000))
+        assertTrue(timeline.takes(5_000_000))
+    }
+
+    @Test
+    fun aPauseBeforeTheFirstSampleKeepsOnlyFramesCapturedBeforeIt() {
+        timeline.pause(2_000_000)
+        assertTrue(timeline.takes(1_990_000))
+        assertFalse(timeline.takes(2_000_000))
+        timeline.resume(3_000_000)
+        assertEquals(0L, timeline.pausedUs)
+        assertFalse(timeline.takes(2_990_000))
     }
 
     @Test
