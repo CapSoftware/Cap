@@ -261,6 +261,16 @@ impl Search<'_> {
         same as f32 / detailed as f32
     }
 
+    fn line_close(&self, i: usize, j: usize) -> bool {
+        let worst = self.cur.profiles[i]
+            .iter()
+            .zip(&self.prev.profiles[j])
+            .map(|(a, b)| a.abs_diff(*b) as u32)
+            .max()
+            .unwrap_or(0);
+        worst <= LINE_TOLERANCE
+    }
+
     fn line_share(&self, shift: i32) -> f32 {
         let mut detailed = 0usize;
         let mut close = 0usize;
@@ -269,14 +279,7 @@ impl Search<'_> {
                 continue;
             }
             detailed += 1;
-            let j = (i as i64 + shift as i64) as usize;
-            let worst = self.cur.profiles[i]
-                .iter()
-                .zip(&self.prev.profiles[j])
-                .map(|(a, b)| a.abs_diff(*b) as u32)
-                .max()
-                .unwrap_or(0);
-            if worst <= LINE_TOLERANCE {
+            if self.line_close(i, (i as i64 + shift as i64) as usize) {
                 close += 1;
             }
         }
@@ -284,6 +287,23 @@ impl Search<'_> {
             return 0.;
         }
         close as f32 / detailed as f32
+    }
+
+    /// Whether every line with detail in both frames matches at `shift`.
+    /// Tiles a browser has not painted yet are blank and left out.
+    fn painted_lines_agree(&self, shift: i32) -> bool {
+        let mut both = 0usize;
+        for i in self.overlap(shift) {
+            let j = (i as i64 + shift as i64) as usize;
+            if !self.cur.detailed[i] || !self.prev.detailed[j] {
+                continue;
+            }
+            if !self.line_close(i, j) {
+                return false;
+            }
+            both += 1;
+        }
+        both >= MIN_DETAILED_LINES
     }
 
     fn detailed_lines(&self, shift: i32) -> usize {
@@ -370,12 +390,14 @@ impl Search<'_> {
         // Lines found once in both frames place the content. A shift most of
         // them contradict is repeated content lining up in the wrong place,
         // as when a jump past the search range lands cards on other cards.
+        // Without such a line, only the lines that differ between repeated
+        // cards tell them apart, so every painted line has to agree.
         let placed = |shift: i32| {
             let agree = shifts
                 .iter()
                 .filter(|&&moved| moved == shift as i64)
                 .count();
-            2 * agree >= shifts.len()
+            2 * agree >= shifts.len() && (agree > 0 || self.painted_lines_agree(shift))
         };
 
         let mut candidates: Vec<i32> = votes.iter().take(4).map(|(shift, _)| *shift).collect();
