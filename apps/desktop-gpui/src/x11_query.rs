@@ -70,8 +70,6 @@ fn keycode_in(keysyms: &[u32], per: u8, min: Keycode, keysym: u32) -> Option<Key
         .and_then(|index| min.checked_add(index))
 }
 
-/// The pointer and the held modifiers and buttons, as the root window sees
-/// them.
 fn query_pointer() -> Option<(i16, i16, KeyButMask)> {
     with_server(|server| {
         let reply = server
@@ -84,7 +82,7 @@ fn query_pointer() -> Option<(i16, i16, KeyButMask)> {
     })
 }
 
-/// Where the pointer is, in root window pixels.
+/// In root window pixels.
 pub fn pointer() -> Option<(f64, f64)> {
     query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
 }
@@ -107,12 +105,11 @@ impl Held {
     }
 }
 
-/// The modifier keys held right now.
 pub fn held() -> Option<Held> {
     query_pointer().map(|(_, _, mask)| Held::from_mask(mask))
 }
 
-/// Whether Escape is held right now, whichever window has the keyboard.
+/// Whichever window has the keyboard.
 pub fn escape_held() -> bool {
     with_server(|server| {
         let escape = server.escape?;
@@ -122,7 +119,6 @@ pub fn escape_held() -> bool {
     .unwrap_or(false)
 }
 
-/// Whether `keycode` is down in a `QueryKeymap` bit vector.
 fn key_down(keys: &[u8; 32], keycode: Keycode) -> bool {
     keys[usize::from(keycode / 8)] & (1 << (keycode % 8)) != 0
 }
