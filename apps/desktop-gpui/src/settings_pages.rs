@@ -1013,10 +1013,16 @@ fn shot_not_in_build(action: &str, cx: &gpui::App) -> bool {
 
 /// The store keys of one Settings card, for this platform.
 fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static str> {
-    card.iter()
+    let mut keys: Vec<&'static str> = card
+        .iter()
         .filter(|action| action.supported())
         .map(|action| action.store_key())
-        .collect()
+        .collect();
+    // The line-break variants sit under Capture Text, in the one OCR card.
+    if crate::text_capture::SUPPORTED && card.contains(&crate::screenshot_entry::ShotAction::Text) {
+        keys.extend(TEXT_CAPTURE_SHORTCUTS);
+    }
+    keys
 }
 
 /// Every screenshot row, in page order: General, Screenshots, then the
@@ -2118,18 +2124,6 @@ impl SettingsWindow {
             )
             .into_any_element(),
         );
-        if crate::text_capture::SUPPORTED {
-            let text = rows_for(&TEXT_CAPTURE_SHORTCUTS, cx);
-            sections.push(
-                self.section(
-                    tr::text_capture::settings::title(),
-                    None,
-                    None,
-                    vec![card("shortcuts-text-capture", text, cx)],
-                )
-                .into_any_element(),
-            );
-        }
         if crate::meetings_ui::live::settings(cx).is_some_and(|settings| settings.enabled) {
             let meeting = rows_for(&MEETING_SHORTCUTS, cx);
             sections.push(
@@ -8929,6 +8923,39 @@ mod tests {
                 "{action}"
             );
         }
+    }
+
+    /// Capture Text has one card: K's slot, then the line-break variants.
+    #[test]
+    fn capture_text_has_one_card_with_the_line_break_variants() {
+        let ocr = crate::screenshot_entry::SETTINGS_AFTER_RECORDING
+            .iter()
+            .find(|group| group.cards[0].contains(&crate::screenshot_entry::ShotAction::Text))
+            .expect("an OCR group");
+        let keys = shot_card_keys(ocr.cards[0]);
+        if crate::text_capture::SUPPORTED {
+            assert_eq!(
+                keys,
+                [
+                    "screenshotText",
+                    crate::hotkeys::CAPTURE_TEXT_WITH_LINE_BREAKS_HOTKEY,
+                    crate::hotkeys::CAPTURE_TEXT_WITHOUT_LINE_BREAKS_HOTKEY,
+                ]
+            );
+        } else {
+            assert!(keys.is_empty());
+        }
+        let group = screenshot_group_shortcuts();
+        for key in ["screenshotText", "captureText"]
+            .into_iter()
+            .chain(TEXT_CAPTURE_SHORTCUTS)
+        {
+            assert!(
+                group.iter().filter(|other| **other == key).count() <= 1,
+                "{key}"
+            );
+        }
+        assert!(!group.contains(&"captureText"));
     }
 
     /// The Screenshots group lists every slot once, in menu order, and every
