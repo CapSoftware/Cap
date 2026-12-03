@@ -447,6 +447,13 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 /// Brings back the most recently closed card. Tray, shortcut and the card's
 /// own menu all end here.
 pub fn restore_last(cx: &mut App) {
+    if hooks(cx).history_enabled.is_some_and(|enabled| !enabled()) {
+        cx.spawn(async move |_| {
+            platform::alert_dialog(tr::screenshot_card::history_disabled(), "");
+        })
+        .detach();
+        return;
+    }
     let model = model(cx);
     model.update(cx, |stack, cx| {
         // A card kept only while its save finishes is closed, not on screen.
@@ -454,7 +461,13 @@ pub fn restore_last(cx: &mut App) {
             .visible_cards()
             .map(|card| card.png.clone())
             .collect();
-        let Some(png) = stack.closed.pop(&on_screen, |path| path.exists()) else {
+        // Closed this session first; after a relaunch, the newest capture in
+        // the library that is not already showing.
+        let png = stack
+            .closed
+            .pop(&on_screen, |path| path.exists())
+            .or_else(|| latest_capture(&on_screen));
+        let Some(png) = png else {
             tracing::info!("no closed screenshot card to restore");
             // A modal runs its own event loop, so it waits for a clean borrow.
             cx.spawn(async move |_, _| {
@@ -472,6 +485,26 @@ pub fn restore_last(cx: &mut App) {
         }
         stack.bring_back(png, cx);
     });
+}
+
+/// A failure in the card's own words: the shared sign-in message talks
+/// about recordings.
+fn card_message(message: String) -> String {
+    if message == tr::editor::export::sign_in_required() {
+        tr::screenshot_card::sign_in_to_upload().to_string()
+    } else {
+        message
+    }
+}
+
+/// The newest screenshot in the library that is not on screen.
+fn latest_capture(on_screen: &[PathBuf]) -> Option<PathBuf> {
+    let mut shots = crate::library::list_screenshots_limited(8);
+    shots.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
+    shots
+        .into_iter()
+        .map(|shot| shot.path)
+        .find(|path| path.exists() && !on_screen.contains(path))
 }
 
 /// History's Restore for a screenshot: the capture comes back as a new card
@@ -492,6 +525,36 @@ pub fn restore(png: PathBuf, cx: &mut App) {
         }
         stack.bring_back(png, cx);
     });
+}
+
+/// What other features lend the card, registered once at startup. Each is
+/// optional: without it the card leaves that part out or uses its own
+/// default.
+#[derive(Clone, Copy, Default)]
+pub struct Hooks {
+    /// Capture Text's recognition on an image file. Adds "Extract text" to
+    /// the card's menu.
+    pub extract_text: Option<fn(PathBuf, &mut App)>,
+    /// Where Save As starts and the file name it suggests, for a capture's
+    /// bundle: the export folder and the file-name template.
+    pub save_as: Option<fn(&Path) -> (PathBuf, String)>,
+    /// Whether Capture History keeps captures. When it keeps none, Restore
+    /// Last Capture says History is off instead of restoring.
+    pub history_enabled: Option<fn() -> bool>,
+}
+
+struct HooksGlobal(Hooks);
+
+impl Global for HooksGlobal {}
+
+pub fn register_hooks(hooks: Hooks, cx: &mut App) {
+    cx.set_global(HooksGlobal(hooks));
+}
+
+pub(crate) fn hooks(cx: &App) -> Hooks {
+    cx.try_global::<HooksGlobal>()
+        .map(|hooks| hooks.0)
+        .unwrap_or_default()
 }
 
 /// The editor's Done wrote `image` for the capture at `png` (the card's own
@@ -755,6 +818,30 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
                     stack.extend
                 });
                 resize_window(handle, shape, extend, cx);
+            } else if shown.is_some_and(|shown| shown.folded != shape.folded) {
+                // Into the tab or out of it: the new window opens first and the
+                // old one stays, frozen on its last frame and letting the
+                // pointer through, until the new one has had time to draw, so
+                // nothing blinks out between the two.
+                handle
+                    .update(cx, |view, window, _| {
+                        view.retire();
+                        if let Some(native) = platform::native_window(window) {
+                            platform::set_window_click_through(&native, true);
+                        }
+                    })
+                    .ok();
+                model.update(cx, |stack, cx| {
+                    stack.window = None;
+                    stack.shape = None;
+                    stack.release_keys(cx);
+                });
+                open_window(model, shape, cx);
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(SWAP_OVERLAP).await;
+                    cx.update(|cx| close_window(handle, cx));
+                })
+                .detach();
             } else {
                 model.update(cx, |stack, cx| {
                     stack.window = None;
@@ -769,6 +856,10 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
         _ => {}
     }
 }
+
+/// How long a window being replaced (stack and tab) stays up after its
+/// replacement opens: long enough for the new one's first frame.
+const SWAP_OVERLAP: Duration = Duration::from_millis(400);
 
 pub(crate) fn overlay_level() -> isize {
     if cfg!(target_os = "macos") {
@@ -1714,14 +1805,14 @@ impl Stack {
                 tracing::error!(?job, error, "screenshot card action failed");
                 CardState::Failed(
                     job,
-                    crate::recordings_overlay::failure_message(
+                    card_message(crate::recordings_overlay::failure_message(
                         match job {
                             Job::Upload => crate::recordings_overlay::ActionKind::Share,
                             Job::Save => crate::recordings_overlay::ActionKind::Save,
                             Job::Copy => crate::recordings_overlay::ActionKind::Copy,
                         },
                         error,
-                    ),
+                    )),
                 )
             }
         };
@@ -1923,7 +2014,7 @@ impl Stack {
         if !auth.signed_in() {
             self.set_state(
                 id,
-                CardState::Failed(Job::Upload, tr::editor::export::sign_in_required().to_string()),
+                CardState::Failed(Job::Upload, tr::screenshot_card::sign_in_to_upload().to_string()),
                 Then::Stay,
                 cx,
             );
@@ -2187,6 +2278,18 @@ impl Stack {
                 card.swipe_dy += dy;
                 // A swipe down hides the stack as soon as it reads as one,
                 // without waiting for the fingers to lift.
+                if layout::closes_early(card.swipe_dx, card.swipe_dy, side) {
+                    // Gone as soon as it reads as a close: the card carries on
+                    // from where the fingers took it.
+                    let offset = layout::swipe_offset(card.swipe_dx, side);
+                    tracing::info!(dx = card.swipe_dx, "screenshot card swipe closes the card");
+                    card.swiping = false;
+                    card.swipe_dx = 0.;
+                    card.swipe_dy = 0.;
+                    card.exit = anim::Exit::Swiped;
+                    self.leave_from(id, offset, cx);
+                    return;
+                }
                 if layout::hides_early(card.swipe_dx, card.swipe_dy) {
                     tracing::info!(dy = card.swipe_dy, "screenshot card swipe hides the stack");
                     card.swiping = false;
@@ -2219,6 +2322,9 @@ impl Stack {
                 );
                 card.swipe_dx = 0.;
                 card.swipe_dy = 0.;
+                if outcome == Some(layout::Swipe::Close) {
+                    card.exit = anim::Exit::Swiped;
+                }
                 match outcome {
                     Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
                     Some(layout::Swipe::Hide) => self.set_folded(true, cx),

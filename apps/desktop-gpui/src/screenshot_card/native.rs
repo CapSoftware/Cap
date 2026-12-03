@@ -54,6 +54,35 @@ fn drag_channel() -> &'static (flume::Sender<DragEnded>, flume::Receiver<DragEnd
     CHANNEL.get_or_init(flume::unbounded)
 }
 
+/// A save panel that starts in `dir` with `name` filled in: Save As begins
+/// where Save writes. Linux's panel opens in its usual place.
+pub async fn choose_save_path_in(
+    dir: &Path,
+    name: &str,
+    extension: &str,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<Option<std::path::PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        mac::save_panel(dir, name, extension)
+    }
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        Ok(rfd::FileDialog::new()
+            .set_directory(dir)
+            .set_file_name(name)
+            .add_filter(crate::i18n::tr::dialog::file::export_filter(), &[extension])
+            .save_file())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = dir;
+        crate::recordings_overlay::choose_save_path(name, extension, cx).await
+    }
+}
+
 /// Watches for mouse presses anywhere while it lives, in other apps and in
 /// Cap's own windows, sending one message per press. Nothing is watched
 /// where the platform has no such monitor; the card window still closes
@@ -192,6 +221,44 @@ mod mac {
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
     use super::{DragEnded, MenuRow, drag_channel};
+
+    /// NSSavePanel in `dir`, suggesting `name`, limited to `extension`.
+    pub fn save_panel(
+        dir: &std::path::Path,
+        name: &str,
+        extension: &str,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        use objc2_foundation::NSArray;
+        unsafe {
+            let panel: *mut AnyObject = msg_send![class!(NSSavePanel), savePanel];
+            if panel.is_null() {
+                return Err("The save dialog is unavailable".to_string());
+            }
+            let _: () = msg_send![panel, setCanCreateDirectories: true];
+            let _: () = msg_send![panel, setNameFieldStringValue: &*NSString::from_str(name)];
+            let folder = NSString::from_str(&dir.to_string_lossy());
+            let url: *mut AnyObject =
+                msg_send![class!(NSURL), fileURLWithPath: &*folder, isDirectory: true];
+            if !url.is_null() {
+                let _: () = msg_send![panel, setDirectoryURL: url];
+            }
+            let types = NSArray::from_retained_slice(&[NSString::from_str(extension)]);
+            let _: () = msg_send![panel, setAllowedFileTypes: &*types];
+            let response: isize = msg_send![panel, runModal];
+            if response != 1 {
+                return Ok(None);
+            }
+            let chosen: *mut AnyObject = msg_send![panel, URL];
+            if chosen.is_null() {
+                return Ok(None);
+            }
+            let path: *mut NSString = msg_send![chosen, path];
+            if path.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(std::path::PathBuf::from((*path).to_string())))
+        }
+    }
 
     static PICKED: AtomicIsize = AtomicIsize::new(-1);
     static DRAGGED: AtomicU64 = AtomicU64::new(0);
