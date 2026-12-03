@@ -155,7 +155,7 @@ impl Tween {
         if elapsed < self.curve.delay {
             return (self.from, true);
         }
-        let running = elapsed - self.curve.delay;
+        let running = elapsed.saturating_sub(self.curve.delay);
         if self.curve.duration.is_zero() || running >= self.curve.duration {
             return (self.target, false);
         }
