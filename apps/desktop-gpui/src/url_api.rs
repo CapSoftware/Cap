@@ -161,7 +161,7 @@ fn explicitly_allowed(message: &str) -> bool {
 
 /// Cap's own dialog window even where zenity is installed: zenity's question
 /// makes the accept button the default, Cap's dialog makes "Don't Allow" the
-/// default. `confirm_dialog` is only the fallback when that window cannot
+/// default and fills it. `confirm_dialog` is only the fallback when that window cannot
 /// open; it is true only for its accept button.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn explicitly_allowed(message: &str) -> bool {
@@ -170,6 +170,7 @@ fn explicitly_allowed(message: &str) -> bool {
         message: message.to_string(),
         accept: tr::url_api::prompt::allow().to_string(),
         cancel: Some(tr::url_api::prompt::deny().to_string()),
+        cancel_filled: true,
     };
     crate::linux_dialog::show(&request).unwrap_or_else(|| {
         crate::platform::confirm_dialog(
