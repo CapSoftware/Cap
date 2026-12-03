@@ -218,11 +218,12 @@ pub(crate) fn token_label(token: Token) -> &'static str {
 }
 
 /// The sheet fades in place: the reference's first frame lands ~204 ms after
-/// mouse-down and the fade takes ~230 ms on an ease-in curve (retake 7,
-/// SET-FN-026). The delay covers what Cap's click path does not already take.
+/// mouse-down and it settles ~465 ms after, on an ease-in curve (retake 7,
+/// SET-FN-026, fitted from `sheet.mov` with the motion kit's `fitq.py`). The
+/// delay covers what Cap's click path does not already take.
 const SHEET_FADE_DELAY_MS: u64 = 50;
-const SHEET_FADE_MS: u64 = 230;
-const SHEET_FADE_EASE: (f32, f32, f32, f32) = (0.68, 0.85, 0.60, 0.09);
+const SHEET_FADE_MS: u64 = 290;
+const SHEET_FADE_EASE: (f32, f32, f32, f32) = (0.10, 0.0, 1.0, 1.0);
 
 fn sheet_opacity(since_open: std::time::Duration) -> f32 {
     let delay = std::time::Duration::from_millis(SHEET_FADE_DELAY_MS);
