@@ -7,6 +7,13 @@ const playerCalls = vi.hoisted(() => ({
 	cap: [] as Array<string | undefined>,
 	hls: [] as Array<string | undefined>,
 }));
+const transcriptStatuses = vi.hoisted(
+	() => [] as Array<string | null | undefined>,
+);
+const captionState = vi.hoisted(() => ({
+	captionFetchesReady: false,
+	markCaptionFetchesReady: vi.fn(),
+}));
 
 vi.mock("@cap/env", () => ({
 	NODE_ENV: "production",
@@ -35,7 +42,10 @@ vi.mock("next/dynamic", () =>
 );
 
 vi.mock("hooks/use-transcript", () => ({
-	useTranscript: () => ({ data: null, error: null }),
+	useTranscript: (_videoId: string, transcriptionStatus?: string | null) => {
+		transcriptStatuses.push(transcriptionStatus);
+		return { data: null, error: null };
+	},
 }));
 
 vi.mock("hooks/use-live-transcript", () => ({
@@ -51,6 +61,8 @@ vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 		selectedLanguage: "off",
 		availableTranslations: [],
 		isTranslating: false,
+		captionFetchesReady: captionState.captionFetchesReady,
+		markCaptionFetchesReady: captionState.markCaptionFetchesReady,
 	}),
 }));
 
@@ -99,12 +111,14 @@ async function render(props: ShareVideoProps) {
 	return new Response(stream).text();
 }
 
-describe("share video player dispatch", () => {
-	beforeEach(() => {
-		playerCalls.cap.length = 0;
-		playerCalls.hls.length = 0;
-	});
+beforeEach(() => {
+	playerCalls.cap.length = 0;
+	playerCalls.hls.length = 0;
+	transcriptStatuses.length = 0;
+	captionState.captionFetchesReady = false;
+});
 
+describe("share video player dispatch", () => {
 	it("keeps MP4 sources without an HLS ladder on the progressive player", async () => {
 		const html = await render(props());
 
@@ -162,5 +176,42 @@ describe("share video player dispatch", () => {
 		expect(playerCalls.cap).toHaveLength(1);
 		expect(playerCalls.cap[0]).toContain("videoType=mp4");
 		expect(playerCalls.hls).toHaveLength(0);
+	});
+});
+
+describe("share video caption startup", () => {
+	it("fetches the transcript immediately when captions start visible", async () => {
+		await render(props({ transcriptionStatus: "COMPLETE" }));
+
+		expect(transcriptStatuses).toEqual(["COMPLETE"]);
+	});
+
+	it("defers the player transcript when captions start off", async () => {
+		await render({
+			...props({ transcriptionStatus: "COMPLETE" }),
+			captionsInitiallyOff: true,
+		});
+
+		expect(transcriptStatuses).toEqual([undefined]);
+	});
+
+	it("fetches the player transcript once deferred caption fetches are ready", async () => {
+		captionState.captionFetchesReady = true;
+		await render({
+			...props({ transcriptionStatus: "COMPLETE" }),
+			captionsInitiallyOff: true,
+		});
+
+		expect(transcriptStatuses).toEqual(["COMPLETE"]);
+	});
+
+	it("does not fetch a player transcript when captions are disabled", async () => {
+		captionState.captionFetchesReady = true;
+		await render({
+			...props({ transcriptionStatus: "COMPLETE" }),
+			areCaptionsDisabled: true,
+		});
+
+		expect(transcriptStatuses).toEqual([undefined]);
 	});
 });
