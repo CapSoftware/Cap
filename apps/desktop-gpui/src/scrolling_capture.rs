@@ -770,10 +770,61 @@ struct AutoScroll {
     posted_at: Option<Instant>,
     moved_since_post: bool,
     stuck: u32,
+    lost_since: Option<Instant>,
 }
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
+/// Auto-Scroll gives up when the capture cannot find its place for this long.
+const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
+
+impl AutoScroll {
+    fn see(&mut self, step: Step, now: Instant) {
+        match step {
+            Step::Moved { .. } => {
+                self.moved_since_post = true;
+                self.stuck = 0;
+                self.lost_since = None;
+            }
+            Step::Still => {
+                if self.moved_since_post {
+                    self.posted_at = None;
+                }
+                self.lost_since = None;
+            }
+            Step::Lost => {
+                self.lost_since.get_or_insert(now);
+            }
+            Step::Started | Step::Full => self.lost_since = None,
+        }
+        if let Some(posted) = self.posted_at
+            && now.duration_since(posted) >= AUTO_SETTLE
+        {
+            if !self.moved_since_post {
+                self.stuck += 1;
+            }
+            self.posted_at = None;
+        }
+    }
+
+    fn ended(&self, now: Instant) -> bool {
+        self.stuck >= AUTO_END_AFTER
+            || self
+                .lost_since
+                .is_some_and(|lost| now.duration_since(lost) >= AUTO_LOST_LIMIT)
+    }
+
+    /// Never while the capture is lost: a browser drawing late shows blank
+    /// frames, and scrolling on would carry the page past the capture's reach.
+    fn may_post(&self) -> bool {
+        self.posted_at.is_none() && self.lost_since.is_none()
+    }
+
+    fn posted(&mut self, now: Instant) {
+        self.posted_at = Some(now);
+        self.moved_since_post = false;
+    }
+}
 
 /// Cap's own frames start once the backdrop is on screen and the picker
 /// has gone, a frame later for the window server to catch up.
@@ -874,31 +925,16 @@ fn run_capture(
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
             cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
-            match step {
-                Step::Moved { .. } => {
-                    auto.moved_since_post = true;
-                    auto.stuck = 0;
-                }
-                Step::Still if auto.moved_since_post => auto.posted_at = None,
-                _ => {}
-            }
-            if let Some(posted) = auto.posted_at
-                && posted.elapsed() >= AUTO_SETTLE
-            {
-                if !auto.moved_since_post {
-                    auto.stuck += 1;
-                }
-                auto.posted_at = None;
-            }
-            if auto.stuck >= AUTO_END_AFTER || stitcher.is_full() {
+            let now = Instant::now();
+            auto.see(step, now);
+            if auto.ended(now) || stitcher.is_full() {
                 shared.auto.store(false, Ordering::Release);
                 auto = AutoScroll::default();
                 auto_ended = true;
-            } else if auto.posted_at.is_none() && !cursor_outside {
+            } else if auto.may_post() && !cursor_outside {
                 let center = (global.x + global.width / 2., global.y + global.height / 2.);
                 if post_scroll(center, scroll_step) {
-                    auto.posted_at = Some(Instant::now());
-                    auto.moved_since_post = false;
+                    auto.posted(now);
                 }
             }
         }
@@ -3087,6 +3123,46 @@ mod tests {
         );
         assert_eq!(HarnessPlan::parse("1,2,3"), None);
         assert_eq!(HarnessPlan::parse("1,2,3,4,sideways"), None);
+    }
+
+    #[test]
+    fn auto_scroll_waits_while_the_capture_is_lost() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut auto = AutoScroll::default();
+        assert!(auto.may_post());
+        auto.posted(at(0));
+        auto.see(
+            Step::Moved {
+                shift: 210,
+                added: 210,
+            },
+            at(30),
+        );
+        auto.see(Step::Still, at(60));
+        assert!(auto.may_post());
+        auto.posted(at(60));
+        // A blank frame while the browser draws: no more scrolling.
+        auto.see(Step::Lost, at(80));
+        assert!(!auto.may_post());
+        auto.see(Step::Lost, at(900));
+        assert!(!auto.may_post() && !auto.ended(at(900)));
+        // Found again: carries on.
+        auto.see(
+            Step::Moved {
+                shift: 210,
+                added: 210,
+            },
+            at(950),
+        );
+        auto.see(Step::Still, at(980));
+        assert!(auto.may_post() && !auto.ended(at(980)));
+        // Lost for good: gives up after the limit.
+        auto.posted(at(1000));
+        auto.see(Step::Lost, at(1010));
+        assert!(!auto.ended(at(2900)));
+        auto.see(Step::Lost, at(3020));
+        assert!(auto.ended(at(3020)));
     }
 
     #[gpui::test]
