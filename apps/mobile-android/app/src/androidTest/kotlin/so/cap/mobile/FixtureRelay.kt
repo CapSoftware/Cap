@@ -56,6 +56,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     val requests = CopyOnWriteArrayList<String>()
     val bodies = ConcurrentHashMap<String, String>()
+    val stored = ConcurrentHashMap<String, ByteArray>()
 
     @Volatile var pageSize: Int? = null
 
@@ -143,8 +144,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
             if (count < 0) break
             read += count
         }
-        requests += "$method $target"
         if (body.isNotEmpty()) bodies["$method $target"] = String(body)
+        requests += "$method $target"
         val reply = reply(method, target, headers, body)
         val length = if (reply.length >= 0) "Content-Length: ${reply.length}\r\n" else ""
         val head =
@@ -205,6 +206,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
             if (target.endsWith("/complete")) return success()
         }
         if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
+            stored[target.removePrefix("/storage/")] = body
             return Reply(200, "text/plain", ByteArray(0))
         }
         val edits = editDuration

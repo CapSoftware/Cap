@@ -52,13 +52,14 @@ class GalleryTest {
                 .putExtra(GalleryActivity.EXTRA_THEME, theme)
                 .putExtra(GalleryActivity.EXTRA_FONT_SCALE, fontScale)
         ActivityScenario.launch<GalleryActivity>(intent).use {
-            for (section in GallerySection.entries) {
+            val listed = GallerySection.entries.filterNot { it.fullScreen }
+            for (section in listed) {
                 compose.onNodeWithTag(section.name).assertExists()
             }
 
             val scrolled = compose.onAllNodes(hasLabel and hasAnyAncestor(hasScrollAction()), true)
             val count = scrolled.fetchSemanticsNodes().size
-            assertTrue("the gallery shows its components", count > GallerySection.entries.size)
+            assertTrue("the gallery shows its components", count > listed.size)
             for (index in 0 until count) {
                 scrolled[index].performScrollTo().assertIsNotClipped()
             }

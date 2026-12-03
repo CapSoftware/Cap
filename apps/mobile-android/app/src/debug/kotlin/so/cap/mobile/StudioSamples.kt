@@ -100,6 +100,7 @@ fun StudioEditorSample(
         model = model,
         filmstrip = null,
         onClose = {},
+        onSuggestZooms = {},
         onExport = {},
         camera = { SampleCamera(it) },
         screen = { SampleScreen(it) },

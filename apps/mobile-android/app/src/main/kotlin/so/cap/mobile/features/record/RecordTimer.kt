@@ -43,11 +43,12 @@ import so.cap.mobile.R
 private val Warning = Color(0xFFFF9500)
 
 @Composable
-fun RecordTimer(startedAt: TimeMark, limit: Duration?) {
+fun RecordTimer(startedAt: TimeMark, limit: Duration?, paused: Boolean = false) {
     var elapsed by remember { mutableStateOf(startedAt.elapsedNow()) }
-    LaunchedEffect(startedAt) {
+    LaunchedEffect(startedAt, paused) {
         while (true) {
             elapsed = startedAt.elapsedNow()
+            if (paused) break
             delay(1_000 - elapsed.inWholeMilliseconds % 1_000)
         }
     }

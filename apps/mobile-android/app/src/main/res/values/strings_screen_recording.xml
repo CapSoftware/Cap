@@ -6,5 +6,6 @@
     <string name="screen_recording_limit">Stopped at 5 minutes, the free plan limit. Your recording is saved in Cap. Cap Pro has no limit.</string>
     <string name="screen_recording_write_failed">Recording stopped because the video couldn\'t be saved.</string>
     <string name="screen_recording_sign_in">Open Cap and sign in, then start recording again.</string>
+    <string name="screen_recording_too_short">Recording was too short</string>
     <string name="screen_recording_start_failed">Cap couldn\'t start recording your screen.</string>
 </resources>

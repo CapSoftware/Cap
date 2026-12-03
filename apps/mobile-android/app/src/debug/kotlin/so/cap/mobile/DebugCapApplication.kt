@@ -7,6 +7,8 @@ import java.io.IOException
 import so.cap.kit.CapEnvironment
 
 class DebugCapApplication : CapApplication(), Application.ActivityLifecycleCallbacks {
+    @Volatile override var overlayFoldMillis: Long? = super.overlayFoldMillis
+
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(this)

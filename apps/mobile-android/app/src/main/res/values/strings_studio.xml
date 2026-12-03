@@ -54,6 +54,20 @@
     <string name="zoom_empty_hint">Move the playhead and add a zoom to draw attention to part of the screen.</string>
     <string name="zoom_segment">Zoom %1$d, %2$s to %3$s</string>
     <string name="zoom_lane">Zooms</string>
+    <string name="zoom_suggest">Suggest zooms</string>
+    <string name="zoom_analysing">Finding zoom moments… %1$d%%</string>
+    <string name="zoom_stop">Stop</string>
+    <plurals name="zoom_suggestions_waiting">
+        <item quantity="one">%d suggested zoom. Tap it to keep or delete it.</item>
+        <item quantity="other">%d suggested zooms. Tap one to keep or delete it.</item>
+    </plurals>
+    <string name="zoom_none_found">No zoom moments found. Add one at the playhead.</string>
+    <string name="zoom_analysis_failed">Cap couldn\'t analyze this recording. Add zooms yourself or try again.</string>
+    <string name="zoom_suggested_hint">Suggested. Changing it keeps it too.</string>
+    <string name="zoom_keep">Keep</string>
+    <string name="zoom_discard">Delete</string>
+    <string name="zoom_suggested_segment">Suggested zoom %1$d, %2$s to %3$s</string>
+    <string name="export_motion_blur">Motion blur on zooms</string>
     <string name="export_title">Export</string>
     <string name="export_summary">%1$s, rendered on this phone with your background, camera and zooms.</string>
     <string name="export_quality_720">720p</string>

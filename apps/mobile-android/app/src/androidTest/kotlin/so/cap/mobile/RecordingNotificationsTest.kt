@@ -49,6 +49,7 @@ class RecordingNotificationsTest {
     @Before
     fun openTheRecorderWithoutNotifications() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        recordWithoutTheOverlay(app)
         val automation = instrumentation.uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)

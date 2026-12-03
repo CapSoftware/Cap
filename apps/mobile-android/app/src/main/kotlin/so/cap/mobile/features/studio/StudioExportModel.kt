@@ -23,6 +23,9 @@ class StudioExportModel(
     var format by mutableStateOf(ExportFormat.ORIGINAL)
         private set
 
+    var motionBlur by mutableStateOf(true)
+        private set
+
     var progress by mutableStateOf<ExportProgress?>(null)
         private set
 
@@ -34,6 +37,9 @@ class StudioExportModel(
 
     val canUpload: Boolean
         get() = format != ExportFormat.ALL
+
+    val offersMotionBlur: Boolean
+        get() = editor.project.zoomSegments.isNotEmpty()
 
     fun open() {
         editor.pause()
@@ -49,6 +55,11 @@ class StudioExportModel(
 
     fun choose(next: ExportQuality) {
         quality = next
+        unsaved = emptyList()
+    }
+
+    fun blur(on: Boolean) {
+        motionBlur = on
         unsaved = emptyList()
     }
 
