@@ -1031,7 +1031,12 @@ fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static 
     // The pin slots follow Choose and Pin an Image in the one Pin card, in
     // the reference's order.
     if card.contains(&crate::screenshot_entry::ShotAction::PinImage) {
-        keys.extend(PIN_CARD_ORDER.iter().filter(|key| PIN_SHORTCUTS.contains(key)));
+        keys.extend(
+            PIN_CARD_ORDER
+                .iter()
+                .copied()
+                .filter(|key| PIN_SHORTCUTS.contains(key)),
+        );
     }
     keys
 }
