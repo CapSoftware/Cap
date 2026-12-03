@@ -2965,31 +2965,6 @@ fn target_overlay_window_bounds(
     }
 }
 
-/// Where a picker overlay goes on `display`: its window bounds, and its
-/// frame in global points (x, y, width, height) for the native placement.
-/// The frozen still's window takes the same place.
-pub(crate) fn overlay_placement(
-    display: &scap_targets::Display,
-    cx: &mut App,
-) -> Option<(Bounds<Pixels>, (f64, f64, f64, f64))> {
-    let bounds = display.raw_handle().logical_bounds()?;
-    let main = cx.global::<AppWindows>().main;
-    let capture_scale = main
-        .update(cx, |_, window, _| {
-            crate::target_overlay::capture_scale_factor(window)
-        })
-        .unwrap_or(1.);
-    Some((
-        target_overlay_window_bounds(bounds, capture_scale),
-        (
-            bounds.position().x(),
-            bounds.position().y(),
-            bounds.size().width(),
-            bounds.size().height(),
-        ),
-    ))
-}
-
 fn open_overlay(
     display: &scap_targets::Display,
     select: Entity<TargetSelect>,
