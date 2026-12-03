@@ -85,9 +85,8 @@ fn start(requested: Vec<Request>, cx: &mut App) {
     let generation = cx
         .try_global::<WaylandShortcuts>()
         .map_or(1, |shortcuts| shortcuts.generation + 1);
-    if let Some(cancel) = cx
-        .try_global_mut::<WaylandShortcuts>()
-        .and_then(|shortcuts| shortcuts.cancel.take())
+    if cx.has_global::<WaylandShortcuts>()
+        && let Some(cancel) = cx.global_mut::<WaylandShortcuts>().cancel.take()
     {
         let _ = cancel.send(());
     }
@@ -162,8 +161,8 @@ fn handle(generation: u64, event: Event, cx: &mut App) {
             State::Unavailable
         }
     };
-    if let Some(shortcuts) = cx.try_global_mut::<WaylandShortcuts>() {
-        shortcuts.state = Some(state);
+    if cx.has_global::<WaylandShortcuts>() {
+        cx.global_mut::<WaylandShortcuts>().state = Some(state);
     }
     cx.refresh_windows();
 }

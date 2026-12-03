@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs as the test user inside the systemd KDE container: KWin on its virtual
-# backend at 1920x1080 with plasmashell (the tray host) and the KDE portal, in
+# backend at 1920x1080 (KDE_OUTPUTS of them, default one) with plasmashell
+# (the tray host) and the KDE portal, in
 # software. Exports the session to the user bus and systemd manager.
 set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -40,7 +41,8 @@ for variable in "${session[@]}"; do
 done
 systemd-run --user --unit=kwin-headless --collect \
   -p StandardOutput=file:"$out/compositor.log" -p StandardError=inherit \
-  env "${kwin_env[@]}" kwin_wayland --virtual --width 1920 --height 1080 --no-lockscreen --socket wayland-0
+  env "${kwin_env[@]}" kwin_wayland --virtual --width 1920 --height 1080 --output-count "${KDE_OUTPUTS:-1}" \
+  --no-lockscreen --socket wayland-0
 for _ in $(seq 600); do
   [[ -S "$XDG_RUNTIME_DIR/wayland-0" ]] && break
   sleep 0.1

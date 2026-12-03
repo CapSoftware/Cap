@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Screenshot modes on GNOME with one display or more (VIRTUAL_MONITORS), each
+# Screenshot modes on GNOME (VIRTUAL_MONITORS) or Plasma (KDE_OUTPUTS) with one
+# display or more, each
 # compared pixel for pixel with the same place in a portal screenshot of the
 # whole desktop taken just before:
 #   Fullscreen and an Area on every display, then Previous Area;
@@ -8,7 +9,7 @@
 #   GNOME's dialog, pressed with Mutter's virtual keyboard, and pressed again
 #   after a relaunch without asking again.
 # PORTAL_FALLBACK=1 instead launches Cap with no app id, which the portal
-# refuses, and checks screenshots still work. Needs GNOME_UNSAFE=1.
+# refuses, and checks screenshots still work. GNOME needs GNOME_UNSAFE=1.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -21,6 +22,9 @@ mkdir -p "$profile" "$out/shots" "$HOME/Pictures"
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 note() { echo "$*" >>"$out/actions.log"; }
 
+kde=no
+[[ ${XDG_CURRENT_DESKTOP:-} == *KDE* ]] && kde=yes
+
 # A string from GNOME Shell's Eval: the script returns JSON.
 shell_json() {
   gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
@@ -31,25 +35,67 @@ ok, value = ast.literal_eval(text) if text else (False, "")
 print(json.loads(value) if ok and value else "")'
 }
 
-# A quiet desktop: no overview, no animations, a wallpaper with no repeats
-# spanning every display, so each display and area has its own pixels.
-gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-  --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
-gsettings set org.gnome.desktop.interface enable-animations false
-monitors=$(shell_json "[...Array(global.display.get_n_monitors()).keys()].map(i => { const r = global.display.get_monitor_geometry(i); return [r.x, r.y, r.width, r.height, global.display.get_monitor_scale(i)]; })")
+# KWin: a script that prints JSON, read back from the compositor's log.
+kwin_json() {
+  local script=$HOME/probe-$RANDOM.js marker=capprobe$RANDOM id
+  printf 'print("%s " + JSON.stringify(%s));\n' "$marker" "$1" >"$script"
+  id=$(gdbus call --session --dest org.kde.KWin --object-path /Scripting \
+    --method org.kde.kwin.Scripting.loadScript "$script" "$marker" 2>/dev/null | sed -n 's/^(\([0-9]*\),)$/\1/p')
+  gdbus call --session --dest org.kde.KWin --object-path "/Scripting/Script$id" \
+    --method org.kde.kwin.Script.run >/dev/null 2>&1
+  sleep 0.5
+  gdbus call --session --dest org.kde.KWin --object-path /Scripting \
+    --method org.kde.kwin.Scripting.unloadScript "$marker" >/dev/null 2>&1
+  { journalctl --user --no-pager -n 400 2>/dev/null; cat "$out/compositor.log" 2>/dev/null; } |
+    grep -a "$marker " | tail -1 | sed "s/.*$marker //"
+}
+
+if [[ $kde == yes ]]; then
+  monitors=$(gdbus call --session --dest org.kde.KWin --object-path /KWin \
+    --method org.kde.KWin.supportInformation 2>/dev/null | python3 -c '
+import json, re, sys
+text = sys.stdin.read().replace("\\n", "\n")
+screens = []
+for block in re.split(r"\nScreen \d+:\n", text)[1:]:
+    g = re.search(r"Geometry: (-?\d+),(-?\d+),(\d+)x(\d+)", block)
+    s = re.search(r"Scale: ([\d.]+)", block)
+    if g:
+        screens.append([int(v) for v in g.groups()] + [float(s.group(1)) if s else 1.0])
+print(json.dumps(screens))')
+else
+  # A quiet desktop: no overview, no animations.
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
+  gsettings set org.gnome.desktop.interface enable-animations false
+  monitors=$(shell_json "[...Array(global.display.get_n_monitors()).keys()].map(i => { const r = global.display.get_monitor_geometry(i); return [r.x, r.y, r.width, r.height, global.display.get_monitor_scale(i)]; })")
+fi
 note "monitors: $monitors"
-read -r layout_width layout_height < <(python3 -c '
+read -r layout_left layout_top layout_width layout_height < <(python3 -c '
 import json, sys
 m = json.loads(sys.argv[1])
-print(max(x + w for x, y, w, h, s in m) - min(x for x, y, w, h, s in m),
-      max(y + h for x, y, w, h, s in m) - min(y for x, y, w, h, s in m))' "$monitors")
+left, top = min(x for x, y, w, h, s in m), min(y for x, y, w, h, s in m)
+print(left, top, max(x + w for x, y, w, h, s in m) - left, max(y + h for x, y, w, h, s in m) - top)' "$monitors")
 count=$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$monitors")
 result displays "$count"
-python3 "$here/fixture-png.py" "$HOME/fixture.png" "$layout_width" "$layout_height"
-gsettings set org.gnome.desktop.background picture-options spanned
-gsettings set org.gnome.desktop.background picture-uri "file://$HOME/fixture.png"
-gsettings set org.gnome.desktop.background picture-uri-dark "file://$HOME/fixture.png"
-sleep 2
+# A wallpaper with no repeats across the whole desktop, so each display and
+# area has pixels of its own: spanned on GNOME, one cut per screen on Plasma.
+if [[ $kde == yes ]]; then
+  python3 - "$monitors" "$HOME" "$here/fixture-png.py" "$layout_left" "$layout_top" <<'PY'
+import json, subprocess, sys
+monitors, home, tool, left, top = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+for index, (x, y, w, h, s) in enumerate(monitors):
+    subprocess.run([sys.executable, tool, f"{home}/fixture-{index}.png", str(w), str(h), str(x - left), str(y - top)], check=True)
+PY
+  gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
+    --method org.kde.PlasmaShell.evaluateScript "desktops().forEach(d => { d.wallpaperPlugin = 'org.kde.image'; d.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General']; d.writeConfig('Image', 'file://$HOME/fixture-' + d.screen + '.png'); d.writeConfig('FillMode', 6); })" \
+    >>"$out/actions.log" 2>&1
+else
+  python3 "$here/fixture-png.py" "$HOME/fixture.png" "$layout_width" "$layout_height"
+  gsettings set org.gnome.desktop.background picture-options spanned
+  gsettings set org.gnome.desktop.background picture-uri "file://$HOME/fixture.png"
+  gsettings set org.gnome.desktop.background picture-uri-dark "file://$HOME/fixture.png"
+fi
+sleep 3
 
 # Cap's screenshots and the harness's references are allowed up front: this
 # scenario is about what Cap does with them, not the permission question.
@@ -61,6 +107,7 @@ for app in Cap so.cap.Cap ""; do
 done
 
 write_store() { # write_store [hotkeys json]
+  local hotkeys=${1:-"{}"}
   cat >"$profile/store" <<JSON
 {
   "general_settings": {
@@ -74,7 +121,7 @@ write_store() { # write_store [hotkeys json]
     "windowScreenshotShadow": false
   },
   "screenshot_after_capture": { "showCard": false, "copy": false, "save": false },
-  "hotkeys": { "hotkeys": ${1:-\{\}} }
+  "hotkeys": { "hotkeys": $hotkeys }
 }
 JSON
 }
@@ -113,7 +160,11 @@ captured_png() {
   grep -a "screenshot captured" "$log" | tail -1 | sed -n 's/.*path=\([^ ]*\.png\).*/\1/p'
 }
 cap_windows() {
-  shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })"
+  if [[ $kde == yes ]]; then
+    kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass) && !w.minimized).map(w => [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])"
+  else
+    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })"
+  fi
 }
 reference() { # reference <file>: the whole desktop through the portal
   python3 "$here/portal-shot.py" "$1" 2>>"$out/actions.log"
@@ -228,10 +279,12 @@ reference "$out/shots/window-reference.png"
 before=$(count "screenshot captured")
 note "window target: $main_rect"
 sleep 4
-python3 "$here/atspi-select.py" --dump "Share Screen|xdg-desktop-portal-gnome" >"$out/window-dialog.txt" 2>&1
-python3 "$here/atspi-select.py" "Share Screen|xdg-desktop-portal-gnome" "^Cap$" 20 >>"$out/actions.log" 2>&1
+dialog="Share Screen|xdg-desktop-portal-gnome"
+[[ $kde == yes ]] && dialog="xdg-desktop-portal-kde"
+python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog.txt" 2>&1
+python3 "$here/atspi-select.py" "$dialog" "^Cap$" 20 >>"$out/actions.log" 2>&1
 sleep 1
-python3 "$here/atspi-press.py" "Share Screen|xdg-desktop-portal-gnome" "^Share$" 20 >>"$out/actions.log" 2>&1
+python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 20 >>"$out/actions.log" 2>&1
 if wait_log "screenshot captured" 30 "$before"; then
   png=$(captured_png)
   cp "$png" "$out/shots/window.png"
@@ -249,13 +302,33 @@ stop
 # the answer for the next launch.
 write_store '{"screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true}}'
 launch shortcut1
+# A shortcut press: Mutter's virtual keyboard reaches GNOME Shell's grabs;
+# KWin's virtual backend takes no injected keys, so Plasma's shortcut daemon
+# is asked to run the shortcut the way its key grab does.
+press_shortcut() {
+  if [[ $kde == yes ]]; then
+    local component
+    component=$(gdbus call --session --dest org.kde.kglobalaccel --object-path /kglobalaccel \
+      --method org.kde.KGlobalAccel.allComponents 2>/dev/null | grep -o "/component/[A-Za-z0-9_]*" | grep -i cap | head -1)
+    note "kglobalaccel component: ${component:-none}"
+    gdbus call --session --dest org.kde.kglobalaccel --object-path "$component" \
+      --method org.kde.kglobalaccel.Component.invokeShortcut screenshotDisplay >>"$out/actions.log" 2>&1
+  else
+    python3 "$here/mutter-keys.py" Control_L+Shift_L+3 >>"$out/actions.log" 2>&1
+  fi
+}
 if wait_log "registering screenshot shortcuts" 30; then
-  python3 "$here/atspi-press.py" "Add Keyboard Shortcuts" "^Add$" 30 >>"$out/actions.log" 2>&1
+  if [[ $kde == yes ]]; then
+    python3 "$here/atspi-select.py" --dump "xdg-desktop-portal-kde" >"$out/shortcut-dialog.txt" 2>&1
+    python3 "$here/atspi-press.py" "xdg-desktop-portal-kde" "^(OK|Allow|Accept|Save)$" 15 >>"$out/actions.log" 2>&1
+  else
+    python3 "$here/atspi-press.py" "Add Keyboard Shortcuts" "^Add$" 30 >>"$out/actions.log" 2>&1
+  fi
 fi
 result shortcut_approved "$(wait_log "screenshot shortcuts approved by the desktop" 30 && echo yes || echo no)"
 grep -a "screenshot shortcuts\|shortcut session" "$log" | tail -3 >>"$out/actions.log"
 before=$(count "screenshot captured")
-python3 "$here/mutter-keys.py" Control_L+Shift_L+3 >>"$out/actions.log" 2>&1
+press_shortcut
 result shortcut_pressed "$(wait_log "screenshot shortcut from the desktop" 10 && echo yes || echo no)"
 result shortcut_capture "$(wait_log "screenshot captured" 30 "$before" && echo yes || echo no)"
 [[ -n $(captured_png) ]] && cp "$(captured_png)" "$out/shots/shortcut1.png"
@@ -264,7 +337,7 @@ launch shortcut2
 result shortcut_remembered "$(wait_log "screenshot shortcuts approved by the desktop" 20 && echo yes || echo no)"
 sleep 2
 before=$(count "screenshot captured")
-python3 "$here/mutter-keys.py" Control_L+Shift_L+3 >>"$out/actions.log" 2>&1
+press_shortcut
 result shortcut_after_relaunch "$(wait_log "screenshot captured" 30 "$before" && echo yes || echo no)"
 stop
 
