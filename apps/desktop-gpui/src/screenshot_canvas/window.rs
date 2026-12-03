@@ -86,33 +86,39 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// A new editor window stays transparent until its image has been drawn, so
-/// chrome and image appear in the same frame.
+/// chrome and image appear in the same frame; the main window goes away in
+/// that frame too. Returns false where the window cannot be hidden, and the
+/// caller puts the main window away itself.
 pub(crate) fn hide_until_first_frame(
     view: &mut ScreenshotEditorWindow,
     window: &mut Window,
     cx: &mut Context<ScreenshotEditorWindow>,
-) {
+) -> bool {
     let Some(native) = fade_handle(window) else {
-        return;
+        return false;
     };
     native.set(0.);
     view.canvas.revealed = false;
     cx.spawn_in(window, async move |this, cx| {
         cx.background_executor().timer(REVEAL_FALLBACK).await;
-        this.update_in(cx, |this, window, _| this.reveal_window(window)).ok();
+        this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
     })
     .detach();
+    true
 }
 
 impl ScreenshotEditorWindow {
-    pub(crate) fn reveal_window(&mut self, window: &mut Window) {
+    pub(crate) fn reveal_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.revealed {
             return;
         }
         self.canvas.revealed = true;
-        if let Some(native) = fade_handle(window) {
-            native.set(1.);
-        }
+        let Some(native) = fade_handle(window) else {
+            return;
+        };
+        // The main window hides and the editor shows in one run-loop turn, so
+        // they change on screen together.
+        crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
     }
 
     /// Reveal on the frame after the first image (or an error) was painted.
@@ -126,7 +132,7 @@ impl ScreenshotEditorWindow {
         self.canvas.reveal_scheduled = true;
         let entity = cx.entity().downgrade();
         window.on_next_frame(move |window, cx| {
-            entity.update(cx, |this, _| this.reveal_window(window)).ok();
+            entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
         });
     }
 
@@ -146,30 +152,32 @@ impl ScreenshotEditorWindow {
 const PANEL_WINDOW_HEIGHT: f32 = 875.;
 const MIN_WINDOW_WIDTH: f32 = crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_WIDTH;
 const CANVAS_MARGIN: f32 = 50.;
+/// Above and below the image together: the reference shows a 300 pt image in
+/// a 399 pt canvas between its 52 pt header and 52 pt bottom bar (503 pt).
+const CANVAS_MARGIN_HEIGHT: f32 = 99.;
 const CHROME_HEIGHT: f32 = 104.;
 
-/// Grow downward, keeping the title bar where it is (AppKit's own resize
-/// keeps the bottom edge instead).
-pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
+/// The AppKit frame the window grows to for the panel, when it is shorter:
+/// downward, keeping the title bar where it is (AppKit's own resize keeps the
+/// bottom edge instead).
+#[cfg(target_os = "macos")]
+pub(crate) fn panel_growth(window: &Window) -> Option<(crate::platform::NativeWindow, (f64, f64, f64, f64))> {
+    if f32::from(window.bounds().size.height) >= PANEL_WINDOW_HEIGHT {
+        return None;
+    }
+    let native = crate::platform::native_window(window)?;
+    let (x, y, width, height) = crate::platform::window_frame(&native);
+    let visible = crate::platform::window_visible_frame(&native);
+    let (new_y, new_height) = panel_frame(y, height, f64::from(PANEL_WINDOW_HEIGHT), visible);
+    Some((native, (x, new_y, width, new_height)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn grow_for_panel(window: &mut Window) {
     let size = window.bounds().size;
-    if f32::from(size.height) >= PANEL_WINDOW_HEIGHT {
-        return;
+    if f32::from(size.height) < PANEL_WINDOW_HEIGHT {
+        window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
     }
-    #[cfg(target_os = "macos")]
-    if let Some(native) = crate::platform::native_window(window) {
-        let (x, y, width, height) = crate::platform::window_frame(&native);
-        let visible = crate::platform::window_visible_frame(&native);
-        let (new_y, new_height) = panel_frame(y, height, f64::from(PANEL_WINDOW_HEIGHT), visible);
-        // `setFrame:` re-enters gpui's window callbacks, so it runs from a
-        // fresh run-loop turn with no app borrow held.
-        cx.spawn(async move |_| {
-            crate::platform::set_window_frame(&native, x, new_y, width, new_height);
-        })
-        .detach();
-        return;
-    }
-    let _ = cx;
-    window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
 }
 
 /// The grown window in AppKit coordinates (origin at the bottom): the top
@@ -194,7 +202,7 @@ pub fn panel_frame(y: f64, height: f64, target: f64, visible: Option<(f64, f64, 
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
     (
         (image_points.0 + CANVAS_MARGIN * 2.).max(MIN_WINDOW_WIDTH),
-        (image_points.1 + CANVAS_MARGIN * 2. + CHROME_HEIGHT)
+        (image_points.1 + CANVAS_MARGIN_HEIGHT + CHROME_HEIGHT)
             .max(crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT),
     )
 }
@@ -233,8 +241,8 @@ mod tests {
 
     #[test]
     fn a_600_by_300_shot_opens_at_the_reference_size() {
-        assert_eq!(super::opening_size((600., 300.)), (990., 504.));
-        assert_eq!(super::opening_size((1400., 700.)), (1500., 904.));
+        assert_eq!(super::opening_size((600., 300.)), (990., 503.));
+        assert_eq!(super::opening_size((1400., 700.)), (1500., 903.));
         assert_eq!(super::opening_size((200., 40.)), (990., 420.));
     }
 }
