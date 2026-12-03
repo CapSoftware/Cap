@@ -272,13 +272,14 @@ fn ask_to_open(link: &str) -> (bool, bool) {
 fn ask_to_open(link: &str) -> (bool, bool) {
     use crate::i18n::tr;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
+    use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_foundation::NSString;
 
     const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
     const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
     const NS_CONTROL_STATE_VALUE_ON: isize = 1;
+    const NS_BUTTON_TYPE_SWITCH: usize = 3;
 
     let title = NSString::from_str(tr::text_capture::link::title());
     let open = NSString::from_str(tr::text_capture::link::open());
@@ -291,20 +292,21 @@ fn ask_to_open(link: &str) -> (bool, bool) {
         let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
         let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*open];
         let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*copy];
-        let _: () = msg_send![&*alert, setShowsSuppressionButton: Bool::YES];
-        let suppression: *mut AnyObject = msg_send![&*alert, suppressionButton];
-        if !suppression.is_null() {
-            let _: () = msg_send![suppression, setTitle: &*never];
-        }
+        // An accessory checkbox, not the suppression button: AppKit puts the
+        // suppression button under the buttons, and this one sits between the
+        // link and the buttons.
+        let checkbox: Retained<AnyObject> = msg_send![class!(NSButton), new];
+        let _: () = msg_send![&*checkbox, setButtonType: NS_BUTTON_TYPE_SWITCH];
+        let _: () = msg_send![&*checkbox, setTitle: &*never];
+        let _: () = msg_send![&*checkbox, sizeToFit];
+        let _: () = msg_send![&*alert, setAccessoryView: &*checkbox];
         #[cfg(debug_assertions)]
         if demo::active() {
             demo::press_copy_later(&alert);
         }
         let response: isize = msg_send![&*alert, runModal];
-        let ticked = !suppression.is_null() && {
-            let state: isize = msg_send![suppression, state];
-            state == NS_CONTROL_STATE_VALUE_ON
-        };
+        let state: isize = msg_send![&*checkbox, state];
+        let ticked = state == NS_CONTROL_STATE_VALUE_ON;
         (response == NS_ALERT_FIRST_BUTTON_RETURN, ticked)
     }
 }
