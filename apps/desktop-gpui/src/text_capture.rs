@@ -315,7 +315,10 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
             .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
         let started = std::time::Instant::now();
         let found = tokio::task::spawn_blocking(move || {
-            let found = recognize_image(image, settings.language.as_deref())?;
+            let found = recognize_image(image, settings.language.as_deref());
+            #[cfg(target_os = "macos")]
+            release_freed_frames();
+            let found = found?;
             #[cfg(target_os = "macos")]
             mark_warm();
             Ok::<_, String>(clip_for(&found, keep_line_breaks, settings.detect_links))
@@ -488,6 +491,21 @@ fn recognize_image(
         "text capture staged the selection"
     );
     recognize_path(file.path(), language, false)
+}
+
+/// The capture frees two full-display frames, and macOS malloc keeps freed
+/// large blocks cached in the process: measured on an M4, +16 MB at idle for
+/// the rest of the session (a plain screenshot keeps one, +8 MB, on base too).
+/// Handing them back right away keeps idle memory where it was before.
+#[cfg(target_os = "macos")]
+fn release_freed_frames() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: a null zone asks every malloc zone, and a goal of 0 means as much
+    // as each can release; no memory in use is touched.
+    let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    tracing::debug!(released, "text capture returned freed memory");
 }
 
 #[cfg(windows)]
