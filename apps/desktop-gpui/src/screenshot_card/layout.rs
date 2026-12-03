@@ -230,19 +230,6 @@ impl Closed {
     }
 }
 
-/// A file name that does not clash with what is already in `dir`:
-/// `name.png`, then `name 2.png`, `name 3.png`, ...
-pub fn unique_path(dir: &std::path::Path, stem: &str, extension: &str, exists: impl Fn(&std::path::Path) -> bool) -> PathBuf {
-    let first = dir.join(format!("{stem}.{extension}"));
-    if !exists(&first) {
-        return first;
-    }
-    (2..)
-        .map(|n| dir.join(format!("{stem} {n}.{extension}")))
-        .find(|candidate| !exists(candidate))
-        .unwrap_or(first)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,20 +402,6 @@ mod tests {
         assert_eq!(
             closed.pop(&[], |_| true),
             Some(PathBuf::from(format!("/{}.png", HISTORY + 3)))
-        );
-    }
-
-    #[test]
-    fn saved_files_never_overwrite() {
-        let dir = std::path::Path::new("/out");
-        let taken = ["/out/Shot.png", "/out/Shot 2.png"];
-        let path = unique_path(dir, "Shot", "png", |path| {
-            taken.iter().any(|taken| std::path::Path::new(taken) == path)
-        });
-        assert_eq!(path, PathBuf::from("/out/Shot 3.png"));
-        assert_eq!(
-            unique_path(dir, "New", "png", |_| false),
-            PathBuf::from("/out/New.png")
         );
     }
 }
