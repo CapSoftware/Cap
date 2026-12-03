@@ -38,6 +38,7 @@ mod mac;
 pub mod settings;
 #[cfg(test)]
 mod tests;
+mod tint;
 #[cfg(target_os = "windows")]
 mod win;
 
@@ -122,12 +123,9 @@ const BUTTON_HIT_INSET: f32 = 9.;
 const BADGE_SIZE: (f32, f32) = (35., 20.);
 const HANDLE_SIZE: (f32, f32) = (52., 22.);
 const HANDLE_INSET: f32 = 10.;
-/// The light, slightly see-through material of the pin's buttons and handle.
-const CONTROL_FILL: u32 = 0xE1E5ECF2;
-/// Icon sizes that draw Cap's ✕ and padlock glyphs at the reference's 8 and
-/// 12 pt.
-const CLOSE_GLYPH: f32 = 9.6;
-const LOCK_GLYPH_SIZE: f32 = 14.4;
+/// The ✕ (8 pt) and padlock (12 pt) glyphs, at the reference's measured size.
+const CLOSE_GLYPH: f32 = 8.;
+const LOCK_GLYPH_SIZE: f32 = 12.;
 const CORNER_HIT: f32 = 14.;
 /// Over every app window and the menu bar, one level under Cap's capture
 /// overlay so an area can still be selected across a pin.
@@ -1172,6 +1170,10 @@ pub struct PinView {
     shadow_window: Option<mac::ShadowWindow>,
     /// What the last frame had room for.
     controls_fit: ControlsFit,
+    /// The image, averaged, for the controls' tint; `None` until it is read.
+    backdrop: Option<tint::Backdrop>,
+    /// The fill of each control in the last frame: close, lock, handle.
+    fills: [gpui::Rgba; 3],
 }
 
 impl PinView {
@@ -1232,7 +1234,22 @@ impl PinView {
                 f32::from(frame.size.width),
                 f32::from(frame.size.height),
             )),
+            backdrop: None,
+            fills: [tint::rgba(tint::BASE); 3],
         };
+        let source = view.png.clone();
+        cx.spawn(async move |this, cx| {
+            let backdrop = cx
+                .background_executor()
+                .spawn(async move { tint::Backdrop::load(&source) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.backdrop = backdrop;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         view.drive(cx);
         view
     }
@@ -1788,7 +1805,7 @@ impl PinView {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(gpui::rgba(CONTROL_FILL))
+                    .bg(self.fills[if left { 0 } else { 1 }])
                     .child(
                         svg()
                             .path(icon)
@@ -1970,6 +1987,21 @@ impl Render for PinView {
             f32::from(window.viewport_size().height),
         ));
         self.controls_fit = fit;
+        let pin = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
+        let button_centre = BUTTON_INSET + BUTTON_SIZE / 2.;
+        self.fills = [
+            (button_centre, button_centre),
+            (pin.0 - button_centre, button_centre),
+            (pin.0 / 2., pin.1 - HANDLE_INSET - HANDLE_SIZE.1 / 2.),
+        ]
+        .map(|centre| {
+            tint::rgba(tint::fill(
+                self.backdrop.as_ref().map(|backdrop| backdrop.mean(centre, pin)),
+            ))
+        });
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
@@ -2128,11 +2160,11 @@ impl Render for PinView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .children(
                             [
-                                ("icons/x.svg", CLOSE_GLYPH),
-                                ("icons/lock-open.svg", LOCK_GLYPH_SIZE),
-                                ("icons/lock.svg", LOCK_GLYPH_SIZE),
-                                ("icons/align-center.svg", 10.),
-                                ("icons/file-text.svg", 12.),
+                                ("icons/pin-x.svg", CLOSE_GLYPH),
+                                ("icons/pin-lock-open.svg", LOCK_GLYPH_SIZE),
+                                ("icons/pin-lock.svg", LOCK_GLYPH_SIZE),
+                                ("icons/pin-grip.svg", 10.),
+                                ("icons/pin-doc.svg", 12.),
                             ]
                             .map(|(icon, size)| svg().path(icon).size(px(size)).text_color(ink)),
                         )
@@ -2151,10 +2183,10 @@ impl Render for PinView {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(gpui::rgba(CONTROL_FILL))
+                        .bg(self.fills[1])
                         .child(
                             svg()
-                                .path("icons/lock.svg")
+                                .path("icons/pin-lock.svg")
                                 .size(px(LOCK_GLYPH_SIZE))
                                 .text_color(ink),
                         ),
@@ -2163,7 +2195,7 @@ impl Render for PinView {
             .when(show_locked_controls, |this| {
                 this.child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                     "pin-close",
-                    "icons/x.svg",
+                    "icons/pin-x.svg",
                     CLOSE_GLYPH,
                     true,
                     None,
@@ -2172,7 +2204,7 @@ impl Render for PinView {
                 ))
                 .child(self.render_button(
                     "pin-unlock",
-                    "icons/lock.svg",
+                    "icons/pin-lock.svg",
                     LOCK_GLYPH_SIZE,
                     false,
                     Some(tr::pinned_screenshots::tooltip_unlock()),
@@ -2184,7 +2216,7 @@ impl Render for PinView {
                 this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
                     .child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
                         "pin-close",
-                        "icons/x.svg",
+                        "icons/pin-x.svg",
                         CLOSE_GLYPH,
                         true,
                         None,
@@ -2193,7 +2225,7 @@ impl Render for PinView {
                     ))
                     .child(self.render_button(
                         "pin-lock",
-                        "icons/lock-open.svg",
+                        "icons/pin-lock-open.svg",
                         LOCK_GLYPH_SIZE,
                         false,
                         Some(tr::pinned_screenshots::tooltip_lock()),
@@ -2219,7 +2251,7 @@ impl Render for PinView {
                                         .w(px(HANDLE_SIZE.0))
                                         .h(px(HANDLE_SIZE.1))
                                         .rounded(px(6.))
-                                        .bg(gpui::rgba(CONTROL_FILL))
+                                        .bg(self.fills[2])
                                         .tooltip(move |_, cx| {
                                             crate::ui::Tooltip::new(
                                                 &theme,
@@ -2234,22 +2266,26 @@ impl Render for PinView {
                                                 this.begin_drag_out(window, cx)
                                             }),
                                         )
+                                        // Grip, document, grip, placed on whole
+                                        // points so the 1 pt grip lines stay crisp.
+                                        .children([7., 41.].map(|left| {
+                                            svg()
+                                                .path("icons/pin-grip.svg")
+                                                .absolute()
+                                                .left(px(left))
+                                                .top(px(6.))
+                                                .w(px(6.))
+                                                .h(px(10.))
+                                                .text_color(gpui::rgb(0xA0A0A4))
+                                        }))
                                         .child(
                                             svg()
-                                                .path("icons/align-center.svg")
-                                                .size(px(10.))
-                                                .text_color(gpui::rgb(0x3F3F42)),
-                                        )
-                                        .child(
-                                            svg()
-                                                .path("icons/file-text.svg")
-                                                .size(px(12.))
-                                                .text_color(gpui::rgb(0x3F3F42)),
-                                        )
-                                        .child(
-                                            svg()
-                                                .path("icons/align-center.svg")
-                                                .size(px(10.))
+                                                .path("icons/pin-doc.svg")
+                                                .absolute()
+                                                .left(px(22.))
+                                                .top(px(5.))
+                                                .w(px(9.))
+                                                .h(px(12.))
                                                 .text_color(gpui::rgb(0x3F3F42)),
                                         ),
                                 ),

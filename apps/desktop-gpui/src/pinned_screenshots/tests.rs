@@ -420,3 +420,84 @@ fn small_pins_drop_the_controls_that_do_not_fit() {
     let narrow = controls_fit((70., 200.));
     assert!(narrow.buttons && !narrow.badge && !narrow.handle);
 }
+
+fn close_to(actual: [f32; 3], expected: [f32; 3], tolerance: f32) -> bool {
+    actual
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| (actual - expected).abs() <= tolerance)
+}
+
+#[test]
+fn control_fill_is_the_base_until_the_image_is_read_and_over_neutral_images() {
+    assert_eq!(tint::fill(None), tint::BASE);
+    assert!(close_to(
+        tint::fill(Some([247.5, 246.4, 243.2])),
+        tint::BASE,
+        0.01
+    ));
+    assert!(close_to(tint::fill(Some([255.; 3])), tint::BASE, 1.5));
+}
+
+#[test]
+fn control_fill_takes_the_reference_tint_over_the_blue_test_image() {
+    // The averaged test image around the lock button, and the shift there
+    // that put Cap's lock button on the reference's measured colour.
+    let fill = tint::fill(Some([168.7, 185.7, 202.7]));
+    let shift = [-10.5, 0.6, -4.2];
+    assert!(close_to(
+        fill,
+        [
+            tint::BASE[0] + shift[0],
+            tint::BASE[1] + shift[1],
+            tint::BASE[2] + shift[2],
+        ],
+        0.3
+    ));
+}
+
+#[test]
+fn control_fill_shift_is_bounded_over_saturated_images() {
+    for colour in [[220., 30., 30.], [30., 200., 60.], [0., 0., 0.], [240., 210., 20.]] {
+        let fill = tint::fill(Some(colour));
+        let length = fill
+            .iter()
+            .zip(tint::BASE)
+            .map(|(fill, base)| (fill - base).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(length <= 13.01, "{colour:?} shifted by {length}");
+    }
+}
+
+#[test]
+fn backdrop_averages_the_area_around_a_point() {
+    // 100 x 40 px: white on the left half, red on the right, and one
+    // transparent column that counts as white.
+    let (width, height) = (100, 40);
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for _ in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(match x {
+                0 => &[0, 0, 0, 0],
+                x if x < 50 => &[255, 255, 255, 255],
+                _ => &[200, 0, 0, 255],
+            });
+        }
+    }
+    let backdrop = tint::Backdrop::from_rgba(width, height, &pixels);
+    // Drawn at twice the image's size: the 20 pt half-area is 10 px.
+    let pin = (200., 80.);
+    assert!(close_to(backdrop.mean((50., 40.), pin), [255.; 3], 0.01));
+    assert!(close_to(
+        backdrop.mean((150., 40.), pin),
+        [200., 0., 0.],
+        0.01
+    ));
+    assert!(close_to(
+        backdrop.mean((100., 40.), pin),
+        [227.5, 127.5, 127.5],
+        0.01
+    ));
+    assert!(close_to(backdrop.mean((0., 0.), pin), [255.; 3], 0.01));
+}
