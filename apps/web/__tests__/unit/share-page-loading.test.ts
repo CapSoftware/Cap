@@ -105,6 +105,7 @@ vi.mock("@/lib/share-playback", async (importActual) => ({
 	canStartPlaybackInHtml: (
 		await importActual<typeof import("@/lib/share-playback")>()
 	).canStartPlaybackInHtml,
+	getCustomThumbnailUrl: async () => "https://media.example.com/poster.jpg",
 	getSharePlaybackSource: async (video: unknown) => {
 		const url = (await mocks.playbackUrl(video)) as string | null;
 		return url ? { url, defaultStorage: mocks.defaultStorage } : null;

@@ -27,6 +27,7 @@ import {
 	getCustomThumbnailKey,
 	getCustomThumbnailVersion,
 } from "@cap/web-backend/src/Storage/custom-thumbnail";
+import { getPublishedRecordingThumbnailKey } from "@cap/web-backend/src/Storage/recording-output";
 import { VideosPolicy } from "@cap/web-backend/src/Videos/VideosPolicy";
 import { Comment, type ImageUpload, type Policy, Video } from "@cap/web-domain";
 import { and, eq, type InferSelectModel, isNull, sql } from "drizzle-orm";
@@ -768,15 +769,21 @@ async function AuthorizedContent({
 			? resolveWithin(initialPlaybackSourcePromise, SERVER_PLAYBACK_WAIT_MS)
 			: Promise.resolve(null);
 
-	const customThumbnailKey = video.isScreenshot
+	const posterKey = video.isScreenshot
 		? undefined
-		: getCustomThumbnailKey({
+		: (getCustomThumbnailKey({
 				id: videoId,
 				ownerId: video.owner.id,
 				metadata: video.metadata,
-			});
-	const posterUrlPromise = customThumbnailKey
-		? getCustomThumbnailUrl(video, customThumbnailKey)
+			}) ??
+			getPublishedRecordingThumbnailKey({
+				id: videoId,
+				ownerId: video.owner.id,
+				source: video.source,
+			}) ??
+			`${video.owner.id}/${videoId}/screenshot/screen-capture.jpg`);
+	const posterUrlPromise = posterKey
+		? getCustomThumbnailUrl(video, posterKey)
 		: Promise.resolve(null);
 
 	const aiGenerationEnabledPromise = isAiGenerationEnabled(video.owner);
