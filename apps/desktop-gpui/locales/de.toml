@@ -4743,11 +4743,11 @@ show_overlays = "Overlays einblenden"
 toggle_label = "Overlays aus-/einblenden"
 save_all = "Alle Overlays sichern"
 close_all = "Alle Overlays schließen"
-toggle_effect = { text = "die Screenshot-Karten aus- oder einzublenden", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_effect = "die Screenshot-Karten aus- oder einzublenden"
 toggle_sentence = "Blendet die Screenshot-Karten aus oder ein."
-save_all_effect = { text = "jede Screenshot-Karte am Speicherort zu sichern", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_effect = "jede Screenshot-Karte am Speicherort zu sichern"
 save_all_sentence = "Sichert jede Screenshot-Karte am Speicherort."
-close_all_effect = { text = "jede Screenshot-Karte zu schließen", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_effect = "jede Screenshot-Karte zu schließen"
 close_all_sentence = "Schließt jede Screenshot-Karte."
 
 
