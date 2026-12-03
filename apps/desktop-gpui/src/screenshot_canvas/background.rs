@@ -93,6 +93,29 @@ pub const RATIOS: [Option<AspectRatio>; 9] = [
     Some(AspectRatio::Vertical),
 ];
 
+/// A background nobody styled (an imported image, or a bundle saved before
+/// screenshots got their own defaults) opens as None: nothing paints behind
+/// see-through pixels, so they show the checkerboard. Opaque images look the
+/// same either way.
+pub fn open_unstyled_as_none(config: &mut ProjectConfiguration) {
+    let background = &config.background;
+    let unstyled = matches!(
+        background.source,
+        BackgroundSource::Color { value: [255, 255, 255], alpha: 255 }
+    ) && background.padding == 0.
+        && background.rounding == 0.
+        && background.border.is_none()
+        && background.frame.is_none()
+        && config.aspect_ratio.is_none();
+    if unstyled {
+        config.background.source = BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
+        config.background.shadow = 0.;
+    }
+}
+
 pub fn ratio_label(ratio: &Option<AspectRatio>) -> &'static str {
     match ratio {
         None => "Auto",
@@ -283,6 +306,22 @@ pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unstyled_background_opens_as_none_and_a_styled_one_is_kept() {
+        let mut imported = ProjectConfiguration::default();
+        open_unstyled_as_none(&mut imported);
+        assert!(matches!(imported.background.source, BackgroundSource::Color { alpha: 0, .. }));
+        assert_eq!(imported.background.shadow, 0.);
+        let mut styled = ProjectConfiguration::default();
+        styled.background.padding = 10.;
+        open_unstyled_as_none(&mut styled);
+        assert!(matches!(styled.background.source, BackgroundSource::Color { alpha: 255, .. }));
+        let mut ratio = ProjectConfiguration::default();
+        ratio.aspect_ratio = Some(AspectRatio::Square);
+        open_unstyled_as_none(&mut ratio);
+        assert!(matches!(ratio.background.source, BackgroundSource::Color { alpha: 255, .. }));
+    }
 
     #[test]
     fn the_panel_shows_twenty_distinct_gradients() {

@@ -557,7 +557,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -572,7 +572,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -604,7 +604,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -617,7 +617,7 @@ impl ScreenshotEditorWindow {
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(true) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
                     Ok(false) => {}
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -644,7 +644,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -672,7 +672,7 @@ impl ScreenshotEditorWindow {
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(Some(_)) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
                     Ok(None) => {}
-                    Err(error) => this.toast_error(error, window, cx),
+                    Err(error) => this.toast_save_failed(error, window, cx),
                 })
                 .ok();
             })
@@ -680,6 +680,13 @@ impl ScreenshotEditorWindow {
         });
     }
 
+
+    /// A save that failed: the raw error goes to the log, the toast says it
+    /// plainly.
+    fn toast_save_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::error!(%error, "saving the screenshot failed");
+        self.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
+    }
 
     /// Copy, then close with the reference's fade (motion row 54). The fade
     /// starts once the clipboard holds the image, so the export never stalls it.
@@ -864,7 +871,12 @@ impl ScreenshotEditorWindow {
             .map(|(_, path)| path.clone());
         match ready {
             Some(path) => {
-                if !crate::platform::begin_file_drag(window, &path) {
+                #[cfg(target_os = "macos")]
+                let started = crate::platform::ns_window(window)
+                    .is_some_and(|ns| super::share_mac::begin_image_drag(&ns, &path));
+                #[cfg(not(target_os = "macos"))]
+                let started = crate::platform::begin_file_drag(window, &path);
+                if !started {
                     tracing::warn!("the drag-out session did not start");
                 }
             }

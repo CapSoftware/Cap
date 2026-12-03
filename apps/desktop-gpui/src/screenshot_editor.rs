@@ -159,7 +159,8 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
-    let config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
         image,
