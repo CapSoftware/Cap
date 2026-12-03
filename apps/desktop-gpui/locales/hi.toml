@@ -4736,3 +4736,8 @@ title = "आवाज़ें"
 black = "काला"
 gradient = "ग्रेडिएंट {number}"
 white = "सफ़ेद"
+
+[screenshot_output.name_prompt]
+discard = "हटाएँ"
+label = "फ़ाइल नाम:"
+title = "स्क्रीनशॉट का नाम दें"

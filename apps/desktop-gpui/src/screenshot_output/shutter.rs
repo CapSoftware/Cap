@@ -65,6 +65,57 @@ pub fn samples(sound: ShutterSound) -> Option<Vec<f32>> {
     }
 }
 
+/// Every sound a screenshot surface plays. All of them follow Play sounds and
+/// nothing else, so turning notifications off never silences them and
+/// turning Play sounds off silences every one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotSound {
+    /// A capture was taken; plays the Shutter sound choice.
+    Shutter,
+    /// Text recognition put text on the clipboard.
+    TextRecognized,
+    /// Copy or Save on the capture card.
+    Action,
+}
+
+pub fn play_screenshot_sound(sound: ScreenshotSound) {
+    let settings = super::OutputSettings::load();
+    if !settings.play_sounds {
+        return;
+    }
+    match sound {
+        ScreenshotSound::Shutter => play(settings.shutter_sound),
+        ScreenshotSound::Action => crate::app_sounds::AppSound::Notification.play(),
+        ScreenshotSound::TextRecognized => play_cue(1.5, 0.7),
+    }
+}
+
+/// Cap's cue at another speed and volume, on its own thread.
+fn play_cue(speed: f32, volume: f32) {
+    let spawned = std::thread::Builder::new()
+        .name("screenshot-sound".into())
+        .spawn(move || {
+            let played = (|| -> anyhow::Result<()> {
+                use rodio::Source as _;
+                let (_stream, handle) = crate::app_sounds::open_output()?;
+                let sink = rodio::Sink::try_new(&handle)?;
+                let source = rodio::Decoder::new(std::io::Cursor::new(CUE))?.speed(speed);
+                sink.set_volume(volume);
+                sink.append(source);
+                sink.sleep_until_end();
+                Ok(())
+            })();
+            if let Err(error) = played {
+                tracing::warn!(%error, "screenshot sound unavailable");
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the screenshot sound");
+    }
+}
+
+const CUE: &[u8] = include_bytes!("../../assets/sounds/action.ogg");
+
 pub fn play(sound: ShutterSound) {
     match sound {
         ShutterSound::Classic => crate::app_sounds::AppSound::Notification.play(),
@@ -160,6 +211,16 @@ mod tests {
         assert_ne!(pop.len(), eight.len());
         let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
         assert!(rms(&subtle) < rms(&pop), "Subtle should be quieter than Pop");
+    }
+
+    #[test]
+    fn the_text_recognition_cue_decodes() {
+        use rodio::Source as _;
+        let source = rodio::Decoder::new(std::io::Cursor::new(CUE)).unwrap();
+        let original = source.total_duration();
+        let sped = rodio::Decoder::new(std::io::Cursor::new(CUE)).unwrap().speed(1.5);
+        assert!(sped.collect::<Vec<_>>().iter().any(|sample| *sample != 0));
+        assert!(original.is_none_or(|duration| duration.as_millis() > 0));
     }
 
     #[test]

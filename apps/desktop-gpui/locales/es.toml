@@ -4736,3 +4736,8 @@ title = "Sonidos"
 black = "Negro"
 gradient = "Degradado {number}"
 white = "Blanco"
+
+[screenshot_output.name_prompt]
+discard = "Descartar"
+label = "Nombre de archivo:"
+title = "Nombrar captura"

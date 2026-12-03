@@ -4738,3 +4738,8 @@ title = "Sounds"
 black = "Black"
 gradient = "Gradient {number}"
 white = "White"
+
+[screenshot_output.name_prompt]
+discard = "Discard"
+label = "File name:"
+title = "Name screenshot"

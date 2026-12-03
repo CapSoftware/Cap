@@ -4736,3 +4736,8 @@ title = "Töne"
 black = "Schwarz"
 gradient = "Verlauf {number}"
 white = "Weiß"
+
+[screenshot_output.name_prompt]
+discard = "Verwerfen"
+label = "Dateiname:"
+title = "Screenshot benennen"

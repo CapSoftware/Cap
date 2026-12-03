@@ -4736,3 +4736,8 @@ title = "声音"
 black = "黑色"
 gradient = "渐变 {number}"
 white = "白色"
+
+[screenshot_output.name_prompt]
+discard = "丢弃"
+label = "文件名："
+title = "命名截图"

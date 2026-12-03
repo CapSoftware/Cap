@@ -14,6 +14,7 @@
 
 pub mod clipboard;
 pub mod encode;
+pub mod name_prompt;
 pub mod naming;
 pub mod presets;
 pub mod settings;
@@ -32,6 +33,7 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 pub use settings::{ClipboardFormat, FileFormat, OutputSettings};
+pub use shutter::{ScreenshotSound, play_screenshot_sound};
 
 /// The sidecar every new capture writes into its bundle, so a file saved
 /// later is still named after the moment and window it was taken from.
@@ -50,6 +52,9 @@ pub struct CaptureInfo {
     pub window_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_name: Option<String>,
+    /// The name typed in the ask-for-name prompt; it replaces the template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl CaptureInfo {
@@ -98,6 +103,7 @@ pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
         display_id: display.map(|display| display.id().to_string()),
         window_title: window.as_ref().and_then(|window| window.name()),
         app_name: window.as_ref().and_then(|window| window.owner_name()),
+        name: None,
     }
 }
 
@@ -142,13 +148,6 @@ pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectCo
     }
 }
 
-pub fn play_capture_sound() {
-    let settings = OutputSettings::load();
-    if settings.play_sounds {
-        shutter::play(settings.shutter_sound);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Naming
 // ---------------------------------------------------------------------------
@@ -170,7 +169,10 @@ pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, 
         increment,
         random,
     };
-    let expanded = naming::expand(&settings.file_name_template, &inputs);
+    let expanded = match info.name.as_deref().filter(|name| !name.trim().is_empty()) {
+        Some(name) => name.to_string(),
+        None => naming::expand(&settings.file_name_template, &inputs),
+    };
     let stem = naming::file_stem(&expanded, settings.remove_illegal);
     let suffix = naming::retina_suffix(
         info.scale(),
@@ -178,6 +180,28 @@ pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, 
         settings.scale_retina_to_1x,
     );
     format!("{stem}{suffix}.{}", settings.file_format.extension())
+}
+
+/// The name the template gives this capture, without suffix or extension:
+/// what the ask-for-name prompt starts with.
+pub fn template_stem(settings: &OutputSettings, info: &CaptureInfo) -> String {
+    let unnamed = CaptureInfo {
+        name: None,
+        ..info.clone()
+    };
+    let named = file_name(
+        &OutputSettings {
+            retina_suffix: false,
+            ..settings.clone()
+        },
+        &unnamed,
+        settings.increment_next,
+        &naming::random_characters(),
+    );
+    named
+        .strip_suffix(&format!(".{}", settings.file_format.extension()))
+        .unwrap_or(&named)
+        .to_string()
 }
 
 pub fn preview_stem(settings: &OutputSettings) -> String {
@@ -367,29 +391,13 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
         };
         let name = file_name(&settings, &info, increment, &naming::random_characters());
 
-        let chosen = if settings.ask_for_name {
-            let prompt = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name)));
-            match prompt.await {
-                Ok(Ok(Some(path))) => Some(with_extension(path, settings.file_format)),
-                Ok(Ok(None)) | Err(_) => return Ok(None),
-                Ok(Err(error)) => return Err(format!("{error:#}")),
-            }
-        } else {
-            None
-        };
-
         let encode_settings = settings.clone();
         let dest = cx
             .background_executor()
             .spawn(async move {
                 let image = finish_pixels(image, &encode_settings, &info);
                 let bytes = encode_file(&image, &encode_settings)?;
-                match chosen {
-                    Some(path) => std::fs::write(&path, &bytes)
-                        .map(|()| path.clone())
-                        .map_err(|error| format!("Could not write {}: {error}", path.display())),
-                    None => write_new_file(&dir, &name, &bytes),
-                }
+                write_new_file(&dir, &name, &bytes)
             })
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved");
@@ -422,21 +430,6 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
         }
     }
     Err(format!("No free file name for {name} in {}", dir.display()))
-}
-
-pub fn with_extension(path: PathBuf, format: FileFormat) -> PathBuf {
-    let wanted = format.extension();
-    let matches = path.extension().is_some_and(|ext| {
-        let ext = ext.to_string_lossy().to_ascii_lowercase();
-        ext == wanted || (format == FileFormat::Jpeg && ext == "jpeg")
-    });
-    if matches {
-        return path;
-    }
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(".");
-    name.push(wanted);
-    path.with_file_name(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +534,27 @@ mod tests {
             display_id: None,
             window_title: Some("Inbox: Mail".into()),
             app_name: Some("Mail".into()),
+            name: None,
         }
+    }
+
+    #[test]
+    fn a_typed_name_replaces_the_template() {
+        let settings = OutputSettings {
+            retina_suffix: true,
+            file_format: FileFormat::WebP,
+            ..OutputSettings::default()
+        };
+        let named = CaptureInfo {
+            name: Some("Launch: hero shot".into()),
+            ..info()
+        };
+        assert_eq!(file_name(&settings, &named, 1, "r"), "Launch hero shot@2x.webp");
+        let blank = CaptureInfo {
+            name: Some("   ".into()),
+            ..info()
+        };
+        assert!(file_name(&settings, &blank, 1, "r").starts_with("Cap "));
     }
 
     #[test]
@@ -678,23 +691,6 @@ mod tests {
             ..OutputSettings::default()
         };
         assert!(leaves_pixels_alone(&scale_only, &at_1x));
-    }
-
-    #[test]
-    fn user_typed_names_get_the_format_extension() {
-        let path = PathBuf::from("/tmp/My shot");
-        assert_eq!(
-            with_extension(path, FileFormat::WebP),
-            PathBuf::from("/tmp/My shot.webp")
-        );
-        assert_eq!(
-            with_extension(PathBuf::from("/tmp/a.JPEG"), FileFormat::Jpeg),
-            PathBuf::from("/tmp/a.JPEG")
-        );
-        assert_eq!(
-            with_extension(PathBuf::from("/tmp/a.png"), FileFormat::Jpeg),
-            PathBuf::from("/tmp/a.png.jpg")
-        );
     }
 
     #[test]
