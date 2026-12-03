@@ -1007,9 +1007,9 @@ impl ScreenshotEditorWindow {
             // `makePersisted(createSignal(false), { name:
             // "screenshotEditorLayersPanelOpen" })` -- localStorage over
             // there, `store.rs` here.
-            layers_panel_open: crate::store::load()
-                .screenshot_layers_panel_open
-                .unwrap_or(false),
+            // The toolbar has no Layers button any more (the reference has
+            // none), so the panel always starts closed.
+            layers_panel_open: false,
             crop: None,
             active_popover: None,
             menu: None,
@@ -2825,7 +2825,7 @@ impl ScreenshotEditorWindow {
         // The reference's toolbar, left to right: Crop & Resize, Add
         // screenshot, Add background, the tools and the current tool's
         // controls. It flows from the left so the controls stay in view at
-        // the default window width; Cap's Layers and Border sit in More.
+        // the default window width.
         let tools = div()
             .flex()
             .flex_row()
@@ -2898,26 +2898,6 @@ impl ScreenshotEditorWindow {
                     .when(cfg!(target_os = "windows"), |actions| {
                         actions.h(px(32.)).flex_shrink_0().occlude()
                     })
-                    .child(divider(&theme, 24.))
-                    .child(
-                        self.anchored(
-                            Anchor::More,
-                            ui::EditorButton::plain(&theme, "screenshot-more")
-                                .left_icon("icons/more-horizontal.svg")
-                                .icon_size(px(16.))
-                                .disabled(exporting)
-                                .pressed(
-                                    self.menu
-                                        .as_ref()
-                                        .is_some_and(|(kind, _)| *kind == MenuKind::More),
-                                )
-                                .tooltip(&theme, tr::screenshot_editor::header::more_actions())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_menu(MenuKind::More, Anchor::More, window, cx);
-                                })),
-                        ),
-                    )
                     .children(self.render_save_buttons(exporting, cx)),
             );
 

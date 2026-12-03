@@ -5787,8 +5787,8 @@ mod tests {
     }
 
     /// At the default window width (990 pt for a 600 x 300 capture) the
-    /// toolbar keeps the current tool's controls in view, ahead of More,
-    /// Save as and Done: colour, thickness and style for the Arrow tool.
+    /// toolbar keeps the current tool's controls in view, ahead of Save as
+    /// and Done: colour, thickness and style for the Arrow tool.
     /// Windows gives that width to its caption buttons instead.
     #[cfg(not(target_os = "windows"))]
     #[gpui::test]
@@ -5822,19 +5822,20 @@ mod tests {
         });
 
         editor.read_with(cx, |editor, _| {
-            let more = editor
-                .anchor(crate::screenshot_editor::Anchor::More)
+            let save_as = editor
+                .canvas
+                .anchor(crate::screenshot_canvas::CanvasAnchor::SaveAs)
                 .get()
-                .expect("More is laid out");
+                .expect("Save as is laid out");
             for control in [Control::Color, Control::Size, Control::ArrowStyle] {
                 let bounds = editor.annotation_state.tool_anchors[&control]
                     .get()
                     .unwrap_or_else(|| panic!("{control:?} is laid out"));
                 assert!(
-                    bounds.right() <= more.left(),
-                    "{control:?} ends at {:?}, past More at {:?}",
+                    bounds.right() <= save_as.left(),
+                    "{control:?} ends at {:?}, past Save as at {:?}",
                     bounds.right(),
-                    more.left()
+                    save_as.left()
                 );
             }
         });
