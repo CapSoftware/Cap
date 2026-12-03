@@ -786,4 +786,8 @@ fn shift_snaps_a_pen_leg_to_the_nearest_45_degrees() {
     assert!((dy).abs() < 1e-9 && (dx - 100f64.hypot(51.)).abs() < 1e-9);
     let (dx, dy) = snap_angle(70., 75.);
     assert!((dx - dy).abs() < 1e-9 && dx > 0.);
+    let (dx, dy) = snap_angle(-60., -70.);
+    assert!((dx - dy).abs() < 1e-9 && dx < 0.);
+    let (dx, dy) = snap_angle(10., 100.);
+    assert!(dx.abs() < 1e-9 && dy > 0.);
 }
