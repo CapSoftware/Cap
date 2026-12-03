@@ -56,6 +56,10 @@ import {
 	matchesCompletedRecordingParts,
 } from "@/lib/recording-multipart-integrity";
 import { runPromise } from "@/lib/server";
+import {
+	cacheControlForFinishedUpload,
+	FINISHED_UPLOAD_CACHE_CONTROL,
+} from "@/lib/upload-cache-control";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { stringOrNumberOptional } from "@/utils/zod";
 import { zValidator } from "@/utils/zod-validator";
@@ -65,10 +69,6 @@ import {
 	getSubpath,
 	isRawRecorderUpload,
 } from "./multipart-utils";
-import {
-	cacheControlForFinishedUpload,
-	FINISHED_UPLOAD_CACHE_CONTROL,
-} from "./upload-cache-control";
 
 export const app = new Hono().use(withAuth);
 

@@ -17,6 +17,7 @@ import {
 	nonMediaUploadMessage,
 } from "@/lib/media-processing-policy";
 import { runPromise } from "@/lib/server";
+import { cacheControlForFinishedUpload } from "@/lib/upload-cache-control";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { isFromDesktopSemver, UPLOAD_PROGRESS_VERSION } from "@/utils/desktop";
 import { stringOrNumberOptional } from "@/utils/zod";
@@ -27,7 +28,6 @@ import {
 	isSignedUploadKey,
 	parseVideoIdOrFileKey,
 } from "../utils";
-import { cacheControlForFinishedUpload } from "./upload-cache-control";
 
 const decodeVideo = (video: typeof Db.videos.$inferSelect) =>
 	decodeStorageVideo(video);

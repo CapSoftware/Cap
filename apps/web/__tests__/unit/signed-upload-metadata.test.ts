@@ -59,7 +59,7 @@ vi.mock("@/lib/video-storage", () => ({
 }));
 
 import { app } from "@/app/api/upload/[...route]/signed";
-import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/app/api/upload/[...route]/upload-cache-control";
+import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/lib/upload-cache-control";
 
 function requestSignedUpload(metadata: Record<string, unknown> = {}) {
 	return app.request("https://cap.test/", {

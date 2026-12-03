@@ -80,7 +80,6 @@ vi.mock("@/lib/video-processing", () => ({
 }));
 
 import { app } from "@/app/api/upload/[...route]/multipart";
-import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/app/api/upload/[...route]/upload-cache-control";
 import {
 	assertDesktopReuploadTarget,
 	createDesktopReuploadKey,
@@ -88,6 +87,7 @@ import {
 	type DesktopReuploadToken,
 	decodeDesktopReuploadToken,
 } from "@/lib/desktop-reupload-token";
+import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/lib/upload-cache-control";
 
 const request = () =>
 	app.request("/presign-part", {
