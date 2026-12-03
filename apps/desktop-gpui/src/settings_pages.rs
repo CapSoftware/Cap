@@ -2274,11 +2274,15 @@ impl SettingsWindow {
             .gap(px(8.))
             .p(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(crate::screenshot_shortcuts::SUPPORTED, |row| {
+            .when(crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED, |row| {
                 row.child(self.button(
                     "shortcuts-use-system-defaults",
                     (ui::ButtonVariant::Gray, None),
-                    tr::shot_entry::shortcuts::use_system_defaults(),
+                    if crate::print_screen::SUPPORTED {
+                        tr::print_screen::use_print_screen()
+                    } else {
+                        tr::shot_entry::shortcuts::use_system_defaults()
+                    },
                     self.pages.system_defaults_running,
                     cx,
                     |this, _window, cx| this.use_system_default_shortcuts(cx),
@@ -2365,7 +2369,11 @@ impl SettingsWindow {
         self.shortcuts_cancel(cx);
         self.pages.system_defaults_running = true;
         self.pages.shortcut_saved = None;
-        let flow = crate::screenshot_shortcuts::run(true, cx);
+        let flow = if crate::print_screen::SUPPORTED {
+            crate::print_screen::run(cx)
+        } else {
+            crate::screenshot_shortcuts::run(true, cx)
+        };
         self.pages.hotkeys = store::hotkeys_raw();
         cx.notify();
         cx.spawn(async move |this, cx| {

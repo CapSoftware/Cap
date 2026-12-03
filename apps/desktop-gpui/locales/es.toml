@@ -5406,3 +5406,13 @@ title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar al lienzo"
+
+[print_screen]
+accept = "Usar Impr Pant"
+cancel = "Ahora no"
+failed_message = "Cap no pudo cambiar la configuración de Windows. Desactiva la opción de usar la tecla Impr Pant para abrir la captura de pantalla en Configuración, Accesibilidad, Teclado, y vuelve a intentarlo."
+failed_title = "Impr Pant sigue abriendo la Herramienta Recortes"
+message = "Windows abre la Herramienta Recortes al pulsar Impr Pant. Cap puede desactivarlo y usar Impr Pant para Capturar área. Puedes volver a activarlo en la Configuración de Windows."
+open_settings = "Abrir Configuración"
+title = "¿Usar Impr Pant para las capturas de Cap?"
+use_print_screen = "Usar Impr Pant para capturas..."

@@ -108,6 +108,7 @@ mod picker_ui_benchmark;
 mod pinned_screenshots;
 mod platform;
 mod power;
+mod print_screen;
 mod presets;
 mod project_save;
 mod recording;
@@ -859,6 +860,8 @@ fn main() {
 
         #[cfg(debug_assertions)]
         screenshot_shortcuts::demo_from_env(cx); // `CAP_GPUI_DEMO_SHORTCUTS=1`: the entry-points demo.
+        #[cfg(debug_assertions)]
+        print_screen::demo_from_env(cx); // `CAP_GPUI_AUTO_PRINT_SCREEN=accept`: the Windows Print Screen takeover.
         permissions_ui::auto_open_from_env(cx); // `CAP_GPUI_AUTO_PERMISSIONS=1`: the permissions surface.
         library_window::auto_open_from_env(cx); // `CAP_GPUI_AUTO_LIBRARY=home`: the library window.
         library_window::bench::run_from_env(cx); // `CAP_GPUI_LIBRARY_BENCH=window|panel`: perf gate.

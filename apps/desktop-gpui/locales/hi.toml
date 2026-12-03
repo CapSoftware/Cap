@@ -5406,3 +5406,13 @@ title = "विंडो"
 
 [screenshot_canvas.zoom]
 fit = "कैनवस में फ़िट करें"
+
+[print_screen]
+accept = "Print Screen इस्तेमाल करें"
+cancel = "अभी नहीं"
+failed_message = "Cap Windows की सेटिंग नहीं बदल सका। Settings, Accessibility, Keyboard में Print Screen से स्क्रीन कैप्चर खोलने वाला विकल्प बंद करें, फिर दोबारा कोशिश करें।"
+failed_title = "Print Screen अब भी Snipping Tool खोलता है"
+message = "Print Screen दबाने पर Windows Snipping Tool खोलता है। Cap इसे बंद करके Print Screen को Capture Area के लिए इस्तेमाल कर सकता है। आप इसे Windows Settings में फिर से चालू कर सकते हैं।"
+open_settings = "Settings खोलें"
+title = "Cap स्क्रीनशॉट के लिए Print Screen इस्तेमाल करें?"
+use_print_screen = "स्क्रीनशॉट के लिए Print Screen इस्तेमाल करें..."

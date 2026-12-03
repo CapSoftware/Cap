@@ -5406,3 +5406,13 @@ title = "Fenêtre"
 
 [screenshot_canvas.zoom]
 fit = "Ajuster au canevas"
+
+[print_screen]
+accept = "Utiliser Impr. écran"
+cancel = "Pas maintenant"
+failed_message = "Cap n’a pas pu modifier le réglage de Windows. Désactivez l’option qui ouvre la capture d’écran avec la touche Impr. écran dans Paramètres, Accessibilité, Clavier, puis réessayez."
+failed_title = "Impr. écran ouvre toujours l’Outil Capture"
+message = "Windows ouvre l’Outil Capture quand vous appuyez sur Impr. écran. Cap peut désactiver cela et utiliser Impr. écran pour Capturer une zone. Vous pouvez le réactiver dans les Paramètres Windows."
+open_settings = "Ouvrir les Paramètres"
+title = "Utiliser Impr. écran pour les captures Cap ?"
+use_print_screen = "Utiliser Impr. écran pour les captures..."
