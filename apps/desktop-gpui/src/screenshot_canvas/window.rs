@@ -99,6 +99,7 @@ pub(crate) fn hide_until_first_frame(
     };
     native.set(0.);
     view.canvas.revealed = false;
+    view.canvas.window_shown = false;
     cx.spawn_in(window, async move |this, cx| {
         cx.background_executor().timer(REVEAL_FALLBACK).await;
         this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
@@ -116,14 +117,24 @@ impl ScreenshotEditorWindow {
         let Some(native) = fade_handle(window) else {
             return;
         };
+        tracing::info!(rendered = self.ready, "screenshot editor revealed");
         // The main window hides and the editor shows in one run-loop turn, so
         // they change on screen together.
         crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
     }
 
-    /// Reveal on the frame after the first image (or an error) was painted.
+    /// The hidden window is now on screen: draw again, so the first image
+    /// reaches the screen in a frame the reveal can follow.
+    pub(crate) fn window_now_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.window_shown = true;
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Reveal on the frame after the first image (or an error) was painted
+    /// on screen.
     pub(crate) fn reveal_after_first_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.revealed || self.canvas.reveal_scheduled {
+        if self.canvas.revealed || self.canvas.reveal_scheduled || !self.canvas.window_shown {
             return;
         }
         if self.frame.is_none() && self.error.is_none() {
