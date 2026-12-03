@@ -61,6 +61,7 @@ pub fn init(cx: &mut App) {
     let (tx, rx) = flume::unbounded();
     let menu_tx = tx.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        crate::screenshot_wiring::note_click_keys();
         let _ = menu_tx.send(Event::Menu(event.id));
     }));
     TrayIconEvent::set_event_handler(Some(move |event| {

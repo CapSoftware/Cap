@@ -1292,6 +1292,7 @@ mod mac {
             /// the tag.
             #[unsafe(method(capTrayItem:))]
             fn tray_item(&self, sender: &NSMenuItem) {
+                crate::screenshot_wiring::note_click_keys();
                 post(sender.tag());
             }
 

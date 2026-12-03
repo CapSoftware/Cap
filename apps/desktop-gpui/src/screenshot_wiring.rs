@@ -172,11 +172,31 @@ fn timer_region(
     }
 }
 
-/// ⌃ and ⇧ held right now, for a capture started by a menu click: ⌃ copies,
-/// ⇧ leaves the background preset off. Never read for a global shortcut,
-/// whose own combo often includes ⇧. Linux reports nothing held.
-pub fn held_capture_options() -> CaptureOptions {
+/// The keys held when the last menu item fired, and when.
+static CLICK_KEYS: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// Called the moment a menu item fires, before the click is handled: a
+/// key let go right after the click still counts.
+pub fn note_click_keys() {
     let (control, shift) = held_control_shift();
+    if let Ok(mut keys) = CLICK_KEYS.lock() {
+        *keys = Some((std::time::Instant::now(), control, shift));
+    }
+}
+
+/// ⌃ and ⇧ held with the menu click, for a capture it starts: ⌃ copies, ⇧
+/// leaves the background preset off. Falls back to the keys held now when
+/// no click was noted. Never read for a global shortcut, whose own combo
+/// often includes ⇧. Linux reports nothing held.
+pub fn held_capture_options() -> CaptureOptions {
+    let noted = CLICK_KEYS
+        .lock()
+        .ok()
+        .and_then(|mut keys| keys.take())
+        .filter(|(at, _, _)| at.elapsed() < std::time::Duration::from_secs(2))
+        .map(|(_, control, shift)| (control, shift));
+    let (control, shift) = noted.unwrap_or_else(held_control_shift);
     CaptureOptions::from_modifiers(&gpui::Modifiers {
         control,
         shift,
@@ -231,4 +251,29 @@ fn open_file(cx: &mut App) {
         cx.update(|cx| crate::import::import_image_from_path(path, cx));
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys noted when the menu item fired win over the keys held when
+    /// the capture starts, once.
+    #[test]
+    fn a_menu_capture_uses_the_keys_held_at_the_click() {
+        *CLICK_KEYS.lock().unwrap() = Some((std::time::Instant::now(), true, true));
+        let options = held_capture_options();
+        assert!(options.copy_to_clipboard && options.skip_preset);
+        assert!(CLICK_KEYS.lock().unwrap().is_none(), "used once");
+
+        *CLICK_KEYS.lock().unwrap() = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(5),
+            true,
+            true,
+        ));
+        let stale = held_capture_options();
+        let (control, shift) = held_control_shift();
+        assert_eq!(stale.copy_to_clipboard, control, "a stale note is ignored");
+        assert_eq!(stale.skip_preset, shift);
+    }
 }
