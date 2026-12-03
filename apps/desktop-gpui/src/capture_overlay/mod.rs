@@ -193,8 +193,7 @@ const EXISTING_INSTALL_DEFAULTS: [(&str, bool); 2] = [(FREEZE_KEY, false), (MAGN
 /// An install that has been through first launch before: the same signal
 /// the window screenshot defaults use for their existing users.
 pub fn existing_install(general: &Map<String, Value>) -> bool {
-    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
-    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+    crate::store::is_existing_install(general)
 }
 
 /// The capture section after its one-time seeding, or `None` when it was

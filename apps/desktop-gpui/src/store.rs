@@ -1645,6 +1645,39 @@ pub fn set_has_completed_onboarding(value: bool) -> bool {
     set_onboarding_progress("hasCompletedOnboarding", value)
 }
 
+/// Whether `general` (the `general_settings` section) belongs to an install
+/// that used Cap before: startup or onboarding was completed. The one test
+/// every "keep what existing users had" migration uses, so they all agree.
+pub fn is_existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+}
+
+/// The install states each screenshot migration is tested against: name,
+/// `general_settings`, and whether it counts as an existing install.
+#[cfg(test)]
+pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
+    let section = |value: Value| value.as_object().cloned().unwrap_or_default();
+    [
+        ("fresh", Map::new(), false),
+        (
+            "onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            true,
+        ),
+        (
+            "started, not onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            true,
+        ),
+    ]
+}
+
+/// [`is_existing_install`] for the stored settings.
+pub fn existing_install_now() -> bool {
+    is_existing_install(&store_section(GENERAL_SETTINGS))
+}
+
 /// `should_show_onboarding` (`lib.rs:463-477`): first-run flags or missing
 /// macOS screen-recording + accessibility.
 pub fn should_show_onboarding() -> bool {

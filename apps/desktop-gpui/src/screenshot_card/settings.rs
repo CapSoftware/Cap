@@ -383,22 +383,19 @@ pub fn after_capture_in(section: &Map<String, Value>) -> Option<AfterCapture> {
 }
 
 fn first_choice(legacy: Option<PostScreenshotBehaviour>, existing_install: bool) -> AfterCapture {
-    if existing_install {
+    // A stored older choice was made in an earlier version: it is kept even
+    // where a store reset or a skipped onboarding left the flags unset.
+    if existing_install || legacy.is_some() {
         AfterCapture::from_legacy(legacy)
     } else {
         AfterCapture::NEW_INSTALL
     }
 }
 
-/// Whether this person used Cap before, by the same signal as the capture
-/// overlay and window capture: startup or onboarding was completed. A
-/// stored "After a screenshot" choice counts too: it was made in an earlier
-/// version even if a store reset or a skipped onboarding left the flags
-/// unset. Anything else in `general_settings` (a theme, a `false` flag)
-/// does not make an install existing.
+/// Whether this person used Cap before: the one shared test, which every
+/// screenshot feature's migration uses.
 fn existing_install(general: &Map<String, Value>) -> bool {
-    let flag = |key: &str| general.get(key).and_then(Value::as_bool).unwrap_or(false);
-    flag("hasCompletedStartup") || flag("hasCompletedOnboarding") || general.contains_key(LEGACY_KEY)
+    store::is_existing_install(general)
 }
 
 fn legacy_choice(general: &Map<String, Value>) -> Option<PostScreenshotBehaviour> {
@@ -511,6 +508,22 @@ pub fn export_dir() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fresh, onboarded, started but not onboarded: the shared
+    /// existing-install test decides the first after-capture choice.
+    #[test]
+    fn after_capture_migration_follows_the_shared_install_test() {
+        for (name, general, existing) in store::install_profiles() {
+            let section = migrated_section(&Map::new(), &general).expect("written");
+            let after = Settings::parse(&section, None, false).after;
+            let expected = if existing {
+                AfterCapture::from_legacy(None)
+            } else {
+                AfterCapture::NEW_INSTALL
+            };
+            assert_eq!(after, expected, "{name}");
+        }
+    }
     use crate::store::SettingsEnum as _;
     use serde_json::json;
 
@@ -575,9 +588,9 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_older_choice_makes_an_install_existing_without_the_flags() {
+    fn a_stored_older_choice_is_kept_without_the_flags() {
         let general = map(json!({ "postScreenshotBehaviour": "copy" }));
-        assert!(existing_install(&general));
+        assert!(!existing_install(&general));
         let section = migrated_section(&Map::new(), &general).expect("written");
         let after = Settings::parse(&section, None, false).after;
         assert!(after.copy && !after.show_card, "{after:?}");

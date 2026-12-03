@@ -138,8 +138,7 @@ fn seed_section(section: &mut Map<String, Value>) -> bool {
     if section.get(LEGACY_SEEDED_KEY).and_then(Value::as_bool) == Some(true) {
         return false;
     }
-    let flag = |key: &str| section.get(key).and_then(Value::as_bool) == Some(true);
-    if flag("hasCompletedStartup") || flag("hasCompletedOnboarding") {
+    if store::is_existing_install(section) {
         let legacy = Settings::LEGACY;
         for (key, value) in [
             (BACKGROUND_KEY, Value::from(legacy.background.as_json())),
@@ -617,6 +616,16 @@ pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fresh, onboarded, started but not onboarded: the shared
+    /// existing-install test decides who keeps the bare window.
+    #[test]
+    fn window_defaults_follow_the_shared_install_test() {
+        for (name, mut general, existing) in crate::store::install_profiles() {
+            assert!(seed_section(&mut general), "{name}");
+            assert_eq!(general.contains_key(BACKGROUND_KEY), existing, "{name}");
+        }
+    }
     use serde_json::json;
 
     #[test]

@@ -314,7 +314,7 @@ pub fn migration(section: &Map<String, Value>, existing_user: bool) -> Option<Ma
 /// Runs [`migration`] against the store. Called at launch, before
 /// onboarding can mark a new install as started.
 pub fn migrate() {
-    let existing_user = store::has_completed_startup();
+    let existing_user = store::existing_install_now();
     store::update_store_section(SECTION, |section| {
         let Some(patch) = migration(section, existing_user) else {
             return false;
@@ -339,6 +339,17 @@ pub fn take_increment() -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Fresh, onboarded, started but not onboarded: the shared
+    /// existing-install test decides who keeps the old clipboard and sound.
+    #[test]
+    fn output_migration_follows_the_shared_install_test() {
+        for (name, general, existing) in store::install_profiles() {
+            let patch = migration(&Map::new(), store::is_existing_install(&general)).unwrap();
+            assert_eq!(patch.contains_key(CLIPBOARD_FORMAT), existing, "{name}");
+            assert_eq!(patch.contains_key(SHUTTER_SOUND), existing, "{name}");
+        }
+    }
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()

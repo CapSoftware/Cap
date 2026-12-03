@@ -767,3 +767,15 @@ fn launch_seeding_through_the_store_is_written_once() {
         assert!(later.freeze && !later.magnifier);
     }
 }
+
+/// Fresh, onboarded, started but not onboarded: the shared existing-install
+/// test decides whether the old picker's values are written out.
+#[test]
+fn capture_defaults_follow_the_shared_install_test() {
+    for (name, general, existing) in crate::store::install_profiles() {
+        let seeded = seeded_section(&serde_json::Map::new(), &general).expect("seeded once");
+        assert_eq!(seeded.contains_key(FREEZE_KEY), existing, "{name}");
+        assert_eq!(seeded.contains_key(MAGNIFIER_KEY), existing, "{name}");
+    }
+}
+
