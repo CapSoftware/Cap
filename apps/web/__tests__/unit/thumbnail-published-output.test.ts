@@ -80,7 +80,9 @@ describe("published edit thumbnails", () => {
 		expect(mocks.list).toHaveBeenCalledOnce();
 		expect(mocks.sign).toHaveBeenCalledWith(
 			`${prefix}screenshot/screen-capture.jpg`,
+			expect.objectContaining({ expiresIn: 7200 }),
 		);
+		expect(response.headers.get("Cache-Control")).toBe("private, max-age=300");
 	});
 	it("checks viewing access before resolving an internal thumbnail", async () => {
 		mocks.policy.mockResolvedValue(Exit.fail("Forbidden"));
