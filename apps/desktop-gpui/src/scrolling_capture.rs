@@ -235,6 +235,10 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         }
         _ => None,
     };
+    let target = match &region {
+        Some(region) if region.scale != 1. => region.snapped(target),
+        _ => target,
+    };
     if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
         close_other_picker(cx);
@@ -651,6 +655,27 @@ impl Region {
             local,
             scale,
         })
+    }
+
+    /// `target` on the region's whole points, so a scaled capture grabs
+    /// exactly what the backdrop leaves open and no edge of its dim.
+    fn snapped(&self, target: ScreenCaptureTarget) -> ScreenCaptureTarget {
+        match target {
+            ScreenCaptureTarget::Area { screen, .. } => ScreenCaptureTarget::Area {
+                screen,
+                bounds: scap_targets::bounds::LogicalBounds::new(
+                    scap_targets::bounds::LogicalPosition::new(
+                        self.local.x * self.scale,
+                        self.local.y * self.scale,
+                    ),
+                    scap_targets::bounds::LogicalSize::new(
+                        self.local.width * self.scale,
+                        self.local.height * self.scale,
+                    ),
+                ),
+            },
+            other => other,
+        }
     }
 
     fn global(&self) -> Rect {
@@ -3372,6 +3397,30 @@ mod tests {
             assert_eq!(bounds.size().height(), region.local.height * 2.);
             assert_eq!(bounds.size().width(), 2880.);
         }
+    }
+
+    #[test]
+    fn a_scaled_target_lands_on_the_regions_whole_points() {
+        // 2x, an area from odd pixels: the region rounds to whole points and
+        // the target follows it, so the backdrop's hole and the grab match.
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: rect(151., 100., 300., 201.),
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(301., 200.),
+                scap_targets::bounds::LogicalSize::new(600., 401.),
+            ),
+        };
+        let ScreenCaptureTarget::Area { bounds, .. } = region.snapped(target) else {
+            panic!("an area stays an area");
+        };
+        assert_eq!((bounds.position().x(), bounds.position().y()), (302., 200.));
+        assert_eq!((bounds.size().width(), bounds.size().height()), (600., 402.));
     }
 
     #[test]
