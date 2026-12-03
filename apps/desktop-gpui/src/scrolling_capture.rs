@@ -1783,7 +1783,7 @@ fn open(
                     height = trimmed.local.height,
                     "scrolling capture bar is not excluded from capture; the region ends above it"
                 );
-                let trimmed_status = status_top(display, trimmed.local, controls, false);
+                let trimmed_status = self::status_top(display, trimmed.local, controls, false);
                 session.update(cx, |session, _| {
                     session.region = trimmed;
                     session.target = trimmed_target;
