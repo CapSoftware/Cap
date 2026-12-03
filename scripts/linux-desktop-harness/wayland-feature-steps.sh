@@ -9,6 +9,9 @@
 #              clipboard;
 #   timer      the self-timer over another app's window: a click during the
 #              countdown goes through Cap's overlay to the window (GNOME);
+#   scroll     scrolling capture of another app's window, scrolled with the
+#              wheel through Cap's backdrop: the stitched image must be one
+#              unbroken run of the window's rows (GNOME);
 #   pin        a pinned screenshot shows its image exactly, moves when nudged
 #              and stays above a window opened after it (Plasma's layer
 #              shell; GNOME pins are normal windows).
@@ -276,6 +279,41 @@ else:
   fi
   result pin_layer "$(grep -ac 'pins open as normal windows' "$log")"
   stop
+fi
+
+if want scroll && [[ $kde == no ]]; then
+  GDK_BACKEND=wayland gjs -m "$here/scroll-window.js" >"$out/scroll-window.log" 2>&1 &
+  scroller=$!
+  sleep 3
+  read -r wx wy ww wh < <(python3 -c 'import json, sys; print(*json.loads(sys.argv[1] or "[0,0,0,0]"))' \
+    "$(shell_json "(w => { if (!w) return [0, 0, 0, 0]; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === 'Harness scroll'))")")
+  note "scroll window: $wx,$wy ${ww}x$wh"
+  python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store.setdefault("scrolling_capture", {})["guideShown"] = True
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  launch scroll CAP_GPUI_AUTO_SCROLLING="$((wx + 20)),$((wy + 80)),$((ww - 40)),400,done=30"
+  if wait_log "scrolling capture region chosen" 40; then
+    sleep 3
+    reference "$out/shots/scroll-running.png"
+    pointer "scroll $((wx + ww / 2)) $((wy + 280)) 40 450"
+    if wait_log "screenshot captured\|screenshot saved" 60; then
+      sleep 1
+      stitched=$(captured_png)
+      [[ -n $stitched ]] && cp "$stitched" "$out/shots/scroll.png"
+      rows=$(python3 "$here/scroll-rows.py" "$out/shots/scroll.png" 2>&1)
+      note "scroll rows: $rows"
+      result scroll "$rows"
+    else
+      result scroll "no-capture ($(grep -a 'scrolling capture' "$log" | tail -2 | cut -c1-160 | tr '\n' ' '))"
+    fi
+  else
+    result scroll "no-region ($(grep -a 'scrolling capture' "$log" | tail -1 | cut -c1-160))"
+  fi
+  stop
+  kill "$scroller" 2>/dev/null
 fi
 
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
