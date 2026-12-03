@@ -4736,7 +4736,11 @@ background = "Add background (B)"
 crop_resize = "Crop & Resize (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "Save and exit (⌘S)"
+failed = "Something went wrong saving your file."
 project = "Cap Project"
+redactions_detail = "To share a screenshot with sensitive data hidden, save it as an image instead."
+redactions_title = "Redactions will stay editable"
 save_as = "Save as…"
 save_as_tooltip = "Choose export location (⇧⌘S)"
 

@@ -169,6 +169,8 @@ pub struct CanvasUi {
     pub(crate) renderer_generation: u64,
     pub(crate) expand_checked: Option<u64>,
     pub(crate) edit_states: Vec<(u64, CanvasEdit)>,
+    /// The project and canvas edit as opened, for "any changes?".
+    pub(crate) opened: Option<(u64, CanvasEdit)>,
     pub(crate) pending_preset: Option<background::BackgroundPreset>,
     pub(crate) output: output::OutputState,
     pub(crate) settings: settings::EditorSettings,
@@ -199,6 +201,7 @@ impl CanvasUi {
             renderer_generation: 0,
             expand_checked: None,
             edit_states: Vec::new(),
+            opened: None,
             pending_preset: None,
             output: output::OutputState::default(),
             settings,
@@ -296,6 +299,11 @@ impl ScreenshotEditorWindow {
         self.canvas.info = canvas_info(&self.bundle);
         self.canvas.edit_states.clear();
         self.remember_canvas_state();
+        self.canvas.opened = self
+            .canvas
+            .info
+            .as_ref()
+            .map(|info| (apply::state_key(&self.project), info.edit.clone()));
         self.canvas.panel.alignment =
             background::Alignment::from_position(self.project.background.display_position.as_ref());
         self.canvas.panel.align_state = None;
@@ -372,6 +380,10 @@ impl ScreenshotEditorWindow {
                     self.copy_output(window, cx);
                     true
                 }
+                ("p", false, _) => {
+                    self.print_output(window, cx);
+                    true
+                }
                 ("u", false, _) => {
                     self.upload_output(window, cx);
                     true
@@ -417,6 +429,14 @@ impl ScreenshotEditorWindow {
             self.canvas.space_held = false;
             cx.notify();
         }
+    }
+
+    pub(crate) fn canvas_has_changes(&self) -> bool {
+        let canvas_changed = match (&self.canvas.opened, &self.canvas.info) {
+            (Some((_, edit)), Some(info)) => *edit != info.edit,
+            _ => false,
+        };
+        canvas_changed || self.history.can_undo() || self.annotation_state.gesture_active()
     }
 
     pub(crate) fn canvas_has_transparent_gaps(&self) -> bool {

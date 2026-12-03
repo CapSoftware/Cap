@@ -4734,7 +4734,11 @@ background = "Añadir fondo (B)"
 crop_resize = "Recortar y redimensionar (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "Guardar y salir (⌘S)"
+failed = "Algo salió mal al guardar tu archivo."
 project = "Proyecto de Cap"
+redactions_detail = "Para compartir una captura con datos sensibles ocultos, guárdala como imagen."
+redactions_title = "Las censuras seguirán siendo editables"
 save_as = "Guardar como…"
 save_as_tooltip = "Elegir ubicación de exportación (⇧⌘S)"
 

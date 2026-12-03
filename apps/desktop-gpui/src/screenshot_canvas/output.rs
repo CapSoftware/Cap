@@ -16,6 +16,7 @@ pub type PinHook = fn(PathBuf, &mut App);
 struct OutputHooks {
     save: Option<SaveImageHook>,
     pin: Option<PinHook>,
+    card: Option<CardHook>,
 }
 
 impl Global for OutputHooks {}
@@ -32,6 +33,32 @@ pub fn register_pin_hook(hook: PinHook, cx: &mut App) {
 
 pub(crate) fn save_hook(cx: &App) -> Option<SaveImageHook> {
     cx.try_global::<OutputHooks>().and_then(|hooks| hooks.save)
+}
+
+/// Let the screenshot card follow Done: thumbnail and file become the edit.
+#[allow(dead_code)]
+pub fn register_card_hook(hook: CardHook, cx: &mut App) {
+    cx.default_global::<OutputHooks>().card = Some(hook);
+}
+
+fn card_hook(cx: &App) -> Option<CardHook> {
+    cx.try_global::<OutputHooks>().and_then(|hooks| hooks.card)
+}
+
+/// Where Done writes the finished image inside the bundle.
+pub fn edited_path(bundle: &Path) -> PathBuf {
+    bundle.join("edited.png")
+}
+
+/// The image a card, history or pin should show for a capture: the last
+/// Done result, else the capture itself.
+#[allow(dead_code)]
+pub fn display_image(bundle: &Path) -> Option<PathBuf> {
+    let edited = edited_path(bundle);
+    if edited.is_file() {
+        return Some(edited);
+    }
+    crate::screenshot_editor::bundle_image_path(bundle)
 }
 
 pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
@@ -111,6 +138,18 @@ pub fn close_fade_progress(t: f64) -> f64 {
     let r1 = CLOSE_FADE_OMEGA * (-CLOSE_FADE_ZETA + root);
     let r2 = CLOSE_FADE_OMEGA * (-CLOSE_FADE_ZETA - root);
     (1. - (r2 * (r1 * t).exp() - r1 * (r2 * t).exp()) / (r2 - r1)).clamp(0., 1.)
+}
+
+/// A project keeps redactions editable, so the hidden content is still in
+/// the file; say so before writing one.
+fn confirm_editable_redactions() -> bool {
+    crate::platform::confirm_dialog(
+        tr::screenshot_canvas::save::redactions_title(),
+        tr::screenshot_canvas::save::redactions_detail(),
+        tr::common::save(),
+        tr::common::cancel(),
+        false,
+    )
 }
 
 fn default_save_dir() -> PathBuf {
@@ -277,6 +316,13 @@ pub fn parse_apple_color(text: &str) -> Option<[u8; 3]> {
 }
 
 impl ScreenshotEditorWindow {
+    fn has_redactions(&self) -> bool {
+        self.project
+            .annotations
+            .iter()
+            .any(|annotation| annotation.annotation_type == cap_project::AnnotationType::Mask)
+    }
+
     fn output_name(&self) -> String {
         self.bundle
             .file_stem()
@@ -322,40 +368,50 @@ impl ScreenshotEditorWindow {
     }
 
 
+    /// Done / ⌘S: the edit goes into the capture's own bundle (it stays the
+    /// editable project), the card is told, and the window closes in the
+    /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.output_name();
-        let bundle = self.bundle.clone();
-        // With the output settings deciding where it goes there is no dialog,
-        // and the window goes in the click's frame (motion row 55).
-        let hidden = save_hook(cx).is_some()
-            && self.export_tx.is_some()
-            && !self.canvas.output.busy
-            && !self.exporting;
-        if hidden && let Some(native) = super::window::fade_handle(window) {
+        self.commit_edit(window, cx, |this, _, window, cx| this.close_editor(window, cx));
+    }
+
+    fn commit_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
+            return;
+        }
+        if let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
+        self.pending_save().borrow_mut().flush();
+        let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
-                let saved = match cx.update(|_, cx| save_hook(cx)).ok().flatten() {
-                    Some(hook) => match cx.update(|_, cx| hook(image, Some(bundle), cx)) {
-                        Ok(task) => task.await.map(|path| path.is_some()),
-                        Err(_) => return,
-                    },
-                    None => save_with_panel(image, SaveFormat::Png, &name, cx).await,
-                };
-                this.update_in(cx, |this, window, cx| {
-                    if !matches!(saved, Ok(true))
-                        && let Some(native) = super::window::fade_handle(window)
-                    {
-                        native.set(1.);
-                    }
-                    match saved {
-                        Ok(true) => this.close_editor(window, cx),
-                        Ok(false) => {}
-                        Err(error) => {
-                            tracing::error!("saving the screenshot failed: {error}");
-                            this.toast_error(error, window, cx);
+                let target = edited_path(&bundle);
+                let written = cx
+                    .background_executor()
+                    .spawn(async move { write_image(&image, SaveFormat::Png, &target).map(|()| target) })
+                    .await;
+                this.update_in(cx, |this, window, cx| match written {
+                    Ok(path) => {
+                        if let (Some(hook), Some(original)) = (
+                            card_hook(cx),
+                            crate::screenshot_editor::bundle_image_path(&bundle),
+                        ) {
+                            hook(&original, &path, cx);
                         }
+                        then(this, path, window, cx);
+                    }
+                    Err(error) => {
+                        tracing::error!("saving the edited screenshot failed: {error}");
+                        if let Some(native) = super::window::fade_handle(window) {
+                            native.set(1.);
+                        }
+                        this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
                     }
                 })
                 .ok();
@@ -385,7 +441,11 @@ impl ScreenshotEditorWindow {
         if format == SaveFormat::Project {
             let bundle = self.bundle.clone();
             self.pending_save().borrow_mut().flush();
+            let redactions = self.has_redactions();
             cx.spawn_in(window, async move |this, cx| {
+                if redactions && !confirm_editable_redactions() {
+                    return;
+                }
                 let Some(dest) = crate::platform::save_file_panel_async(&format!("{name}.cap"), &["cap"], cx).await else {
                     return;
                 };
@@ -426,7 +486,11 @@ impl ScreenshotEditorWindow {
         let bundle = self.bundle.clone();
         if format == SaveFormat::Project {
             self.pending_save().borrow_mut().flush();
+            let redactions = self.has_redactions();
             cx.spawn_in(window, async move |this, cx| {
+                if redactions && !confirm_editable_redactions() {
+                    return;
+                }
                 let copied = cx
                     .background_executor()
                     .spawn(async move {
@@ -537,30 +601,48 @@ impl ScreenshotEditorWindow {
         self.share_screenshot(window, cx);
     }
 
+    /// Pin from the editor: saved like Done, pinned, and the editor closes.
     pub(crate) fn pin_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hook) = pin_hook(cx) else {
             return;
         };
+        self.commit_edit(window, cx, move |this, path, window, cx| {
+            hook(path, cx);
+            this.close_editor(window, cx);
+        });
+    }
+
+    /// ⌘P: the finished image through the system print panel.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn print_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_temp_png(&image, &name, "pin") })
+                    .spawn(async move { write_temp_png(&image, &name, "print") })
                     .await;
-                match written {
-                    Ok(path) => {
-                        cx.update(|_, cx| hook(path, cx)).ok();
+                let ns = this
+                    .update_in(cx, |_, window, _| crate::platform::ns_window(window))
+                    .ok()
+                    .flatten();
+                match (written, ns) {
+                    (Ok(path), Some(ns)) => {
+                        super::share_mac::print_image(&ns, &path);
                     }
-                    Err(error) => {
+                    (Err(error), _) => {
                         this.update_in(cx, |this, window, cx| this.toast_error(error, window, cx))
                             .ok();
                     }
+                    _ => {}
                 }
             })
             .detach();
         });
     }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn print_output(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     #[cfg(target_os = "macos")]
     pub(crate) fn share_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -655,6 +737,10 @@ impl ScreenshotEditorWindow {
         }
         if self.canvas.background_open {
             self.toggle_background_panel(window, cx);
+            return true;
+        }
+        if !self.canvas_has_changes() {
+            self.close_editor(window, cx);
             return true;
         }
         self.canvas.output.prompt_open = true;

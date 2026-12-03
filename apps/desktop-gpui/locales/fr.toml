@@ -4734,7 +4734,11 @@ background = "Ajouter un fond (B)"
 crop_resize = "Rogner et redimensionner (K)"
 
 [screenshot_canvas.save]
+done_tooltip = "Enregistrer et quitter (⌘S)"
+failed = "Un problème est survenu lors de l'enregistrement de votre fichier."
 project = "Projet Cap"
+redactions_detail = "Pour partager une capture en masquant des données sensibles, enregistrez-la plutôt comme image."
+redactions_title = "Les masquages resteront modifiables"
 save_as = "Enregistrer sous…"
 save_as_tooltip = "Choisir l'emplacement d'export (⇧⌘S)"
 

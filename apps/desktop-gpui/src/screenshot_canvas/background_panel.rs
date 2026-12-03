@@ -25,6 +25,26 @@ pub(crate) const PANEL_WIDTH: f32 = 250.;
 const PANEL_CLOSE: std::time::Duration = std::time::Duration::from_millis(252);
 const PANEL_CLOSE_CURVE: (f64, f64, f64, f64) = (0., 0.407, 0.739, 1.);
 
+/// The reference's first pick on a bare image: about 88 pt a side for a
+/// 600 x 300 shot (padding is a share of the longer side x 0.4), with a low
+/// shadow and small corners.
+const FIRST_PICK_PADDING: f64 = 36.7;
+const FIRST_PICK_SHADOW: f32 = 20.;
+const FIRST_PICK_ROUNDING: f64 = 8.;
+
+fn seed_first_background(project: &mut ProjectConfiguration) {
+    let background = &mut project.background;
+    if background.padding == 0. {
+        background.padding = FIRST_PICK_PADDING;
+        if background.shadow == 0. {
+            background.shadow = FIRST_PICK_SHADOW;
+        }
+        if background.rounding == 0. {
+            background.rounding = FIRST_PICK_ROUNDING;
+        }
+    }
+}
+
 /// A CSS cubic-bezier timing function at `x` in 0..1.
 pub fn cubic_bezier(curve: (f64, f64, f64, f64), x: f64) -> f64 {
     let (x1, y1, x2, y2) = curve;
@@ -179,6 +199,7 @@ impl ScreenshotEditorWindow {
                 if let Some(blur) = blur {
                     project.background.blur = blur;
                 }
+                seed_first_background(project);
                 Self::ensure_padding_for_background(project);
                 true
             },
@@ -1099,6 +1120,22 @@ impl ScreenshotEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_pick_pads_a_600_by_300_shot_about_88_points() {
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.;
+        project.background.shadow = 0.;
+        project.background.rounding = 0.;
+        seed_first_background(&mut project);
+        let side = 600. * project.background.padding / 100. * 0.4;
+        assert!((side - 88.).abs() < 1., "{side}");
+        assert!(project.background.shadow > 0. && project.background.shadow < 40.);
+        let mut padded = project.clone();
+        padded.background.padding = 12.;
+        seed_first_background(&mut padded);
+        assert_eq!(padded.background.padding, 12.);
+    }
 
     #[test]
     fn the_panel_closes_on_the_reference_curve() {

@@ -14,7 +14,7 @@
 //! - `save=<png|jpeg|webp|heic>:<dir>`: save without a dialog into `dir`
 //! - `panel`: toggle the background panel
 //! - `cancel`: leave Crop & Resize without cropping
-//! - `copy`, `done`: the bottom bar's Copy, and Done
+//! - `copy`, `done`, `escape`: the bottom bar's Copy, Done, and Esc
 //! - `wait=<ms>`: an extra pause before the next step
 //!
 //! With `EVLOG` set, each step appends `<host seconds> <step>` on the mach
@@ -48,6 +48,7 @@ pub enum Step {
     Cancel,
     Copy,
     Done,
+    Escape,
     Wait(u64),
 }
 
@@ -67,6 +68,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "cancel" => Step::Cancel,
                 "copy" => Step::Copy,
                 "done" => Step::Done,
+                "escape" => Step::Escape,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -94,18 +96,6 @@ pub fn parse(spec: &str) -> Vec<Step> {
             })
         })
         .collect()
-}
-
-/// Stands in for the output settings' save when a probe presses Done.
-fn harness_save(
-    image: image::RgbaImage,
-    _bundle: Option<PathBuf>,
-    cx: &mut gpui::App,
-) -> gpui::Task<Result<Option<PathBuf>, String>> {
-    cx.background_executor().spawn(async move {
-        let path = std::env::temp_dir().join("cap-canvas-harness-done.png");
-        super::output::write_image(&image, super::output::SaveFormat::Png, &path).map(|()| Some(path))
-    })
 }
 
 fn mark(step: &Step) {
@@ -149,9 +139,7 @@ impl ScreenshotEditorWindow {
         if steps.is_empty() {
             return;
         }
-        if steps.contains(&Step::Done) && super::output::save_hook(cx).is_none() {
-            super::output::register_save_hook(harness_save, cx);
-        }
+
         cx.spawn_in(window, async move |this, cx| {
             for step in steps {
                 if let Step::Wait(ms) = step {
@@ -228,6 +216,9 @@ impl ScreenshotEditorWindow {
             Step::Cancel => self.cancel_crop_mode(window, cx),
             Step::Copy => self.copy_output(window, cx),
             Step::Done => self.save_and_close(window, cx),
+            Step::Escape => {
+                self.escape_to_close(window, cx);
+            }
             Step::Wait(_) => {}
         }
         cx.notify();
