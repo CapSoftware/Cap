@@ -200,6 +200,10 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Countdown,
+    /// Settings › Screenshots: the self-timer interval and crosshair mode,
+    /// popups as the reference shows them.
+    ScreenshotTimer,
+    CrosshairMode,
     MainWindowStart,
     WindowCapture,
     PostDeletion,
@@ -1793,6 +1797,8 @@ impl SettingsWindow {
                     .map(|(value, label)| ui::MenuItem::new(label(), *value == current))
                     .collect()
             }
+            MenuKind::ScreenshotTimer => capture_section::timer_menu_items(),
+            MenuKind::CrosshairMode => capture_section::crosshair_menu_items(),
             MenuKind::MaxFps => {
                 let current =
                     shown_frame_rate(self.settings.studio_frame_rate(), frame_rate_ceiling());
@@ -1846,6 +1852,8 @@ impl SettingsWindow {
                     self.write_u32("recordingCountdown", *value, cx);
                 }
             }
+            MenuKind::ScreenshotTimer => capture_section::choose_timer(index, cx),
+            MenuKind::CrosshairMode => capture_section::choose_crosshair(index, cx),
             MenuKind::MaxFps => {
                 if let Some((rate, _)) = frame_rate_options(frame_rate_ceiling()).nth(index) {
                     self.select_studio_frame_rate(*rate, cx);
