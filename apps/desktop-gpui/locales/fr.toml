@@ -1853,14 +1853,6 @@ pixelate = "Pixeliser"
 stroke = "Contour"
 transparent = "Transparent"
 
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Classique ⋅4:3"
-square = "Carré ⋅1:1"
-tall = "Portrait ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Large ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "Le dégradé animé est rendu comme une image fixe dans les captures d'écran. Choisissez un autre arrière-plan pour le remplacer."
 blur_title = "Flou de l'arrière-plan"
@@ -1899,19 +1891,11 @@ too_large = "Les dimensions de l'image dépassent le maximum : {width}x{height}"
 upgrade_required = "Cette fonctionnalité nécessite une offre supérieure"
 upload_task = "La tâche d'envoi a échoué : {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Format d'image"
-more_actions = "Plus d'actions"
-
 [screenshot_editor.layers]
 empty = "Aucun calque pour l'instant"
 empty_hint = "Utilisez les outils ci-dessus pour ajouter des annotations"
 reorder_hint = "Glissez pour réorganiser • Haut = premier plan"
 title = "Calques"
-
-[screenshot_editor.menu]
-delete = "Supprimer"
-open_folder = "Ouvrir le dossier"
 
 [screenshot_editor.share]
 preparing = "Préparation de l'envoi"

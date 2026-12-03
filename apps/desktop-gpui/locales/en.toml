@@ -1855,14 +1855,6 @@ pixelate = "Pixelate"
 stroke = { text = "Stroke", context = "Outline colour of a shape annotation." }
 transparent = "Transparent"
 
-[screenshot_editor.aspect]
-auto = { text = "Auto", context = "Aspect ratio follows the image. Shown in an 80px button." }
-classic = "Classic ⋅4:3"
-square = "Square ⋅1:1"
-tall = "Tall ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Wide ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it."
 blur_title = "Background Blur"
@@ -1901,19 +1893,11 @@ too_large = { text = "Image dimensions exceed maximum: {width}x{height}", contex
 upgrade_required = "This feature requires an upgraded plan"
 upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
-[screenshot_editor.header]
-aspect_ratio = "Aspect Ratio"
-more_actions = "More Actions"
-
 [screenshot_editor.layers]
 empty = "No layers yet"
 empty_hint = "Use the tools above to add annotations"
 reorder_hint = "Drag to reorder • Top = front"
 title = "Layers"
-
-[screenshot_editor.menu]
-delete = "Delete"
-open_folder = "Open Folder"
 
 [screenshot_editor.share]
 preparing = "Preparing upload"

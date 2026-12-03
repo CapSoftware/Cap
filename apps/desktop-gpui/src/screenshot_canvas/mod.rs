@@ -167,10 +167,12 @@ pub(crate) enum CanvasAnchor {
     Share,
     MoveImage,
     SizeUnit,
+    /// The header's tool row, for layout checks.
+    Tools,
 }
 
 impl CanvasAnchor {
-    const ALL: [CanvasAnchor; 11] = [
+    const ALL: [CanvasAnchor; 12] = [
         CanvasAnchor::Zoom,
         CanvasAnchor::AddScreenshot,
         CanvasAnchor::SaveAs,
@@ -182,6 +184,7 @@ impl CanvasAnchor {
         CanvasAnchor::Share,
         CanvasAnchor::MoveImage,
         CanvasAnchor::SizeUnit,
+        CanvasAnchor::Tools,
     ];
 }
 

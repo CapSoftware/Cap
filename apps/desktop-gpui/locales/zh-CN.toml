@@ -1853,14 +1853,6 @@ pixelate = "像素化"
 stroke = "描边"
 transparent = "透明"
 
-[screenshot_editor.aspect]
-auto = "自动"
-classic = "经典 ⋅4:3"
-square = "方形 ⋅1:1"
-tall = "竖版 ⋅3:4"
-vertical = "竖屏 ⋅9:16"
-wide = "宽屏 ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "截图中的动态渐变会渲染为静态图像。选择其他背景即可替换。"
 blur_title = "背景模糊"
@@ -1899,19 +1891,11 @@ too_large = "图像尺寸超过上限：{width}x{height}"
 upgrade_required = "此功能需要升级套餐"
 upload_task = "上传任务失败：{error}"
 
-[screenshot_editor.header]
-aspect_ratio = "宽高比"
-more_actions = "更多操作"
-
 [screenshot_editor.layers]
 empty = "还没有图层"
 empty_hint = "使用上方的工具添加标注"
 reorder_hint = "拖动以重新排序 • 顶部 = 最前"
 title = "图层"
-
-[screenshot_editor.menu]
-delete = "删除"
-open_folder = "打开文件夹"
 
 [screenshot_editor.share]
 preparing = "正在准备上传"
