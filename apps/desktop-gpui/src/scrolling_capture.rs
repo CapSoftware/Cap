@@ -40,6 +40,9 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
+/// Done leaves everything on screen this long, then clears it in one frame,
+/// as the reference does (about 160 ms after the mouse-up).
+const DONE_HOLD: Duration = Duration::from_millis(95);
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
@@ -1833,6 +1836,13 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
 }
 
 fn cancel(cx: &mut App) {
+    // Done already took the capture; its panels go once it is held on screen.
+    let finishing = cx
+        .try_global::<SessionWindows>()
+        .is_some_and(|windows| windows.session.read(cx).phase == Phase::Finishing);
+    if finishing {
+        return;
+    }
     let Some(session) = close_windows(cx) else {
         return;
     };
@@ -1867,7 +1877,6 @@ fn done(cx: &mut App) {
         return;
     };
     let target = session.read(cx).target.clone();
-    close_windows(cx);
     let task = cx.background_executor().spawn(async move {
         let stitcher = worker.join().ok()?;
         let stitched = stitcher.finish()?;
@@ -1880,6 +1889,10 @@ fn done(cx: &mut App) {
             .map(image::DynamicImage::ImageRgb8)
     });
     cx.spawn(async move |cx| {
+        cx.background_executor().timer(DONE_HOLD).await;
+        cx.update(|cx| {
+            close_windows(cx);
+        });
         let image = task.await;
         cx.update(|cx| match image {
             Some(image) => crate::screenshot::save_captured(image, target, cx),
@@ -2333,18 +2346,15 @@ impl Render for Bar {
                             cx.defer(|cx| open_guide(GuideThen::StartCapture, None, cx));
                         }),
                 ),
-            Phase::Capturing | Phase::Finishing => row
-                .when(phase == Phase::Finishing, |this| this.opacity(0.6))
-                .child(cancel_button())
-                .child(
-                    bar_button(
-                        "scrolling-capture-done",
-                        "icons/check.svg",
-                        tr::scrolling_capture::done(),
-                        true,
-                    )
-                    .on_click(|_, _, cx| cx.defer(done)),
-                ),
+            Phase::Capturing | Phase::Finishing => row.child(cancel_button()).child(
+                bar_button(
+                    "scrolling-capture-done",
+                    "icons/check.svg",
+                    tr::scrolling_capture::done(),
+                    true,
+                )
+                .on_click(|_, _, cx| cx.defer(done)),
+            ),
         }
     }
 }
