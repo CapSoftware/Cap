@@ -144,6 +144,9 @@ fn capture_without_overlays(
     cx: &mut App,
 ) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
+    // As the overlays leave, not after the capture: the shutter follows the
+    // picker's exit by a frame or two, before the settle pause below.
+    crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);
     let automation_target = crate::automation::screenshot_target(&target);
     if options.remember_area {
         crate::capture_overlay::remember_previous_area(&target);
@@ -339,7 +342,6 @@ async fn capture_and_write(
         _ => image,
     };
 
-    crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);
     let capture_info = crate::screenshot_output::capture_info(&target);
     write_bundle(&target, image, capture_info, bare_window).await
 }

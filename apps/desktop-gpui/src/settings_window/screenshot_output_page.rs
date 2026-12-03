@@ -43,6 +43,11 @@ pub(crate) struct OutputPageState {
     /// When the caret last became solid; the blink phase counts from here.
     caret_origin: std::time::Instant,
     blink: Option<gpui::Task<()>>,
+    /// When the sheet was asked to open; its fade-in counts from here.
+    sheet_opened: std::time::Instant,
+    /// Reduce Motion was on as the sheet opened: it appears settled.
+    sheet_still: bool,
+    fade: Option<gpui::Task<()>>,
     _subscriptions: [gpui::Subscription; 1],
 }
 
@@ -122,7 +127,19 @@ impl OutputPageState {
             drop_at: None,
             caret_origin: std::time::Instant::now(),
             blink: None,
+            sheet_opened: std::time::Instant::now(),
+            sheet_still: false,
+            fade: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// How far into its entrance the sheet is.
+    fn sheet_elapsed(&self) -> std::time::Duration {
+        if self.sheet_still {
+            std::time::Duration::MAX
+        } else {
+            self.sheet_opened.elapsed()
         }
     }
 }
@@ -212,6 +229,83 @@ pub(crate) fn token_label(token: Token) -> &'static str {
     }
 }
 
+/// One leg of the sheet's entrance, timed from when it opens.
+struct SheetTween {
+    delay_ms: u64,
+    duration_ms: u64,
+    ease: (f32, f32, f32, f32),
+}
+
+impl SheetTween {
+    fn progress(&self, since_open: std::time::Duration) -> f32 {
+        let delay = std::time::Duration::from_millis(self.delay_ms);
+        let Some(running) = since_open.checked_sub(delay) else {
+            return 0.;
+        };
+        let t = running.as_secs_f32() / (self.duration_ms as f32 / 1000.);
+        if t >= 1. {
+            return 1.;
+        }
+        let (x1, y1, x2, y2) = self.ease;
+        cubic_bezier(x1, y1, x2, y2, t).clamp(0., 1.)
+    }
+
+    fn end_ms(&self) -> u64 {
+        self.delay_ms + self.duration_ms
+    }
+}
+
+/// The sheet fades in while it slides down from under the title bar, like a
+/// system sheet. Fitted per frame against the reference's `sheet.mov` (retake
+/// 7, SET-FN-026): opacity on `ease` from ~166 ms after mouse-down over
+/// ~302 ms, and 32.5 pt of travel on `ease-in-out` from ~178 ms over ~278 ms.
+/// The delays cover what Cap's click path does not already take.
+const SHEET_FADE: SheetTween = SheetTween {
+    delay_ms: 42,
+    duration_ms: 300,
+    ease: (0.25, 0.1, 0.25, 1.0),
+};
+const SHEET_SLIDE: SheetTween = SheetTween {
+    delay_ms: 32,
+    duration_ms: 280,
+    ease: (0.42, 0.0, 0.58, 1.0),
+};
+const SHEET_SLIDE_PT: f32 = 32.5;
+
+fn sheet_opacity(since_open: std::time::Duration) -> f32 {
+    SHEET_FADE.progress(since_open)
+}
+
+/// How far above its resting place the sheet still is.
+fn sheet_lift(since_open: std::time::Duration) -> f32 {
+    SHEET_SLIDE_PT * (1. - SHEET_SLIDE.progress(since_open))
+}
+
+fn bezier(a: f32, b: f32, s: f32) -> f32 {
+    let inv = 1. - s;
+    3. * inv * inv * s * a + 3. * inv * s * s * b + s * s * s
+}
+
+/// CSS `cubic-bezier`: solve x(s) = t by bisection, then return y(s).
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    let (mut low, mut high) = (0f32, 1f32);
+    let mut s = t;
+    for _ in 0..32 {
+        let x = bezier(x1, x2, s);
+        if (x - t).abs() < 1e-5 {
+            break;
+        }
+        if x < t {
+            low = s;
+        } else {
+            high = s;
+        }
+        s = (low + high) / 2.;
+    }
+    bezier(y1, y2, s)
+}
+
 /// The system text caret: 600 ms on, 400 ms off (MOTION-SPEC row 118).
 const CARET_ON_MS: u128 = 600;
 const CARET_PERIOD_MS: u128 = 1000;
@@ -257,7 +351,36 @@ impl SettingsWindow {
             .update(cx, |input, cx| input.set_text(start, cx));
         window.focus(&self.output.field_focus, cx);
         self.start_caret_blink(cx);
+        self.start_sheet_fade(cx);
         cx.notify();
+    }
+
+    /// Repaints every few milliseconds until the sheet's fade-in settles.
+    fn start_sheet_fade(&mut self, cx: &mut Context<Self>) {
+        self.output.sheet_opened = std::time::Instant::now();
+        self.output.sheet_still = cx.reduce_motion();
+        if self.output.sheet_still {
+            self.output.fade = None;
+            return;
+        }
+        let end =
+            std::time::Duration::from_millis(SHEET_FADE.end_ms().max(SHEET_SLIDE.end_ms()) + 20);
+        self.output.fade = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(8))
+                    .await;
+                let Ok(done) = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.output.sheet.is_none() || this.output.sheet_opened.elapsed() >= end
+                }) else {
+                    break;
+                };
+                if done {
+                    break;
+                }
+            }
+        }));
     }
 
     fn close_name_sheet(&mut self, commit: bool, cx: &mut Context<Self>) {
@@ -265,6 +388,7 @@ impl SettingsWindow {
             return;
         };
         self.output.blink = None;
+        self.output.fade = None;
         if commit {
             let template = if sheet.edit.text.trim().is_empty() {
                 naming::DEFAULT_TEMPLATE.to_string()
@@ -911,6 +1035,9 @@ impl SettingsWindow {
             .pt(px(15.))
             .pb(px(17.))
             .rounded(px(12.))
+            .relative()
+            .top(px(-sheet_lift(self.output.sheet_elapsed())))
+            .opacity(sheet_opacity(self.output.sheet_elapsed()))
             .bg(Hsla::from(theme.gray_2))
             .border_1()
             .border_color(theme.settings_border())
@@ -949,6 +1076,7 @@ impl SettingsWindow {
             )
             .child(div().mt(px(26.)).child(buttons));
 
+        let opacity = sheet_opacity(self.output.sheet_elapsed());
         div()
             .id("output-name-backdrop")
             .absolute()
@@ -956,7 +1084,7 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.35))
+            .bg(gpui::black().opacity(0.35 * opacity))
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1448,6 +1576,29 @@ mod tests {
             assert_eq!(offset_from_utf16(text, offset_to_utf16(text, offset)), offset);
         }
         assert_eq!(offset_to_utf16(text, 5), 3);
+    }
+
+    #[test]
+    fn the_sheet_fades_in_and_slides_down_into_place() {
+        use std::time::Duration;
+        let ms = |n| Duration::from_millis(n);
+        assert_eq!(sheet_opacity(ms(0)), 0.);
+        assert_eq!(sheet_opacity(ms(SHEET_FADE.delay_ms)), 0.);
+        assert_eq!(sheet_opacity(ms(SHEET_FADE.end_ms())), 1.);
+        assert_eq!(sheet_lift(ms(0)), SHEET_SLIDE_PT);
+        assert_eq!(sheet_lift(ms(SHEET_SLIDE.end_ms())), 0.);
+        let (mut opacity, mut lift) = (0., SHEET_SLIDE_PT);
+        for step in 0..=SHEET_FADE.end_ms().max(SHEET_SLIDE.end_ms()) {
+            let (o, l) = (sheet_opacity(ms(step)), sheet_lift(ms(step)));
+            assert!((0. ..=1.).contains(&o) && o >= opacity);
+            assert!((0. ..=SHEET_SLIDE_PT).contains(&l) && l <= lift);
+            (opacity, lift) = (o, l);
+        }
+        assert_eq!((opacity, lift), (1., 0.));
+        // Reduce Motion shows the sheet settled.
+        assert_eq!(sheet_opacity(Duration::MAX), 1.);
+        assert_eq!(sheet_lift(Duration::MAX), 0.);
+        assert!((cubic_bezier(0.42, 0., 0.58, 1., 0.5) - 0.5).abs() < 1e-3);
     }
 
     #[test]

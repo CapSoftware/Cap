@@ -33,7 +33,7 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 pub use settings::{ClipboardFormat, FileFormat, OutputSettings};
-pub use shutter::{ScreenshotSound, play_screenshot_sound};
+pub use shutter::{ScreenshotSound, play_screenshot_sound, prime_shutter, release_shutter};
 
 /// The sidecar every new capture writes into its bundle, so a file saved
 /// later is still named after the moment and window it was taken from.

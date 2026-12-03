@@ -2295,6 +2295,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         return;
     }
     crate::capture_overlay::entry_mark("overlays opened", cx);
+    if screenshot {
+        crate::screenshot_output::prime_shutter();
+    }
     hide_main_for_picker(cx);
 }
 
@@ -2650,6 +2653,7 @@ fn keep_arranged_windows(cx: &mut App) {
 pub fn dismiss_target_overlays(cx: &mut App) {
     crate::scrolling_capture::disarm_picker();
     crate::screenshot_canvas::combine::cancel_pending_capture(cx);
+    crate::screenshot_output::release_shutter();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
