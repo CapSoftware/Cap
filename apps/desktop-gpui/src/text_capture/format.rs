@@ -101,11 +101,10 @@ pub fn format_lines(lines: &[TextLine], keep_line_breaks: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
-    let line_pitch = line_pitch(&rows);
     let mut paragraphs: Vec<Vec<&Row>> = vec![vec![&rows[0]]];
     for pair in rows.windows(2) {
         let (previous, next) = (&pair[0], &pair[1]);
-        if starts_paragraph(previous, next, line_pitch) {
+        if starts_paragraph(previous, next, &rows) {
             paragraphs.push(Vec::new());
         }
         if let Some(paragraph) = paragraphs.last_mut() {
@@ -222,11 +221,27 @@ fn same_size(a: &Row, b: &Row) -> bool {
     !(measurable(a) && measurable(b)) || size_ratio(a, b) <= 1.3
 }
 
-/// The text's own line spacing: the tightest centre-to-centre step between
-/// neighbouring rows of the same size.
-fn line_pitch(rows: &[Row]) -> Option<f32> {
+/// The text size two neighbouring rows are judged at.
+fn pair_em(previous: &Row, next: &Row) -> f32 {
+    match (measurable(previous), measurable(next)) {
+        (true, true) => previous.em.min(next.em),
+        (true, false) => previous.em,
+        (false, true) => next.em,
+        (false, false) => previous.height.max(next.height) * 0.8,
+    }
+    .max(f32::EPSILON)
+}
+
+/// The line spacing of text this size: the tightest centre-to-centre step
+/// between neighbouring same-size rows of a similar size, so tightly set
+/// footnotes do not set the spacing body text is judged by.
+fn line_pitch_near(rows: &[Row], em: f32) -> Option<f32> {
     rows.windows(2)
         .filter(|pair| same_size(&pair[0], &pair[1]))
+        .filter(|pair| {
+            let size = pair_em(&pair[0], &pair[1]);
+            size.max(em) / size.min(em).max(f32::EPSILON) <= 1.3
+        })
         .map(|pair| pair[1].center - pair[0].center)
         .filter(|pitch| *pitch > 0.)
         .min_by(f32::total_cmp)
@@ -235,20 +250,16 @@ fn line_pitch(rows: &[Row]) -> Option<f32> {
 /// A paragraph starts at a change of text size (a heading), at a step clearly
 /// wider than the text's line spacing or wider than 2.2 ems outright, or at a
 /// line that starts more than 2 ems right of the one above (an indent).
-fn starts_paragraph(previous: &Row, next: &Row, line_pitch: Option<f32>) -> bool {
+fn starts_paragraph(previous: &Row, next: &Row, rows: &[Row]) -> bool {
     if !same_size(previous, next) {
         return true;
     }
-    let em = match (measurable(previous), measurable(next)) {
-        (true, true) => previous.em.min(next.em),
-        (true, false) => previous.em,
-        (false, true) => next.em,
-        (false, false) => previous.height.max(next.height) * 0.8,
-    }
-    .max(f32::EPSILON);
+    let em = pair_em(previous, next);
     let pitch = next.center - previous.center;
     let indent = next.left - previous.left;
-    pitch > em * 2.2 || line_pitch.is_some_and(|line| pitch > line * 1.35) || indent > em * 2.
+    pitch > em * 2.2
+        || line_pitch_near(rows, em).is_some_and(|line| pitch > line * 1.35)
+        || indent > em * 2.
 }
 
 fn join_line(mut joined: String, line: &str) -> String {
