@@ -2787,6 +2787,9 @@ mod mac {
         const K_EVENT_CLASS_KEYBOARD: u32 = 0x6b65_7962;
         const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
         const KVK_ESCAPE: u32 = 53;
+        const KVK_RETURN: u32 = 36;
+        const ESCAPE_ID: u32 = 1;
+        const RETURN_ID: u32 = 2;
         const SIGNATURE: u32 = 0x4361_7047;
         /// `kEventParamDirectObject` (`'----'`) / `typeEventHotKeyID` (`'hkid'`) /
         /// `eventNotHandledErr`.
@@ -2827,7 +2830,9 @@ mod mac {
 
         thread_local! {
             static ESCAPE_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
+            static RETURN_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
             static HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+            static RETURN_HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
             static HANDLER_INSTALLED: Cell<bool> = const { Cell::new(false) };
         }
 
@@ -2859,12 +2864,92 @@ mod mac {
             if status != 0 || pressed.signature != SIGNATURE {
                 return EVENT_NOT_HANDLED_ERR;
             }
-            ESCAPE_TX.with(|tx| {
+            let channel = if pressed.id == RETURN_ID {
+                &RETURN_TX
+            } else {
+                &ESCAPE_TX
+            };
+            channel.with(|tx| {
                 if let Some(sender) = tx.borrow().as_ref() {
                     let _ = sender.send(());
                 }
             });
             0
+        }
+
+        /// Return presses while [`register_return`] holds the key. Each call
+        /// replaces the previous stream.
+        pub fn return_events() -> flume::Receiver<()> {
+            let (tx, rx) = flume::unbounded();
+            RETURN_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+            rx
+        }
+
+        /// Register the global Return, for as long as a capture runs. It
+        /// takes Return from every app, so it is never held longer.
+        pub fn register_return() {
+            if !RETURN_HOTKEY.with(|slot| slot.get().is_null()) || !install_handler() {
+                return;
+            }
+            let id = EventHotKeyId {
+                signature: SIGNATURE,
+                id: RETURN_ID,
+            };
+            let mut hotkey = std::ptr::null_mut();
+            let status = unsafe {
+                RegisterEventHotKey(
+                    KVK_RETURN,
+                    0,
+                    id,
+                    GetEventDispatcherTarget(),
+                    0,
+                    &mut hotkey,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "RegisterEventHotKey(Return) failed");
+                return;
+            }
+            RETURN_HOTKEY.with(|slot| slot.set(hotkey));
+            tracing::info!("global Return hotkey registered");
+        }
+
+        pub fn unregister_return() {
+            let hotkey = RETURN_HOTKEY.with(|slot| slot.replace(std::ptr::null_mut()));
+            if hotkey.is_null() {
+                return;
+            }
+            unsafe {
+                let _ = UnregisterEventHotKey(hotkey);
+            }
+            tracing::info!("global Return hotkey unregistered");
+        }
+
+        fn install_handler() -> bool {
+            if HANDLER_INSTALLED.with(Cell::get) {
+                return true;
+            }
+            let spec = EventTypeSpec {
+                event_class: K_EVENT_CLASS_KEYBOARD,
+                event_kind: K_EVENT_HOT_KEY_PRESSED,
+            };
+            let mut handler_ref = std::ptr::null_mut();
+            let status = unsafe {
+                InstallEventHandler(
+                    GetEventDispatcherTarget(),
+                    escape_pressed,
+                    1,
+                    &spec,
+                    std::ptr::null_mut(),
+                    &mut handler_ref,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "InstallEventHandler failed; no global keys");
+                return false;
+            }
+            HANDLER_INSTALLED.with(|slot| slot.set(true));
+            true
         }
 
         /// The press stream. First call wires the channel; the handler itself
@@ -2882,31 +2967,13 @@ mod mac {
             if !HOTKEY.with(|slot| slot.get().is_null()) {
                 return;
             }
+            if !install_handler() {
+                return;
+            }
             unsafe {
-                let target = GetEventDispatcherTarget();
-                if !HANDLER_INSTALLED.with(Cell::get) {
-                    let spec = EventTypeSpec {
-                        event_class: K_EVENT_CLASS_KEYBOARD,
-                        event_kind: K_EVENT_HOT_KEY_PRESSED,
-                    };
-                    let mut handler_ref = std::ptr::null_mut();
-                    let status = InstallEventHandler(
-                        target,
-                        escape_pressed,
-                        1,
-                        &spec,
-                        std::ptr::null_mut(),
-                        &mut handler_ref,
-                    );
-                    if status != 0 {
-                        tracing::warn!(status, "InstallEventHandler failed; no global Escape");
-                        return;
-                    }
-                    HANDLER_INSTALLED.with(|slot| slot.set(true));
-                }
                 let id = EventHotKeyId {
                     signature: SIGNATURE,
-                    id: 1,
+                    id: ESCAPE_ID,
                 };
                 let mut hotkey = std::ptr::null_mut();
                 let status = RegisterEventHotKey(
@@ -2947,6 +3014,15 @@ mod mac {
     }
     pub fn unregister_escape_hotkey() {
         escape_hotkey::unregister();
+    }
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        escape_hotkey::return_events()
+    }
+    pub fn register_return_hotkey() {
+        escape_hotkey::register_return();
+    }
+    pub fn unregister_return_hotkey() {
+        escape_hotkey::unregister_return();
     }
 
     /// `performMiniaturize:` -- the selector muda gives the Window menu's
@@ -3827,6 +3903,11 @@ mod stub {
     }
     pub fn register_escape_hotkey() {}
     pub fn unregister_escape_hotkey() {}
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        flume::unbounded().1
+    }
+    pub fn register_return_hotkey() {}
+    pub fn unregister_return_hotkey() {}
     pub fn minimize_native(_native: &NativeWindow) {}
     pub fn window_is_minimized(_window: &Window) -> bool {
         false

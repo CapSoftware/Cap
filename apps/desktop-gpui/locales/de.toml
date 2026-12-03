@@ -4691,6 +4691,7 @@ guide_trouble_body = "Derzeit können folgende Umstände die scrollende Aufnahme
 guide_trouble_animation = "Wenn der ausgewählte Bereich Animationen oder Videos enthält."
 guide_trouble_straight = "Wenn du nicht genau vertikal oder horizontal scrollst."
 guide_trouble_fast = "Wenn du zu schnell scrollst."
+guide_trouble_up = "Wenn du beginnst, nach oben zu scrollen."
 next = "Weiter"
 start_capturing = "Aufnahme starten"
 grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicke auf Fertig, um das Bisherige zu sichern."

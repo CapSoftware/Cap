@@ -4691,6 +4691,7 @@ guide_trouble_body = "現在、次のような場合にスクロールキャプ�
 guide_trouble_animation = "選択範囲にアニメーションや動画が含まれているとき。"
 guide_trouble_straight = "完全に縦方向または横方向にスクロールしていないとき。"
 guide_trouble_fast = "速くスクロールしすぎたとき。"
+guide_trouble_up = "上方向にスクロールし始めたとき。"
 next = "次へ"
 start_capturing = "キャプチャを開始"
 grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"

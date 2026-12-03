@@ -4691,6 +4691,7 @@ guide_trouble_body = "Pour l'instant, les situations suivantes peuvent interromp
 guide_trouble_animation = "Lorsque la zone sélectionnée contient des animations ou des vidéos."
 guide_trouble_straight = "Lorsque vous ne faites pas défiler parfaitement à la verticale ou à l'horizontale."
 guide_trouble_fast = "Lorsque vous faites défiler trop vite."
+guide_trouble_up = "Lorsque vous commencez à faire défiler vers le haut."
 next = "Suivant"
 start_capturing = "Commencer la capture"
 grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur Terminé pour garder ce qui a été capturé."

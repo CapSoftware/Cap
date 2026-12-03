@@ -1342,6 +1342,7 @@ pub struct ScrollSession {
     status_top: Option<f64>,
     pointer: Option<(f64, f64)>,
     chip: Option<gpui::AnyWindowHandle>,
+    finish_on_return: Option<Task<()>>,
     _tick: Task<()>,
 }
 
@@ -1372,6 +1373,15 @@ impl ScrollSession {
                 self.worker = Some(worker);
                 self.phase = Phase::Capturing;
                 tracing::info!("scrolling capture started");
+                // Return finishes like Done while the capture runs, whatever
+                // app is frontmost.
+                let presses = platform::return_hotkey_events();
+                platform::register_return_hotkey();
+                self.finish_on_return = Some(cx.spawn(async move |_, cx| {
+                    if presses.recv_async().await.is_ok() {
+                        cx.update(done);
+                    }
+                }));
                 let session = cx.entity();
                 cx.defer(move |cx| open_capture_panels(session, cx));
             }
@@ -1550,6 +1560,7 @@ fn open(
             status_top,
             pointer: None,
             chip: None,
+            finish_on_return: None,
             _tick: tick,
         }
     });
@@ -1808,6 +1819,7 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
         .try_global::<SessionWindows>()
         .map(|current| (current.session.clone(), current.windows.clone()))?;
     cx.remove_global::<SessionWindows>();
+    platform::unregister_return_hotkey();
     for handle in windows {
         handle
             .update(cx, |_, window, _| window.remove_window())
@@ -2481,47 +2493,19 @@ impl Guide {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sketch {
-    InsideContent,
-    OverlapsEdge,
-    WholeWindow,
-    Down,
-    Sideways,
-    Diagonal,
-    Slow,
-    Fast,
-}
-
-impl Sketch {
-    fn works(self) -> bool {
-        matches!(
-            self,
-            Self::InsideContent | Self::Down | Self::Sideways | Self::Slow
-        )
-    }
-}
-
-fn guide_page(page: usize) -> (&'static str, Vec<&'static str>, Vec<Sketch>) {
+fn guide_page(page: usize) -> (&'static str, Vec<&'static str>) {
     match page {
         0 => (
             tr::scrolling_capture::guide_select_title(),
             vec![tr::scrolling_capture::guide_select_body()],
-            vec![
-                Sketch::InsideContent,
-                Sketch::OverlapsEdge,
-                Sketch::WholeWindow,
-            ],
         ),
         1 => (
             tr::scrolling_capture::guide_direction_title(),
             vec![tr::scrolling_capture::guide_direction_body()],
-            vec![Sketch::Down, Sketch::Sideways, Sketch::Diagonal],
         ),
         2 => (
             tr::scrolling_capture::scroll_slowly(),
             vec![tr::scrolling_capture::guide_preview_body()],
-            vec![Sketch::Slow, Sketch::Fast],
         ),
         _ => (
             tr::scrolling_capture::guide_trouble_title(),
@@ -2530,8 +2514,8 @@ fn guide_page(page: usize) -> (&'static str, Vec<&'static str>, Vec<Sketch>) {
                 tr::scrolling_capture::guide_trouble_animation(),
                 tr::scrolling_capture::guide_trouble_straight(),
                 tr::scrolling_capture::guide_trouble_fast(),
+                tr::scrolling_capture::guide_trouble_up(),
             ],
-            Vec::new(),
         ),
     }
 }
@@ -2572,122 +2556,10 @@ const GUIDE_BUTTON: gpui::Hsla = gpui::Hsla {
     a: 1.,
 };
 
-fn sketch_card(sketch: Sketch) -> gpui::Div {
-    let bar = |width: f32| {
-        div()
-            .h(px(5.))
-            .w(px(width))
-            .rounded_full()
-            .bg(gpui::hsla(0., 0., 0.75, 1.))
-    };
-    let fast = sketch == Sketch::Fast;
-    let content = div()
-        .absolute()
-        .left(px(26.))
-        .top(px(36.))
-        .w(px(98.))
-        .h(px(58.))
-        .p(px(8.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .bg(gpui::hsla(0., 0., 0.93, 1.))
-        .opacity(if fast { 0.85 } else { 1. })
-        .child(div().flex().gap(px(6.)).child(bar(18.)))
-        .child(
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(bar(24.))
-                .child(bar(14.))
-                .child(bar(14.)),
-        )
-        .child(div().flex().gap(px(6.)).child(bar(46.)))
-        .child(div().flex().gap(px(6.)).child(bar(14.)).child(bar(26.)));
-    let window = div()
-        .absolute()
-        .left(px(20.))
-        .top(px(18.))
-        .w(px(110.))
-        .h(px(84.))
-        .rounded(px(4.))
-        .bg(gpui::hsla(0., 0., 0.42, 1.))
-        .child(
-            div()
-                .flex()
-                .gap(px(3.))
-                .p(px(4.))
-                .child(div().size(px(4.)).rounded_full().bg(gpui::rgb(0xff5f57)))
-                .child(div().size(px(4.)).rounded_full().bg(gpui::rgb(0xfebc2e)))
-                .child(div().size(px(4.)).rounded_full().bg(gpui::rgb(0x28c840))),
-        );
-    let selection = |left: f32, top: f32, width: f32, height: f32| {
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            .border_2()
-            .border_color(gpui::hsla(0.62, 0.8, 0.62, 1.))
-    };
-    let arrow = |icon: &'static str| {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(svg().path(icon).size(px(22.)).text_color(gpui::black()))
-    };
-    let overlay = match sketch {
-        Sketch::InsideContent => Some(selection(26., 36., 98., 58.)),
-        Sketch::OverlapsEdge => Some(selection(22., 42., 104., 62.)),
-        Sketch::WholeWindow => Some(selection(16., 14., 118., 92.)),
-        Sketch::Down => Some(arrow("icons/arrow-down.svg")),
-        Sketch::Sideways => Some(arrow("icons/move-right.svg")),
-        Sketch::Diagonal => Some(arrow("icons/move.svg")),
-        Sketch::Slow | Sketch::Fast => None,
-    };
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(14.))
-        .child(
-            div()
-                .relative()
-                .w(px(SKETCH_SIZE.0))
-                .h(px(SKETCH_SIZE.1))
-                .rounded(px(8.))
-                .overflow_hidden()
-                .bg(gpui::hsla(0.6, 0.06, 0.24, 1.))
-                .child(window)
-                .child(content)
-                .children(overlay),
-        )
-        .child(
-            svg()
-                .path(if sketch.works() {
-                    "icons/circle-check.svg"
-                } else {
-                    "icons/circle-x.svg"
-                })
-                .size(px(20.))
-                .text_color(if sketch.works() {
-                    gpui::hsla(0.39, 0.5, 0.58, 1.)
-                } else {
-                    gpui::hsla(0.0, 0.7, 0.62, 1.)
-                }),
-        )
-}
-
-const SKETCH_SIZE: (f32, f32) = (150., 115.);
-
 impl Render for Guide {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = GuidePalette::for_appearance(window.appearance());
-        let (title, lines, sketches) = guide_page(self.page);
+        let (title, lines) = guide_page(self.page);
         let last = self.page + 1 == GUIDE_PAGES;
         let next = div()
             .id("scrolling-capture-guide-next")
@@ -2747,15 +2619,6 @@ impl Render for Guide {
                 .text_color(palette.body)
                 .child(lines[0])
         };
-        let sketches = (!sketches.is_empty()).then(|| {
-            div()
-                .w_full()
-                .mt(px(44.))
-                .flex()
-                .justify_center()
-                .gap(px(20.))
-                .children(sketches.into_iter().map(sketch_card))
-        });
         div()
             .size_full()
             .bg(gpui::linear_gradient(
@@ -2787,7 +2650,6 @@ impl Render for Guide {
                     )
                     .child(body),
             )
-            .children(sketches)
             .child(div().flex_1())
             .child(next)
     }
@@ -3054,14 +2916,12 @@ mod tests {
     #[test]
     fn every_guide_page_has_a_title_and_text() {
         for page in 0..GUIDE_PAGES {
-            let (title, lines, _) = guide_page(page);
+            let (title, lines) = guide_page(page);
             assert!(!title.is_empty());
             assert!(!lines.is_empty() && lines.iter().all(|line| !line.is_empty()));
         }
-        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 4);
-        assert_eq!(guide_page(0).2.len(), 3);
-        assert_eq!(guide_page(2).2.len(), 2);
-        assert!(guide_page(0).2[0].works() && !guide_page(0).2[1].works());
+        // Troubleshooting: the lead-in and four conditions.
+        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 5);
     }
 
     #[test]

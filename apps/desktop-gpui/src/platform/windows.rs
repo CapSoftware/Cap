@@ -801,6 +801,14 @@ pub fn register_escape_hotkey() {}
 
 pub fn unregister_escape_hotkey() {}
 
+pub fn return_hotkey_events() -> flume::Receiver<()> {
+    flume::unbounded().1
+}
+
+pub fn register_return_hotkey() {}
+
+pub fn unregister_return_hotkey() {}
+
 #[cfg(test)]
 mod tests {
     use super::{Rect, logical_to_physical, overlap_is_visible, physical_to_logical, to_rect};
