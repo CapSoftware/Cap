@@ -5,6 +5,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use super::zoom::ZoomTarget;
 use super::{CanvasAnchor, CanvasMenu};
 use crate::i18n::tr;
 use crate::screenshot_editor::{ExportStatus, ScreenshotEditorWindow};
@@ -14,11 +15,6 @@ use crate::ui;
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 52.;
 
 pub const ZOOM_PRESETS: [f32; 4] = [0.5, 1., 2., 4.];
-pub const ZOOM_STEP: f32 = 1.25;
-/// The highest fit-relative zoom the presets may ask for. A huge image fitted
-/// small on a 2x display needs more than the wheel's own limit to reach 400%.
-const MAX_PRESET_ZOOM: f32 = 64.;
-
 pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     let mut items = vec![
         ui::MenuItem::new(format!("{}    ⌘+", tr::screenshot_editor::zoom_in()), false),
@@ -36,56 +32,25 @@ pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     items
 }
 
-pub fn zoom_for_actual(actual: f32, fit_scale: f32, scale_factor: f32) -> f32 {
-    if fit_scale <= 0. || scale_factor <= 0. {
-        return 1.;
-    }
-    actual / (fit_scale * scale_factor)
-}
-
 pub fn actual_percent(zoom: f32, fit_scale: f32, scale_factor: f32) -> i32 {
     (zoom * fit_scale * scale_factor * 100.).round() as i32
 }
 
 impl ScreenshotEditorWindow {
-    pub(crate) fn step_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
-        let next = if zoom_in {
-            self.zoom * ZOOM_STEP
-        } else {
-            self.zoom / ZOOM_STEP
-        };
-        let next = next.clamp(0.1, MAX_PRESET_ZOOM.max(self.zoom));
-        let centre = self
-            .preview_geometry()
-            .map(|geometry| (geometry.size.0 / 2., geometry.size.1 / 2.))
-            .unwrap_or((0., 0.));
-        self.zoom_at_point(centre, next, cx);
-    }
-
-    pub(crate) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
-        self.zoom = 1.;
-        self.pan = (0., 0.);
-        cx.notify();
-    }
-
-    pub(crate) fn zoom_to_actual(&mut self, actual: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(geometry) = self.preview_geometry() else {
-            return;
-        };
-        self.zoom = zoom_for_actual(actual, geometry.fit_scale, window.scale_factor())
-            .clamp(0.1, MAX_PRESET_ZOOM);
-        self.pan = (0., 0.);
-        cx.notify();
-    }
-
     pub(crate) fn commit_zoom_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match index {
-            0 => self.step_zoom(true, cx),
-            1 => self.step_zoom(false, cx),
-            2 => self.zoom_to_fit(cx),
+            0 | 1 => {
+                let current = match self.canvas.zoom_target() {
+                    Some(ZoomTarget::Actual(actual)) => actual,
+                    _ => self.displayed_zoom(window).unwrap_or(1.),
+                };
+                let next = super::zoom::step_actual(current, index == 0);
+                self.zoom_to(ZoomTarget::Actual(next), None, window, cx);
+            }
+            2 => self.zoom_to(ZoomTarget::Fit, None, window, cx),
             other => {
                 if let Some(preset) = ZOOM_PRESETS.get(other - 3) {
-                    self.zoom_to_actual(*preset, window, cx);
+                    self.zoom_to(ZoomTarget::Actual(*preset), None, window, cx);
                 }
             }
         }
@@ -357,7 +322,7 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let busy = exporting || self.canvas.output.busy;
         let cell = self.canvas.anchor(CanvasAnchor::SaveAs);
-        vec![
+        let mut buttons = vec![
             super::anchored(
                 cell,
                 super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
@@ -371,6 +336,11 @@ impl ScreenshotEditorWindow {
                         this.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
                     }))),
             ),
+        ];
+        if !self.canvas.save_in_place {
+            return buttons;
+        }
+        buttons.push(
             div()
                 .id("screenshot-canvas-done-tip")
                 .tooltip(move |_window, cx| {
@@ -388,7 +358,8 @@ impl ScreenshotEditorWindow {
                         })),
                 )
                 .into_any_element(),
-        ]
+        );
+        buttons
     }
 
     pub(crate) fn render_canvas_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -411,14 +382,6 @@ impl ScreenshotEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zoom_presets_map_to_actual_pixels() {
-        assert_eq!(actual_percent(1., 0.5, 2.), 100);
-        assert!((zoom_for_actual(2., 0.5, 2.) - 2.).abs() < 1e-6);
-        assert!((zoom_for_actual(0.5, 0.25, 1.) - 2.).abs() < 1e-6);
-        assert_eq!(zoom_for_actual(1., 0., 2.), 1.);
-    }
 
     #[test]
     fn the_zoom_menu_matches_the_reference_rows() {

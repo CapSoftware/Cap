@@ -53,11 +53,11 @@ use crate::theme::LocaleFont as _;
 use crate::theme::Theme;
 use crate::ui;
 
-/// `ShowCapWindow::ScreenshotEditor`: 1240x800, min 800x600, resizable.
+/// `ShowCapWindow::ScreenshotEditor`: 1240x800 when the image size is unknown; min 990x420.
 pub const SCREENSHOT_EDITOR_WIDTH: f32 = 1240.;
 pub const SCREENSHOT_EDITOR_HEIGHT: f32 = 800.;
-pub const SCREENSHOT_EDITOR_MIN_WIDTH: f32 = 800.;
-pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 480.;
+pub const SCREENSHOT_EDITOR_MIN_WIDTH: f32 = 990.;
+pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 420.;
 
 /// `MAX_DIMENSION` (`screenshot_editor.rs:38` over there).
 const MAX_DIMENSION: u32 = 16_384;
@@ -76,7 +76,7 @@ const LAYERS_PANEL_WIDTH: f32 = 224.;
 const PREVIEW_PADDING: f32 = 20.;
 /// `clampZoom` (`Preview.tsx:193`).
 const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 4.;
+const MAX_ZOOM: f32 = 8.;
 /// `DEFAULT_BACKGROUND_SHADOW` (`BackgroundSettingsPopover.tsx:29`).
 const DEFAULT_BACKGROUND_SHADOW: f32 = 73.6;
 /// `solid-toast`'s default duration.
@@ -955,7 +955,7 @@ pub struct ScreenshotEditorWindow {
     pub(crate) zoom: f32,
     pub(crate) pan: (f32, f32),
     pub(crate) preview_area: BoundsCell,
-    viewport: BoundsCell,
+    pub(crate) viewport: BoundsCell,
     panning: Option<PanDrag>,
     /// The one cached checkerboard tile the preview paints under everything.
     checker: Option<Arc<RenderImage>>,

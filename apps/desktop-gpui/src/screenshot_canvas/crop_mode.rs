@@ -81,6 +81,8 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
 pub(crate) struct CropMode {
     composed: Option<Arc<RgbaImage>>,
     image: Option<Arc<RenderImage>>,
+    /// The image's edge colour, which the canvas around it takes.
+    backdrop: Option<Hsla>,
     image_task: Option<gpui::Task<()>>,
     composed_size: (u32, u32),
     quarter_turns: u8,
@@ -255,16 +257,18 @@ impl ScreenshotEditorWindow {
                 .background_executor()
                 .spawn(async move {
                     let composed = Arc::new(load_composed(&bundle, &edit)?);
+                    let backdrop = backdrop_color(&composed);
                     let image = compose_and_orient(composed.clone(), turns, flip_h, flip_v)?;
-                    Some((composed, image))
+                    Some((composed, image, backdrop))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(mode) = this.canvas.crop.as_mut()
-                    && let Some((composed, image)) = loaded
+                    && let Some((composed, image, backdrop)) = loaded
                 {
                     mode.composed = Some(composed);
                     mode.image = Some(image);
+                    mode.backdrop = Some(backdrop);
                     cx.notify();
                 }
             })
@@ -274,6 +278,7 @@ impl ScreenshotEditorWindow {
         self.canvas.crop = Some(CropMode {
             composed: None,
             image: None,
+            backdrop: None,
             image_task: Some(image_task),
             composed_size,
             quarter_turns: info.edit.quarter_turns,
@@ -909,7 +914,7 @@ impl ScreenshotEditorWindow {
             .min_w_0()
             .size_full()
             .overflow_hidden()
-            .bg(gpui::rgb(0x111111))
+            .bg(mode.backdrop.unwrap_or_else(|| gpui::rgb(0x111111).into()))
             .child(
                 gpui::canvas(
                     move |bounds, _window, cx| {
@@ -1275,6 +1280,20 @@ pub(crate) fn handle_glyph(handle: Handle) -> Vec<(f32, f32, f32, f32)> {
     }
 }
 
+/// The crop canvas around the image: the image's own edge colour, opaque, so
+/// the 55% dim over it reads like the dimmed image beside it.
+fn backdrop_color(image: &RgbaImage) -> Hsla {
+    let [r, g, b, a] = model::edge_color(image).0;
+    let alpha = f32::from(a) / 255.;
+    let channel = |value: u8| f32::from(value) / 255. * alpha + (0x11 as f32 / 255.) * (1. - alpha);
+    Hsla::from(gpui::Rgba {
+        r: channel(r),
+        g: channel(g),
+        b: channel(b),
+        a: 1.,
+    })
+}
+
 pub(crate) fn fill_label(fill: CanvasFill) -> &'static str {
     match fill {
         CanvasFill::Transparent => tr::screenshot_canvas::fill::transparent(),
@@ -1289,6 +1308,18 @@ pub(crate) fn fill_label(fill: CanvasFill) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backdrop_takes_the_image_edge_colour() {
+        let mut image = RgbaImage::from_pixel(40, 20, image::Rgba([243, 241, 235, 255]));
+        image.put_pixel(20, 10, image::Rgba([0, 0, 0, 255]));
+        let rgba = gpui::Rgba::from(backdrop_color(&image));
+        let byte = |value: f32| (value * 255.).round() as i32;
+        assert!((byte(rgba.r) - 243).abs() <= 1 && (byte(rgba.b) - 235).abs() <= 1);
+        let clear = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 0]));
+        let rgba = gpui::Rgba::from(backdrop_color(&clear));
+        assert_eq!(byte(rgba.r), 0x11);
+    }
 
     #[test]
     fn handles_draw_an_l_at_corners_and_a_bar_on_edges() {

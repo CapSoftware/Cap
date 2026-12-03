@@ -743,14 +743,12 @@ impl ScreenshotEditorWindow {
 
 
     pub(crate) fn escape_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.active_popover.is_some()
-            || self.menu.is_some()
-            || self.canvas.menu.is_some()
-            || self.selected_annotation.is_some()
-            || self.tool != crate::screenshot_annotations::Tool::Select
-        {
+        if self.menu.is_some() || self.canvas.menu.is_some() {
             return false;
         }
+        // A popover, a selection or an armed tool does not hold Esc back:
+        // only text editing (a focused input) and open menus take it first.
+        self.active_popover = None;
         if self.canvas.background_open {
             self.toggle_background_panel(window, cx);
             return true;

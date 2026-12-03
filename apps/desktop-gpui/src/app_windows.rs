@@ -8301,7 +8301,7 @@ pub fn screenshot_finished(
         // recording hands off to the video editor; `screenshot_editor_closed`
         // brings the main window back.
         cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-        open_screenshot_editor(png, cx);
+        open_screenshot_editor_without_done(png, cx);
         return;
     }
 
@@ -8368,6 +8368,16 @@ pub fn apply_preset_for_automation(
 /// Must be reached through `cx.defer` from anything inside an entity update:
 /// opening a window paints it synchronously and would double-lease the caller.
 pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, true, cx);
+}
+
+/// The editor straight after a capture or from a link: no card holds the
+/// image, so it offers Save as without Done.
+pub fn open_screenshot_editor_without_done(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, false, cx);
+}
+
+fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
         return;
@@ -8463,7 +8473,8 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         .screenshot_editors
         .push((key.clone(), handle));
     handle
-        .update(cx, |_, window, _| {
+        .update(cx, |view, window, _| {
+            view.canvas.save_in_place = done;
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),
