@@ -40,7 +40,6 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
-/// Frames in a row that can be followed before "Please slow down" goes.
 const CALM_FRAMES: u32 = 3;
 /// Done leaves everything on screen this long, then clears it in one frame,
 /// as the reference does (about 160 ms after the mouse-up).
@@ -64,10 +63,7 @@ const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
 pub(crate) const OVERLAY_EASE: (f32, f32, f32, f32) = (0.42, 0., 0.58, 1.);
-/// The longest the picker stays up after Start Capture when the session's
-/// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
-/// The longest the fade waits for the picker to be placed on screen.
 const PICKER_PLACEMENT: Duration = Duration::from_millis(150);
 /// The preview fades in on the curve fitted to the reference clip.
 const PREVIEW_FADE: Duration = Duration::from_millis(387);
