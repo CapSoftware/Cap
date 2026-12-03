@@ -230,6 +230,8 @@ pub(crate) struct Stack {
     /// window last went.
     note: Option<tips::Tip>,
     note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
+    /// The note's own height once it has drawn; until then `tips::HEIGHT`.
+    note_height: Option<f32>,
     /// Every card window is left out of screen captures (while recording).
     capture_excluded: bool,
     /// Where the pointer last was over the stack, in screen points.
@@ -1105,9 +1107,10 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
             }
             let placed = stack.placed?;
             let card = stack.card_rect(top, placed.bounds)?;
+            let height = stack.note_height.unwrap_or(tips::HEIGHT);
             Some((
                 tip,
-                tips::bounds_above(card, placed.work_area),
+                tips::bounds_above(card, placed.work_area, height),
                 placed.display_id,
             ))
         });
@@ -1124,14 +1127,30 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
         }
         (Some((tip, bounds, display_id)), None) => {
             let weak = model.downgrade();
-            let handle = tips::open(tip, bounds, display_id, excluded, move |cx| {
-                if let Some(model) = weak.upgrade() {
-                    model.update(cx, |stack, cx| {
-                        stack.note = None;
-                        cx.notify();
-                    });
-                }
-            }, cx);
+            let measured = model.downgrade();
+            let handle = tips::open(
+                tip,
+                bounds,
+                display_id,
+                excluded,
+                move |cx| {
+                    if let Some(model) = weak.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note = None;
+                            cx.notify();
+                        });
+                    }
+                },
+                move |height, cx| {
+                    if let Some(model) = measured.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note_height = Some(height);
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            );
             model.update(cx, |stack, _| {
                 stack.note_window = handle.map(|handle| (handle, bounds));
             });
@@ -2788,6 +2807,7 @@ impl Stack {
         }
         settings::mark_tip_shown(tip.key());
         self.note = Some(tip);
+        self.note_height = None;
         cx.notify();
     }
 
