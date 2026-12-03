@@ -771,29 +771,40 @@ struct AutoScroll {
     moved_since_post: bool,
     stuck: u32,
     lost_since: Option<Instant>,
+    calm_since: Option<Instant>,
 }
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
 /// Auto-Scroll gives up when the capture cannot find its place for this long.
 const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
+/// The next step waits until nothing has moved or been redrawn for this long:
+/// pages draw content that scrolled in a few frames late.
+const AUTO_QUIET: Duration = Duration::from_millis(250);
 
 impl AutoScroll {
-    fn see(&mut self, step: Step, now: Instant) {
+    fn see(&mut self, step: Step, repainted: bool, now: Instant) {
         match step {
             Step::Moved { .. } => {
                 self.moved_since_post = true;
                 self.stuck = 0;
                 self.lost_since = None;
+                self.calm_since = None;
             }
             Step::Still => {
-                if self.moved_since_post {
+                self.lost_since = None;
+                let calm = if repainted {
+                    *self.calm_since.insert(now)
+                } else {
+                    *self.calm_since.get_or_insert(now)
+                };
+                if self.moved_since_post && now.duration_since(calm) >= AUTO_QUIET {
                     self.posted_at = None;
                 }
-                self.lost_since = None;
             }
             Step::Lost => {
                 self.lost_since.get_or_insert(now);
+                self.calm_since = None;
             }
             Step::Started | Step::Full => self.lost_since = None,
         }
@@ -926,7 +937,7 @@ fn run_capture(
         if shared.auto.load(Ordering::Acquire) {
             cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
             let now = Instant::now();
-            auto.see(step, now);
+            auto.see(step, stitcher.repainted(), now);
             if auto.ended(now) || stitcher.is_full() {
                 shared.auto.store(false, Ordering::Release);
                 auto = AutoScroll::default();
@@ -3129,40 +3140,59 @@ mod tests {
     fn auto_scroll_waits_while_the_capture_is_lost() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
+        let moved = Step::Moved {
+            shift: 210,
+            added: 210,
+        };
         let mut auto = AutoScroll::default();
         assert!(auto.may_post());
+        auto.posted(at(0));
+        auto.see(moved, false, at(30));
+        auto.see(Step::Still, false, at(60));
+        assert!(!auto.may_post());
+        auto.see(Step::Still, false, at(320));
+        assert!(auto.may_post());
+        auto.posted(at(320));
+        // A blank frame while the browser draws: no more scrolling.
+        auto.see(Step::Lost, false, at(340));
+        assert!(!auto.may_post());
+        auto.see(Step::Lost, false, at(1100));
+        assert!(!auto.may_post() && !auto.ended(at(1100)));
+        // Found again: carries on once it is quiet.
+        auto.see(moved, false, at(1150));
+        auto.see(Step::Still, false, at(1180));
+        auto.see(Step::Still, false, at(1440));
+        assert!(auto.may_post() && !auto.ended(at(1440)));
+        // Lost for good: gives up after the limit.
+        auto.posted(at(1450));
+        auto.see(Step::Lost, false, at(1460));
+        assert!(!auto.ended(at(3400)));
+        auto.see(Step::Lost, false, at(3470));
+        assert!(auto.ended(at(3470)));
+    }
+
+    /// Rows that scrolled in are drawn a little later; the next step waits
+    /// until they are.
+    #[test]
+    fn auto_scroll_waits_for_the_page_to_finish_drawing() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut auto = AutoScroll::default();
         auto.posted(at(0));
         auto.see(
             Step::Moved {
                 shift: 210,
                 added: 210,
             },
-            at(30),
+            false,
+            at(20),
         );
-        auto.see(Step::Still, at(60));
-        assert!(auto.may_post());
-        auto.posted(at(60));
-        // A blank frame while the browser draws: no more scrolling.
-        auto.see(Step::Lost, at(80));
+        auto.see(Step::Still, false, at(40));
+        auto.see(Step::Still, true, at(160));
+        auto.see(Step::Still, false, at(300));
         assert!(!auto.may_post());
-        auto.see(Step::Lost, at(900));
-        assert!(!auto.may_post() && !auto.ended(at(900)));
-        // Found again: carries on.
-        auto.see(
-            Step::Moved {
-                shift: 210,
-                added: 210,
-            },
-            at(950),
-        );
-        auto.see(Step::Still, at(980));
-        assert!(auto.may_post() && !auto.ended(at(980)));
-        // Lost for good: gives up after the limit.
-        auto.posted(at(1000));
-        auto.see(Step::Lost, at(1010));
-        assert!(!auto.ended(at(2900)));
-        auto.see(Step::Lost, at(3020));
-        assert!(auto.ended(at(3020)));
+        auto.see(Step::Still, false, at(420));
+        assert!(auto.may_post());
     }
 
     #[gpui::test]
