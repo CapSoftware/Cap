@@ -4673,13 +4673,14 @@ clear_history = "履歴を消去..."
 clear_title = "キャプチャ履歴を消去しますか？"
 copy = "コピー"
 days_ago = { other = "{count}日前" }
+disabled = "キャプチャ履歴は無効です。"
 dont_ask = "確認しない"
 hours_ago = { other = "{count}時間前" }
 just_now = "たった今"
 keep_history = "履歴の保持"
 minutes_ago = { other = "{count}分前" }
 nothing_to_restore = "復元するファイルはありません..."
-open_editor = "エディタで開く..."
+open_editor = "注釈ツールを開く..."
 pin = "画面に固定"
 preview = "プレビュー"
 recordings = "録画"
