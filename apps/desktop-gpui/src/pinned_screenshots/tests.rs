@@ -429,45 +429,37 @@ fn close_to(actual: [f32; 3], expected: [f32; 3], tolerance: f32) -> bool {
 }
 
 #[test]
-fn control_fill_is_the_base_until_the_image_is_read_and_over_neutral_images() {
-    assert_eq!(tint::fill(None), tint::BASE);
-    assert!(close_to(
-        tint::fill(Some([247.5, 246.4, 243.2])),
-        tint::BASE,
-        0.01
-    ));
-    assert!(close_to(tint::fill(Some([255.; 3])), tint::BASE, 1.5));
+fn control_fill_is_neutral_until_the_image_is_read_and_over_neutral_images() {
+    assert_eq!(tint::fill(None), tint::fill(Some([255.; 3])));
+    assert_eq!(tint::target([247.5, 246.4, 243.2]), tint::BASE);
+    assert_eq!(tint::target([128.; 3]), tint::BASE);
+    assert_eq!(tint::target([0.; 3]), tint::BASE);
 }
 
 #[test]
-fn control_fill_takes_the_reference_tint_over_the_blue_test_image() {
-    // The averaged test image around the lock button, and the shift there
-    // that put Cap's lock button on the reference's measured colour.
-    let fill = tint::fill(Some([168.7, 185.7, 202.7]));
-    let shift = [-10.5, 0.6, -4.2];
-    assert!(close_to(
-        fill,
-        [
-            tint::BASE[0] + shift[0],
-            tint::BASE[1] + shift[1],
-            tint::BASE[2] + shift[2],
-        ],
-        0.3
-    ));
-}
-
-#[test]
-fn control_fill_shift_is_bounded_over_saturated_images() {
-    for colour in [[220., 30., 30.], [30., 200., 60.], [0., 0., 0.], [240., 210., 20.]] {
-        let fill = tint::fill(Some(colour));
-        let length = fill
-            .iter()
-            .zip(tint::BASE)
-            .map(|(fill, base)| (fill - base).powi(2))
-            .sum::<f32>()
-            .sqrt();
-        assert!(length <= 13.01, "{colour:?} shifted by {length}");
+fn control_fill_keeps_the_image_hue_over_saturated_images() {
+    // The reference's measured fills over solid red, green and yellow pins.
+    for (image, reference) in [
+        ([229., 57., 53.], [223., 208., 204.]),
+        ([67., 160., 71.], [207., 225., 204.5]),
+        ([253., 216., 53.], [223., 225., 203.]),
+    ] {
+        let fill = tint::target(image);
+        assert!(close_to(fill, reference, 3.5), "{image:?} gave {fill:?}");
     }
+    // Over yellow the fill is cream: blue is the weak channel, never red or
+    // green (no turn toward pink).
+    let cream = tint::target([253., 216., 53.]);
+    assert!(cream[2] < cream[0] - 15. && cream[2] < cream[1] - 15.);
+    assert!((cream[0] - cream[1]).abs() < 3.);
+}
+
+#[test]
+fn control_fill_tint_grows_with_saturation() {
+    let pale = tint::target([250., 235., 235.]);
+    let strong = tint::target([250., 60., 60.]);
+    assert!(tint::BASE[1] - pale[1] < tint::BASE[1] - strong[1]);
+    assert!(strong.iter().all(|value| (200. ..=230.).contains(value)));
 }
 
 #[test]

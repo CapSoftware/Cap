@@ -120,7 +120,9 @@ const BUTTON_INSET: f32 = 10.;
 /// Their clickable area: a 24 pt square 9 pt in, centred on the disc.
 const BUTTON_HIT: f32 = 24.;
 const BUTTON_HIT_INSET: f32 = 9.;
-const BADGE_SIZE: (f32, f32) = (35., 20.);
+/// The zoom badge pill around "100%", 12 pt from the top.
+const BADGE_SIZE: (f32, f32) = (49., 19.);
+const BADGE_TOP: f32 = 12.;
 const HANDLE_SIZE: (f32, f32) = (52., 22.);
 const HANDLE_INSET: f32 = 10.;
 /// The ✕ (8 pt) and padlock (12 pt) glyphs, at the reference's measured size.
@@ -1173,7 +1175,7 @@ pub struct PinView {
     /// The image, averaged, for the controls' tint; `None` until it is read.
     backdrop: Option<tint::Backdrop>,
     /// The fill of each control in the last frame: close, lock, handle.
-    fills: [gpui::Rgba; 3],
+    fills: [[f32; 3]; 3],
 }
 
 impl PinView {
@@ -1235,7 +1237,7 @@ impl PinView {
                 f32::from(frame.size.height),
             )),
             backdrop: None,
-            fills: [tint::rgba(tint::BASE); 3],
+            fills: [tint::fill(None); 3],
         };
         let source = view.png.clone();
         cx.spawn(async move |this, cx| {
@@ -1805,7 +1807,7 @@ impl PinView {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(self.fills[if left { 0 } else { 1 }])
+                    .bg(tint::rgba(self.fills[if left { 0 } else { 1 }]))
                     .child(
                         svg()
                             .path(icon)
@@ -1997,11 +1999,7 @@ impl Render for PinView {
             (pin.0 - button_centre, button_centre),
             (pin.0 / 2., pin.1 - HANDLE_INSET - HANDLE_SIZE.1 / 2.),
         ]
-        .map(|centre| {
-            tint::rgba(tint::fill(
-                self.backdrop.as_ref().map(|backdrop| backdrop.mean(centre, pin)),
-            ))
-        });
+        .map(|centre| tint::fill(self.backdrop.as_ref().map(|backdrop| backdrop.mean(centre, pin))));
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
@@ -2156,8 +2154,8 @@ impl Render for PinView {
                         .left_0()
                         .flex()
                         .opacity(0.002)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
                         .children(
                             [
                                 ("icons/pin-x.svg", CLOSE_GLYPH),
@@ -2183,7 +2181,7 @@ impl Render for PinView {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(self.fills[1])
+                        .bg(tint::rgba(self.fills[1]))
                         .child(
                             svg()
                                 .path("icons/pin-lock.svg")
@@ -2251,7 +2249,7 @@ impl Render for PinView {
                                         .w(px(HANDLE_SIZE.0))
                                         .h(px(HANDLE_SIZE.1))
                                         .rounded(px(6.))
-                                        .bg(self.fills[2])
+                                        .bg(tint::rgba(self.fills[2]))
                                         .tooltip(move |_, cx| {
                                             crate::ui::Tooltip::new(
                                                 &theme,
@@ -2276,7 +2274,7 @@ impl Render for PinView {
                                                 .top(px(6.))
                                                 .w(px(6.))
                                                 .h(px(10.))
-                                                .text_color(gpui::rgb(0xA0A0A4))
+                                                .text_color(tint::shade(self.fills[2], 0.72))
                                         }))
                                         .child(
                                             svg()
@@ -2286,7 +2284,7 @@ impl Render for PinView {
                                                 .top(px(5.))
                                                 .w(px(9.))
                                                 .h(px(12.))
-                                                .text_color(gpui::rgb(0x3F3F42)),
+                                                .text_color(tint::shade(self.fills[2], 0.297)),
                                         ),
                                 ),
                         )
@@ -2297,7 +2295,7 @@ impl Render for PinView {
                     div()
                         .absolute()
                         .opacity(badge_alpha)
-                        .top(px(BUTTON_INSET + (BUTTON_SIZE - BADGE_SIZE.1) / 2.))
+                        .top(px(BADGE_TOP))
                         .left_0()
                         .right_0()
                         .flex()
@@ -2306,15 +2304,18 @@ impl Render for PinView {
                             div()
                                 .min_w(px(BADGE_SIZE.0))
                                 .h(px(BADGE_SIZE.1))
-                                .px(px(6.))
+                                .px(px(9.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded_full()
-                                .bg(gpui::hsla(0., 0., 1., 0.13))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(gpui::white())
+                                // A white lift over the image, not the
+                                // buttons' material; the text lets a little of
+                                // the image through too.
+                                .bg(gpui::hsla(0., 0., 1., 0.11))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::hsla(0., 0., 1., 0.865))
                                 .child(tr::pinned_screenshots::zoom_badge(percent)),
                         ),
                 )
