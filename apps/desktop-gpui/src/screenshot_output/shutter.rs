@@ -127,6 +127,33 @@ struct Clip {
 }
 
 fn clip(sound: ShutterSound) -> anyhow::Result<Clip> {
+    untrimmed(sound).map(without_lead_in)
+}
+
+/// Cap's cue opens on ~143 ms of near-silence before its click, and a shutter
+/// has to land on the click. Playback starts 2 ms before the first sample
+/// within 40 dB of the peak.
+fn without_lead_in(mut clip: Clip) -> Clip {
+    const KEPT_MS: usize = 2;
+    let channels = usize::from(clip.channels.max(1));
+    let peak = clip
+        .samples
+        .iter()
+        .fold(0f32, |peak, sample| peak.max(sample.abs()));
+    let Some(first) = clip
+        .samples
+        .iter()
+        .position(|sample| sample.abs() > peak * 0.01)
+    else {
+        return clip;
+    };
+    let kept = clip.rate as usize * KEPT_MS / 1000 * channels;
+    let start = (first / channels * channels).saturating_sub(kept);
+    clip.samples.drain(..start);
+    clip
+}
+
+fn untrimmed(sound: ShutterSound) -> anyhow::Result<Clip> {
     match sound {
         ShutterSound::Classic => decoded(CUE),
         ShutterSound::SystemDefault => {
@@ -212,18 +239,8 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
     })
 }
 
-/// Unprimed: Cap's cue streams as it decodes, as it always has, so nothing
-/// waits on a whole decode before the first sample.
 fn play_through(handle: &rodio::OutputStreamHandle, sound: ShutterSound) -> anyhow::Result<()> {
-    let sink = rodio::Sink::try_new(handle)?;
-    let streams_cue = sound == ShutterSound::Classic
-        || (sound == ShutterSound::SystemDefault && !cfg!(target_os = "macos"));
-    if streams_cue {
-        sink.append(rodio::Decoder::new(std::io::Cursor::new(CUE))?);
-        sink.sleep_until_end();
-    } else {
-        play_clip(&sink, clip(sound)?);
-    }
+    play_clip(&rodio::Sink::try_new(handle)?, clip(sound)?);
     Ok(())
 }
 
@@ -277,6 +294,10 @@ pub fn prime_shutter() {
     }
 }
 
+/// The shutter is asked for as the overlays close, and they leave the screen a
+/// couple of frames later. It follows them out by about a frame (OUT-014).
+const AFTER_OVERLAYS_CLOSE: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Waits for the shutter on an output that is already running, with the
 /// expected sound decoded, so playing is only starting samples.
 fn primed_output(
@@ -284,35 +305,6 @@ fn primed_output(
     waiting: std::sync::mpsc::Receiver<ShutterSound>,
     until: std::time::Instant,
 ) {
-    let wait = || waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
-
-    // AVAudioEngine starts a scheduled buffer within the device's own
-    // latency; rodio's output took over 100 ms longer.
-    #[cfg(target_os = "macos")]
-    match clip(expected)
-        .map_err(|error| error.to_string())
-        .and_then(|clip| native::Output::prepare(&clip))
-    {
-        Ok(mut output) => {
-            tracing::info!(shutter = ?expected, "shutter output primed");
-            // Released or expired pickers drop the sender and end the wait.
-            let Ok(sound) = wait() else {
-                return;
-            };
-            if sound == expected {
-                tracing::info!(?sound, "shutter plays through the primed output");
-                if let Err(error) = output.play() {
-                    tracing::warn!(?sound, %error, "shutter sound unavailable");
-                }
-            } else {
-                drop(output);
-                play(sound);
-            }
-            return;
-        }
-        Err(error) => tracing::warn!(%error, "native shutter output unavailable"),
-    }
-
     let ready = crate::app_sounds::open_output()
         .map_err(anyhow::Error::from)
         .and_then(|(stream, handle)| {
@@ -328,7 +320,9 @@ fn primed_output(
     };
     tracing::info!(shutter = ?expected, "shutter output primed");
     // Released or expired pickers drop the sender and end the wait.
-    let Ok(sound) = wait() else {
+    let Ok(sound) =
+        waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+    else {
         return;
     };
     let clip = if sound == expected {
@@ -338,97 +332,11 @@ fn primed_output(
     };
     match clip {
         Ok(clip) => {
+            std::thread::sleep(AFTER_OVERLAYS_CLOSE);
             tracing::info!(?sound, "shutter plays through the primed output");
             play_clip(&sink, clip);
         }
         Err(error) => tracing::warn!(?sound, %error, "shutter sound unavailable"),
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod native {
-    use cidre::{av, objc};
-
-    /// A running engine with the shutter already in a buffer.
-    pub struct Output {
-        engine: cidre::arc::R<av::AudioEngine>,
-        player: cidre::arc::R<av::AudioPlayerNode>,
-        buffer: cidre::arc::R<av::AudioPcmBuf>,
-        duration: std::time::Duration,
-    }
-
-    impl Drop for Output {
-        fn drop(&mut self) {
-            let _ = objc::try_catch(|| {
-                self.player.stop();
-                self.engine.stop();
-            });
-        }
-    }
-
-    impl Output {
-        pub fn prepare(clip: &super::Clip) -> Result<Self, String> {
-            objc::try_catch(|| Self::prepare_inner(clip))
-                .map_err(|error| format!("shutter output exception: {error:?}"))?
-        }
-
-        fn prepare_inner(clip: &super::Clip) -> Result<Self, String> {
-            let channels = usize::from(clip.channels);
-            if channels == 0 || clip.rate == 0 || clip.samples.is_empty() {
-                return Err("empty shutter sound".into());
-            }
-            let frames =
-                u32::try_from(clip.samples.len() / channels).map_err(|error| error.to_string())?;
-            let format = av::AudioFormat::standard_with_sample_rate_and_channels(
-                f64::from(clip.rate),
-                u32::from(clip.channels),
-            )
-            .ok_or("could not describe the shutter's format")?;
-            let mut buffer = av::AudioPcmBuf::with_format(&format, frames)
-                .ok_or("could not allocate the shutter's buffer")?;
-            buffer
-                .set_frame_len(frames)
-                .map_err(|error| format!("{error:?}"))?;
-            for channel in 0..channels {
-                let target = buffer
-                    .data_f32_mut_at(channel)
-                    .ok_or("could not write the shutter's samples")?;
-                for (frame, sample) in target.iter_mut().enumerate() {
-                    *sample = clip.samples[frame * channels + channel];
-                }
-            }
-            let mut output = Output {
-                engine: av::AudioEngine::new(),
-                player: av::AudioPlayerNode::new(),
-                buffer,
-                duration: std::time::Duration::from_secs_f64(
-                    f64::from(frames) / f64::from(clip.rate),
-                ),
-            };
-            output.engine.attach_node(&output.player);
-            let mixer = output.engine.main_mixer_node().retained();
-            output
-                .engine
-                .connect_node_to_node(&output.player, &mixer, Some(&format));
-            output.engine.prepare();
-            output
-                .engine
-                .start()
-                .map_err(|error| format!("{error:?}"))?;
-            Ok(output)
-        }
-
-        /// Starts the shutter and returns once it has played out.
-        pub fn play(&mut self) -> Result<(), String> {
-            let Self { player, buffer, .. } = self;
-            objc::try_catch(|| {
-                player.schedule_buf_ch_block(buffer, None);
-                player.play();
-            })
-            .map_err(|error| format!("shutter playback exception: {error:?}"))?;
-            std::thread::sleep(self.duration + std::time::Duration::from_millis(200));
-            Ok(())
-        }
     }
 }
 
@@ -517,6 +425,53 @@ mod tests {
         let clip = clip(ShutterSound::Classic).unwrap();
         assert!(clip.channels > 0 && clip.rate > 0);
         assert!(clip.samples.iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn the_classic_shutter_starts_on_its_click() {
+        let whole = untrimmed(ShutterSound::Classic).unwrap();
+        let trimmed = clip(ShutterSound::Classic).unwrap();
+        let channels = usize::from(trimmed.channels);
+        let ms = |samples: usize| samples / channels * 1000 / trimmed.rate as usize;
+        let peak = trimmed.samples.iter().fold(0f32, |p, s| p.max(s.abs()));
+        let loud = |samples: &[f32]| samples.iter().position(|s| s.abs() > peak * 0.5).unwrap();
+        assert!(
+            ms(loud(&whole.samples)) > 100,
+            "the cue no longer has a lead-in"
+        );
+        assert!(
+            ms(loud(&trimmed.samples)) <= 5,
+            "the click starts {} ms in",
+            ms(loud(&trimmed.samples))
+        );
+        assert_eq!(
+            whole.samples.len() - trimmed.samples.len(),
+            loud(&whole.samples) - loud(&trimmed.samples)
+        );
+    }
+
+    #[test]
+    fn lead_in_trimming_keeps_two_ms_and_whole_frames() {
+        let mut pcm = vec![0.001f32; 2 * 1000];
+        pcm.extend([0.5, -0.5, 0.25, -0.25]);
+        let clip = without_lead_in(Clip {
+            channels: 2,
+            rate: 1000,
+            samples: pcm,
+        });
+        assert_eq!(clip.samples.len(), 4 + 2 * 2);
+        assert_eq!(&clip.samples[4..], &[0.5, -0.5, 0.25, -0.25]);
+        let silent = without_lead_in(Clip {
+            channels: 1,
+            rate: 1000,
+            samples: vec![0.; 10],
+        });
+        assert_eq!(silent.samples.len(), 10);
+        let synthesized = clip(ShutterSound::Pop).unwrap();
+        assert_eq!(
+            synthesized.samples.len(),
+            samples(ShutterSound::Pop).unwrap().len()
+        );
     }
 
     fn aiff(channels: u16, bits: u16, rate: [u8; 10], pcm: &[u8]) -> Vec<u8> {
