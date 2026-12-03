@@ -3532,4 +3532,39 @@ mod tests {
         assert_eq!(overlap(&prefix, &beside), 0.0);
     }
 
+    #[test]
+    fn a_line_keeps_the_categories_of_every_finding_it_had() {
+        // A fresh read is compared with the categories its line was found
+        // with over its whole life, kept as findings are added.
+        let mut scan = Scan::new(0, 1000, 500, 960);
+        scan.identities.push(Identity::default());
+        for text in ["mail jane.roe@example.com", "call 415-555-0132"] {
+            scan.readings.push(Reading {
+                text: text.into(),
+                spans: Vec::new(),
+                own: classify_line(text),
+                cut_left: false,
+                cut_right: false,
+                confidence: 0.95,
+            });
+            scan.live = vec![Live {
+                identity: 0,
+                rect: Rect::new(100.0, 100.0, 300.0, 20.0),
+                reading: scan.readings.len() as u32 - 1,
+                state: LineState::Touched,
+            }];
+            scan.classify_around(&[0]);
+        }
+        let walked = scan.identities[0]
+            .findings
+            .values()
+            .flatten()
+            .map(|f| f.category)
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            walked,
+            HashSet::from([RedactCategory::Email, RedactCategory::Phone])
+        );
+        assert_eq!(scan.identities[0].categories, walked);
+    }
 }
