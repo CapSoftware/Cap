@@ -21,6 +21,7 @@ app.connect("activate", () => {
 	let clicked = false;
 	const click = new Gtk.GestureClick();
 	click.connect("pressed", () => {
+		print("target window clicked");
 		clicked = true;
 		area.queue_draw();
 	});

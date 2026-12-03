@@ -3265,6 +3265,13 @@ fn open_overlay(
             tracing::warn!(%capture_display_id, "could not match capture display to a Wayland output");
             return;
         };
+        tracing::info!(
+            capture_display_id = %display.id(),
+            uuid = ?display.raw_handle().wayland_uuid(),
+            output = ?matched.id(),
+            output_uuid = ?matched.uuid().ok(),
+            "picker overlay opens on its Wayland output"
+        );
         Some(matched)
     } else {
         None

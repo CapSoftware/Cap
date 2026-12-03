@@ -173,6 +173,15 @@ fi
 
 if want timer && [[ $kde == no ]]; then
   capture_settings '{"freezeScreen": true, "showMagnifier": false, "selfTimerSeconds": 3}'
+  # Control: with nothing over it, the harness click reaches the window.
+  GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-control.log" 2>&1 &
+  target=$!
+  sleep 3
+  pointer "click-at 993 556"
+  sleep 1
+  result timer_control_click "$(grep -c 'target window clicked' "$out/target-control.log")"
+  kill "$target" 2>/dev/null
+  sleep 1
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-window.log" 2>&1 &
   target=$!
   sleep 3
@@ -193,6 +202,7 @@ if want timer && [[ $kde == no ]]; then
       centre=$(python3 "$here/pixel.py" "$out/shots/timer.png" 0.5 0.5)
       note "timer capture centre: $centre"
       result timer_click_reached_window "$([[ $centre == "0,204,0" ]] && echo yes || echo "no ($centre)")"
+      result timer_window_saw_click "$(grep -c 'target window clicked' "$out/target-window.log")"
     else
       result timer_click_reached_window no-capture
     fi
@@ -290,8 +300,15 @@ print(f"{d[-1] / max(len(b), 1):.4f}")' "$got" "$want_text")"
           --method org.gnome.Shell.Eval "imports.gi.St.Clipboard.get_default().get_text(imports.gi.St.ClipboardType.CLIPBOARD, (_, text) => { global._capClip = text || ''; })" \
           >/dev/null 2>&1
         sleep 1
-        clip=$(shell_json "global._capClip || ''" | tr -s ' \n' ' ' | sed 's/ *$//')
-        note "text clipboard: $clip"
+        clip=$(shell_json "global._capClip || ''" | python3 -c 'import json, sys
+text = sys.stdin.read().strip()
+try:
+    text = json.loads(text)
+except ValueError:
+    pass
+print(" ".join(text.split()))')
+        types=$(shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)")
+        note "text clipboard: $clip (types $types)"
         result text_clipboard "$([[ -n $clip && $clip != placeholder ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo empty)"
       else
         result text_clipboard not-recognised
