@@ -1497,7 +1497,11 @@ fn open_panel<V: Render + 'static>(
         close(cx);
         return None;
     };
-    platform::set_window_capture_hidden(&native, true);
+    // macOS grabs frames from beneath the backdrop, so the panels stay
+    // visible to screen recordings there, as the rest of the screen does.
+    if !IN_REGION_PANELS {
+        platform::set_window_capture_hidden(&native, true);
+    }
     if !takes_mouse && !platform::set_window_click_through(&native, true) {
         tracing::warn!("scrolling capture panel could not let the mouse through");
         close(cx);
