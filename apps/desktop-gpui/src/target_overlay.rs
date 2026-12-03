@@ -3920,8 +3920,12 @@ impl OverlayWindow {
         };
 
         if let Some(shown) = shown {
-            root = root.child(self.render_crop_region(shown, editable));
-            if interactive && self.drag.is_some() {
+            // Drawing under the All-In-One HUD shows a bare cut-out: no
+            // handles, size label or grid.
+            let hud = self.all_in_one_shown(cx);
+            let hud_drawing = hud && matches!(self.drag, Some(AreaDrag::Draw { .. }));
+            root = root.child(self.render_crop_region(shown, editable && !hud_drawing));
+            if interactive && self.drag.is_some() && !hud {
                 root = root
                     .child(render_thirds(shown))
                     .child(self.render_area_size(shown));
@@ -3940,7 +3944,7 @@ impl OverlayWindow {
         if self.recording_area {
             return root;
         }
-        if crop.is_none() && !interacting {
+        if crop.is_none() && !interacting && !self.all_in_one_shown(cx) {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if self.all_in_one_shown(cx) {

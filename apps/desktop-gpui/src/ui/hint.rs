@@ -387,7 +387,7 @@ impl Hints {
         cx.notify();
     }
 
-    fn render_native(&self, window: &Window, showing: u64, hint: &Hint) -> AnyElement {
+    fn render_native(&self, window: &Window, showing: u64, hint: &Hint, dark: bool) -> AnyElement {
         let at = match self.native_at.get() {
             Some((shown, at)) if shown == showing => at,
             _ => {
@@ -396,24 +396,39 @@ impl Hints {
                 at
             }
         };
+        // Measured on the reference: dark label in dark mode, a translucent
+        // light one in light mode.
+        let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
+            (
+                gpui::rgb(0x353434).into(),
+                gpui::hsla(0., 0., 1., 0.12),
+                gpui::rgb(0xe9e8e9).into(),
+            )
+        } else {
+            (
+                gpui::rgba(0xececf0c0).into(),
+                gpui::hsla(0., 0., 0., 0.12),
+                gpui::rgb(0x252528).into(),
+            )
+        };
         let mut label = div()
             .px(px(7.))
             .py(px(4.))
             .rounded(px(6.))
-            .bg(gpui::rgb(0x353434))
+            .bg(fill)
             .border_1()
-            .border_color(gpui::hsla(0., 0., 1., 0.12))
+            .border_color(edge)
             .text_size(px(12.5))
             .line_height(px(16.))
             .font_weight(FontWeight::NORMAL)
-            .text_color(gpui::rgb(0xe9e8e9))
+            .text_color(text)
             .whitespace_nowrap()
             .child(hint.title.clone());
         if let Some(body) = hint.body.clone() {
             label = label.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(gpui::hsla(0., 0., 1., 0.6))
+                    .text_color(Hsla { a: 0.6, ..text })
                     .child(body),
             );
         }
@@ -461,7 +476,7 @@ impl Hints {
             (anchor.bounds, anchor.hint.clone())
         };
         if self.native.is_some() {
-            return Some(self.render_native(window, active.showing, &hint));
+            return Some(self.render_native(window, active.showing, &hint, theme.is_dark()));
         }
 
         let dark = theme.is_dark();

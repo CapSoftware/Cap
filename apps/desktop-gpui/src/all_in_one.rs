@@ -137,11 +137,11 @@ pub fn ratio_value((width, height): (u32, u32)) -> f32 {
 pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> AreaRect {
     let value = ratio_value(ratio);
     let (center_x, center_y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
-    let mut width = rect.width.min(display.0).max(MIN_SIDE);
-    let mut height = width / value;
-    if height > display.1 {
-        height = display.1;
-        width = height * value;
+    let mut height = rect.height.min(display.1).max(MIN_SIDE);
+    let mut width = height * value;
+    if width > display.0 {
+        width = display.0;
+        height = width / value;
     }
     let (width, height) = (width.round().max(MIN_SIDE), height.round().max(MIN_SIDE));
     let fitted = fit(
@@ -279,30 +279,27 @@ fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
 pub const SELECTION_GAP: f32 = 37.;
 pub const EDGE_MARGIN: f32 = 14.;
 
-pub fn hud_position(selection: Option<AreaRect>, hud: (f32, f32), work: AreaRect) -> (f32, f32) {
+pub fn hud_position(
+    selection: AreaRect,
+    hud: (f32, f32),
+    work: AreaRect,
+    display: (f32, f32),
+) -> (f32, f32) {
     let left = work.x + EDGE_MARGIN;
     let right = (work.x + work.width - hud.0 - EDGE_MARGIN).max(left);
-    let clamp_x = |x: f32| x.clamp(left, right);
     let bottom = work.y + work.height;
-    let Some(selection) = selection else {
-        return (
-            clamp_x(work.x + (work.width - hud.0) / 2.),
-            (bottom - hud.1 - EDGE_MARGIN * 4.).max(work.y),
-        );
-    };
-    let x = clamp_x(selection.x + (selection.width - hud.0) / 2.);
     let below = selection.y + selection.height + SELECTION_GAP;
     let above = selection.y - SELECTION_GAP - hud.1;
-    let y = if below + hud.1 <= bottom - EDGE_MARGIN {
-        below
-    } else if above >= work.y + EDGE_MARGIN {
-        above
-    } else {
-        (selection.y + selection.height - hud.1 - EDGE_MARGIN)
-            .min(bottom - hud.1 - EDGE_MARGIN)
-            .max(work.y)
-    };
-    (x, y)
+    if below + hud.1 <= bottom - EDGE_MARGIN || above >= work.y + EDGE_MARGIN {
+        let x = (selection.x + (selection.width - hud.0) / 2.).clamp(left, right);
+        let y = if below + hud.1 <= bottom - EDGE_MARGIN {
+            below
+        } else {
+            above
+        };
+        return (x, y);
+    }
+    ((display.0 - hud.0) / 2., (display.1 - hud.1) / 2.)
 }
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
@@ -891,28 +888,28 @@ mod tests {
     }
 
     #[test]
-    fn a_ratio_keeps_the_width_and_the_centre() {
-        let area = rect(100., 100., 640., 300.);
-        let shaped = apply_ratio(area, (16, 9), DISPLAY);
-        assert_eq!(shaped.width, 640.);
-        assert_eq!(shaped.height, 360.);
-        assert_eq!(shaped.x + shaped.width / 2., 420.);
-        assert_eq!(shaped.y + shaped.height / 2., 250.);
+    fn a_ratio_keeps_the_height_and_the_centre() {
+        // The reference: 730 x 280 picked at 16:9 becomes 498 x 280.
+        let shaped = apply_ratio(rect(640., 150., 730., 280.), (16, 9), DISPLAY);
+        assert_eq!(shaped, rect(756., 150., 498., 280.));
+        let shaped = apply_ratio(rect(100., 100., 640., 300.), (16, 9), DISPLAY);
+        assert_eq!((shaped.width, shaped.height), (533., 300.));
+        assert!((shaped.x + shaped.width / 2. - 420.).abs() <= 0.5);
     }
 
     #[test]
     fn a_ratio_lands_on_whole_points() {
         let shaped = apply_ratio(rect(560., 300., 800., 455.), (16, 9), DISPLAY);
-        assert_eq!(shaped, rect(560., 303., 800., 450.));
+        assert_eq!(shaped, rect(556., 300., 809., 455.));
     }
 
     #[test]
-    fn a_tall_ratio_that_would_leave_the_display_shrinks_to_fit() {
-        let shaped = apply_ratio(rect(0., 0., 1200., 200.), (9, 16), DISPLAY);
-        assert_eq!(shaped.height, 900.);
-        assert!((shaped.width - 506.).abs() <= 1.);
-        assert!(shaped.x >= 0. && shaped.x + shaped.width <= DISPLAY.0);
-        assert_eq!(shaped.y, 0.);
+    fn a_wide_ratio_that_would_leave_the_display_shrinks_to_fit() {
+        let shaped = apply_ratio(rect(0., 0., 1200., 800.), (235, 100), DISPLAY);
+        assert_eq!(shaped.width, 1440.);
+        assert_eq!(shaped.height, 613.);
+        assert!(shaped.y >= 0. && shaped.y + shaped.height <= DISPLAY.1);
+        assert_eq!(shaped.x, 0.);
     }
 
     #[test]
@@ -993,27 +990,24 @@ mod tests {
     }
 
     #[test]
-    fn the_hud_goes_below_then_above_then_inside_the_selection() {
+    fn the_hud_goes_below_then_above_then_to_the_display_centre() {
         let work = rect(0., 25., 1440., 800.);
         let hud = (800., 64.);
-        let (x, y) = hud_position(Some(rect(320., 100., 800., 300.)), hud, work);
+        let (x, y) = hud_position(rect(320., 100., 800., 300.), hud, work, DISPLAY);
         assert_eq!((x, y), (320., 437.));
-        let (_, y) = hud_position(Some(rect(320., 500., 800., 300.)), hud, work);
+        let (_, y) = hud_position(rect(320., 500., 800., 300.), hud, work, DISPLAY);
         assert_eq!(y, 500. - 37. - 64.);
-        let (_, y) = hud_position(Some(rect(0., 25., 1440., 800.)), hud, work);
-        assert_eq!(y, 825. - 64. - EDGE_MARGIN);
+        let full = rect(0., 0., 1440., 900.);
+        assert_eq!(hud_position(full, hud, work, DISPLAY), (320., 418.));
     }
 
     #[test]
     fn the_hud_stays_inside_the_work_area_horizontally() {
         let work = rect(0., 0., 1440., 900.);
-        let (x, _) = hud_position(Some(rect(0., 100., 40., 40.)), (800., 64.), work);
+        let (x, _) = hud_position(rect(0., 100., 40., 40.), (800., 64.), work, DISPLAY);
         assert_eq!(x, EDGE_MARGIN);
-        let (x, _) = hud_position(Some(rect(1400., 100., 40., 40.)), (800., 64.), work);
+        let (x, _) = hud_position(rect(1400., 100., 40., 40.), (800., 64.), work, DISPLAY);
         assert_eq!(x, 1440. - 800. - EDGE_MARGIN);
-        let (x, y) = hud_position(None, (800., 64.), work);
-        assert_eq!(x, 320.);
-        assert!(y + 64. <= 900. && y > 700.);
     }
 
     #[test]
