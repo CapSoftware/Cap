@@ -111,6 +111,25 @@ if want freeze; then
       placed=$(shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '')).map(w => [w.get_title(), w.get_monitor(), w.get_frame_rect().x, w.get_frame_rect().y, w.get_frame_rect().width])")
     fi
     note "$name picker windows (title, monitor, x, y, width): $placed"
+    # Every display shows its own frozen desktop: a wallpaper pixel near each
+    # display's top-left corner names a point on that display.
+    sleep 1
+    reference "$out/shots/$name-picker.png"
+    result "${name}_pickers_on_their_displays" "$(python3 - "$out/shots/$name-picker.png" "$monitors" "$here" <<'PY'
+import json, os, subprocess, sys
+shot, monitors, here = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+left = min(m[0] for m in monitors); top = min(m[1] for m in monitors)
+width = max(m[0] + m[2] for m in monitors) - left; height = max(m[1] + m[3] for m in monitors) - top
+verdicts = []
+for x, y, w, h, _ in monitors:
+    px, py = x - left + 150, y - top + 150
+    value = subprocess.run([sys.executable, os.path.join(here, "pixel.py"), shot, str(px / width), str(py / height)], capture_output=True, text=True).stdout.strip()
+    r, g, b = map(int, value.split(","))
+    sx, sy = ((b >> 4) << 8) | r, ((b & 15) << 8) | g
+    verdicts.append("yes" if x - left <= sx < x - left + w and y - top <= sy < y - top + h else f"no({sx},{sy})")
+print("yes" if all(v == "yes" for v in verdicts) else " ".join(verdicts))
+PY
+)"
     # The desktop changes while the frozen picker is up.
     swapped=$(date -u +%Y-%m-%dT%H:%M:%S.%N)
     desktop_picture "$inverted"
@@ -194,12 +213,13 @@ if want timer && [[ $kde == no ]]; then
     sleep 1.5
     pointer "drag $((tx - 20)) $((ty - 20)) $((tx + tw + 20)) $((ty + th + 20))"
     sleep 1
-    # During the countdown: a click on the window under Cap's overlay.
-    pointer "click-at $((tx + tw / 2)) $((ty + th / 2))"
+    # During the countdown: a click on the window under Cap's overlay, left
+    # of Cap's own main window.
+    pointer "click-at $((tx + 60)) $((ty + th / 2))"
     result timer_fired "$(wait_log "self-timer fired" 15 && echo yes || echo no)"
     if wait_log "screenshot captured" 20; then
       cp "$(captured_png)" "$out/shots/timer.png"
-      centre=$(python3 "$here/pixel.py" "$out/shots/timer.png" 0.5 0.5)
+      centre=$(python3 "$here/pixel.py" "$out/shots/timer.png" "$(python3 -c "print(80 / ($tw + 40))")" 0.5)
       note "timer capture centre: $centre"
       result timer_click_reached_window "$([[ $centre == "0,204,0" ]] && echo yes || echo "no ($centre)")"
       result timer_window_saw_click "$(grep -c 'target window clicked' "$out/target-window.log")"

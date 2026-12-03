@@ -301,13 +301,38 @@ pub fn is_pending() -> bool {
 }
 
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    // Wayland lets only a focused app set the clipboard, and Cap is focused
+    // through its picker: the picker stays up, drawing nothing, until the text
+    // is on the clipboard.
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal()
+        && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
+    {
+        cx.spawn(async move |cx| {
+            emptied.await;
+            cx.update(|cx| recognise(target, line_breaks, true, cx));
+        })
+        .detach();
+        return;
+    }
+    recognise(target, line_breaks, false, cx);
+}
+
+/// `picker_held`: the picker is still up (emptied) and closes once the text
+/// is on the clipboard.
+fn recognise(
+    target: ScreenCaptureTarget,
+    line_breaks: LineBreaks,
+    picker_held: bool,
+    cx: &mut App,
+) {
     // Before the one-time model compile for this macOS build has finished, the
     // first recognition waits for it (up to ~25 s), so say so.
     #[cfg(target_os = "macos")]
     if !is_warm() {
         toast::show(toast::Kind::Initializing, cx);
     }
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let settle = !picker_held && app_windows::prepare_for_screenshot_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
@@ -341,7 +366,17 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| finished(result, cx));
+        cx.update(|cx| {
+            if picker_held {
+                if let Ok(Some(clip)) = &result
+                    && let Err(error) = write_clip(clip, cx)
+                {
+                    tracing::warn!(%error, "capture text could not reach the clipboard");
+                }
+                app_windows::prepare_for_screenshot_capture(cx);
+            }
+            finished(result, cx)
+        });
     })
     .detach();
 }
