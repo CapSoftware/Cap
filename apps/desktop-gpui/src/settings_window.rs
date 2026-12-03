@@ -5306,7 +5306,7 @@ impl SettingsWindow {
                         false,
                         cx,
                         |_, _, _| {
-                            if !crate::capture_history::reset_warning_dialogs() {
+                            if !crate::screenshot_wiring::reset_warning_dialogs() {
                                 tracing::error!("resetting warning dialogs failed");
                             }
                         },
