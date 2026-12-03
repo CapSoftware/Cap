@@ -777,10 +777,21 @@ pub fn start_countdown(
     let seconds = clamp_timer(seconds);
     let started = Instant::now();
     let tick = cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        let mut ticks = 0u32;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(33))
                 .await;
+            // Wayland: the overlays' surfaces can be mapped again while the
+            // countdown runs, which drops their input region; keep asking.
+            #[cfg(target_os = "linux")]
+            {
+                ticks += 1;
+                if ticks % 15 == 0 && cap_recording::screenshot::uses_wayland_portal() {
+                    cx.update(|cx| set_overlays_click_through(true, cx));
+                }
+            }
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
                     return None;
