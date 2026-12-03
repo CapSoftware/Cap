@@ -779,3 +779,11 @@ fn the_pen_cursors_follow_the_width() {
     assert_eq!(pen_cursor_size(Tool::Highlighter, 25., 1.), Some((27., 52.)));
     assert_eq!(pen_cursor_size(Tool::Rectangle, 7., 1.), None);
 }
+
+#[test]
+fn shift_snaps_a_pen_leg_to_the_nearest_45_degrees() {
+    let (dx, dy) = snap_angle(100., -51.);
+    assert!((dy).abs() < 1e-9 && (dx - 100f64.hypot(51.)).abs() < 1e-9);
+    let (dx, dy) = snap_angle(70., 75.);
+    assert!((dx - dy).abs() < 1e-9 && dx > 0.);
+}

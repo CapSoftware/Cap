@@ -500,6 +500,14 @@ pub fn size_of(annotation: &Annotation) -> Option<f64> {
     }
 }
 
+/// Snaps a drag to the nearest 45° keeping its length.
+pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / quarter).round() * quarter;
+    let length = dx.hypot(dy);
+    (angle.cos() * length, angle.sin() * length)
+}
+
 /// ⇧ squares a shape to the pointer distance ÷ √2, keeping the drag's direction.
 pub fn square_from_drag(width: f64, height: f64) -> (f64, f64) {
     let side = width.hypot(height) / std::f64::consts::SQRT_2;
