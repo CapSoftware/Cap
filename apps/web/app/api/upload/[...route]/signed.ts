@@ -27,6 +27,7 @@ import {
 	isSignedUploadKey,
 	parseVideoIdOrFileKey,
 } from "../utils";
+import { cacheControlForFinishedUpload } from "./upload-cache-control";
 
 const decodeVideo = (video: typeof Db.videos.$inferSelect) =>
 	decodeStorageVideo(video);
@@ -43,7 +44,9 @@ function contentTypeForSubpath(subpath: string): string {
 	if (subpath.endsWith(".png")) return "image/png";
 	if (subpath.endsWith(".aac")) return "audio/aac";
 	if (subpath.endsWith(".webm")) return "audio/webm";
+	if (subpath.endsWith(".mp3")) return "audio/mpeg";
 	if (subpath.endsWith(".m3u8")) return "application/x-mpegURL";
+	if (subpath.endsWith(".ts")) return "video/mp2t";
 	return "application/octet-stream";
 }
 
@@ -116,6 +119,7 @@ app.post(
 						const fileKey = `${user.id}/${videoId}/${subpath}`;
 						return bucket
 							.createUploadTarget(fileKey, {
+								cacheControl: cacheControlForFinishedUpload(fileKey),
 								contentType: contentTypeForSubpath(subpath),
 								method: "put",
 								...releasedClientPutSigning,
@@ -210,23 +214,7 @@ app.post(
 			if (video.ownerId !== user.id) return c.json({ error: "Forbidden" }, 403);
 			const videoDomain = decodeVideo(video);
 
-			const contentType = fileKey.endsWith(".aac")
-				? "audio/aac"
-				: fileKey.endsWith(".webm")
-					? "audio/webm"
-					: fileKey.endsWith(".mp4") || fileKey.endsWith(".m4s")
-						? "video/mp4"
-						: fileKey.endsWith(".mp3")
-							? "audio/mpeg"
-							: fileKey.endsWith(".m3u8")
-								? "application/x-mpegURL"
-								: fileKey.endsWith(".json")
-									? "application/json"
-									: fileKey.endsWith(".jpg") || fileKey.endsWith(".jpeg")
-										? "image/jpeg"
-										: fileKey.endsWith(".png")
-											? "image/png"
-											: "video/mp2t";
+			const contentType = contentTypeForSubpath(fileKey);
 
 			const data = await Effect.gen(function* () {
 				const [bucket] = yield* Storage.getAccessForVideo(videoDomain);
@@ -239,6 +227,7 @@ app.post(
 				};
 
 				return yield* bucket.createUploadTarget(fileKey, {
+					cacheControl: cacheControlForFinishedUpload(fileKey),
 					contentType,
 					fields: Fields,
 					method,

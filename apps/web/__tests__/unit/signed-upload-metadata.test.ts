@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => {
 		update: vi.fn(() => ({ set: updateSet })),
 	};
 
-	return { db, updateSet, updateWhere };
+	return { createUploadTarget: vi.fn(), db, updateSet, updateWhere };
 });
 
 vi.mock("@cap/database", () => ({
@@ -40,13 +41,7 @@ vi.mock("@cap/web-backend", async () => {
 			getAccessForVideo: vi.fn(() =>
 				Effect.succeed([
 					{
-						createUploadTarget: vi.fn(() =>
-							Effect.succeed({
-								type: "put",
-								url: "https://upload.test/object",
-								headers: { "Content-Type": "video/mp4" },
-							}),
-						),
+						createUploadTarget: mocks.createUploadTarget,
 					},
 				]),
 			),
@@ -64,6 +59,7 @@ vi.mock("@/lib/video-storage", () => ({
 }));
 
 import { app } from "@/app/api/upload/[...route]/signed";
+import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/app/api/upload/[...route]/upload-cache-control";
 
 function requestSignedUpload(metadata: Record<string, unknown> = {}) {
 	return app.request("https://cap.test/", {
@@ -80,6 +76,13 @@ function requestSignedUpload(metadata: Record<string, unknown> = {}) {
 
 describe("signed upload metadata", () => {
 	beforeEach(() => {
+		mocks.createUploadTarget.mockImplementation(() =>
+			Effect.succeed({
+				type: "put",
+				url: "https://upload.test/object",
+				headers: { "Content-Type": "video/mp4" },
+			}),
+		);
 		vi.spyOn(console, "log").mockImplementation(() => undefined);
 	});
 
@@ -99,6 +102,39 @@ describe("signed upload metadata", () => {
 		expect(mocks.updateSet).not.toHaveBeenCalled();
 		expect(mocks.updateWhere).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		["result.mp4", "video/mp4"],
+		["segments/video/init.mp4", "video/mp4"],
+		["segments/video/segment_001.m4s", "video/mp4"],
+		["screenshot/screen-capture.jpg", "image/jpeg"],
+		["screenshot/screen-capture.png", "image/png"],
+		["output/video_recording_001.ts", "video/mp2t"],
+		["audio.mp3", "audio/mpeg"],
+	])(
+		"caches the finished upload %s immutably as %s",
+		async (subpath, contentType) => {
+			const response = await requestSignedUpload({ subpath });
+
+			expect(response.status).toBe(200);
+			const input = mocks.createUploadTarget.mock.calls.at(-1)?.[1];
+			expect(input).toMatchObject({
+				cacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
+				contentType,
+			});
+		},
+	);
+
+	it.each(["output/video_recording_000.m3u8", "segments/manifest.json"])(
+		"does not apply immutable caching to the mutable upload %s",
+		async (subpath) => {
+			const response = await requestSignedUpload({ subpath });
+
+			expect(response.status).toBe(200);
+			const input = mocks.createUploadTarget.mock.calls.at(-1)?.[1];
+			expect(input.cacheControl).toBeUndefined();
+		},
+	);
 
 	it.each([
 		["durationInSecs", 0],
@@ -206,6 +242,18 @@ describe("signed upload metadata", () => {
 		});
 
 		expect(response.status).toBe(200);
+		const inputs = new Map(
+			mocks.createUploadTarget.mock.calls.map(([key, input]) => [key, input]),
+		);
+		expect(
+			inputs.get("user-1/video-1/segments/video/segment_001.m4s"),
+		).toMatchObject({
+			cacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
+			contentType: "video/mp4",
+		});
+		expect(
+			inputs.get("user-1/video-1/segments/manifest.json")?.cacheControl,
+		).toBeUndefined();
 	});
 
 	it("refuses batches that include a playlist source", async () => {
