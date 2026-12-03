@@ -617,7 +617,9 @@ impl ToolSettings {
             written.push(keys::FAVORITES.to_string());
             saved.insert(keys::FAVORITES.into(), Value::from(self.favorites.clone()));
         }
-        if written.is_empty() {
+        // A write that failed earlier is still queued; any save retries it.
+        let retry = SAVE_PENDING.lock().is_ok_and(|pending| pending.is_some());
+        if written.is_empty() && !retry {
             return written;
         }
         for (key, value) in &map {
