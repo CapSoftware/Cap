@@ -45,6 +45,8 @@ pub(crate) struct OutputPageState {
     blink: Option<gpui::Task<()>>,
     /// When the sheet was asked to open; its fade-in counts from here.
     sheet_opened: std::time::Instant,
+    /// Reduce Motion was on as the sheet opened: it appears settled.
+    sheet_still: bool,
     fade: Option<gpui::Task<()>>,
     _subscriptions: [gpui::Subscription; 1],
 }
@@ -126,8 +128,18 @@ impl OutputPageState {
             caret_origin: std::time::Instant::now(),
             blink: None,
             sheet_opened: std::time::Instant::now(),
+            sheet_still: false,
             fade: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// How far into its entrance the sheet is.
+    fn sheet_elapsed(&self) -> std::time::Duration {
+        if self.sheet_still {
+            std::time::Duration::MAX
+        } else {
+            self.sheet_opened.elapsed()
         }
     }
 }
@@ -346,6 +358,11 @@ impl SettingsWindow {
     /// Repaints every few milliseconds until the sheet's fade-in settles.
     fn start_sheet_fade(&mut self, cx: &mut Context<Self>) {
         self.output.sheet_opened = std::time::Instant::now();
+        self.output.sheet_still = cx.reduce_motion();
+        if self.output.sheet_still {
+            self.output.fade = None;
+            return;
+        }
         let end =
             std::time::Duration::from_millis(SHEET_FADE.end_ms().max(SHEET_SLIDE.end_ms()) + 20);
         self.output.fade = Some(cx.spawn(async move |this, cx| {
@@ -1019,8 +1036,8 @@ impl SettingsWindow {
             .pb(px(17.))
             .rounded(px(12.))
             .relative()
-            .top(px(-sheet_lift(self.output.sheet_opened.elapsed())))
-            .opacity(sheet_opacity(self.output.sheet_opened.elapsed()))
+            .top(px(-sheet_lift(self.output.sheet_elapsed())))
+            .opacity(sheet_opacity(self.output.sheet_elapsed()))
             .bg(Hsla::from(theme.gray_2))
             .border_1()
             .border_color(theme.settings_border())
@@ -1059,7 +1076,7 @@ impl SettingsWindow {
             )
             .child(div().mt(px(26.)).child(buttons));
 
-        let opacity = sheet_opacity(self.output.sheet_opened.elapsed());
+        let opacity = sheet_opacity(self.output.sheet_elapsed());
         div()
             .id("output-name-backdrop")
             .absolute()
@@ -1578,6 +1595,9 @@ mod tests {
             (opacity, lift) = (o, l);
         }
         assert_eq!((opacity, lift), (1., 0.));
+        // Reduce Motion shows the sheet settled.
+        assert_eq!(sheet_opacity(Duration::MAX), 1.);
+        assert_eq!(sheet_lift(Duration::MAX), 0.);
         assert!((cubic_bezier(0.42, 0., 0.58, 1., 0.5) - 0.5).abs() < 1e-3);
     }
 
