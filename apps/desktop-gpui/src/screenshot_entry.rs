@@ -37,9 +37,12 @@ pub enum ShotAction {
     PinImage,
     CaptureHistory,
     RestoreLastCapture,
+    ToggleOverlays,
+    SaveAllOverlays,
+    CloseAllOverlays,
 }
 
-pub const ALL: [ShotAction; 19] = [
+pub const ALL: [ShotAction; 22] = [
     ShotAction::AllInOne,
     ShotAction::Area,
     ShotAction::PreviousArea,
@@ -59,6 +62,9 @@ pub const ALL: [ShotAction; 19] = [
     ShotAction::PinImage,
     ShotAction::CaptureHistory,
     ShotAction::RestoreLastCapture,
+    ShotAction::ToggleOverlays,
+    ShotAction::SaveAllOverlays,
+    ShotAction::CloseAllOverlays,
 ];
 
 pub struct SettingsGroup {
@@ -95,7 +101,7 @@ pub const SETTINGS_SCREENSHOTS: &[&[ShotAction]] = &[
     ],
 ];
 
-pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 4] = [
+pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 5] = [
     SettingsGroup {
         title: tr::shot_entry::sections::scrolling,
         cards: &[&[ShotAction::Scrolling]],
@@ -103,6 +109,14 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 4] = [
     SettingsGroup {
         title: tr::shot_entry::sections::ocr,
         cards: &[&[ShotAction::Text]],
+    },
+    SettingsGroup {
+        title: crate::screenshot_card::OverlayAction::group_title,
+        cards: &[&[
+            ShotAction::ToggleOverlays,
+            ShotAction::SaveAllOverlays,
+            ShotAction::CloseAllOverlays,
+        ]],
     },
     SettingsGroup {
         title: tr::shot_entry::sections::pin,
@@ -198,6 +212,20 @@ impl ShotAction {
             Self::PinImage => "screenshotPinImage",
             Self::CaptureHistory => "openCaptureHistory",
             Self::RestoreLastCapture => "restoreLastCapture",
+            Self::ToggleOverlays | Self::SaveAllOverlays | Self::CloseAllOverlays => {
+                self.overlay_action().map_or("", |action| action.store_key())
+            }
+        }
+    }
+
+    /// The card's own action behind a Quick Access Overlay slot.
+    pub fn overlay_action(self) -> Option<crate::screenshot_card::OverlayAction> {
+        use crate::screenshot_card::OverlayAction;
+        match self {
+            Self::ToggleOverlays => Some(OverlayAction::Toggle),
+            Self::SaveAllOverlays => Some(OverlayAction::SaveAll),
+            Self::CloseAllOverlays => Some(OverlayAction::CloseAll),
+            _ => None,
         }
     }
 
@@ -245,6 +273,9 @@ impl ShotAction {
             | Self::OpenFromClipboard
             | Self::AnnotateLast
             | Self::RestoreLastCapture => self.settings_label(),
+            Self::ToggleOverlays | Self::SaveAllOverlays | Self::CloseAllOverlays => {
+                self.settings_label()
+            }
         }
     }
 
@@ -269,6 +300,9 @@ impl ShotAction {
             Self::PinImage => tr::shot_entry::label::pin_image(),
             Self::CaptureHistory => tr::shot_entry::label::history(),
             Self::RestoreLastCapture => tr::shot_entry::label::restore_last(),
+            Self::ToggleOverlays | Self::SaveAllOverlays | Self::CloseAllOverlays => {
+                self.overlay_action().map_or("", |action| action.settings_label())
+            }
         }
     }
 
@@ -341,6 +375,9 @@ impl ShotAction {
                 tr::shot_entry::effect::restore_last,
                 tr::shot_entry::sentence::restore_last,
             ),
+            Self::ToggleOverlays | Self::SaveAllOverlays | Self::CloseAllOverlays => {
+                return self.overlay_action().map(|action| action.effect());
+            }
         })
     }
 

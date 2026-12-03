@@ -679,6 +679,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // Screenshot UI stays up but out of the recording where windows
             // can be excluded; elsewhere the cards step aside as before.
             if SCREENSHOT_UI_EXCLUDABLE {
+                crate::screenshot_card::set_capture_excluded(true, cx);
                 set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), true, cx);
             } else {
                 crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
@@ -824,6 +825,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // immediately-following `start_recording` puts it straight back.)
             restore_content_protection(cx);
             if SCREENSHOT_UI_EXCLUDABLE {
+                crate::screenshot_card::set_capture_excluded(false, cx);
                 set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), false, cx);
             }
             crate::recordings_overlay::show_after(
@@ -3738,7 +3740,8 @@ pub(crate) fn keep_out_of_recording(handle: impl Into<gpui::AnyWindowHandle>, cx
     }
 }
 
-/// The screenshot UI on screen now.
+/// The screenshot UI on screen now, beyond the cards (which keep their own
+/// windows out through `screenshot_card::set_capture_excluded`).
 fn screenshot_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
     let picker = cx
         .global::<AppWindows>()
@@ -3751,9 +3754,8 @@ fn screenshot_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
                 .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
         })
         .map(Into::into);
-    crate::screenshot_card::windows_on_screen(cx)
+    crate::capture_history::windows_on_screen(cx)
         .into_iter()
-        .chain(crate::capture_history::windows_on_screen(cx))
         .chain(picker)
         .collect()
 }

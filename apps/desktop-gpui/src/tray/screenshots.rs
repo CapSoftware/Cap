@@ -70,6 +70,9 @@ pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
         ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => {
             "clock.arrow.circlepath"
         }
+        ShotAction::ToggleOverlays
+        | ShotAction::SaveAllOverlays
+        | ShotAction::CloseAllOverlays => "rectangle.stack",
     }
 }
 

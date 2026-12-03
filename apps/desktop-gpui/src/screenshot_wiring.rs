@@ -12,6 +12,48 @@ pub fn init(cx: &mut App) {
     register_entry_points(cx);
     register_history(cx);
     register_all_in_one(cx);
+    register_card_hooks(cx);
+}
+
+/// What the card borrows from the other features: Capture Text for Extract
+/// text, the output settings for Save As, and History for Restore Last.
+fn register_card_hooks(cx: &mut App) {
+    crate::screenshot_card::register_hooks(
+        crate::screenshot_card::Hooks {
+            extract_text: crate::text_capture::SUPPORTED
+                .then_some(crate::text_capture::recognize_file as fn(_, &mut App)),
+            save_as: Some(|bundle| {
+                let settings = crate::screenshot_output::OutputSettings::load();
+                let info = crate::screenshot_output::CaptureInfo::load(bundle);
+                let name = format!(
+                    "{}.{}",
+                    crate::screenshot_output::template_stem(&settings, &info),
+                    settings.file_format.extension()
+                );
+                (settings.export_dir(), name)
+            }),
+            history_off: Some(|| {
+                (crate::capture_history::keep() == crate::capture_history::Keep::Never)
+                    .then(crate::capture_history::disabled_message)
+            }),
+            latest_capture: Some(|| match crate::capture_history::latest_restorable() {
+                crate::capture_history::Restorable::Disabled => {
+                    crate::screenshot_card::LatestCapture::Disabled(
+                        crate::capture_history::disabled_message(),
+                    )
+                }
+                crate::capture_history::Restorable::Empty => {
+                    crate::screenshot_card::LatestCapture::Empty
+                }
+                crate::capture_history::Restorable::Item(item) => {
+                    crate::screenshot_card::LatestCapture::Item(Box::new(move |cx| {
+                        crate::capture_history::restore(&item, cx)
+                    }))
+                }
+            }),
+        },
+        cx,
+    );
 }
 
 /// The editor's Done: an open card and any open pin of the capture show
@@ -83,6 +125,14 @@ fn register_entry_points(cx: &mut App) {
         cx,
     );
     screenshot_entry::register(ShotAction::AnnotateLast, Hook::new(annotate_last), cx);
+    // The card's Quick Access Overlay slots, unbound by default.
+    for (action, overlay) in [
+        (ShotAction::ToggleOverlays, crate::screenshot_card::OverlayAction::Toggle),
+        (ShotAction::SaveAllOverlays, crate::screenshot_card::OverlayAction::SaveAll),
+        (ShotAction::CloseAllOverlays, crate::screenshot_card::OverlayAction::CloseAll),
+    ] {
+        screenshot_entry::register(action, Hook::new(overlay.run()), cx);
+    }
     screenshot_entry::register(
         ShotAction::CaptureHistory,
         Hook::new(crate::capture_history::toggle),
