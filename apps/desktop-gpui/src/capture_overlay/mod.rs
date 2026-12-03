@@ -1146,12 +1146,14 @@ pub fn capture_desktop(display: DisplayId, mut options: CaptureOptions, cx: &mut
         .try_global::<CaptureState>()
         .and_then(|state| state.frozen_desktop.get(&display.to_string()).cloned())
     {
+        tracing::info!("taking the desktop alone, as frozen");
         options.frozen = Some(whole_image(frozen));
         crate::screenshot::take_screenshot_with(target, options, cx);
         return;
     }
     #[cfg(target_os = "macos")]
     {
+        tracing::info!("taking the desktop alone, no windows");
         cx.spawn(async move |cx| {
             let grabbed = cx
                 .background_executor()
@@ -1459,8 +1461,11 @@ pub fn drawn_selection(rect: (f32, f32, f32, f32)) -> impl IntoElement {
 /// smaller one closes the picker with nothing taken.
 pub const MIN_CAPTURE_SIZE: f32 = 5.;
 
+/// Measured in whole points, as the selection is drawn: a pointer that
+/// lands a hair short of a point (event positions are not always whole)
+/// still makes a 5 × 5 selection.
 pub fn big_enough_to_capture(width: f32, height: f32) -> bool {
-    width >= MIN_CAPTURE_SIZE && height >= MIN_CAPTURE_SIZE
+    width.round() >= MIN_CAPTURE_SIZE && height.round() >= MIN_CAPTURE_SIZE
 }
 
 /// The selection's moving corner with ⇧ held since `from`: whichever axis

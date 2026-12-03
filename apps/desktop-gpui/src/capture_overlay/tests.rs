@@ -309,8 +309,11 @@ fn the_desktop_is_what_sits_below_app_windows() {
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));
+    // A release a hair short of the point still draws 5 × 5.
+    assert!(big_enough_to_capture(4.999, 4.98));
+    assert!(!big_enough_to_capture(4.4, 4.4));
     assert!(!big_enough_to_capture(260., 0.));
-    assert!(!big_enough_to_capture(4.9, 200.));
+    assert!(!big_enough_to_capture(4.4, 200.));
 }
 
 #[test]
