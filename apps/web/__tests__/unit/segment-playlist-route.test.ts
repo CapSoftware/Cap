@@ -447,7 +447,7 @@ describe("Instant playlist readiness API", () => {
 			expect(response.status).toBe(302);
 			expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
 				mocks.source.outputKey,
-				{ expiresIn: 24 * 60 * 60 },
+				expect.objectContaining({ expiresIn: 24 * 60 * 60 }),
 			);
 		},
 	);
