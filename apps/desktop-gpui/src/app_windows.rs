@@ -3060,6 +3060,7 @@ fn open_overlay(
                         platform::fade_in_native(
                             native,
                             crate::scrolling_capture::OVERLAY_FADE,
+                            crate::scrolling_capture::OVERLAY_EASE,
                             place,
                         );
                     } else {

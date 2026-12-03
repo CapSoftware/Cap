@@ -58,6 +58,7 @@ const INDICATOR_INSET: f32 = 15.;
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
 pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
+pub(crate) const OVERLAY_EASE: (f32, f32, f32, f32) = (0.42, 0., 0.58, 1.);
 /// The longest the picker stays up after Start Capture when the session's
 /// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
@@ -276,7 +277,7 @@ pub(crate) fn picker_dim_progress() -> Option<f32> {
         }
     };
     let t = since.elapsed().as_secs_f32() / OVERLAY_FADE.as_secs_f32();
-    (t < 1.).then(|| ease(t, (0.42, 0., 0.58, 1.)))
+    (t < 1.).then(|| ease(t, OVERLAY_EASE))
 }
 
 /// A CSS-style cubic bezier through (0,0) and (1,1).
@@ -2039,7 +2040,8 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let image = session.preview.clone();
-        let side = session.preview_box.map_or(Side::Right, |(_, side)| side);
+        let preview_box = session.preview_box;
+        let side = preview_box.map_or(Side::Right, |(_, side)| side);
         if let Some(previous) = self.painted.take()
             && image
                 .as_ref()
@@ -2048,10 +2050,25 @@ impl Render for Preview {
             let _ = window.drop_image(previous);
         }
         self.painted = image.clone();
+        let mut first_frame = false;
         if image.is_some() && self.shown_at.is_none() && platform::window_is_visible(window) {
             self.shown_at = Some(Instant::now());
+            first_frame = true;
+            #[cfg(target_os = "macos")]
+            if let Some(native) = platform::native_window(window) {
+                // AppKit re-enters gpui as the alpha changes.
+                cx.defer(move |_| {
+                    platform::fade_in_native(&native, PREVIEW_FADE, PREVIEW_EASE, || {})
+                });
+                window.request_animation_frame();
+            }
         }
+        // macOS fades the whole window in; its first frame stays clear until
+        // the window's alpha has dropped.
         let fade = self.shown_at.map_or(0., |shown| {
+            if cfg!(target_os = "macos") {
+                return if first_frame { 0. } else { 1. };
+            }
             let t = shown.elapsed().as_secs_f32() / PREVIEW_FADE.as_secs_f32();
             if t < 1. {
                 window.request_animation_frame();
@@ -2061,8 +2078,7 @@ impl Render for Preview {
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);
-            let (box_width, box_height) = session
-                .preview_box
+            let (box_width, box_height) = preview_box
                 .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
                     (frame.width as f32, frame.height as f32)
                 });
