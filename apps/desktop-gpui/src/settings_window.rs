@@ -215,6 +215,8 @@ pub(crate) enum MenuKind {
     AddWindow,
     /// The S3 config page's Storage Provider select.
     S3Provider,
+    /// Screenshots › Wallpaper: Desktop, Image or Color.
+    CaptureWallpaper,
     AutomationTrigger(usize),
     AutomationMatchMode(usize),
     AutomationConditionType(usize, usize),
@@ -1050,6 +1052,7 @@ impl SettingsWindow {
         let pages = crate::settings_pages::PagesState::new(window, cx);
         let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
+        let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
         #[cfg(debug_assertions)]
         if page != Page::Meetings
             && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
@@ -1097,7 +1100,7 @@ impl SettingsWindow {
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
             output,
-            capture_output: crate::settings_capture_output::CaptureOutputState::load(),
+            capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -1147,6 +1150,7 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
         self.instant_quality_notice = None;
@@ -1833,6 +1837,7 @@ impl SettingsWindow {
             MenuKind::ScreenshotOutput(menu) => self.output_menu_items(menu),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_menu_items(menu),
             MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
+            MenuKind::CaptureWallpaper => self.capture_wallpaper_menu_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1910,6 +1915,7 @@ impl SettingsWindow {
             MenuKind::ScreenshotOutput(menu) => self.output_choose(menu, index, cx),
             MenuKind::ScreenshotCard(menu) => self.screenshot_card_choose(menu, index, window, cx),
             MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
+            MenuKind::CaptureWallpaper => self.choose_capture_wallpaper(index, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -2026,6 +2032,12 @@ impl Render for SettingsWindow {
                 Mode::Studio => self.studio_quality_anchor.scroll_to(window, cx),
                 Mode::Screenshot => {}
             }
+            window.request_animation_frame();
+        }
+        if self.page == Page::Screenshots
+            && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
+        {
+            anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
 
@@ -3549,8 +3561,9 @@ impl SettingsWindow {
         let mut sections = Vec::with_capacity(10);
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
+        sections.push(self.render_app_section(cx).into_any_element());
+        sections.extend(self.render_general_capture(cx));
         sections.extend([
-            self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
             self.render_screenshot_card(cx),
