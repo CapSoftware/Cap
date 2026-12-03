@@ -212,16 +212,28 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
     })
 }
 
+/// Unprimed: Cap's cue streams as it decodes, as it always has, so nothing
+/// waits on a whole decode before the first sample.
 fn play_through(handle: &rodio::OutputStreamHandle, sound: ShutterSound) -> anyhow::Result<()> {
-    let clip = clip(sound)?;
     let sink = rodio::Sink::try_new(handle)?;
+    let streams_cue = sound == ShutterSound::Classic
+        || (sound == ShutterSound::SystemDefault && !cfg!(target_os = "macos"));
+    if streams_cue {
+        sink.append(rodio::Decoder::new(std::io::Cursor::new(CUE))?);
+        sink.sleep_until_end();
+    } else {
+        play_clip(&sink, clip(sound)?);
+    }
+    Ok(())
+}
+
+fn play_clip(sink: &rodio::Sink, clip: Clip) {
     sink.append(rodio::buffer::SamplesBuffer::new(
         clip.channels,
         clip.rate,
         clip.samples,
     ));
     sink.sleep_until_end();
-    Ok(())
 }
 
 /// An output opened while a screenshot picker is up, waiting for the shutter.
@@ -239,9 +251,11 @@ const PRIMED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// Opens an output as a screenshot picker appears, so the shutter starts as
 /// the overlays leave instead of once a device has opened.
 pub fn prime_shutter() {
-    if !super::OutputSettings::load().play_sounds {
+    let settings = super::OutputSettings::load();
+    if !settings.play_sounds {
         return;
     }
+    let expected = settings.shutter_sound;
     let Ok(mut primed) = PRIMED.lock() else {
         return;
     };
@@ -257,19 +271,39 @@ pub fn prime_shutter() {
     let spawned = std::thread::Builder::new()
         .name("shutter-output".into())
         .spawn(move || {
-            let (_stream, handle) = match crate::app_sounds::open_output() {
-                Ok(output) => output,
+            // The output, its sink and the decoded sound are all ready before
+            // the capture, so playing is only handing over samples.
+            let ready = crate::app_sounds::open_output()
+                .map_err(anyhow::Error::from)
+                .and_then(|(stream, handle)| {
+                    let sink = rodio::Sink::try_new(&handle)?;
+                    Ok((stream, sink, clip(expected)?))
+                });
+            let (_stream, sink, prepared) = match ready {
+                Ok(ready) => ready,
                 Err(error) => {
                     tracing::warn!(%error, "could not open the shutter's output");
                     return;
                 }
             };
+            tracing::info!(shutter = ?expected, "shutter output primed");
             // Released or expired pickers drop the sender and end the wait.
-            if let Ok(sound) =
+            let Ok(sound) =
                 waiting.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                && let Err(error) = play_through(&handle, sound)
-            {
-                tracing::warn!(?sound, %error, "shutter sound unavailable");
+            else {
+                return;
+            };
+            let clip = if sound == expected {
+                Ok(prepared)
+            } else {
+                clip(sound)
+            };
+            match clip {
+                Ok(clip) => {
+                    tracing::info!(?sound, "shutter plays through the primed output");
+                    play_clip(&sink, clip);
+                }
+                Err(error) => tracing::warn!(?sound, %error, "shutter sound unavailable"),
             }
         });
     match spawned {

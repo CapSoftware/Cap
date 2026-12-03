@@ -249,7 +249,7 @@ impl SheetTween {
 /// ~302 ms, and 32.5 pt of travel on `ease-in-out` from ~178 ms over ~278 ms.
 /// The delays cover what Cap's click path does not already take.
 const SHEET_FADE: SheetTween = SheetTween {
-    delay_ms: 20,
+    delay_ms: 42,
     duration_ms: 300,
     ease: (0.25, 0.1, 0.25, 1.0),
 };
