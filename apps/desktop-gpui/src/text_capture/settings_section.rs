@@ -83,11 +83,9 @@ impl SettingsWindow {
             tr::text_capture::settings::automatic_language(),
             current.is_none(),
         ))
-        .chain(super::language_codes().iter().map(|code| {
-            ui::MenuItem::new(
-                super::language_name(code),
-                current.as_deref() == Some(code.as_str()),
-            )
+        .chain(super::language_options().into_iter().map(|(code, name)| {
+            let selected = current.as_deref() == Some(code.as_str());
+            ui::MenuItem::new(name, selected)
         }))
         .collect()
     }
@@ -95,8 +93,8 @@ impl SettingsWindow {
     pub(crate) fn choose_text_recognition_language(&mut self, index: usize) {
         let value = match index.checked_sub(1) {
             None => Value::Null,
-            Some(index) => match super::language_codes().get(index) {
-                Some(code) => Value::String(code.clone()),
+            Some(index) => match super::language_options().into_iter().nth(index) {
+                Some((code, _)) => Value::String(code),
                 None => return,
             },
         };
