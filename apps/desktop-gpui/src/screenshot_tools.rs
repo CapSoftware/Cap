@@ -93,7 +93,6 @@ pub fn is_kind(annotation: &Annotation, kind: AnnotationKind) -> bool {
 pub const STROKE_WIDTHS: [f64; 6] = [1., 3., 7., 10., 15., 25.];
 pub const COUNTER_SIZES: [f64; 6] = [11., 14., 20., 24., 31., 45.];
 pub const DEFAULT_COUNTER_SIZE: f64 = 20.;
-// A counter of size 20 is a 28 pt badge.
 pub const COUNTER_DIAMETER_PER_SIZE: f64 = 1.4;
 pub const TEXT_SIZES: [f64; 13] = [
     10., 13., 16., 20., 24., 30., 36., 48., 72., 96., 144., 216., 288.,
@@ -119,8 +118,6 @@ pub fn highlighter_width(band: f64) -> f64 {
     ((band - 2.) / 2.).max(1.)
 }
 
-/// The pen's cursor in screen points: a ring for Draw, an upright capsule for
-/// the highlighter, each 2 pt wider than the stroke on screen.
 pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
     let across = width * zoom + 2.;
     match tool {
@@ -460,6 +457,7 @@ impl ToolSettings {
 
     pub fn size_for(&self, tool: Tool) -> f64 {
         match tool {
+            Tool::Counter => self.counter_size,
             Tool::Text => self.text_size,
             Tool::Mask => self.redact_level,
             _ => self.stroke_width,
@@ -468,6 +466,7 @@ impl ToolSettings {
 
     pub fn key_sizes(tool: Tool) -> &'static [f64] {
         match tool {
+            Tool::Counter => &COUNTER_SIZES,
             Tool::Text => &TEXT_KEY_SIZES,
             Tool::Mask => &REDACT_LEVELS,
             _ => &STROKE_WIDTHS,
@@ -483,6 +482,7 @@ impl ToolSettings {
 
     pub fn set_size_for(&mut self, tool: Tool, value: f64) {
         match tool {
+            Tool::Counter => self.counter_size = value,
             Tool::Text => self.text_size = value,
             Tool::Mask => self.redact_level = value,
             _ => self.stroke_width = value,
@@ -492,7 +492,8 @@ impl ToolSettings {
 
 pub fn size_of(annotation: &Annotation) -> Option<f64> {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => None,
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => None,
+        Tool::Counter => Some(annotation.width.abs() / COUNTER_DIAMETER_PER_SIZE),
         Tool::Highlighter => Some(highlighter_width(annotation.stroke_width)),
         Tool::Text => Some(annotation.height),
         Tool::Mask => annotation.mask_level,
@@ -515,7 +516,6 @@ pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
     (angle.cos() * length, angle.sin() * length)
 }
 
-/// ⇧ squares a shape to the pointer distance ÷ √2, keeping the drag's direction.
 pub fn square_from_drag(width: f64, height: f64) -> (f64, f64) {
     let side = width.hypot(height) / std::f64::consts::SQRT_2;
     (side.copysign(width), side.copysign(height))
@@ -539,7 +539,6 @@ pub fn restyle_redactions(annotations: &mut [Annotation], style: RedactStyle) ->
     changed
 }
 
-/// Resizes a counter badge around its centre to the counter-menu size.
 pub fn apply_counter_size(annotation: &mut Annotation, size: f64) -> bool {
     let diameter = counter_diameter(size);
     if annotation.width == diameter && annotation.height == diameter {
@@ -558,7 +557,8 @@ pub fn apply_counter_size(annotation: &mut Annotation, size: f64) -> bool {
 
 pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => false,
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => false,
+        Tool::Counter => apply_counter_size(annotation, value),
         Tool::Highlighter => {
             let band = highlighter_band(value);
             if annotation.stroke_width == band {
@@ -635,7 +635,6 @@ pub fn new_annotation(
         }
         Tool::Arrow => {
             style.arrow_style = Some(settings.arrow_style);
-            // Curved and Double start straight; the mid grip bends them.
             if matches!(settings.arrow_style, ArrowStyle::Curved | ArrowStyle::Double) {
                 style.bend = Some(0.);
             }
@@ -1336,7 +1335,6 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
-/// How far either side of a stroke a press still lands on it.
 pub const STROKE_REACH: f64 = 3.;
 
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
@@ -1524,7 +1522,6 @@ pub struct TextLook {
     pub box_pad: (f64, f64),
 }
 
-/// A light tint of the text colour, opaque over white, for the Box styles.
 const BOX_TINT: f32 = 0.08;
 const BOX_PAD: (f64, f64) = (0.32, 0.14);
 const PILL_PAD: (f64, f64) = (0.6, 0.3);
@@ -1555,7 +1552,6 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLoo
             boxed: None,
             box_pad: BOX_PAD,
         },
-        // The text keeps its colour: on a light tint of it, or on white for Mono Box.
         TextStyle::Box | TextStyle::MonoBox | TextStyle::RoundedBox => {
             let fill = if style == TextStyle::MonoBox {
                 ([255, 255, 255], alpha)
@@ -1744,12 +1740,10 @@ pub fn apply_band(annotation: &mut Annotation, band: Band) {
     annotation.points = Some(vec![[0., 0.5], [1., 0.5]]);
 }
 
-/// An empty text box is 100 pt wide at the default 30 pt.
 pub fn empty_text_width(size: f64) -> f64 {
     size * 10. / 3.
 }
 
-/// The text caret: on for 600 ms of every second, each change one step.
 const CARET_ON: std::time::Duration = std::time::Duration::from_millis(600);
 const CARET_PERIOD: std::time::Duration = std::time::Duration::from_millis(1000);
 
@@ -1800,7 +1794,6 @@ pub fn pen_points(samples: &[[f64; 2]], leg_from: Option<usize>, live: bool) -> 
     points
 }
 
-/// A Catmull-Rom curve through the kept samples.
 pub fn pen_curve(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if points.len() < 3 {
         return points.to_vec();

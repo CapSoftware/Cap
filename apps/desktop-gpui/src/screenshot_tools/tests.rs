@@ -424,8 +424,8 @@ fn the_size_control_resizes_each_kind_its_own_way() {
     let mut badge = counter("n");
     assert_eq!(badge.width, 28.);
     let center = (badge.x + badge.width / 2., badge.y + badge.height / 2.);
-    assert!(!apply_size(&mut badge, 25.));
-    assert!(apply_counter_size(&mut badge, 45.));
+    assert_eq!(size_of(&badge), Some(20.));
+    assert!(apply_size(&mut badge, 45.));
     assert!((badge.width - 63.).abs() < 1e-9 && badge.width == badge.height);
     let moved = (badge.x + badge.width / 2. - center.0, badge.y + badge.height / 2. - center.1);
     assert!(moved.0.abs() < 1e-9 && moved.1.abs() < 1e-9);
@@ -668,7 +668,7 @@ fn a_fresh_install_starts_on_the_reference_defaults() {
     assert_eq!(defaults.tool, Tool::Rectangle);
     assert_eq!(defaults.color, "#F93442");
     assert_eq!(defaults.stroke_width, 7.);
-    for tool in [Tool::Rectangle, Tool::Arrow, Tool::Draw, Tool::Highlighter, Tool::Counter] {
+    for tool in [Tool::Rectangle, Tool::Arrow, Tool::Draw, Tool::Highlighter] {
         assert_eq!(defaults.size_for(tool), 7., "{tool:?}");
     }
     assert_eq!(STROKE_WIDTHS, [1., 3., 7., 10., 15., 25.]);

@@ -1174,7 +1174,6 @@ struct Dragging {
 struct TextEdit {
     id: String,
     original: String,
-    /// The caret blinks from here; typing restarts it.
     caret_since: std::time::Instant,
 }
 
@@ -1340,7 +1339,6 @@ pub struct AnnotationState {
     custom_open: bool,
     counter_size_open: bool,
     counter_size_row: BoundsCell,
-    /// One of the editor's own cursors is showing over gpui's.
     custom_cursor: bool,
     caret_task: Option<gpui::Task<()>>,
 }
@@ -1669,7 +1667,6 @@ impl ScreenshotEditorWindow {
         }
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
-        // Any tool grabs the object under the press instead of drawing over it.
         if !locked
             && (self.press_on_selection(point, window)
                 || self.hit_test_measured(point, self.handle_size(), window).is_some())
@@ -1860,7 +1857,6 @@ impl ScreenshotEditorWindow {
                 .copied()
                 .unwrap_or([temp.x, temp.y]);
             if shift {
-                // ⇧ draws a straight leg, snapped to 45°, from where it was pressed.
                 let from = *creating
                     .leg_from
                     .get_or_insert(creating.samples.len().saturating_sub(1));
@@ -2299,7 +2295,6 @@ impl ScreenshotEditorWindow {
 
         let id = annotation.id.clone();
         let is_text = annotation.annotation_type == AnnotationType::Text;
-        // Only redactions and text stay selected once drawn.
         let keep_selected = !styled
             || matches!(
                 annotation.annotation_type,
@@ -2423,8 +2418,6 @@ impl ScreenshotEditorWindow {
         let Some(point) = self.frame_point(event.position) else {
             return;
         };
-        // No hover highlight: only the cursor answers. An arrow over a grip,
-        // an open hand over anything the press would grab.
         let handle_size = self.handle_size();
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
@@ -4830,7 +4823,6 @@ fn paint_selection(
     let is_text = annotation.annotation_type == AnnotationType::Text;
     if is_text && annotation.style.is_some() {
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
-        // Solid while typing, dashed once the edit ends.
         let mut border = if editing {
             PathBuilder::stroke(px(1.))
         } else {
@@ -4935,7 +4927,6 @@ const BEND_GRIP: f32 = 8.;
 /// The selection band's reach either side of a stroke, in screen points.
 const SELECTION_BAND: f64 = 3.;
 
-/// Shapes show their selection as a band hugging the shape, under it.
 fn has_halo(annotation: &Annotation) -> bool {
     annotation.style.is_some()
         && !matches!(
@@ -4997,7 +4988,6 @@ fn paint_tool_selection(
     for (handle, (x, y)) in handles(annotation, handle_size) {
         let center = map_point(origin, scale, x, y);
         if handle == Handle::Bend {
-            // The bend point: a small disc in the arrow's own colour.
             let own = annotation_color(&annotation.stroke_color, 1.).unwrap_or(blue);
             paint_disc(window, center, BEND_GRIP / 2. + 2., gpui::white());
             paint_disc(window, center, BEND_GRIP / 2., own);
