@@ -382,6 +382,7 @@ struct PipewireCaptureState {
     scaler: Option<FrameScaler>,
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
+    video_crop_meta: bool,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -580,6 +581,7 @@ fn capture_wayland(
             node_id,
             fps,
             crop_bounds,
+            video_crop_meta: false,
         },
         video_tx,
         stop_token,
@@ -621,6 +623,7 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
                     node_id,
                     fps: WAYLAND_WINDOW_FRAME_FPS,
                     crop_bounds: None,
+                    video_crop_meta: true,
                 },
                 video_tx,
                 stop,
@@ -696,6 +699,10 @@ struct PipewireNodeInput {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    /// Cut each frame to the region the producer marks as its content
+    /// (`SPA_META_VideoCrop`): GNOME shares a window in a monitor-sized
+    /// buffer with the window in one corner.
+    video_crop_meta: bool,
 }
 
 fn capture_pipewire_node(
@@ -737,6 +744,7 @@ fn capture_pipewire_node(
         scaler: None,
         video_info,
         crop_bounds: input.crop_bounds,
+        video_crop_meta: input.video_crop_meta,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -770,6 +778,15 @@ fn capture_pipewire_node(
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
+                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
+                    if state.video_crop_meta =>
+                {
+                    if let Err(error) =
+                        request_crop_meta(stream, change == PipewireFormatChange::DmaBuf)
+                    {
+                        state.set_fatal_error(error.to_string());
+                    }
+                }
                 Ok(PipewireFormatChange::DmaBuf) => {
                     // A compositor that only shares DMA-BUFs (niri) still has to
                     // be told the consumer takes them.
@@ -918,7 +935,47 @@ fn update_pipewire_format(
     })
 }
 
+/// Asks for each buffer's crop region, and for DMA-BUFs as
+/// [`request_dmabuf_buffers`] does when `dmabuf`.
+fn request_crop_meta(stream: &pw::stream::Stream, dmabuf: bool) -> anyhow::Result<()> {
+    let meta = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+        )
+    );
+    let mut params = vec![serialize_pod(meta, "PipeWire crop metadata parameter")?];
+    if dmabuf {
+        params.push(dmabuf_buffers_param()?);
+    }
+    let mut pods = params
+        .iter()
+        .map(|bytes| {
+            spa::pod::Pod::from_bytes(bytes)
+                .ok_or_else(|| anyhow!("create PipeWire stream parameter"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    stream
+        .update_params(&mut pods)
+        .context("ask PipeWire for the screen capture crop region")
+}
+
 fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
+    let bytes = dmabuf_buffers_param()?;
+    let pod = spa::pod::Pod::from_bytes(&bytes)
+        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
+    stream
+        .update_params(&mut [pod])
+        .context("ask PipeWire for DMA-BUF screen capture buffers")
+}
+
+fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
     let object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamBuffers,
@@ -934,12 +991,7 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
             ))),
         )
     );
-    let bytes = serialize_pod(object, "PipeWire buffers parameter")?;
-    let pod = spa::pod::Pod::from_bytes(&bytes)
-        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
-    stream
-        .update_params(&mut [pod])
-        .context("ask PipeWire for DMA-BUF screen capture buffers")
+    serialize_pod(object, "PipeWire buffers parameter")
 }
 
 /// A DMA-BUF the producer did not map, mapped for reading one frame. LINEAR
@@ -1041,6 +1093,27 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    let crop_bounds = if state.video_crop_meta {
+        buffer
+            .find_meta::<spa::buffer::meta::MetaVideoCrop>()
+            .map(|crop| crop.meta_region().clone())
+            .filter(|region| region.is_valid())
+            .map(|region| {
+                CropBounds::new(
+                    PhysicalPosition::new(
+                        f64::from(region.position().x),
+                        f64::from(region.position().y),
+                    ),
+                    PhysicalSize::new(
+                        f64::from(region.size().width),
+                        f64::from(region.size().height),
+                    ),
+                )
+            })
+            .or(state.crop_bounds)
+    } else {
+        state.crop_bounds
+    };
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
@@ -1069,12 +1142,12 @@ fn process_pipewire_frame(
         imported_pipewire_frame(
             &datas[0],
             state.format,
-            state.crop_bounds,
+            crop_bounds,
             importer,
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -5073,6 +5146,7 @@ mod pipewire_frame_tests {
                         node_id,
                         fps: 30,
                         crop_bounds: None,
+                        video_crop_meta: false,
                     },
                     video_tx,
                     stop,

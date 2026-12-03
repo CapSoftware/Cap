@@ -109,6 +109,8 @@ done
 previous=""
 for attempt in $(seq 8); do
   sleep 2
+  [[ $kde == no ]] && gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
   python3 "$here/portal-shot.py" "$out/settle.png" 2>>"$out/actions.log" || continue
   current=$(sha256sum <"$out/settle.png")
   [[ $current == "$previous" ]] && break
@@ -187,7 +189,16 @@ cap_windows() {
     shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; }).concat([[Main.layoutManager.panelBox.x, Main.layoutManager.panelBox.y, Main.layoutManager.panelBox.width, Main.layoutManager.panelBox.height]])"
   fi
 }
+# GNOME opens its overview on its own at times (an app starting with no
+# window yet); a person's desktop does not sit in it.
+no_overview() {
+  [[ $kde == yes ]] && return
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
+  sleep 1
+}
 reference() { # reference <file>: the whole desktop through the portal
+  no_overview
   python3 "$here/portal-shot.py" "$1" 2>>"$out/actions.log"
 }
 
@@ -321,7 +332,14 @@ dialog="Share Screen|xdg-desktop-portal-gnome"
 picked_by=none
 for how in select focus pointer; do
   case $how in
-    select) python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 select >>"$out/actions.log" 2>&1 ;;
+    select)
+      # Plasma lists each window as a button that shares it.
+      if [[ $kde == yes ]]; then
+        python3 "$here/atspi-press.py" "$dialog" "^Harness target$" 20 >>"$out/actions.log" 2>&1
+      else
+        python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 select >>"$out/actions.log" 2>&1
+      fi
+      ;;
     focus)
       python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 focus >>"$out/actions.log" 2>&1
       [[ $kde == no ]] && python3 "$here/mutter-keys.py" space >>"$out/actions.log" 2>&1
