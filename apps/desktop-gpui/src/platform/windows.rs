@@ -170,6 +170,14 @@ pub fn set_window_alpha(_native: &NativeWindow, _alpha: f64) -> f64 {
     1.
 }
 
+/// Whether windows can be left out of screen captures here: Windows 10 2004
+/// (build 19041) and later, on a desktop that is not remote or streamed
+/// (where [`set_window_capture_hidden`] keeps windows visible on purpose).
+pub fn capture_exclusion_available() -> bool {
+    capture_exclusion::exclusion_build_supported()
+        && capture_exclusion::streamed_display_reason().is_none()
+}
+
 /// Whether the window is already left out of screen captures.
 pub fn window_capture_hidden(native: &NativeWindow) -> bool {
     let mut current = WDA_NONE;

@@ -144,6 +144,40 @@ fn bios_value(value: &str) -> Option<String> {
     Some(wide_text(&data))
 }
 
+/// `WDA_EXCLUDEFROMCAPTURE` exists from Windows 10 2004 (build 19041);
+/// older builds show such a window as a black box instead.
+const FIRST_EXCLUSION_BUILD: u32 = 19041;
+
+pub(super) fn exclusion_build_supported() -> bool {
+    windows_build().is_some_and(|build| build >= FIRST_EXCLUSION_BUILD)
+}
+
+fn windows_build() -> Option<u32> {
+    const HKEY_LOCAL_MACHINE: *mut c_void = 0x8000_0002u32 as i32 as isize as *mut c_void;
+    const STRING_FLAGS: u32 = 0x1000_0006;
+    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "CurrentBuildNumber\0".encode_utf16().collect();
+    let mut data = [0u16; 32];
+    let mut byte_count = std::mem::size_of_val(&data) as u32;
+    if unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            STRING_FLAGS,
+            std::ptr::null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut byte_count,
+        )
+    } != 0
+    {
+        return None;
+    }
+    wide_text(&data).trim().parse().ok()
+}
+
 fn virtual_display_adapter() -> Option<String> {
     let mut index = 0u32;
     loop {
