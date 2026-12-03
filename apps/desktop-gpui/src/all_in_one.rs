@@ -570,6 +570,8 @@ struct Session {
     phase: Phase,
     /// A window picker waiting out its pause after the Window button.
     window_pending: Option<u64>,
+    /// Until when that picker holds its tint back, and for which handoff.
+    window_reveal_at: Option<(u64, Instant)>,
     _observer: Option<gpui::Subscription>,
 }
 
@@ -607,6 +609,9 @@ pub fn end(cx: &mut App) {
 /// The picker's global Escape reaches the HUD first: it closes an open ratio
 /// menu or size edit before the picker itself.
 pub fn escape(cx: &mut App) -> bool {
+    if cx.has_global::<Session>() {
+        cx.global_mut::<Session>().window_reveal_at = None;
+    }
     if cx.has_global::<Session>() && cx.global_mut::<Session>().window_pending.take().is_some() {
         crate::app_windows::dismiss_target_overlays(cx);
         return true;
@@ -628,9 +633,16 @@ pub fn escape(cx: &mut App) -> bool {
 }
 
 /// Measured on the reference: the HUD and dim go in one frame, and the window
-/// highlight lands about 216 ms later. The window picker takes about 65 ms
-/// from opening to its first highlight.
-pub const WINDOW_PICKER_DELAY: Duration = Duration::from_millis(150);
+/// highlight lands about 216 ms later. The picker opens well before that,
+/// once the HUD is off the screen it may grab, and holds its tint until then.
+pub const WINDOW_TINT_DELAY: Duration = Duration::from_millis(216);
+const WINDOW_PICKER_SETTLE: Duration = Duration::from_millis(80);
+
+pub fn window_tint_held(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .and_then(|session| session.window_reveal_at)
+        .is_some_and(|(_, at)| Instant::now() < at)
+}
 
 pub fn open_window_picker(cx: &mut App) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -643,16 +655,35 @@ pub fn open_window_picker(cx: &mut App) {
     // Escape still cancels during the pause, as it would with the overlays up.
     crate::platform::register_escape_hotkey();
     let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    cx.global_mut::<Session>().window_pending = Some(token);
+    let session = cx.global_mut::<Session>();
+    session.window_pending = Some(token);
+    session.window_reveal_at = Some((token, Instant::now() + WINDOW_TINT_DELAY));
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(WINDOW_PICKER_DELAY).await;
-        cx.update(|cx| {
+        cx.background_executor().timer(WINDOW_PICKER_SETTLE).await;
+        let armed = cx.update(|cx| {
             let session = cx.global_mut::<Session>();
             if session.window_pending != Some(token) {
-                return;
+                return false;
             }
             session.window_pending = None;
             crate::app_windows::arm_screenshot_picker(TargetType::Window, cx);
+            true
+        });
+        if !armed {
+            return;
+        }
+        cx.background_executor()
+            .timer(WINDOW_TINT_DELAY - WINDOW_PICKER_SETTLE)
+            .await;
+        cx.update(|cx| {
+            let session = cx.global_mut::<Session>();
+            if session
+                .window_reveal_at
+                .is_some_and(|(held, _)| held == token)
+            {
+                session.window_reveal_at = None;
+                cx.refresh_windows();
+            }
         });
     })
     .detach();
@@ -677,6 +708,7 @@ pub fn open(cx: &mut App) {
         cx.set_global(Session {
             phase: Phase::Closed,
             window_pending: None,
+            window_reveal_at: None,
             _observer: Some(observer),
         });
     }
@@ -688,6 +720,7 @@ pub fn open(cx: &mut App) {
         crate::overlay_backdrop::set_disabled(true);
     }
     cx.global_mut::<Session>().window_pending = None;
+    cx.global_mut::<Session>().window_reveal_at = None;
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
