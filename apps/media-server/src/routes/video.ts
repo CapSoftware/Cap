@@ -256,6 +256,7 @@ const ladderSchema = z.object({
 	videoUrl: z.string().url(),
 	inputExtension: z.string().optional(),
 	maxTier: z.enum(HLS_LADDER_TIER_NAMES).optional(),
+	priority: z.enum(["normal", "bulk"]).optional(),
 	range: z
 		.object({
 			startSeconds: z.number().int().min(0),
@@ -1169,7 +1170,13 @@ video.post("/ladder", async (c) => {
 	const infraHeavyLadder =
 		result.data.infra === true &&
 		(result.data.maxTier === "1440p" || result.data.maxTier === "2160p");
+	const capacity = getVideoCapacitySnapshot();
+	const bulkCapacityReached =
+		result.data.priority === "bulk" &&
+		capacity.effectiveMaxVideoProcesses > 1 &&
+		capacity.activeVideoProcesses >= capacity.effectiveMaxVideoProcesses - 1;
 	if (
+		bulkCapacityReached ||
 		!canAcceptNewVideoProcess() ||
 		(result.data.infra === true &&
 			!canAcceptNewInfraVideoProcess(
@@ -1178,7 +1185,7 @@ video.post("/ladder", async (c) => {
 			))
 	) {
 		c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
-		return c.json(getBusyResponseBody(getVideoCapacitySnapshot()), 503);
+		return c.json(getBusyResponseBody(capacity), 503);
 	}
 
 	const { videoId, userId, webhookUrl, webhookSecret } = result.data;

@@ -313,10 +313,11 @@ describe("media processing workflows", () => {
 				videoUrl: "https://storage.example.com/owner/video/result.mp4",
 				inputExtension: ".mp4",
 				maxTier: "1080p",
+				priority: "bulk",
 				includeAudio: true,
 				cacheControl: "public, max-age=31536000, immutable",
 			});
-			expect(Object.keys(body.uploads)).toHaveLength(13);
+			expect(Object.keys(body.uploads)).toHaveLength(9);
 			expect(body.uploads["master.m3u8"]).toContain(
 				"/owner/video/result.hls/master.m3u8",
 			);

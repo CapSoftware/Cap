@@ -484,9 +484,9 @@ async function saveMetadataAndComplete(
 
 const SHARE_HLS_POLL_INTERVAL_MS = 15_000;
 const SHARE_HLS_TIMEOUT_MS = 3 * 60 * 60 * 1_000;
-const SHARE_HLS_START_ATTEMPTS = 3;
+const SHARE_HLS_START_ATTEMPTS = 20;
 const SHARE_HLS_UNREACHABLE_LIMIT = 40;
-const SHARE_HLS_VIDEO_TIERS = ["2160p", "1440p", "1080p", "720p", "360p"];
+const SHARE_HLS_VIDEO_TIERS = ["1080p", "720p", "360p"];
 const SHARE_HLS_PLAYLIST_CONTENT_TYPE = "application/vnd.apple.mpegurl";
 const SHARE_HLS_MEDIA_CONTENT_TYPE = "video/mp4";
 
@@ -574,16 +574,6 @@ async function startShareHlsLadder(
 	const existingHlsMasterKey =
 		"hlsMasterKey" in video.source ? video.source.hlsMasterKey : undefined;
 	if (existingHlsMasterKey === masterKey) return { status: "skipped" };
-	if (
-		!video.width ||
-		!video.height ||
-		video.width <= 0 ||
-		video.height <= 0 ||
-		!video.duration ||
-		video.duration <= 0
-	)
-		return { status: "skipped" };
-
 	const [bucket] = await Storage.getAccessForVideo(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
@@ -626,6 +616,7 @@ async function startShareHlsLadder(
 		videoUrl,
 		inputExtension: ".mp4",
 		maxTier: "1080p",
+		priority: "bulk",
 		includeAudio: true,
 		uploads: Object.fromEntries(uploadEntries),
 		cacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
