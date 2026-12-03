@@ -4703,6 +4703,10 @@ show_card_description = "Une miniature dans le coin de l’écran pour la copier
 title = "Après la capture"
 upload = "Envoyer vers le cloud et copier le lien"
 upload_description = "Nécessite Cap Pro."
+clipboard = "Presse-papiers"
+clipboard_description = "Vous avez choisi deux actions qui utilisent le presse-papiers. Choisissez ce qui doit être copié."
+clipboard_link = "Lien cloud"
+clipboard_image = "Image"
 
 [screenshot_card.settings]
 ask_where = "Demander la destination"

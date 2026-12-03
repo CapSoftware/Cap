@@ -28,6 +28,8 @@ const AUTO_CLOSE_SECONDS: &str = "autoCloseSeconds";
 const CLOSE_AFTER_DRAG: &str = "closeAfterDragging";
 const CLOSE_AFTER_UPLOAD: &str = "closeAfterUploading";
 const SAVE_BUTTON: &str = "saveButton";
+/// With Copy and Upload both on after a capture: what ends on the clipboard.
+const CLIPBOARD_WHEN_BOTH: &str = "clipboardWhenCopyAndUpload";
 /// Where Save used to write before the output settings owned it. Moved to
 /// [`OUTPUT_EXPORT_PATH`] at launch and then removed.
 const LEGACY_EXPORT_LOCATION: &str = "exportLocation";
@@ -225,6 +227,16 @@ pub enum SaveButton {
     Ask,
 }
 
+/// With Copy and Upload both on after a capture, both want the clipboard:
+/// the upload's link replaces the copied image (what Cap has always done),
+/// or the image stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardWhenBoth {
+    #[default]
+    Link,
+    Image,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardPrefs {
     pub side: Side,
@@ -237,6 +249,7 @@ pub struct CardPrefs {
     pub close_after_drag: bool,
     pub close_after_upload: bool,
     pub save_button: SaveButton,
+    pub clipboard_when_both: ClipboardWhenBoth,
 }
 
 impl Default for CardPrefs {
@@ -251,6 +264,7 @@ impl Default for CardPrefs {
             close_after_drag: true,
             close_after_upload: true,
             save_button: SaveButton::ExportLocation,
+            clipboard_when_both: ClipboardWhenBoth::Link,
         }
     }
 }
@@ -292,6 +306,10 @@ impl CardPrefs {
                 Some("ask") => SaveButton::Ask,
                 _ => SaveButton::ExportLocation,
             },
+            clipboard_when_both: match map.get(CLIPBOARD_WHEN_BOTH).and_then(Value::as_str) {
+                Some("image") => ClipboardWhenBoth::Image,
+                _ => ClipboardWhenBoth::Link,
+            },
         }
     }
 
@@ -315,6 +333,7 @@ pub enum Change {
     CloseAfterDrag(bool),
     CloseAfterUpload(bool),
     SaveButton(SaveButton),
+    ClipboardWhenBoth(ClipboardWhenBoth),
 }
 
 impl Change {
@@ -345,6 +364,13 @@ impl Change {
                 Value::from(match button {
                     SaveButton::ExportLocation => "exportLocation",
                     SaveButton::Ask => "ask",
+                }),
+            ),
+            Self::ClipboardWhenBoth(choice) => (
+                CLIPBOARD_WHEN_BOTH,
+                Value::from(match choice {
+                    ClipboardWhenBoth::Link => "link",
+                    ClipboardWhenBoth::Image => "image",
                 }),
             ),
         };
@@ -782,6 +808,8 @@ mod tests {
         assert!(prefs.close_after_drag);
         assert!(prefs.close_after_upload);
         assert_eq!(prefs.save_button, SaveButton::ExportLocation);
+        // Nothing stored: the link wins, as it always has.
+        assert_eq!(prefs.clipboard_when_both, ClipboardWhenBoth::Link);
     }
 
     #[test]
@@ -824,6 +852,7 @@ mod tests {
             Change::CloseAfterDrag(false),
             Change::CloseAfterUpload(false),
             Change::SaveButton(SaveButton::Ask),
+            Change::ClipboardWhenBoth(ClipboardWhenBoth::Image),
         ] {
             change.apply(&mut section);
         }
@@ -836,6 +865,7 @@ mod tests {
         assert_eq!(prefs.auto_close_secs, 600);
         assert!(!prefs.close_after_drag && !prefs.close_after_upload);
         assert_eq!(prefs.save_button, SaveButton::Ask);
+        assert_eq!(prefs.clipboard_when_both, ClipboardWhenBoth::Image);
 
         let garbage = map(json!({ "cardSize": 99, "autoCloseSeconds": 7, "cardPosition": 3 }));
         let prefs = CardPrefs::parse(&garbage);

@@ -10,7 +10,8 @@ use gpui::{
 };
 
 use super::settings::{
-    self, Action, AfterCapture, AutoCloseAction, Change, SaveButton, Settings, Side,
+    self, Action, AfterCapture, AutoCloseAction, Change, ClipboardWhenBoth, SaveButton, Settings,
+    Side,
 };
 use crate::{
     i18n::tr,
@@ -37,12 +38,22 @@ pub(crate) enum CardMenu {
     AutoCloseAction,
     Interval,
     SaveButton,
+    ClipboardWhenBoth,
 }
 
 const SIDES: [Side; 2] = [Side::Left, Side::Right];
 const AUTO_CLOSE_ACTIONS: [AutoCloseAction; 2] =
     [AutoCloseAction::SaveAndClose, AutoCloseAction::Close];
 const SAVE_BUTTONS: [SaveButton; 2] = [SaveButton::ExportLocation, SaveButton::Ask];
+const CLIPBOARD_CHOICES: [ClipboardWhenBoth; 2] =
+    [ClipboardWhenBoth::Link, ClipboardWhenBoth::Image];
+
+fn clipboard_label(choice: ClipboardWhenBoth) -> &'static str {
+    match choice {
+        ClipboardWhenBoth::Link => tr::screenshot_card::after_capture::clipboard_link(),
+        ClipboardWhenBoth::Image => tr::screenshot_card::after_capture::clipboard_image(),
+    }
+}
 
 fn side_label(side: Side) -> &'static str {
     match side {
@@ -178,6 +189,23 @@ impl SettingsWindow {
                 )
             })
             .collect();
+        // Copy and Upload both want the clipboard: which one ends there.
+        if after.copy && after.upload && Action::Upload.available() {
+            let choice = Settings::load().card.clipboard_when_both;
+            rows.push(
+                self.setting_row(
+                    tr::screenshot_card::after_capture::clipboard(),
+                    Some(tr::screenshot_card::after_capture::clipboard_description()),
+                    self.select(
+                        "after-capture-clipboard",
+                        clipboard_label(choice),
+                        MenuKind::ScreenshotCard(CardMenu::ClipboardWhenBoth),
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
         if self.screenshot_card.refused {
             rows.push(
                 div()
@@ -499,6 +527,15 @@ impl SettingsWindow {
                     ui::MenuItem::new(save_button_label(*button), *button == prefs.save_button)
                 })
                 .collect(),
+            CardMenu::ClipboardWhenBoth => CLIPBOARD_CHOICES
+                .iter()
+                .map(|choice| {
+                    ui::MenuItem::new(
+                        clipboard_label(*choice),
+                        *choice == prefs.clipboard_when_both,
+                    )
+                })
+                .collect(),
         }
     }
 
@@ -520,6 +557,10 @@ impl SettingsWindow {
                 .copied()
                 .map(Change::AutoCloseSeconds),
             CardMenu::SaveButton => SAVE_BUTTONS.get(index).copied().map(Change::SaveButton),
+            CardMenu::ClipboardWhenBoth => CLIPBOARD_CHOICES
+                .get(index)
+                .copied()
+                .map(Change::ClipboardWhenBoth),
         };
         if let Some(change) = change {
             self.card_change(change, cx);

@@ -4705,6 +4705,10 @@ show_card_description = "A thumbnail in the corner of the screen to copy, save, 
 title = "After capture"
 upload = "Upload to cloud & copy link"
 upload_description = "Needs Cap Pro."
+clipboard = "Clipboard"
+clipboard_description = "You've selected two actions that use the clipboard. Choose what should be copied."
+clipboard_link = "Cloud link"
+clipboard_image = "Image"
 
 [screenshot_card.settings]
 ask_where = "Ask for destination"

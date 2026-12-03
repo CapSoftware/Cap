@@ -4703,6 +4703,10 @@ show_card_description = "स्क्रीन के कोने में ए
 title = "कैप्चर के बाद"
 upload = "क्लाउड पर अपलोड करें और लिंक कॉपी करें"
 upload_description = "Cap Pro ज़रूरी है।"
+clipboard = "क्लिपबोर्ड"
+clipboard_description = "आपने दो ऐसे काम चुने हैं जो क्लिपबोर्ड का उपयोग करते हैं। चुनें कि क्या कॉपी होना चाहिए।"
+clipboard_link = "क्लाउड लिंक"
+clipboard_image = "इमेज"
 
 [screenshot_card.settings]
 ask_where = "जगह पूछें"

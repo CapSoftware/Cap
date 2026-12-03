@@ -330,7 +330,9 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
             stack.save_after_capture(id, cx);
         }
         if after.upload {
-            stack.upload(id, cx);
+            let keep_image =
+                after.copy && stack.prefs.clipboard_when_both == settings::ClipboardWhenBoth::Image;
+            stack.upload_and_copy(id, !keep_image, cx);
         }
     });
     #[cfg(debug_assertions)]
@@ -2510,6 +2512,13 @@ impl Stack {
     }
 
     pub fn upload(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.upload_and_copy(id, true, cx);
+    }
+
+    /// Uploads the card, and copies the link when `copy_link`. Only an
+    /// after-capture upload that runs next to an after-capture Copy may
+    /// leave the clipboard alone (the Clipboard setting).
+    fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
         // Before any sign-in or upgrade message, which would replace the
         // card's pending timers.
         if !self.can_start(id) {
@@ -2533,7 +2542,9 @@ impl Stack {
             if !self.begin(id, Job::Upload, cx) {
                 return;
             }
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            if copy_link {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            }
             self.finish(id, Job::Upload, Ok(()), then, cx);
             return;
         }
@@ -2567,7 +2578,11 @@ impl Stack {
             let result = crate::recordings_overlay::share_screenshot(png, bundle, cx).await;
             let result = match result {
                 Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
-                    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
+                    if copy_link {
+                        cx.update(|cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
+                        });
+                    }
                     Ok(())
                 }
                 Ok(crate::recordings_overlay::ShareOutcome::SignIn) => {
