@@ -219,6 +219,7 @@ const processSchema = z.object({
 	userId: z.string(),
 	videoUrl: z.string().url(),
 	outputPresignedUrl: z.string().url(),
+	cacheControl: z.string().min(1).max(200).optional(),
 	sourcePresignedUrl: z.string().url().optional(),
 	sourceUpload: storageUploadSchema.optional(),
 	outputUpload: storageUploadSchema.optional(),
@@ -266,6 +267,7 @@ const ladderSchema = z.object({
 		z.string().regex(/^[A-Za-z0-9_-]+\.(m3u8|m4s)$/),
 		z.string().url(),
 	),
+	cacheControl: z.string().min(1).max(200).optional(),
 	thumbnailPresignedUrl: z.string().url().optional(),
 	webhookUrl: z.string().url().optional(),
 	webhookSecret: z.string().optional(),
@@ -1506,6 +1508,7 @@ async function generateAndUploadPreviewGif(
 	previewGifPresignedUrl: string | undefined,
 	abortSignal: AbortSignal | undefined,
 	logPrefix: string,
+	cacheControl?: string,
 ): Promise<void> {
 	if (!previewGifPresignedUrl) return;
 
@@ -1516,6 +1519,7 @@ async function generateAndUploadPreviewGif(
 			previewGifPresignedUrl,
 			abortSignal,
 			logPrefix,
+			cacheControl,
 		);
 	} finally {
 		await render.then(
@@ -1530,6 +1534,7 @@ async function uploadRenderedPreviewGif(
 	previewGifPresignedUrl: string,
 	abortSignal: AbortSignal | undefined,
 	logPrefix: string,
+	cacheControl?: string,
 ): Promise<void> {
 	try {
 		const previewGifFile = await render;
@@ -1538,6 +1543,7 @@ async function uploadRenderedPreviewGif(
 			previewGifPresignedUrl,
 			"image/gif",
 			abortSignal,
+			cacheControl,
 		);
 	} catch (previewErr) {
 		if (abortSignal?.aborted) {
@@ -1700,6 +1706,7 @@ async function encodeLadderAsync(
 					options.uploads[file.name] as string,
 					file.contentType,
 					uploadSignal,
+					options.cacheControl,
 				).catch((error) => {
 					uploadsStopped.abort();
 					throw error;
@@ -1714,7 +1721,13 @@ async function encodeLadderAsync(
 						uploadSignal,
 					)
 						.then((image) =>
-							uploadToS3(image, posterUrl, "image/jpeg", uploadSignal),
+							uploadToS3(
+								image,
+								posterUrl,
+								"image/jpeg",
+								uploadSignal,
+								options.cacheControl,
+							),
 						)
 						.catch((error) => {
 							uploadsStopped.abort();
@@ -2288,12 +2301,14 @@ async function processVideoAsync(
 								options.outputUpload,
 								"video/mp4",
 								signal,
+								options.cacheControl,
 							)
 						: uploadFileToS3(
 								outputPath,
 								outputPresignedUrl,
 								"video/mp4",
 								signal,
+								options.cacheControl,
 							),
 			);
 			outputUploaded = true;
@@ -2326,6 +2341,7 @@ async function processVideoAsync(
 								thumbnailPresignedUrl,
 								"image/jpeg",
 								signal,
+								options.cacheControl,
 							);
 					} catch (error) {
 						signal.throwIfAborted();
@@ -2342,6 +2358,7 @@ async function processVideoAsync(
 						previewGifPresignedUrl,
 						signal,
 						"video/process",
+						options.cacheControl,
 					);
 			});
 		} finally {
@@ -3014,6 +3031,7 @@ const muxSegmentsSchema = z
 		videoId: z.string(),
 		userId: z.string(),
 		outputPresignedUrl: z.string().url().optional(),
+		cacheControl: z.string().min(1).max(200).optional(),
 		outputUpload: storageUploadSchema.optional(),
 		thumbnailPresignedUrl: z.string().url().optional(),
 		previewGifPresignedUrl: z.string().url().optional(),
@@ -3117,6 +3135,7 @@ type MuxContext = Pick<
 	| "requiredAudio"
 	| "audioLevels"
 	| "preverifiedRunUrls"
+	| "cacheControl"
 >;
 
 function getMuxSegmentsOutputUpload(
@@ -4072,6 +4091,7 @@ async function muxSegmentsAsync(
 			outputUpload,
 			"video/mp4",
 			abortController.signal,
+			context.cacheControl,
 		);
 		const hashAbort = new AbortController();
 		const outputHash = hashRecordingUpload(
@@ -4161,6 +4181,7 @@ async function muxSegmentsAsync(
 				previewGifPresignedUrl,
 				previewSignal,
 				videoId,
+				context.cacheControl,
 			),
 		);
 		previewUploads.catch(() => {});
@@ -4386,6 +4407,7 @@ async function uploadPreviewAssets(
 	previewGifPresignedUrl: string | undefined,
 	signal: AbortSignal,
 	videoId: string,
+	cacheControl?: string,
 ): Promise<void> {
 	signal.throwIfAborted();
 	await Promise.all([
@@ -4395,6 +4417,7 @@ async function uploadPreviewAssets(
 					thumbnailPresignedUrl,
 					"image/jpeg",
 					signal,
+					cacheControl,
 				).catch((thumbErr) => {
 					signal.throwIfAborted();
 					console.warn(
@@ -4409,6 +4432,7 @@ async function uploadPreviewAssets(
 					previewGifPresignedUrl,
 					"image/gif",
 					signal,
+					cacheControl,
 				).catch((previewErr) => {
 					signal.throwIfAborted();
 					console.warn(

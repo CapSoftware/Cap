@@ -83,6 +83,7 @@ type DesktopSegmentsOutputUpload =
 	  };
 
 const COMPLETION_POLL_INTERVAL_MS = 15_000;
+const IMMUTABLE_MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const ATTEMPT_MAX_DURATION_MS = 6 * 60 * 60 * 1_000;
 const PRESIGNED_EXPIRES_SECONDS = 6 * 60 * 60;
 const MULTIPART_OUTPUT_PART_SIZE_BYTES = 64 * 1024 * 1024;
@@ -536,14 +537,20 @@ async function buildDesktopSegmentsOutput({
 		bucket
 			.getInternalPresignedPutUrl(
 				outputKey,
-				{ ContentType: "video/mp4" },
+				{
+					ContentType: "video/mp4",
+					CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
+				},
 				{ expiresIn: PRESIGNED_EXPIRES_SECONDS },
 			)
 			.pipe(runWorkflowPromise),
 		bucket
 			.getInternalPresignedPutUrl(
 				`${candidateDirectory}/screenshot.jpg`,
-				{ ContentType: "image/jpeg" },
+				{
+					ContentType: "image/jpeg",
+					CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
+				},
 				{ expiresIn: PRESIGNED_EXPIRES_SECONDS },
 			)
 			.pipe(runWorkflowPromise),
@@ -552,7 +559,7 @@ async function buildDesktopSegmentsOutput({
 				`${candidateDirectory}/preview.gif`,
 				{
 					ContentType: "image/gif",
-					CacheControl: "public, max-age=31536000, immutable",
+					CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
 				},
 				{ expiresIn: PRESIGNED_EXPIRES_SECONDS },
 			)
@@ -569,7 +576,10 @@ async function buildDesktopSegmentsOutput({
 		sourceBytes <= SINGLE_PUT_OUTPUT_MAX_SOURCE_BYTES;
 	if (bucket.provider === "s3" && webhookSecret && !singlePut) {
 		const multipart = await bucket.multipart
-			.create(outputKey, { ContentType: "video/mp4" })
+			.create(outputKey, {
+				ContentType: "video/mp4",
+				CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
+			})
 			.pipe(runWorkflowPromise);
 		if (!multipart.UploadId)
 			throw new Error("Storage did not return a multipart upload id");
@@ -754,6 +764,7 @@ async function dispatchDesktopRecordingJob(
 		]);
 		body = {
 			audioLevels: true,
+			cacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
 			...context,
 			...urls,
 			...output,

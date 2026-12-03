@@ -3018,6 +3018,7 @@ async function uploadWithRetry(
 	bodyFactory: () => Blob | BunFile,
 	ifNoneMatch?: "*",
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	if (isGoogleDriveResumableUrl(presignedUrl) && contentLength > 0) {
 		const response = await uploadDriveResumable(
@@ -3047,6 +3048,7 @@ async function uploadWithRetry(
 				"Content-Length": contentLength.toString(),
 			};
 			if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
+			if (cacheControl) headers["Cache-Control"] = cacheControl;
 
 			response = await fetch(presignedUrl, {
 				method: "PUT",
@@ -3105,6 +3107,7 @@ export async function uploadToS3(
 	presignedUrl: string,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<void> {
 	abortSignal?.throwIfAborted();
 	const blob =
@@ -3119,6 +3122,7 @@ export async function uploadToS3(
 		() => blob,
 		undefined,
 		abortSignal,
+		cacheControl,
 	);
 }
 
@@ -3127,6 +3131,7 @@ export async function uploadFileToS3(
 	presignedUrl: string,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	abortSignal?.throwIfAborted();
 	const fileHandle = file(filePath);
@@ -3138,6 +3143,7 @@ export async function uploadFileToS3(
 		() => file(filePath),
 		undefined,
 		abortSignal,
+		cacheControl,
 	);
 }
 
@@ -3439,11 +3445,18 @@ export function beginStorageUpload(
 	target: StorageUploadTarget,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): PendingStorageUpload {
 	if (target.type !== "multipart")
 		return {
 			finish: () =>
-				uploadFileToStorage(filePath, target, contentType, abortSignal),
+				uploadFileToStorage(
+					filePath,
+					target,
+					contentType,
+					abortSignal,
+					cacheControl,
+				),
 			cancel: async () => {},
 		};
 	const early = new AbortController();
@@ -3480,6 +3493,7 @@ export async function uploadFileToStorage(
 	target: StorageUploadTarget,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	if (target.type === "put") {
 		return uploadWithRetry(
@@ -3489,6 +3503,7 @@ export async function uploadFileToStorage(
 			() => file(filePath),
 			target.ifNoneMatch,
 			abortSignal,
+			cacheControl,
 		);
 	}
 
