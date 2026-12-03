@@ -365,9 +365,7 @@ impl Hints {
                     instant: false,
                 });
                 let delay = self.native.unwrap_or(SHOW_DELAY);
-                later(delay, serial, cx, hints, move |hints| {
-                    hints.show(id, false)
-                });
+                later(delay, serial, cx, hints, move |hints| hints.show(id, false));
             }
             cx.notify();
             return;
@@ -398,8 +396,8 @@ impl Hints {
         };
         let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
             (
-                gpui::rgb(0x353434).into(),
-                gpui::hsla(0., 0., 1., 0.12),
+                gpui::rgb(0x313234).into(),
+                gpui::rgb(0x414244).into(),
                 gpui::rgb(0xffffff).into(),
             )
         } else {
@@ -417,7 +415,7 @@ impl Hints {
             .border_1()
             .border_color(edge)
             .text_size(px(11.5))
-            .line_height(px(15.))
+            .line_height(px(if dark { 14. } else { 15. }))
             .font_weight(FontWeight::NORMAL)
             .text_color(text)
             .whitespace_nowrap()
@@ -430,6 +428,16 @@ impl Hints {
                     .child(body),
             );
         }
+        let label = if dark {
+            div()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui::rgb(0x1d1d1e))
+                .child(label)
+                .into_any_element()
+        } else {
+            label.into_any_element()
+        };
         gpui::anchored()
             .position(point(at.x - px(3.), at.y + px(18.)))
             .snap_to_window_with_margin(px(MARGIN))

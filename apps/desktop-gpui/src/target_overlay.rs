@@ -2482,6 +2482,7 @@ impl Render for OverlayWindow {
         } else {
             match mode {
                 Some(TargetType::Display) => root.child(self.render_display_variant(window, cx)),
+                Some(TargetType::Window) if crate::all_in_one::window_tint_held(cx) => root,
                 Some(TargetType::Window) => root.child(self.render_window_variant(window, cx)),
                 Some(TargetType::Area) => root.child(self.render_area_variant(window, cx)),
                 Some(TargetType::CameraOnly) => root.child(self.render_camera_variant(cx)),
