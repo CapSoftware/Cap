@@ -4,8 +4,9 @@
 Compares a screenshot pixel for pixel with one region of a reference
 screenshot of the whole desktop. Rectangles after the first are left out of
 the comparison (where Cap's own windows were). Prints
-`size=<w>x<h> same=<n> changed=<n> skipped=<n> max=<n>`, where changed counts
-pixels that differ at all and max is the largest channel difference. Alpha is
+`size=<w>x<h> same=<n> changed=<n> skipped=<n> max=<n> [box=x,y,wxh]`, where
+changed counts pixels that differ at all, max is the largest channel difference
+and box bounds the changed pixels. Alpha is
 ignored. Reads 8-bit RGB and RGBA PNGs without interlacing; needs no image
 library."""
 import struct
@@ -82,6 +83,7 @@ if (shot_width, shot_height) != (width, height):
 if left < 0 or top < 0 or left + width > reference_width or top + height > reference_height:
     sys.exit("region-diff: the region is outside the reference")
 same = changed = skipped = largest = 0
+box = None
 for y in range(height):
     a = shot[y]
     b = reference[top + y][left * 3 : (left + width) * 3]
@@ -98,6 +100,8 @@ for y in range(height):
         if difference:
             changed += 1
             largest = max(largest, difference)
+            box = (x, y, x, y) if box is None else (min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y))
         else:
             same += 1
-print(f"size={width}x{height} same={same} changed={changed} skipped={skipped} max={largest}")
+where = f" box={box[0]},{box[1]},{box[2] - box[0] + 1}x{box[3] - box[1] + 1}" if box else ""
+print(f"size={width}x{height} same={same} changed={changed} skipped={skipped} max={largest}{where}")

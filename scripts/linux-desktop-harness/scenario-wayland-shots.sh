@@ -95,7 +95,6 @@ else
   gsettings set org.gnome.desktop.background picture-uri "file://$HOME/fixture.png"
   gsettings set org.gnome.desktop.background picture-uri-dark "file://$HOME/fixture.png"
 fi
-sleep 3
 
 # Cap's screenshots and the harness's references are allowed up front: this
 # scenario is about what Cap does with them, not the permission question.
@@ -105,6 +104,25 @@ for app in Cap so.cap.Cap ""; do
     --method org.freedesktop.impl.portal.PermissionStore.SetPermission \
     screenshot true screenshot "$app" "['yes']" >/dev/null 2>&1
 done
+
+# The new wallpaper fades in: wait until two screenshots in a row are the same.
+previous=""
+for attempt in $(seq 8); do
+  sleep 2
+  python3 "$here/portal-shot.py" "$out/settle.png" 2>>"$out/actions.log" || continue
+  current=$(sha256sum <"$out/settle.png")
+  [[ $current == "$previous" ]] && break
+  previous=$current
+done
+note "desktop settled after $attempt screenshots"
+
+# Plasma's portal knows an app only by its desktop entry, which the GNOME
+# image gets from Cap's package and this one does not.
+if [[ $kde == yes ]]; then
+  mkdir -p "$HOME/.local/share/applications"
+  printf '[Desktop Entry]\nType=Application\nName=Cap\nExec=%s\n' "${CAP_BIN:-/usr/bin/Cap}" \
+    >"$HOME/.local/share/applications/Cap.desktop"
+fi
 
 write_store() { # write_store [hotkeys json]
   local hotkeys=${1:-"{}"}
@@ -159,11 +177,14 @@ wait_log() { # wait_log <pattern> <seconds> [count before]
 captured_png() {
   grep -a "screenshot captured" "$log" | tail -1 | sed -n 's/.*screenshot captured path=\(.*\.png\).*/\1/p'
 }
+# What may change between a reference and Cap's capture without Cap having
+# anything to do with it: Cap's own windows and the desktop's panels (clock,
+# the focused app).
 cap_windows() {
   if [[ $kde == yes ]]; then
-    kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass) && !w.minimized).map(w => [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])"
+    kwin_json "workspace.windowList().filter(w => (/cap/i.test(w.resourceClass) && !w.minimized) || w.dock).map(w => [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])"
   else
-    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })"
+    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.showing_on_its_workspace()).map(w => { const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; }).concat([[Main.layoutManager.panelBox.x, Main.layoutManager.panelBox.y, Main.layoutManager.panelBox.width, Main.layoutManager.panelBox.height]])"
   fi
 }
 reference() { # reference <file>: the whole desktop through the portal
@@ -280,6 +301,11 @@ else
   target_rect=$(shell_json "(w => { if (!w) return []; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === 'Harness target'))")
 fi
 target_rect=$(python3 -c 'import json, sys; print(",".join(map(str, json.loads(sys.argv[1] or "[]"))))' "$target_rect")
+# One virtual pointer for the whole run (see mutter-pointer.py).
+if [[ $kde == no ]]; then
+  coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
+  read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
+fi
 launch window CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,wait,screenshotWindow
 sleep 5
 windows=$(cap_windows)
@@ -289,10 +315,35 @@ note "window target: $target_rect"
 sleep 4
 dialog="Share Screen|xdg-desktop-portal-gnome"
 [[ $kde == yes ]] && dialog="xdg-desktop-portal-kde"
-python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog.txt" 2>&1
-python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 >>"$out/actions.log" 2>&1
-sleep 1
-python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 20 >>"$out/actions.log" 2>&1
+# The row is picked the way a person can: through the list's selection, with
+# the keyboard on the focused row, or with the pointer on the row; the first
+# that makes Cap report the picked window counts.
+picked_by=none
+for how in select focus pointer; do
+  case $how in
+    select) python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 20 select >>"$out/actions.log" 2>&1 ;;
+    focus)
+      python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 focus >>"$out/actions.log" 2>&1
+      [[ $kde == no ]] && python3 "$here/mutter-keys.py" space >>"$out/actions.log" 2>&1
+      ;;
+    pointer)
+      [[ $kde == yes || -z ${POINTER_PID:-} ]] && continue
+      read -r cx cy ww wh < <(python3 "$here/atspi-select.py" "$dialog" "^Harness target$" 5 locate)
+      if [[ -n ${wh:-} && $wh != 0 ]]; then
+        echo "click ^Share.Screen\$ $(python3 -c "print($cx / $ww, $cy / $wh)")" >&"${POINTER[1]}"
+        read -r -t 5 reply <&"${POINTER[0]}" && note "pointer: $reply"
+      fi
+      ;;
+  esac
+  sleep 1
+  python3 "$here/atspi-select.py" --dump "$dialog" >"$out/window-dialog-$how.txt" 2>&1
+  python3 "$here/atspi-press.py" "$dialog" "^(Share|OK)$" 5 >>"$out/actions.log" 2>&1
+  if wait_log "window picked for a screenshot" 5; then
+    picked_by=$how
+    break
+  fi
+done
+result window_picked_by "$picked_by"
 if wait_log "screenshot captured" 30 "$before"; then
   png=$(captured_png)
   cp "$png" "$out/shots/window.png"
@@ -304,6 +355,8 @@ else
   result window "no-capture"
   note "window: $(grep -a 'screenshot capture failed\|window picker\|window frame\|window picked' "$log" | tail -3)"
 fi
+# A dialog left open would keep the keyboard from the shortcuts below.
+python3 "$here/atspi-press.py" "$dialog" "^Cancel$" 2 >>"$out/actions.log" 2>&1
 stop
 kill "$target" 2>/dev/null
 
@@ -337,8 +390,15 @@ fi
 result shortcut_approved "$(wait_log "screenshot shortcuts approved by the desktop" 30 && echo yes || echo no)"
 grep -a "screenshot shortcuts\|shortcut session" "$log" | tail -3 >>"$out/actions.log"
 before=$(count "screenshot captured")
-press_shortcut
-result shortcut_pressed "$(wait_log "screenshot shortcut from the desktop" 10 && echo yes || echo no)"
+pressed=no
+for attempt in 1 2 3; do
+  press_shortcut
+  if wait_log "screenshot shortcut from the desktop" 5; then
+    pressed="yes (press $attempt)"
+    break
+  fi
+done
+result shortcut_pressed "$pressed"
 result shortcut_capture "$(wait_log "screenshot captured" 30 "$before" && echo yes || echo no)"
 [[ -n $(captured_png) ]] && cp "$(captured_png)" "$out/shots/shortcut1.png"
 stop
@@ -346,7 +406,10 @@ launch shortcut2
 result shortcut_remembered "$(wait_log "screenshot shortcuts approved by the desktop" 20 && echo yes || echo no)"
 sleep 2
 before=$(count "screenshot captured")
-press_shortcut
+for attempt in 1 2 3; do
+  press_shortcut
+  wait_log "screenshot shortcut from the desktop" 5 && break
+done
 result shortcut_after_relaunch "$(wait_log "screenshot captured" 30 "$before" && echo yes || echo no)"
 stop
 
