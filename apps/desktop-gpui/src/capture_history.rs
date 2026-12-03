@@ -2020,7 +2020,11 @@ impl HistoryView {
                         48.
                     })))
                     .child(
+                        // One line, so a long capture name cannot push the
+                        // buttons out of the band.
                         div()
+                            .w_full()
+                            .truncate()
                             .text_size(px(13.))
                             .font_weight(FontWeight::BOLD)
                             .child(title),
