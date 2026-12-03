@@ -474,8 +474,10 @@ describe("developer SDK multipart upload", () => {
 		const response = await post("/abort", { uploadId: "upload-1" });
 
 		expect(response.status).toBe(409);
+		expect(response.headers.get("Retry-After")).toBeNull();
 		await expect(response.json()).resolves.toMatchObject({
 			code: "completion_in_progress",
+			hint: "Do not repeat the abort. Wait until GET /api/developer/v1/videos/{id} no longer shows the video as processing, then delete the video if it is not wanted.",
 		});
 		expect(mocks.abort).not.toHaveBeenCalled();
 	});
@@ -677,17 +679,19 @@ describe("client mistakes on complete and abort", () => {
 		},
 	);
 
-	it("answers 404 when aborting an upload that does not exist", async () => {
+	it("answers a repeated abort with success, whether storage accepts it again or no longer knows the upload", async () => {
 		mocks.video = uploaded;
+
+		const first = await post("/abort", { uploadId: "upload-1" });
+		const repeated = await post("/abort", { uploadId: "upload-1" });
 		mocks.abort.mockImplementation(fails("NoSuchUpload", 404));
+		const gone = await post("/abort", { uploadId: "upload-1" });
 
-		const response = await post("/abort", { uploadId: "not-an-upload" });
-
-		expect(await refusal(response)).toMatchObject({
-			status: 404,
-			code: "upload_not_found",
-			hint: expect.stringContaining("Nothing was aborted"),
-		});
+		for (const response of [first, repeated, gone]) {
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ success: true });
+		}
+		expect(mocks.abort).toHaveBeenCalledTimes(3);
 		expect(console.error).not.toHaveBeenCalled();
 	});
 
@@ -732,15 +736,24 @@ describe("client mistakes on complete and abort", () => {
 		},
 	);
 
-	it("gives the completion race its code and a hint", async () => {
+	it("gives the completion race its code, the longest wait and a Retry-After", async () => {
 		mocks.claim.mockResolvedValue(null);
 
 		const response = await post("/complete", completeBody);
 
+		expect(response.headers.get("Retry-After")).toBe("5");
 		expect(await refusal(response)).toMatchObject({
 			status: 409,
 			code: "completion_in_progress",
+			hint: "Wait for the Retry-After seconds, then send the same request again. If an earlier request was cut off, this can last up to 15 minutes. Do not abort or delete.",
 		});
+	});
+
+	it("sends no Retry-After with any other refusal of complete", async () => {
+		const response = await post("/complete", { ...completeBody, parts: [] });
+
+		expect(response.status).toBe(400);
+		expect(response.headers.get("Retry-After")).toBeNull();
 	});
 });
 

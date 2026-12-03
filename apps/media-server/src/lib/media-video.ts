@@ -10,6 +10,7 @@ import {
 	remainingTimeoutMs,
 } from "./capcodec-encoder";
 import { uploadDriveResumable } from "./drive-resumable-upload";
+import { type EncodeStallWindows, watchEncodeProgress } from "./encode-stall";
 import { collectFfmpegErrorLine, FfmpegExitError } from "./ffmpeg-errors";
 import {
 	type HdrColor,
@@ -18,11 +19,16 @@ import {
 	hdrTransferFrom,
 	SDR_COLOR_ARGS,
 } from "./hdr";
+import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import {
+	capOutputSeconds,
+	createGuardedMediaFetch,
 	DOWNLOAD_TIMEOUT_MS,
 	decodeThreadsFromEnv,
+	encodeLengthLimit,
 	normalizeLocalPath,
+	outputLengthCapArgs,
 	PROCESS_TIMEOUT_MS,
 	type ProgressCallback,
 	UPLOAD_TIMEOUT_MS,
@@ -51,6 +57,7 @@ import {
 	selectedVideoEncoder,
 } from "./nvenc-encoder";
 import {
+	DownloadTooLargeError,
 	downloadUrlToPathParallel,
 	parallelDownloadOptionsFromEnv,
 } from "./parallel-download";
@@ -69,6 +76,9 @@ import {
 
 const PROCESS_TIMEOUT_PER_SECOND_MS = 20_000;
 const MAX_PROCESS_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+const SHORT_CLIP_START_ALLOWANCE_MS = 10 * 60 * 1000;
+const SHORT_CLIP_FRAMES_PER_SECOND = 60;
+const SHORT_CLIP_MS_PER_MEGAPIXEL_FRAME = 500;
 // HLS/DASH sources are pulled as many sequential segment requests rather than
 // one streamed fetch, so per-request overhead scales with video length. A
 // flat 10-minute budget is enough for typical short recordings but not for a
@@ -93,6 +103,9 @@ const MULTIPART_ABORT_TIMEOUT_MS = 30_000;
 const STORAGE_ERROR_BODY_LIMIT_BYTES = 2_048;
 const MAX_DASH_SEGMENTS = 200_000;
 export const LOOM_IMPORT_MAX_BYTES = 10 * 1024 ** 3;
+// Four hours, the longest source the web app accepts, at 70 Mbit/s. Without a
+// cap a source is bounded only by the download clock, on a disk every job shares.
+export const MAX_SOURCE_DOWNLOAD_BYTES = 128 * 1024 ** 3;
 
 export type StorageUploadTarget =
 	| {
@@ -774,10 +787,15 @@ function shouldFallbackToGenericMpd(error: unknown): boolean {
 	return error instanceof Error && error.message.startsWith("DASH ");
 }
 
+export interface StreamingInputOptions {
+	allowAudioOnly?: boolean;
+}
+
 export async function materializeMpdAsHlsPlaylist(
 	manifestUrl: string,
 	dirPath: string,
 	abortSignal?: AbortSignal,
+	options: StreamingInputOptions = {},
 ): Promise<string> {
 	const response = await fetch(manifestUrl, {
 		signal: getFetchSignal(DOWNLOAD_TIMEOUT_MS, abortSignal),
@@ -806,6 +824,7 @@ export async function materializeMpdAsHlsPlaylist(
 		parseIsoDurationSeconds(mpdAttrs.mediaPresentationDuration);
 	const playlists: DashRepresentationPlaylist[] = [];
 	let segmentTotal = 0;
+	let declaresNonAudio = false;
 
 	for (const adaptation of getXmlElementBlocks(
 		periodContent,
@@ -827,6 +846,7 @@ export async function materializeMpdAsHlsPlaylist(
 				representation.attributes,
 				adaptation.attributes,
 			);
+			if (type !== "audio") declaresNonAudio = true;
 			if (!type) continue;
 
 			const representationTemplate = getFirstXmlElementBlock(
@@ -906,12 +926,18 @@ export async function materializeMpdAsHlsPlaylist(
 		(playlist) => playlist.type === "audio",
 	);
 
-	if (videoPlaylists.length === 0) {
+	const audioOnly =
+		videoPlaylists.length === 0 &&
+		!declaresNonAudio &&
+		options.allowAudioOnly === true;
+	const variants = audioOnly ? audioPlaylists.slice(0, 1) : videoPlaylists;
+
+	if (variants.length === 0) {
 		throw new Error("DASH manifest did not contain a supported video track");
 	}
 
 	const masterPath = join(dirPath, `${randomUUID()}.m3u8`);
-	const defaultAudio = audioPlaylists[0] ?? null;
+	const defaultAudio = audioOnly ? null : (audioPlaylists[0] ?? null);
 	const lines = ["#EXTM3U", "#EXT-X-VERSION:7"];
 
 	if (defaultAudio) {
@@ -920,7 +946,7 @@ export async function materializeMpdAsHlsPlaylist(
 		);
 	}
 
-	for (const video of videoPlaylists) {
+	for (const video of variants) {
 		const attributes = [
 			`BANDWIDTH=${Math.round(video.bandwidth + (defaultAudio?.bandwidth ?? 0))}`,
 		];
@@ -948,6 +974,7 @@ export async function materializeStreamingInput(
 	dirPath: string,
 	abortSignal?: AbortSignal,
 	trustedHosts?: readonly string[],
+	options: StreamingInputOptions = {},
 ): Promise<string> {
 	let inputPath: string;
 
@@ -967,6 +994,7 @@ export async function materializeStreamingInput(
 				videoUrl,
 				dirPath,
 				abortSignal,
+				options,
 			);
 		} catch (err) {
 			if (!shouldFallbackToGenericMpd(err)) throw err;
@@ -1343,6 +1371,8 @@ export async function downloadVideoToTemp(
 			await downloadUrlToPathParallel(videoUrl, tempFile.path, {
 				...parallel,
 				signal: combinedSignal,
+				maxBytes: MAX_SOURCE_DOWNLOAD_BYTES,
+				fetchImpl: createGuardedMediaFetch(videoUrl, { fetchImpl: fetch }),
 			});
 			if (file(tempFile.path).size === 0) {
 				throw new Error("Downloaded video is empty");
@@ -1365,9 +1395,14 @@ export async function downloadVideoToTemp(
 		if (!response.body) {
 			throw new Error("No response body");
 		}
-		if (maxBytes && Number(response.headers.get("content-length")) > maxBytes) {
+		const byteLimit = maxBytes ?? MAX_SOURCE_DOWNLOAD_BYTES;
+		const tooLarge = () =>
+			maxBytes
+				? new Error("Loom imports are limited to 10 GB")
+				: new DownloadTooLargeError(byteLimit);
+		if (Number(response.headers.get("content-length")) > byteLimit) {
 			await response.body.cancel();
-			throw new Error("Loom imports are limited to 10 GB");
+			throw tooLarge();
 		}
 
 		const reader = response.body.getReader();
@@ -1379,9 +1414,7 @@ export async function downloadVideoToTemp(
 				const { done, value } = await reader.read();
 				if (done) break;
 				downloadedBytes += value.byteLength;
-				if (maxBytes && downloadedBytes > maxBytes) {
-					throw new Error("Loom imports are limited to 10 GB");
-				}
+				if (downloadedBytes > byteLimit) throw tooLarge();
 				writer.write(value);
 			}
 			writerEnded = true;
@@ -1433,9 +1466,33 @@ function needsAudioTranscode(metadata: VideoMetadata): boolean {
 	return sourceHasAudio(metadata) && metadata.audioCodec !== "aac";
 }
 
+// With the frame size known, a short clip gets a deadline sized to its work
+// instead of the full base: ten minutes to start, then half a second for every
+// megapixel of every frame, counted at 60 frames a second because the probed
+// rate of a variable frame rate source can be far too low.
+function shortClipTimeoutMs(
+	durationSeconds: number,
+	frame: { width: number; height: number },
+): number {
+	const megapixels = (frame.width * frame.height) / 1_000_000;
+	if (!Number.isFinite(megapixels) || megapixels <= 0) {
+		return Number.POSITIVE_INFINITY;
+	}
+	return (
+		SHORT_CLIP_START_ALLOWANCE_MS +
+		Math.ceil(
+			durationSeconds *
+				SHORT_CLIP_FRAMES_PER_SECOND *
+				megapixels *
+				SHORT_CLIP_MS_PER_MEGAPIXEL_FRAME,
+		)
+	);
+}
+
 export function getProcessTimeoutMs(
 	durationSeconds: number,
 	baseTimeoutMs: number,
+	frame?: { width: number; height: number },
 ): number {
 	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
 		return baseTimeoutMs;
@@ -1444,7 +1501,9 @@ export function getProcessTimeoutMs(
 	return Math.min(
 		MAX_PROCESS_TIMEOUT_MS,
 		Math.max(
-			baseTimeoutMs,
+			frame
+				? Math.min(baseTimeoutMs, shortClipTimeoutMs(durationSeconds, frame))
+				: baseTimeoutMs,
 			Math.ceil(durationSeconds * PROCESS_TIMEOUT_PER_SECOND_MS),
 		),
 	);
@@ -1552,6 +1611,7 @@ async function probeVideoStreamEntries(
 	showEntries: string,
 	abortSignal?: AbortSignal,
 	keyed = false,
+	stream = "v:0",
 ): Promise<string | null> {
 	const proc = registerSubprocess(
 		spawn({
@@ -1560,7 +1620,7 @@ async function probeVideoStreamEntries(
 				"-v",
 				"error",
 				"-select_streams",
-				"v:0",
+				stream,
 				"-show_entries",
 				showEntries,
 				"-of",
@@ -1697,6 +1757,39 @@ async function readVideoSourceTraits(
 	};
 }
 
+const HLS_COPY_AUDIO_SAMPLE_RATES = new Set(["44100", "48000"]);
+const HLS_COPY_AUDIO_MAX_BITRATE = HLS_LADDER_COPIED_AUDIO_MAX_KBPS * 1000;
+
+// Whether the source's first audio track can go into an HLS audio rendition as
+// it is. The playlists name that rendition AAC-LC with two channels, so only
+// stereo AAC-LC qualifies, at a common rate and no more than the bitrate the
+// playlists allow for. Anything else, or a probe that fails, is encoded.
+export async function sourceAudioCopiesToHls(
+	inputPath: string,
+	abortSignal?: AbortSignal,
+): Promise<boolean> {
+	const stdout = await probeVideoStreamEntries(
+		inputPath,
+		"stream=codec_name,profile,channels,sample_rate,bit_rate",
+		abortSignal,
+		true,
+		"a:0",
+	);
+	if (stdout === null) return false;
+	const value = (key: string) =>
+		stdout.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1]?.trim() ?? null;
+	const bitrate = Number(value("bit_rate"));
+	return (
+		value("codec_name") === "aac" &&
+		value("profile") === "LC" &&
+		value("channels") === "2" &&
+		HLS_COPY_AUDIO_SAMPLE_RATES.has(value("sample_rate") ?? "") &&
+		Number.isFinite(bitrate) &&
+		bitrate > 0 &&
+		bitrate <= HLS_COPY_AUDIO_MAX_BITRATE
+	);
+}
+
 // One ffprobe for the two things that decide how a source is decoded: a
 // rotated source cannot be decoded on the GPU, and an HDR source has to be
 // converted to standard range on the CPU.
@@ -1732,15 +1825,79 @@ export async function requireVideoSourceTraits(
 	throw new Error("Could not read the colour information of the source video");
 }
 
-export async function processVideo(
+const EIGHT_BIT_PIXEL_FORMATS = new Set([
+	"yuv420p",
+	"yuvj420p",
+	"yuv422p",
+	"yuv444p",
+	"yuva420p",
+]);
+
+// VP8 is always 8-bit standard range, and 8-bit VP9 is what browser and
+// extension recordings are, so such a source whose colour tags cannot be
+// read is encoded as standard range instead of failing. VP9 at a higher bit
+// depth (profile 2) can carry HDR, so it keeps the requirement.
+export function colourProbeIsOptional(
+	videoCodec: string,
+	pixelFormat: string | null,
+): boolean {
+	if (videoCodec === "vp8") return true;
+	return (
+		videoCodec === "vp9" &&
+		pixelFormat !== null &&
+		EIGHT_BIT_PIXEL_FORMATS.has(pixelFormat)
+	);
+}
+
+async function videoSourceTraitsForEncode(
+	inputPath: string,
+	videoCodec: string,
+	abortSignal?: AbortSignal,
+): Promise<VideoSourceTraits> {
+	if (videoCodec === "vp8") {
+		return await probeVideoSourceTraits(inputPath, abortSignal);
+	}
+	try {
+		return await requireVideoSourceTraits(inputPath, abortSignal);
+	} catch (error) {
+		abortSignal?.throwIfAborted();
+		if (
+			videoCodec !== "vp9" ||
+			!(error instanceof Error) ||
+			!error.message.startsWith("Could not read the colour information") ||
+			!colourProbeIsOptional(
+				videoCodec,
+				await probeH264PixelFormat(inputPath, abortSignal),
+			)
+		) {
+			throw error;
+		}
+		console.warn(
+			"[media-video] Could not read the colour information of an 8-bit VP9 source, encoding it as standard range",
+		);
+		return { rotation: null, hdr: null };
+	}
+}
+
+interface ProcessVideoDecisions {
+	opts: Required<VideoProcessingOptions>;
+	argsInput: Omit<ProcessVideoArgsInput, "outputPath">;
+	capcodec: CapcodecOptions | null;
+	nvenc: { options: NvencOptions; gpuDecode: boolean } | null;
+	videoTranscode: boolean;
+	audioTranscode: boolean;
+	processTimeoutMs: number;
+	maxOutputSeconds: number | null;
+	totalDurationUs: number;
+}
+
+async function decideProcessVideo(
 	inputPath: string,
 	metadata: VideoMetadata,
-	options: VideoProcessingOptions = {},
-	onProgress?: ProgressCallback,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
 	abortSignal?: AbortSignal,
 	resilientFlags?: ResilientInputFlags,
-): Promise<TempFileHandle> {
-	abortSignal?.throwIfAborted();
+): Promise<ProcessVideoDecisions> {
 	const definedOptions = Object.fromEntries(
 		Object.entries(options).filter(([, value]) => value !== undefined),
 	) as VideoProcessingOptions;
@@ -1762,12 +1919,13 @@ export async function processVideo(
 	const traits =
 		remuxOnly || (metadata.videoCodec === "h264" && browserPixelFormat)
 			? null
-			: await requireVideoSourceTraits(inputPath, abortSignal);
+			: await videoSourceTraitsForEncode(
+					inputPath,
+					metadata.videoCodec,
+					abortSignal,
+				);
 	abortSignal?.throwIfAborted();
 	const hdr = traits?.hdr ?? null;
-	// Created only once nothing above can throw, so a job cancelled while its
-	// source is probed leaves no output path behind.
-	const outputTempFile = await createTempFile(".mp4");
 	const targetH264Level = pickMobileSafeH264Level(metadata, opts);
 	const normalizeH264Level =
 		opts.normalizeH264Level &&
@@ -1796,37 +1954,20 @@ export async function processVideo(
 	const processTimeoutMs = getProcessTimeoutMs(
 		metadata.duration,
 		opts.timeoutMs,
+		metadata,
+	);
+	// A damaged source is read with its timestamps rebuilt, which the probe
+	// did not see, so a recovery attempt is bounded by its deadline alone.
+	const maxOutputSeconds = capOutputSeconds(
+		resilientFlags ? null : encodeLengthLimit(metadata),
+		options.maxOutputSeconds,
 	);
 	const capcodec =
 		videoTranscode && !normalizeH264Level && hdr === null
 			? capcodecOptionsForJob(opts)
 			: null;
-	if (capcodec) {
-		try {
-			await processVideoWithCapcodec(
-				inputPath,
-				metadata,
-				opts,
-				capcodec,
-				outputTempFile.path,
-				audioTranscode,
-				extraInputArgs,
-				extraOutputArgs,
-				processTimeoutMs,
-				onProgress,
-				abortSignal,
-			);
-			abortSignal?.throwIfAborted();
-			return outputTempFile;
-		} catch (err) {
-			await outputTempFile.cleanup();
-			abortSignal?.throwIfAborted();
-			throw err;
-		}
-	}
-	const argsInput: ProcessVideoArgsInput = {
+	const argsInput: Omit<ProcessVideoArgsInput, "outputPath"> = {
 		inputPath,
-		outputPath: outputTempFile.path,
 		videoCodec: metadata.videoCodec,
 		hasAudio: sourceHasAudio(metadata),
 		opts,
@@ -1840,33 +1981,107 @@ export async function processVideo(
 		sourceHeight: metadata.height,
 		hdr,
 		hdrColor: traits?.hdrColor,
+		maxOutputSeconds,
 		// NVENC leaves the CPU free, so decode (and scale) can use every core.
 		decodeThreads: decodeThreadsFromEnv(
 			"MEDIA_SERVER_PROCESS_DECODE_THREADS",
 			selectedVideoEncoder() === "nvenc" ? 0 : 2,
 		),
 	};
-	const totalDurationUs = metadata.duration * 1_000_000;
-	const nvenc =
-		videoTranscode && !normalizeH264Level ? nvencOptionsFromEnv() : null;
+	const nvencOptions =
+		videoTranscode && !normalizeH264Level && !capcodec
+			? nvencOptionsFromEnv()
+			: null;
+	const nvenc = nvencOptions
+		? {
+				options: nvencOptions,
+				gpuDecode:
+					hdr === null &&
+					canDecodeOnGpu(
+						metadata.videoCodec,
+						traits
+							? traits.rotation
+							: await probeVideoRotation(inputPath, abortSignal),
+						nvencOptions.gpuDecodeCodecs,
+					),
+			}
+		: null;
+	return {
+		opts,
+		argsInput,
+		capcodec,
+		nvenc,
+		videoTranscode,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs: metadata.duration * 1_000_000,
+	};
+}
+
+export async function processVideo(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number } = {},
+	onProgress?: ProgressCallback,
+	abortSignal?: AbortSignal,
+	resilientFlags?: ResilientInputFlags,
+): Promise<TempFileHandle> {
+	abortSignal?.throwIfAborted();
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+		resilientFlags,
+	);
+	abortSignal?.throwIfAborted();
+	// Created only once nothing above can throw, so a job cancelled while its
+	// source is probed leaves no output path behind.
+	const outputTempFile = await createTempFile(".mp4");
+	const {
+		opts,
+		capcodec,
+		nvenc,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs,
+	} = decisions;
+	if (capcodec) {
+		try {
+			await processVideoWithCapcodec(
+				inputPath,
+				metadata,
+				opts,
+				capcodec,
+				outputTempFile.path,
+				audioTranscode,
+				decisions.argsInput.extraInputArgs,
+				decisions.argsInput.extraOutputArgs,
+				processTimeoutMs,
+				maxOutputSeconds,
+				onProgress,
+				abortSignal,
+			);
+			abortSignal?.throwIfAborted();
+			return outputTempFile;
+		} catch (err) {
+			await outputTempFile.cleanup();
+			abortSignal?.throwIfAborted();
+			throw err;
+		}
+	}
+	const argsInput: ProcessVideoArgsInput = {
+		...decisions.argsInput,
+		outputPath: outputTempFile.path,
+	};
 
 	try {
 		if (nvenc) {
-			const gpuDecode =
-				hdr === null &&
-				canDecodeOnGpu(
-					metadata.videoCodec,
-					traits
-						? traits.rotation
-						: await probeVideoRotation(inputPath, abortSignal),
-					nvenc.gpuDecodeCodecs,
-				);
 			try {
 				await runTranscodeCommand(
-					buildProcessVideoArgs({
-						...argsInput,
-						nvenc: { options: nvenc, gpuDecode },
-					}),
+					buildProcessVideoArgs({ ...argsInput, nvenc }),
 					outputTempFile.path,
 					totalDurationUs,
 					processTimeoutMs,
@@ -1886,7 +2101,7 @@ export async function processVideo(
 				logNvencFallback({
 					job: "process",
 					sourceCodec: metadata.videoCodec,
-					gpuDecode,
+					gpuDecode: nvenc.gpuDecode,
 					reason,
 				});
 			}
@@ -1907,6 +2122,52 @@ export async function processVideo(
 		abortSignal?.throwIfAborted();
 		throw err;
 	}
+}
+
+export interface SpeculativeProcessPlan {
+	// Names the first encode processVideo would run for this source, apart
+	// from where it reads and writes and any length cap taken from the probe.
+	key: string;
+	args: string[];
+	maxOutputSeconds: number | null;
+}
+
+// Plans the encode processVideo would run first, reading the source from
+// stdin. Null when that encode is not a plain ffmpeg transcode.
+export async function planSpeculativeProcess(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
+	outputPath: string,
+	abortSignal?: AbortSignal,
+): Promise<SpeculativeProcessPlan | null> {
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+	);
+	if (!decisions.videoTranscode || decisions.capcodec) return null;
+	const keyArgs = buildProcessVideoArgs({
+		...decisions.argsInput,
+		inputPath: "<input>",
+		outputPath: "<output>",
+		maxOutputSeconds: null,
+		nvenc: decisions.nvenc,
+	});
+	return {
+		key: createHash("sha256").update(JSON.stringify(keyArgs)).digest("hex"),
+		// A part of the recording measures short, so the encode is held only to
+		// the length the caller asked for and the job checks the rest.
+		args: buildProcessVideoArgs({
+			...decisions.argsInput,
+			inputPath: "pipe:0",
+			outputPath,
+			maxOutputSeconds: capOutputSeconds(null, options.maxOutputSeconds),
+			nvenc: decisions.nvenc,
+		}),
+		maxOutputSeconds: decisions.maxOutputSeconds,
+	};
 }
 
 export interface ProcessVideoArgsInput {
@@ -1930,6 +2191,7 @@ export interface ProcessVideoArgsInput {
 	hdr?: HdrTransfer | null;
 	hdrColor?: HdrColor | null;
 	nvenc?: { options: NvencOptions; gpuDecode: boolean } | null;
+	maxOutputSeconds?: number | null;
 }
 
 export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
@@ -2037,6 +2299,7 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 	}
 
 	ffmpegArgs.push(
+		...outputLengthCapArgs(input.maxOutputSeconds),
 		"-movflags",
 		"+faststart",
 		...input.extraOutputArgs,
@@ -2055,6 +2318,8 @@ export async function runTranscodeCommand(
 	processTimeoutMs: number,
 	onProgress?: ProgressCallback,
 	abortSignal?: AbortSignal,
+	stallWindows?: EncodeStallWindows,
+	stdin?: ReadableStream<Uint8Array>,
 ): Promise<void> {
 	if (abortSignal?.aborted) throw new Error("Video processing was cancelled");
 	const proc = registerSubprocess(
@@ -2062,6 +2327,7 @@ export async function runTranscodeCommand(
 			cmd: ffmpegArgs,
 			stdout: "pipe",
 			stderr: "pipe",
+			...(stdin ? { stdin } : {}),
 		}),
 	);
 	let abortCleanup: (() => void) | undefined;
@@ -2075,6 +2341,12 @@ export async function runTranscodeCommand(
 	const stderrLines: string[] = [];
 	const maxStderrLines = 50;
 	const errorLines: string[] = [];
+	const progressWatch = watchEncodeProgress(outputPath, stallWindows);
+	let stallError: unknown;
+	progressWatch.stalled.catch((error: unknown) => {
+		stallError = error;
+		void terminateProcess(proc);
+	});
 
 	try {
 		await withTimeout(
@@ -2102,6 +2374,7 @@ export async function runTranscodeCommand(
 								stderrLines.shift();
 							}
 							collectFfmpegErrorLine(errorLines, line);
+							progressWatch.observe(line);
 							const progress = parseProgressFromStderr(line, totalDurationUs);
 							if (progress !== null && onProgress) {
 								onProgress(progress, `Encoding: ${Math.round(progress)}%`);
@@ -2128,7 +2401,10 @@ export async function runTranscodeCommand(
 			processTimeoutMs,
 			() => terminateProcess(proc),
 		);
+	} catch (error) {
+		throw stallError ?? error;
 	} finally {
+		progressWatch.stop();
 		if (abortCleanup) {
 			abortSignal?.removeEventListener("abort", abortCleanup);
 		}
@@ -2146,6 +2422,7 @@ async function processVideoWithCapcodec(
 	extraInputArgs: string[],
 	extraOutputArgs: string[],
 	processTimeoutMs: number,
+	maxOutputSeconds: number | null,
 	onProgress?: ProgressCallback,
 	abortSignal?: AbortSignal,
 ): Promise<void> {
@@ -2163,6 +2440,7 @@ async function processVideoWithCapcodec(
 		maxWidth: opts.maxWidth,
 		maxHeight: opts.maxHeight,
 		extraInputArgs,
+		maxOutputSeconds,
 		options: capcodec,
 		totalDurationUs: metadata.duration * 1_000_000,
 		onProgress,
@@ -2201,6 +2479,7 @@ async function processVideoWithCapcodec(
 			muxArgs.push("-map", "0:v:0", "-c:v", "copy", "-an");
 		}
 		muxArgs.push(
+			...outputLengthCapArgs(maxOutputSeconds),
 			"-movflags",
 			"+faststart",
 			...extraOutputArgs,
@@ -2517,6 +2796,12 @@ async function runPreviewGifAttempt(
 			attempt.startTime.toString(),
 			"-t",
 			attempt.duration.toString(),
+			// Untagged video defaults to BT.601 in FFmpeg but plays as BT.709 in
+			// browsers. These only apply when the input carries no colour tags.
+			"-colorspace",
+			"bt709",
+			"-color_range",
+			"tv",
 			"-i",
 			inputPath,
 			"-an",

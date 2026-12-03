@@ -42,6 +42,7 @@ export function developerVideo(
 		storedBytes: null,
 		errorReason: null,
 		processing: processingState(),
+		storagePaidUntil: null,
 		deletedAt: null,
 		filesDeletedAt: null,
 		createdAt: new Date("2026-11-01T00:00:00Z"),
@@ -52,8 +53,10 @@ export function developerVideo(
 
 export interface DeveloperVideoStore {
 	video: DeveloperVideoFixture | null;
+	more?: DeveloperVideoFixture[];
 	appDeleted: boolean;
 	updates: Partial<DeveloperVideoFixture>[];
+	captionRows?: { videoId: string; language: string | null }[];
 }
 
 // MySQL compares the externalUserId column with utf8mb4_0900_ai_ci, which
@@ -67,11 +70,36 @@ export async function createDeveloperVideoDatabase(store: DeveloperVideoStore) {
 	const dialect = new MySqlDialect();
 	type Condition = Parameters<typeof dialect.sqlToQuery>[0];
 
+	const sortKey = (video: DeveloperVideoFixture, column: string) => {
+		const value = (video as Record<string, unknown>)[column];
+		return value instanceof Date ? value.getTime() : String(value);
+	};
+
+	let listings = 0;
+	// MySQL promises no order between rows the ORDER BY leaves tied, so every
+	// other listing starts from the reverse order and only the listed columns
+	// decide where a row lands.
+	const ordered = (videos: DeveloperVideoFixture[], order: Condition[]) => {
+		const terms = order.map((term) => {
+			const [, column, direction] =
+				dialect.sqlToQuery(term).sql.match(/`(\w+)` (asc|desc)$/) ?? [];
+			if (!column) throw new Error("The fake cannot order by this term");
+			return { column, sign: direction === "desc" ? -1 : 1 };
+		});
+		const start = listings++ % 2 === 0 ? [...videos] : [...videos].reverse();
+		return start.sort((left, right) => {
+			for (const { column, sign } of terms) {
+				const a = sortKey(left, column);
+				const b = sortKey(right, column);
+				if (a !== b) return (a < b ? -1 : 1) * sign;
+			}
+			return 0;
+		});
+	};
+
 	const select = (fields?: Record<string, unknown>) => {
 		let joined = false;
-		const rows = (condition: Condition) => {
-			const video = store.video;
-			if (!video || (joined && store.appDeleted)) return [];
+		const matches = (video: DeveloperVideoFixture, condition: Condition) => {
 			const query = dialect.sqlToQuery(condition);
 			const identified =
 				(!query.sql.includes("`id` = ?") || query.params.includes(video.id)) &&
@@ -96,9 +124,14 @@ export async function createDeveloperVideoDatabase(store: DeveloperVideoStore) {
 								? param === externalUserId
 								: equalInColumnCollation(param, externalUserId)),
 					));
-			if (!identified || !scoped || !live || !owned) return [];
-			return fields && "video" in fields ? [{ video }] : [video];
+			return identified && scoped && live && owned;
 		};
+		const found = (condition: Condition) =>
+			!store.video || (joined && store.appDeleted)
+				? []
+				: [store.video, ...(store.more ?? [])].filter((video) =>
+						matches(video, condition),
+					);
 		const chain = {
 			from: () => chain,
 			innerJoin: () => {
@@ -106,12 +139,19 @@ export async function createDeveloperVideoDatabase(store: DeveloperVideoStore) {
 				return chain;
 			},
 			where: (condition: Condition) => {
-				const result = rows(condition);
+				const videos = found(condition);
+				const result =
+					fields && "video" in fields
+						? videos.map((video) => ({ video }))
+						: videos;
 				return Object.assign(Promise.resolve(result), {
 					limit: async () => result,
 					for: async () => result,
-					orderBy: () => ({
-						limit: () => ({ offset: async () => result }),
+					orderBy: (...order: Condition[]) => ({
+						limit: (limit: number) => ({
+							offset: async (offset: number) =>
+								ordered(videos, order).slice(offset, offset + limit),
+						}),
 					}),
 				});
 			},
@@ -119,8 +159,21 @@ export async function createDeveloperVideoDatabase(store: DeveloperVideoStore) {
 		return chain;
 	};
 
+	const selectDistinct = () => ({
+		from: () => ({
+			where: async (condition: Condition) => {
+				const { params } = dialect.sqlToQuery(condition);
+				return (store.captionRows ?? []).filter((row) =>
+					params.includes(row.videoId),
+				);
+			},
+		}),
+	});
+
+	let queue: Promise<unknown> = Promise.resolve();
 	const database = {
 		select,
+		selectDistinct,
 		update: () => ({
 			set: (updates: Partial<DeveloperVideoFixture>) => ({
 				where: async () => {
@@ -129,8 +182,13 @@ export async function createDeveloperVideoDatabase(store: DeveloperVideoStore) {
 				},
 			}),
 		}),
-		transaction: async (run: (tx: unknown) => Promise<unknown>) =>
-			run(database),
+		// A transaction that reads the video for update holds its row lock, so
+		// two of them never overlap. The fake runs them one after the other.
+		transaction: (run: (tx: unknown) => Promise<unknown>) => {
+			const result = queue.then(() => run(database));
+			queue = result.catch(() => undefined);
+			return result;
+		},
 	};
 	return database;
 }

@@ -99,6 +99,7 @@ app.post(
 			partNumbers:
 				requested.partNumbers ??
 				(requested.partNumber === undefined ? [] : [requested.partNumber]),
+			maxBytes: c.get("developerUploadMaxBytes"),
 		});
 		if (result.status !== 200) return c.json(result.body, result.status);
 		if (requested.partNumbers) return c.json({ parts: result.body.parts });
@@ -135,7 +136,8 @@ app.post(
 			...body,
 			maxBytes: c.get("developerUploadMaxBytes"),
 		});
-		return c.json(result.body, result.status);
+		if (result.status === 200) return c.json(result.body);
+		return c.json(result.body, result.status, result.headers);
 	},
 );
 

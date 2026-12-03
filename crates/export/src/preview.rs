@@ -5,7 +5,7 @@ use cap_editor::EditorInstance;
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, TimelineFrameMapping, XY};
 use cap_rendering::{
     FrameRenderer, PrecomputedCursorTimeline, ProjectUniforms, RecordingSegmentDecoders,
-    RenderVideoConstants, RenderedFrame, RendererLayers, TransitionRenderInput,
+    RenderQuality, RenderVideoConstants, RenderedFrame, RendererLayers, TransitionRenderInput,
     ZoomTransformTimeline,
 };
 use image::{
@@ -114,6 +114,7 @@ struct PreviewSource<'a> {
 struct PreviewSegment<'a> {
     decoders: &'a RecordingSegmentDecoders,
     cursor: &'a CursorEvents,
+    hover_changes: &'a cap_rendering::HoverChanges,
 }
 
 async fn render_preview_with_base(
@@ -136,6 +137,7 @@ async fn render_preview_with_base(
             .map(|segment| PreviewSegment {
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
+                hover_changes: &segment.hover_changes,
             })
             .collect(),
         total_duration,
@@ -208,6 +210,7 @@ pub async fn render_frame_with_editor(
             .map(|segment| PreviewSegment {
                 decoders: &segment.decoders,
                 cursor: &segment.cursor,
+                hover_changes: &segment.hover_changes,
             })
             .collect(),
         total_duration,
@@ -301,8 +304,11 @@ async fn render_source_frame(
     );
     zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
 
-    let cursor_timeline =
-        PrecomputedCursorTimeline::from_project(segment_media.cursor, project_config);
+    let cursor_timeline = PrecomputedCursorTimeline::from_project(
+        segment_media.cursor,
+        &segment_media.hover_changes.times_ms(),
+        project_config,
+    );
     let uniforms = ProjectUniforms::new_with_precomputed_cursor(
         render_constants,
         project_config,
@@ -314,7 +320,8 @@ async fn render_source_frame(
         total_duration,
         &zoom_timeline,
         &cursor_timeline,
-    );
+    )
+    .with_quality(RenderQuality::Export);
 
     let mut frame_renderer = FrameRenderer::new(render_constants);
     let mut layers = layers_cache
@@ -374,6 +381,7 @@ async fn render_source_frame(
         } else {
             Some(PrecomputedCursorTimeline::from_project(
                 outgoing_media.cursor,
+                &outgoing_media.hover_changes.times_ms(),
                 project_config,
             ))
         };
@@ -390,7 +398,8 @@ async fn render_source_frame(
             outgoing_cursor_timeline
                 .as_ref()
                 .unwrap_or(&cursor_timeline),
-        );
+        )
+        .with_quality(RenderQuality::Export);
 
         frame_renderer
             .render_transition_immediate(

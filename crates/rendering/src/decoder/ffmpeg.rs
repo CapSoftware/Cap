@@ -25,8 +25,8 @@ use cap_video_decode::FrameTextures;
 use crate::cpu_yuv::YuvMatrix;
 
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, ManagedVideoControl, ManagedVideoError,
-    ManagedVideoInput, VideoDecoderMessage,
+    DecoderInitResult, DecoderType, ExactFrame, FRAME_CACHE_SIZE, ManagedVideoControl,
+    ManagedVideoError, ManagedVideoInput, VideoDecoderMessage,
     frame_converter::{FrameConverter, PlanePool},
     pts_to_frame, record_pts_hole,
 };
@@ -37,6 +37,7 @@ mod tests;
 #[derive(Clone)]
 struct ProcessedFrame {
     number: u32,
+    presentation_secs: f64,
     data: Arc<Vec<u8>>,
     width: u32,
     height: u32,
@@ -92,7 +93,8 @@ impl ProcessedFrame {
         #[cfg(target_os = "linux")]
         if let Some(cuda) = &self.cuda {
             return DecodedFrame::new_nv12_cuda(Arc::clone(cuda), Arc::clone(&self.data))
-                .with_matrix(self.matrix);
+                .with_matrix(self.matrix)
+                .with_presentation_secs(self.presentation_secs);
         }
         if let Some(backing) = &self.ffmpeg_backing {
             let frame = match self.format {
@@ -112,7 +114,9 @@ impl ProcessedFrame {
                 ),
                 PixelFormat::Rgba => unreachable!("RGBA frames are copied out of FFmpeg"),
             };
-            return frame.with_matrix(self.matrix);
+            return frame
+                .with_matrix(self.matrix)
+                .with_presentation_secs(self.presentation_secs);
         }
         let frame = match self.format {
             PixelFormat::Rgba => {
@@ -133,7 +137,9 @@ impl ProcessedFrame {
                 self.uv_stride,
             ),
         };
-        frame.with_matrix(self.matrix)
+        frame
+            .with_matrix(self.matrix)
+            .with_presentation_secs(self.presentation_secs)
     }
 }
 
@@ -146,6 +152,7 @@ struct OutputFrame {
 struct PendingRequest {
     time: f32,
     frame: u32,
+    exact: Option<ExactFrame>,
     reply: oneshot::Sender<DecodedFrame>,
 }
 
@@ -295,7 +302,11 @@ fn pack_yuv420p(
 impl CachedFrame {
     fn process_cpu(&mut self, converter: &mut FrameConverter) -> ProcessedFrame {
         match self {
-            Self::Raw { frame, number } => {
+            Self::Raw {
+                frame,
+                number,
+                presentation_secs,
+            } => {
                 #[cfg(target_os = "linux")]
                 if crate::linux_gpu::enabled() && frame.format() == format::Pixel::CUDA {
                     // Keep NVDEC's surface: a new reference holds it alive
@@ -316,6 +327,7 @@ impl CachedFrame {
                         ProcessedFrame {
                             data: Arc::new(Vec::new()),
                             number: *number,
+                            presentation_secs: *presentation_secs,
                             width: frame.width(),
                             height: frame.height(),
                             format: PixelFormat::Nv12,
@@ -341,6 +353,7 @@ impl CachedFrame {
                     let data = ProcessedFrame {
                         data: empty_plane_slot(),
                         number: *number,
+                        presentation_secs: *presentation_secs,
                         width,
                         height,
                         format: pixel_format,
@@ -365,6 +378,7 @@ impl CachedFrame {
                     ProcessedFrame {
                         data: Arc::new(yuv_data),
                         number: *number,
+                        presentation_secs: *presentation_secs,
                         width,
                         height,
                         format: pixel_format,
@@ -381,6 +395,7 @@ impl CachedFrame {
                     ProcessedFrame {
                         data: Arc::new(frame_buffer),
                         number: *number,
+                        presentation_secs: *presentation_secs,
                         width,
                         height,
                         format: PixelFormat::Rgba,
@@ -431,6 +446,7 @@ enum CachedFrame {
     Raw {
         frame: frame::Video,
         number: u32,
+        presentation_secs: f64,
     },
     Processed(ProcessedFrame),
     #[cfg(target_os = "windows")]
@@ -573,6 +589,24 @@ fn managed_error(control: &ManagedVideoControl, error: ManagedVideoError) -> Man
 
 fn managed_stopped(control: Option<&Arc<ManagedVideoControl>>) -> bool {
     control.is_some_and(|control| control.is_cancelled() || control.terminal().is_some())
+}
+
+/// After a decode error, an export frame is decoded again from the keyframe
+/// before it, in software when the reader decoded in hardware.
+fn restart_for_exact_frame(
+    name: &str,
+    input: &DecoderInput,
+    managed: Option<&Arc<ManagedVideoControl>>,
+    decoder: &mut cap_video_decode::FFmpegDecoder,
+    hardware: &mut bool,
+    time: f32,
+) -> Result<(), String> {
+    if *hardware {
+        *decoder = input.open(None, managed)?;
+        *hardware = false;
+        tracing::warn!(name, "Video decode failed; switching to software decoding");
+    }
+    decoder.reset(time).map_err(|error| error.to_string())
 }
 
 fn first_frame(
@@ -782,6 +816,9 @@ impl FfmpegDecoder {
         // Newest frame the reader has vended since its last reset: where the
         // reader is. The last sent frame is not, as it can be a cache hit.
         let mut reader_at: Option<u32> = None;
+        // The reader skipped a picture it could not decode since its last
+        // reset, so frames after it may be missing until the next keyframe.
+        let mut decode_error = false;
 
         let last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
@@ -789,7 +826,11 @@ impl FfmpegDecoder {
         let mut frames = this.frames();
         let mut converter = FrameConverter::new();
 
-        let first_frame_result = match first_frame(&mut frames, managed.as_ref()) {
+        let mut opening_error = false;
+        let first_frame_result = match first_frame(
+            &mut (&mut frames).inspect(|frame| opening_error |= frame.is_err()),
+            managed.as_ref(),
+        ) {
             Ok(frame) => frame,
             Err(error) => {
                 let _ = ready_tx.send(Err(error.to_string()));
@@ -797,7 +838,9 @@ impl FfmpegDecoder {
             }
         };
 
-        if first_frame_result.is_none() && is_hw {
+        // Hardware that failed before its first picture decodes in software
+        // from the start, so no request before that picture gets a later one.
+        if (first_frame_result.is_none() || opening_error) && is_hw {
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {
@@ -827,6 +870,8 @@ impl FfmpegDecoder {
             // Newest frame the reader has vended since its last reset: where the
             // reader is. The last sent frame is not, as it can be a cache hit.
             let mut sw_reader_at: Option<u32> = None;
+            // See `decode_error` below.
+            let mut sw_decode_error = false;
             let sw_last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
             let sw_first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
             let mut sw_frames = sw_this.frames();
@@ -848,9 +893,11 @@ impl FfmpegDecoder {
             }
             if let Some(frame) = first_software_frame {
                 let current_frame = pts_to_frame(frame.pts().unwrap_or(0), sw_time_base, fps);
+                let current_secs = super::pts_secs(frame.pts().unwrap_or(0), sw_time_base);
                 let mut cache_frame = CachedFrame::Raw {
                     frame,
                     number: current_frame,
+                    presentation_secs: current_secs,
                 };
                 let output = cache_frame.produce(&mut sw_converter);
                 sw_cache.insert(current_frame, cache_frame);
@@ -876,7 +923,9 @@ impl FfmpegDecoder {
                 }
                 let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
                 let mut push_request =
-                    |requested_time: f32, reply: oneshot::Sender<DecodedFrame>| {
+                    |requested_time: f32,
+                     exact: Option<ExactFrame>,
+                     reply: oneshot::Sender<DecodedFrame>| {
                         if reply.is_closed() {
                             return;
                         }
@@ -887,13 +936,14 @@ impl FfmpegDecoder {
                         pending_requests.push(PendingRequest {
                             time: requested_time,
                             frame: requested_frame,
+                            exact,
                             reply,
                         });
                     };
 
                 match r {
-                    VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                        push_request(requested_time, reply);
+                    VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                        push_request(requested_time, request.exact, reply);
                     }
                 }
 
@@ -902,8 +952,8 @@ impl FfmpegDecoder {
                         return;
                     }
                     match msg {
-                        VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                            push_request(requested_time, reply);
+                        VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                            push_request(requested_time, request.exact, reply);
                         }
                     }
                 }
@@ -913,6 +963,7 @@ impl FfmpegDecoder {
                 for PendingRequest {
                     time: requested_time,
                     frame: requested_frame,
+                    exact,
                     reply,
                 } in pending_requests
                 {
@@ -985,6 +1036,28 @@ impl FfmpegDecoder {
                         sw_cache.clear();
                         sw_prev_vended = None;
                         sw_reader_at = None;
+                        sw_decode_error = false;
+                    }
+
+                    // An export frame after a decode error is decoded again
+                    // from the keyframe before it.
+                    let mut retried = false;
+                    if let Some(exact) = &exact
+                        && sw_decode_error
+                    {
+                        retried = true;
+                        let restart = sw_this.reset(requested_time);
+                        sw_frames = sw_this.frames();
+                        *sw_last_sent_frame.borrow_mut() = None;
+                        sw_cache.clear();
+                        sw_prev_vended = None;
+                        sw_reader_at = None;
+                        if let Err(error) = restart {
+                            tracing::error!(name, requested_frame, %error, "Video decoder could not restart");
+                            exact.fail();
+                            continue;
+                        }
+                        sw_decode_error = false;
                     }
 
                     if reply.is_closed() {
@@ -1051,6 +1124,7 @@ impl FfmpegDecoder {
                         sw_cache.clear();
                         sw_prev_vended = None;
                         sw_reader_at = None;
+                        sw_decode_error = false;
                     }
 
                     let mut exit = false;
@@ -1060,7 +1134,7 @@ impl FfmpegDecoder {
                     // a pts hole.
                     let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                    for frame in &mut sw_frames {
+                    while let Some(frame) = sw_frames.next() {
                         if let Some(control) = &managed {
                             if control.is_cancelled() {
                                 control.fail(ManagedVideoError::Cancelled);
@@ -1083,14 +1157,48 @@ impl FfmpegDecoder {
                             {
                                 sw_reader_at = Some(pts_to_frame(pts, sw_time_base, fps));
                             }
+                            sw_decode_error |= frame.is_err();
                             break;
                         }
 
-                        let Ok(frame) = frame.map_err(|e| format!("read frame / {e}")) else {
-                            // A skipped frame breaks the vend continuity
-                            // that hole discovery relies on.
-                            sw_prev_vended = None;
-                            continue;
+                        let frame = match frame {
+                            Ok(frame) => frame,
+                            Err(error) => {
+                                // A skipped frame breaks the vend continuity
+                                // that hole discovery relies on.
+                                sw_prev_vended = None;
+                                sw_decode_error = true;
+                                let Some(exact) = &exact else {
+                                    continue;
+                                };
+                                tracing::warn!(name, requested_frame, %error, "Video frame failed to decode");
+                                if !retried {
+                                    retried = true;
+                                    let restart = sw_this.reset(requested_time);
+                                    sw_frames = sw_this.frames();
+                                    *sw_last_sent_frame.borrow_mut() = None;
+                                    sw_cache.clear();
+                                    sw_reader_at = None;
+                                    hold_candidate = None;
+                                    match restart {
+                                        Ok(()) => {
+                                            sw_decode_error = false;
+                                            continue;
+                                        }
+                                        Err(error) => tracing::error!(
+                                            name,
+                                            requested_frame,
+                                            %error,
+                                            "Video decoder could not restart"
+                                        ),
+                                    }
+                                }
+                                // Never an older frame in its place.
+                                exact.fail();
+                                respond.take();
+                                reply_cell.borrow_mut().take();
+                                break;
+                            }
                         };
 
                         let Some(pts) = frame.pts() else {
@@ -1098,6 +1206,7 @@ impl FfmpegDecoder {
                             continue;
                         };
                         let current_frame = pts_to_frame(pts, sw_time_base, fps);
+                        let current_secs = super::pts_secs(pts, sw_time_base);
 
                         if let Some(prev) = sw_prev_vended
                             && current_frame > prev + 1
@@ -1110,6 +1219,7 @@ impl FfmpegDecoder {
                         let mut cache_frame = CachedFrame::Raw {
                             frame,
                             number: current_frame,
+                            presentation_secs: current_secs,
                         };
 
                         if sw_first_ever_frame.borrow().is_none() {
@@ -1323,9 +1433,11 @@ impl FfmpegDecoder {
         }
         if let Some(frame) = first_frame_result {
             let current_frame = pts_to_frame(frame.pts().unwrap_or(0), time_base, fps);
+            let current_secs = super::pts_secs(frame.pts().unwrap_or(0), time_base);
             let mut cache_frame = CachedFrame::Raw {
                 frame,
                 number: current_frame,
+                presentation_secs: current_secs,
             };
             let output = cache_frame.produce(&mut converter);
 
@@ -1344,7 +1456,8 @@ impl FfmpegDecoder {
 
         // A failed hardware setup falls back to software inside FFmpeg, which
         // only shows once the first frame has been decoded.
-        let decoder_type = if frames.is_hardware_accelerated() {
+        let mut hardware = frames.is_hardware_accelerated();
+        let decoder_type = if hardware {
             DecoderType::FFmpegHardware
         } else {
             DecoderType::FFmpegSoftware
@@ -1395,6 +1508,7 @@ impl FfmpegDecoder {
                                 Some(Ok(frame)) => {
                                     if let Some(pts) = frame.pts() {
                                         let current_frame = pts_to_frame(pts, time_base, fps);
+                                        let current_secs = super::pts_secs(pts, time_base);
                                         if let Some(prev) = prev_vended
                                             && current_frame > prev + 1
                                         {
@@ -1405,6 +1519,7 @@ impl FfmpegDecoder {
                                         let mut cache_frame = CachedFrame::Raw {
                                             frame,
                                             number: current_frame,
+                                            presentation_secs: current_secs,
                                         };
                                         cache_frame.produce(&mut converter);
                                         insert_cached_frame(
@@ -1419,7 +1534,13 @@ impl FfmpegDecoder {
                                         prev_vended = None;
                                     }
                                 }
-                                Some(Err(_)) => prev_vended = None,
+                                Some(Err(_)) => {
+                                    // Nothing after a failed picture is read
+                                    // ahead: an export decodes it again first.
+                                    prev_vended = None;
+                                    decode_error = true;
+                                    readahead_exhausted = true;
+                                }
                                 None => readahead_exhausted = true,
                             }
                             continue;
@@ -1440,24 +1561,28 @@ impl FfmpegDecoder {
                 return;
             }
             let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
-            let mut push_request = |requested_time: f32, reply: oneshot::Sender<DecodedFrame>| {
-                if reply.is_closed() {
-                    return;
-                }
+            let mut push_request =
+                |requested_time: f32,
+                 exact: Option<ExactFrame>,
+                 reply: oneshot::Sender<DecodedFrame>| {
+                    if reply.is_closed() {
+                        return;
+                    }
 
-                let requested_time = requested_time.max(0.0);
-                let requested_frame = super::request_frame(requested_time, fps);
+                    let requested_time = requested_time.max(0.0);
+                    let requested_frame = super::request_frame(requested_time, fps);
 
-                pending_requests.push(PendingRequest {
-                    time: requested_time,
-                    frame: requested_frame,
-                    reply,
-                });
-            };
+                    pending_requests.push(PendingRequest {
+                        time: requested_time,
+                        frame: requested_frame,
+                        exact,
+                        reply,
+                    });
+                };
 
             match r {
-                VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                    push_request(requested_time, reply);
+                VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                    push_request(requested_time, request.exact, reply);
                 }
             }
 
@@ -1466,8 +1591,8 @@ impl FfmpegDecoder {
                     return;
                 }
                 match msg {
-                    VideoDecoderMessage::GetFrame(requested_time, _, reply) => {
-                        push_request(requested_time, reply);
+                    VideoDecoderMessage::GetFrame(requested_time, request, reply) => {
+                        push_request(requested_time, request.exact, reply);
                     }
                 }
             }
@@ -1477,6 +1602,7 @@ impl FfmpegDecoder {
             for PendingRequest {
                 time: requested_time,
                 frame: requested_frame,
+                exact,
                 reply,
             } in pending_requests
             {
@@ -1556,6 +1682,36 @@ impl FfmpegDecoder {
                     cache.clear();
                     prev_vended = None;
                     reader_at = None;
+                    decode_error = false;
+                }
+
+                // An export frame after a decode error is decoded again from
+                // the keyframe before it.
+                let mut retried = false;
+                if let Some(exact) = &exact
+                    && decode_error
+                {
+                    retried = true;
+                    let restart = restart_for_exact_frame(
+                        name,
+                        &input,
+                        managed.as_ref(),
+                        &mut this,
+                        &mut hardware,
+                        requested_time,
+                    );
+                    frames = this.frames();
+                    readahead_exhausted = false;
+                    *last_sent_frame.borrow_mut() = None;
+                    cache.clear();
+                    prev_vended = None;
+                    reader_at = None;
+                    if let Err(error) = restart {
+                        tracing::error!(name, requested_frame, %error, "Video decoder could not restart");
+                        exact.fail();
+                        continue;
+                    }
+                    decode_error = false;
                 }
 
                 if reply.is_closed() {
@@ -1621,6 +1777,7 @@ impl FfmpegDecoder {
                     cache.clear();
                     prev_vended = None;
                     reader_at = None;
+                    decode_error = false;
                 }
 
                 let mut exit = false;
@@ -1630,7 +1787,7 @@ impl FfmpegDecoder {
                 // a pts hole.
                 let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                for frame in &mut frames {
+                while let Some(frame) = frames.next() {
                     if let Some(control) = &managed {
                         if control.is_cancelled() {
                             control.fail(ManagedVideoError::Cancelled);
@@ -1652,14 +1809,56 @@ impl FfmpegDecoder {
                         {
                             reader_at = Some(pts_to_frame(pts, time_base, fps));
                         }
+                        decode_error |= frame.is_err();
                         break;
                     }
 
-                    let Ok(frame) = frame.map_err(|e| format!("read frame / {e}")) else {
-                        // A skipped frame breaks the vend continuity that
-                        // hole discovery relies on.
-                        prev_vended = None;
-                        continue;
+                    let frame = match frame {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            // A skipped frame breaks the vend continuity that
+                            // hole discovery relies on.
+                            prev_vended = None;
+                            decode_error = true;
+                            let Some(exact) = &exact else {
+                                continue;
+                            };
+                            tracing::warn!(name, requested_frame, %error, "Video frame failed to decode");
+                            if !retried {
+                                retried = true;
+                                let restart = restart_for_exact_frame(
+                                    name,
+                                    &input,
+                                    managed.as_ref(),
+                                    &mut this,
+                                    &mut hardware,
+                                    requested_time,
+                                );
+                                frames = this.frames();
+                                readahead_exhausted = false;
+                                *last_sent_frame.borrow_mut() = None;
+                                cache.clear();
+                                reader_at = None;
+                                hold_candidate = None;
+                                match restart {
+                                    Ok(()) => {
+                                        decode_error = false;
+                                        continue;
+                                    }
+                                    Err(error) => tracing::error!(
+                                        name,
+                                        requested_frame,
+                                        %error,
+                                        "Video decoder could not restart"
+                                    ),
+                                }
+                            }
+                            // Never an older frame in its place.
+                            exact.fail();
+                            respond.take();
+                            reply_cell.borrow_mut().take();
+                            break;
+                        }
                     };
 
                     let Some(pts) = frame.pts() else {
@@ -1667,6 +1866,7 @@ impl FfmpegDecoder {
                         continue;
                     };
                     let current_frame = pts_to_frame(pts, time_base, fps);
+                    let current_secs = super::pts_secs(pts, time_base);
 
                     if let Some(prev) = prev_vended
                         && current_frame > prev + 1
@@ -1679,6 +1879,7 @@ impl FfmpegDecoder {
                     let mut cache_frame = CachedFrame::Raw {
                         frame,
                         number: current_frame,
+                        presentation_secs: current_secs,
                     };
 
                     if first_ever_frame.borrow().is_none() {
@@ -1892,6 +2093,7 @@ mod cache_tests {
     fn frame(number: u32, bytes: usize) -> CachedFrame {
         CachedFrame::Processed(ProcessedFrame {
             number,
+            presentation_secs: f64::from(number),
             data: Arc::new(vec![0; bytes]),
             width: 2,
             height: 2,
@@ -2105,6 +2307,7 @@ mod cache_tests {
         let mut cached = CachedFrame::Raw {
             frame: source,
             number: u32::from(fill),
+            presentation_secs: f64::from(fill),
         };
         let output = cached.produce(converter);
         (cached, output)

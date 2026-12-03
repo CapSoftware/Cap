@@ -152,6 +152,14 @@ fn build() -> Guide {
                 code: 2,
                 meaning: "Usage / argument parse error (from clap).",
             },
+            ExitCode {
+                code: 3,
+                meaning: "Recording refused or stopped early because its drive is almost full. A `stopped` event with reason `lowStorage` before the error means everything captured was saved and the project is complete.",
+            },
+            ExitCode {
+                code: 4,
+                meaning: "Studio recording stopped early because capture failed (for example the encoder stopped). A `stopped` event with reason `captureFailed` before the error means what was captured until then was recovered and the project is complete.",
+            },
         ],
         commands: vec![
             cmd(
@@ -169,18 +177,18 @@ fn build() -> Guide {
             CommandDoc {
                 requires_duration: false,
                 notes: Some(
-                    "The `started` then `stopped` sequence applies to the foreground run. With `--detach` the stream emits only `started` (or `error`) and returns immediately with recordingId+pid; the `stopped` event is delivered by `cap record stop`.",
+                    "The `started` then `stopped` sequence applies to the foreground run. With `--detach` the stream emits only `started` (or `error`) and returns immediately with recordingId+pid; the `stopped` event is delivered by `cap record stop`. Low disk space: start is refused (exit 3) at 512 MB free or less; `storage` (status low/ok, availableBytes, recordingBytes, reservedBytes) reports when free space runs low; before saving would no longer fit the recording stops by itself, saves, emits `stopped` with reason `lowStorage`, then `error` with code `lowStorage`, and exits 3. Detached sessions show `storageLow` and `stopReason` in `record status`. When a Studio capture fails part way, the recording recovers what was captured, emits `stopped` with reason `captureFailed`, then `error` with code `captureFailed`, and exits 4.",
                 ),
                 ..cmd(
                     "record start",
-                    "Start a recording. Foreground emits `started` then `stopped` (success requires recordingMetaExists:true); see notes for `--detach`.",
+                    "Start a recording. Foreground emits `started` then `stopped` (success requires recordingMetaExists:true); see notes for `--detach` and low disk space.",
                     OutputMode::Ndjson,
-                    &["started", "stopped", "error"],
+                    &["started", "storage", "stopped", "error"],
                 )
             },
             cmd(
                 "record stop",
-                "Finalize a detached recording by recordingId (or --path).",
+                "Finalize a detached recording by recordingId (or --path). Exits 3 after `stopped` with reason `lowStorage` when the recording stopped itself for low disk space, or 4 after reason `captureFailed`.",
                 OutputMode::Ndjson,
                 &["stopped", "error"],
             ),
@@ -194,7 +202,7 @@ fn build() -> Guide {
                 notes: Some(
                     "EXCEPTION: export NDJSON uses PascalCase `type` tags and snake_case fields \
                      (rendered_count, total_frames) for desktop compatibility. --format selects the \
-                     CONTAINER (mp4/gif/mov), NOT output mode; use --json for machine-readable output. Pass several projects to export them in one run; each is written to '<project name>.<ext>' inside the output directory.",
+                     CONTAINER (mp4/gif/mov), NOT output mode; use --json for machine-readable output. Pass several projects to export them in one run; each is written to '<project name>.<ext>' inside the output directory. --tracks screen,camera,microphone,system-audio (or all) writes the recorded tracks as separate files that follow the edit into the --output folder; Completed.path is that folder.",
                 ),
                 ..cmd(
                     "export",
@@ -224,7 +232,7 @@ fn build() -> Guide {
             ),
             cmd(
                 "upload",
-                "Upload a .cap project or video file; returns a shareable link. Authenticates via Cap Desktop's login or CAP_API_KEY.",
+                "Upload a .cap project or video file to your personal Cap library; returns a shareable link. Authenticates via Cap Desktop's login or CAP_API_KEY. To upload to a Cap Infra developer app use `developers videos upload`.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -343,8 +351,8 @@ fn build() -> Guide {
                 &[],
             ),
             cmd(
-                "developers list|get|create|update|delete|domains|keys|auto-top-up|credits|videos|transcripts|transactions",
-                "Manage developer apps, SDK videos, transcripts, credit history, domains, credentials, auto top-up, and credit checkout. `developers videos upload <app> <file>` uploads a local video. `developers transcripts create <app> --file <path>|--url <url> --wait` turns audio or video into text, and `developers transcripts text` prints it. Audio with no speech completes with empty text and is billed for its length. Transcripts spend the app's credits, uploads are free and their storage is billed daily, and both need confirmation. New credentials are returned only by confirmed CLI commands.",
+                "developers list|get|create|update|delete|usage|domains|keys|auto-top-up|credits|videos|transcripts|transactions",
+                "Manage Cap Infra developer apps: videos, transcripts, usage, credit history, domains, credentials, auto top-up, and credit checkout. `developers videos upload <app> <file> --wait` uploads a local video and returns it once it is ready, with its status, playback id and playback, share and embed links. `developers videos get|wait|list` read the same fields later. `developers transcripts create <app> --file <path>|--url <url> --wait` turns audio or video into text, and `developers transcripts text` prints it. Audio with no speech completes with empty text and is billed for its length. `developers usage <app>` shows stored minutes, the credit balance and whether uploads are allowed. Transcripts spend the app's credits, uploads are free and their storage is billed daily, and both need confirmation. Delete and rotate commands take --dry-run. In JSON mode a failure prints one object with error, code, message, and when known hint, requestId and the id being waited on. New credentials are returned only by confirmed CLI commands.",
                 OutputMode::SingleJson,
                 &[],
             ),
