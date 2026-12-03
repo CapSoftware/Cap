@@ -530,6 +530,20 @@ impl Canvas {
         (self.below.len() + self.above.len()) / self.line_bytes
     }
 
+    fn ends(&self) -> (usize, usize) {
+        (self.below_stamps.len(), self.above_stamps.len())
+    }
+
+    /// Back to the lines it had at `ends`.
+    fn truncate(&mut self, (below, above): (usize, usize)) {
+        self.below.truncate(below * self.line_bytes);
+        self.below_stamps.truncate(below);
+        self.below_changed.truncate(below);
+        self.above.truncate(above * self.line_bytes);
+        self.above_stamps.truncate(above);
+        self.above_changed.truncate(above);
+    }
+
     fn push_below(&mut self, line: &[u8], stamp: u32, changed: u32) {
         push_rgb(&mut self.below, line);
         self.below_stamps.push(stamp);
@@ -608,6 +622,7 @@ fn push_rgb(out: &mut Vec<u8>, rgba: &[u8]) {
     }
 }
 
+#[derive(Clone)]
 struct Placed {
     frame: std::sync::Arc<Frame>,
     position: i64,
@@ -881,6 +896,8 @@ impl Stitcher {
         let reserve = frame.height as usize;
         let stamp = self.frames;
         let followed = self.followed + 1;
+        let before = canvas.ends();
+        let (deepest, topmost) = (self.deepest.clone(), self.topmost.clone());
         let mut added = 0;
 
         let first = self.position + start as i64;
@@ -914,6 +931,14 @@ impl Stitcher {
                 frame: frame.clone(),
                 position: self.position,
             });
+        }
+        if self.full {
+            // The frame that reached the limit gives nothing: the image ends
+            // at the last frame stitched whole.
+            canvas.truncate(before);
+            self.deepest = deepest;
+            self.topmost = topmost;
+            return 0;
         }
         added
     }
@@ -1762,6 +1787,44 @@ mod tests {
         ));
     }
 
+    /// The limit falls inside a frame's new lines: that frame adds none of
+    /// them, and the image ends exactly where the frame before it did.
+    #[test]
+    fn a_partial_last_frame_is_dropped() {
+        let width = 100;
+        let page = Page::new(width, 8000, 65);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        // Room for 1,351 lines plus a frame: the frame at 1000 would take the
+        // canvas from 1,300 to 1,400 lines and reaches the limit 51 lines in.
+        let mut stitcher = Stitcher::new(Axis::Vertical, width * 3 * (1350 + 1 + 400));
+        stitcher.push(viewport.frame(0));
+        for _ in 0..SETTLE_FRAMES {
+            stitcher.push(viewport.frame(0));
+        }
+        let mut at = 0;
+        loop {
+            at += 100;
+            let step = stitcher.push(viewport.frame(at));
+            if step == Step::Full {
+                break;
+            }
+            assert!(matches!(step, Step::Moved { added: 100, .. }), "{step:?}");
+            for _ in 0..SETTLE_FRAMES {
+                assert_eq!(stitcher.push(viewport.frame(at)), Step::Still);
+            }
+        }
+        assert_eq!(at, 1000);
+        for _ in 0..SETTLE_FRAMES {
+            stitcher.push(viewport.frame(at));
+        }
+        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, at - 100));
+    }
+
     /// The frame that fills a capture up can still show blank, unpainted
     /// tiles for content that just scrolled in; none of them reach the image.
     #[test]
@@ -1800,6 +1863,7 @@ mod tests {
         let row = width * 3;
         let rows = result.rgb.len() / row;
         assert!(rows >= 400, "kept {rows} lines");
+        assert!(rows <= at - 100 + 400, "kept lines of the frame at {at}");
         // Every saved line is the page's own, in order, with no blank tail.
         assert_eq!(result.rgb[..], expected.rgb[..rows * row]);
         // Frames after the limit show the drawn version; once it holds,
