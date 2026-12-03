@@ -1660,7 +1660,7 @@ mod mac {
     pub fn screenshot_picker_level() -> isize {
         let shielding = unsafe { CGShieldingWindowLevel() } as isize;
         let granted = unsafe { CGPreflightScreenCaptureAccess() };
-        picker_level_for(true, granted, shielding, target_overlay_level())
+        crate::platform::picker_level_for(true, granted, shielding, target_overlay_level())
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
