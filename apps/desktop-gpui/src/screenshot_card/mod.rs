@@ -222,6 +222,9 @@ pub(crate) struct Stack {
     /// Lay the cards out from the window's top while it grows or shrinks
     /// below them for a fold, so the resize itself moves nothing.
     pub top_anchor: bool,
+    /// A card arrived while the stack was still sliding into the tab: bring
+    /// it back up as soon as the slide ends.
+    unfold_when_folded: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
     /// The control the pointer rests on, waiting for its tooltip.
@@ -307,12 +310,11 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         if after.show_card && stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        // A new card brings a folded stack back up, fading in on top as it
-        // slides.
-        if after.show_card && (stack.folded || stack.fold_anim.is_some_and(|(_, hiding)| hiding)) {
-            stack.set_folded(false, cx);
-        }
-        let id = stack.add(png.to_path_buf(), after.show_card, cx);
+        let id = if after.show_card {
+            stack.bring_back(png.to_path_buf(), cx)
+        } else {
+            stack.add(png.to_path_buf(), false, cx)
+        };
         if after.save {
             stack.save_after_capture(id, cx);
         }
@@ -468,10 +470,27 @@ pub fn restore_last(cx: &mut App) {
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        // A fold still sliding down would otherwise hide what comes back.
-        stack.folded = false;
-        stack.fold_anim = None;
-        stack.add(png, true, cx);
+        stack.bring_back(png, cx);
+    });
+}
+
+/// History's Restore for a screenshot: the capture comes back as a new card
+/// on top of the stack, exactly as a fresh capture would, unless it is
+/// already showing.
+pub fn restore(png: PathBuf, cx: &mut App) {
+    if !png.exists() {
+        return;
+    }
+    let model = model(cx);
+    model.update(cx, |stack, cx| {
+        if stack.visible_cards().any(|card| card.png == png) {
+            return;
+        }
+        stack.prefs = Settings::load().card;
+        if stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        stack.bring_back(png, cx);
     });
 }
 
@@ -1160,6 +1179,18 @@ impl Stack {
         self.cards.iter_mut().find(|card| card.id == id)
     }
 
+    /// A card for `png` arrives on top, as a capture does: it fades in where
+    /// it lands, the stack limit applies, and a folded stack slides back up
+    /// with it (or does so as soon as a fold under way finishes).
+    fn bring_back(&mut self, png: PathBuf, cx: &mut Context<Self>) -> u64 {
+        if self.folded {
+            self.set_folded(false, cx);
+        } else if self.fold_anim.is_some_and(|(_, hiding)| hiding) {
+            self.unfold_when_folded = true;
+        }
+        self.add(png, true, cx)
+    }
+
     fn add(&mut self, png: PathBuf, visible: bool, cx: &mut Context<Self>) -> u64 {
         if let Some(existing) = self.cards.iter_mut().find(|card| card.png == png) {
             let revived = visible && !existing.visible;
@@ -1473,6 +1504,7 @@ impl Stack {
         if !self.folded {
             return;
         }
+        self.unfold_when_folded = false;
         self.folded = false;
         self.release_keys(cx);
         if cx.reduce_motion() {
@@ -1511,6 +1543,9 @@ impl Stack {
                     stack.extend = 0.;
                     stack.top_anchor = false;
                     stack.folded = true;
+                    if std::mem::take(&mut stack.unfold_when_folded) {
+                        stack.set_folded(false, cx);
+                    }
                     cx.notify();
                     return;
                 }
