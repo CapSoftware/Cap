@@ -37,6 +37,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { cache, type JSX } from "react";
+import { preconnect, prefetchDNS, preload } from "react-dom";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -154,6 +155,15 @@ function toShareVideo<
 // Helper function to fetch shared spaces data for a video
 // The longest the page waits for the playback URL beyond its other queries.
 const SERVER_PLAYBACK_WAIT_MS = 50;
+
+function urlOrigin(value: string | null | undefined) {
+	if (!value) return null;
+	try {
+		return new URL(value).origin;
+	} catch {
+		return null;
+	}
+}
 
 function resolveWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 	return new Promise((resolve) => {
@@ -568,6 +578,9 @@ async function AuthorizedContent({
 }) {
 	const user = await getUser();
 	const videoId = video.id;
+	const userAgentPromise = headers().then((headersList) =>
+		headersList.get("user-agent"),
+	);
 	let recoveredDesktopSegmentsUpload = false;
 
 	if (
@@ -600,16 +613,18 @@ async function AuthorizedContent({
 		!hasActiveUpload &&
 		Date.now() - video.updatedAt.getTime() >= VIEW_NOTIFICATION_DELAY_MS;
 
-	const viewNotificationPromise =
-		user && user.id !== video.owner.id && canRegisterView
-			? createNotification({
-					type: "view",
-					videoId: video.id,
-					authorId: user.id,
-				}).catch((error) => {
-					console.warn("Failed to create view notification:", error);
-				})
-			: Promise.resolve();
+	if (user && user.id !== video.owner.id && canRegisterView) {
+		const authorId = user.id;
+		after(() =>
+			createNotification({
+				type: "view",
+				videoId: video.id,
+				authorId,
+			}).catch((error) => {
+				console.warn("Failed to create view notification:", error);
+			}),
+		);
+	}
 
 	const userId = user?.id;
 	const commentId = optionFromTOrFirst(searchParams.comment).pipe(
@@ -760,14 +775,11 @@ async function AuthorizedContent({
 	// player hydrates. Custom buckets and storage integrations keep resolving it
 	// on the client, behind the probe that falls back to the playlist route, and
 	// so does this source if it is not ready in time.
-	const serverPlaybackSourcePromise =
+	const canUseServerPlaybackSource =
 		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
 		!video.bucket &&
 		!video.storageIntegrationId &&
-		initialPlaybackSourcePromise &&
-		canStartPlaybackInHtml((await headers()).get("user-agent"), video)
-			? resolveWithin(initialPlaybackSourcePromise, SERVER_PLAYBACK_WAIT_MS)
-			: Promise.resolve(null);
+		initialPlaybackSourcePromise !== undefined;
 
 	const posterKey = video.isScreenshot
 		? undefined
@@ -1012,6 +1024,23 @@ async function AuthorizedContent({
 			);
 	});
 
+	const pageDataPromise = Promise.all([
+		spacesDataPromise,
+		sharedSpacesPromise,
+		viewerCountPromise,
+		aiGenerationEnabledPromise,
+		screenshotImageUrlPromise,
+		customDomainPromise,
+		videoOrganizationRolePromise,
+		canDownloadVideoPromise,
+		videoHasEditsPromise,
+		overShareLimitPromise,
+		overDurationLimitPromise,
+		playbackPendingPromise,
+		imagesPromise,
+		dashboardDestinationPromise,
+		posterUrlPromise,
+	]);
 	const [
 		spacesData,
 		{ sharedSpaces, sharedOrganizations },
@@ -1027,27 +1056,17 @@ async function AuthorizedContent({
 		playbackPending,
 		resolvedImages,
 		dashboardDestination,
-		serverPlaybackSource,
 		posterUrl,
-	] = await Promise.all([
-		spacesDataPromise,
-		sharedSpacesPromise,
-		viewerCountPromise,
-		aiGenerationEnabledPromise,
-		screenshotImageUrlPromise,
-		customDomainPromise,
-		videoOrganizationRolePromise,
-		canDownloadVideoPromise,
-		videoHasEditsPromise,
-		overShareLimitPromise,
-		overDurationLimitPromise,
-		playbackPendingPromise,
-		imagesPromise,
-		dashboardDestinationPromise,
-		serverPlaybackSourcePromise,
-		posterUrlPromise,
-		viewNotificationPromise,
-	]);
+	] = await pageDataPromise;
+	const serverPlaybackSource =
+		canUseServerPlaybackSource &&
+		initialPlaybackSourcePromise &&
+		canStartPlaybackInHtml(await userAgentPromise, video)
+			? await resolveWithin(
+					initialPlaybackSourcePromise,
+					SERVER_PLAYBACK_WAIT_MS,
+				)
+			: null;
 
 	const rules = resolveEffectiveVideoRules({
 		videoSettings: video.videoSettings,
@@ -1071,13 +1090,15 @@ async function AuthorizedContent({
 		video.transcriptionStatus !== "ERROR"
 	) {
 		console.log("[ShareVideoPage] Starting transcription for video:", videoId);
-		transcribeVideo(videoId, video.owner.id, aiGenerationEnabled).catch(
-			(error) => {
-				console.error(
-					`[ShareVideoPage] Error transcribing video ${videoId}:`,
-					error,
-				);
-			},
+		after(() =>
+			transcribeVideo(videoId, video.owner.id, aiGenerationEnabled).catch(
+				(error) => {
+					console.error(
+						`[ShareVideoPage] Error transcribing video ${videoId}:`,
+						error,
+					);
+				},
+			),
 		);
 	}
 
@@ -1172,6 +1193,21 @@ async function AuthorizedContent({
 	// Recording media comments rides on the VIDEO OWNER's Pro plan; the
 	// upload/create paths re-check server-side via canUseMediaComments.
 	const canRecordMedia = Boolean(user) && videoWithOrganizationInfo.owner.isPro;
+
+	const playbackOrigin = urlOrigin(serverPlaybackSource?.url);
+	const posterOrigin = urlOrigin(posterUrl);
+	const defaultStorageOrigin =
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId
+			? urlOrigin(env.CAP_AWS_BUCKET_URL)
+			: null;
+	const mediaOrigin = playbackOrigin ?? posterOrigin ?? defaultStorageOrigin;
+	if (mediaOrigin) {
+		prefetchDNS(mediaOrigin);
+		preconnect(mediaOrigin, { crossOrigin: "anonymous" });
+	}
+	if (posterUrl) preload(posterUrl, { as: "image", fetchPriority: "high" });
 
 	// Bottom padding lives in Share (classic view only): the timeline view's
 	// theater strip must end flush with the viewport, and Share is the one that

@@ -81,6 +81,7 @@ vi.mock("@/lib/server", () => ({
 vi.mock("next/headers", () => ({
 	headers: async () => new Headers({ "user-agent": mocks.userAgent }),
 }));
+vi.mock("next/server", () => ({ after: () => undefined }));
 vi.mock("next/navigation", () => ({
 	notFound: () => {
 		throw new Error("NOT_FOUND");
