@@ -399,6 +399,13 @@ fn main() {
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
 
+    // A copy of Cap started to read one image's text does only that and exits,
+    // so Vision's model never stays in the app's own process.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = text_capture::run_recognition_child() {
+        std::process::exit(code);
+    }
+
     #[cfg(target_os = "linux")]
     if let Some(threads) = cap_utils::linux_runtime::llvmpipe_thread_count() {
         // Mesa counts host CPUs inside containers; apply the process limit before logging starts threads.

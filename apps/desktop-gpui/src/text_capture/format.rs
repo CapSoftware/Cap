@@ -1,6 +1,6 @@
 /// Boxes are in pixels of the captured image, origin at the top-left, so
 /// horizontal and vertical distances compare on one scale.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextLine {
     pub text: String,
     pub x: f32,
@@ -25,7 +25,7 @@ impl TextLine {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Code {
     pub payload: String,
 }
@@ -38,7 +38,7 @@ impl Code {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Recognized {
     pub lines: Vec<TextLine>,
     pub codes: Vec<Code>,
