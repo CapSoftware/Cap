@@ -35,6 +35,24 @@ def store(out, overrides):
         k, v = kv.split("=", 1)
         sec, key = k.split(".", 1)
         s.setdefault(sec, {})[key] = json.loads(v)
+    # Keep what the app wrote in earlier steps (Previous Area, history, migrations); ours wins per key.
+    if os.path.exists(out):
+        try:
+            old = json.load(open(out))
+        except Exception:
+            old = {}
+        for sec, vals in s.items():
+            if isinstance(vals, dict) and isinstance(old.get(sec), dict):
+                old[sec].update(vals)
+            else:
+                old[sec] = vals
+        # Per-step output overrides must not leak into later steps.
+        for key in ("fileFormat", "jpegQuality", "addBorder", "fileNameTemplate"):
+            if key not in s.get("screenshot_output", {}):
+                old.get("screenshot_output", {}).pop(key, None)
+        if "selfTimerSeconds" not in s.get("screenshotCapture", {}):
+            old.get("screenshotCapture", {}).pop("selfTimerSeconds", None)
+        s = old
     json.dump(s, open(out, "w"), indent=1)
 
 

@@ -71,7 +71,7 @@ close_main() {
 }
 
 # Log helpers. Lines in the app log look like "2026-12-03T01:24:47.123456Z  INFO target: message k=v".
-logcount() { grep -c "$1" "$APP_LOG" 2>/dev/null || echo 0; }
+logcount() { local n; n=$(grep -c "$1" "$APP_LOG" 2>/dev/null); echo "${n:-0}"; }
 # wait_log <pattern> <min count> [timeout s]: wait until the pattern has appeared at least N times.
 wait_log() {
   local n=0 t=${3:-10}

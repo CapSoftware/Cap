@@ -72,7 +72,7 @@ check "log:screenshot card auto action" file:png
 
 # 9. Pin the newest capture; drive it through its own steps and log its frame.
 NEWEST=$(ls -td "$P/appdata/screenshots/"*.cap | head -1)/original.png
-store; launch pin CAP_GPUI_AUTO_PIN="$NEWEST" CAP_GPUI_AUTO_PIN_STEPS="log,wait:500,log" CAP_GPUI_AUTO_PIN_LOG="$OUT/pin.log"
+store; launch pin CAP_GPUI_AUTO_PIN="$NEWEST" CAP_GPUI_AUTO_PIN_STEPS="log;wait:500;log" CAP_GPUI_AUTO_PIN_LOG="$OUT/pin.log"
 sleep 6; shot pin; stop
 if grep -q "pinned screenshots are not available" "$LOG"; then printf 'pin\tN/A\tnot available on this platform\t\n' | tee -a "$RES"; else check "log:screenshot pinned"; fi
 

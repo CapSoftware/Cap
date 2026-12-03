@@ -110,11 +110,14 @@ fn cap_jpeg(s: &Src, q: u8) -> Vec<u8> {
     out
 }
 
-fn moz_jpeg(s: &Src, q: u8) -> Vec<u8> {
+fn moz_jpeg(s: &Src, q: u8, full_chroma: bool) -> Vec<u8> {
     let (w, h) = s.rgba.dimensions();
     let mut c = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
     c.set_size(w as usize, h as usize);
     c.set_quality(f32::from(q));
+    if full_chroma {
+        c.set_chroma_sampling_pixel_sizes((1, 1), (1, 1));
+    }
     let mut started = c.start_compress(Vec::new()).unwrap();
     started.write_scanlines(&flatten_white(s.rgba.as_raw())).unwrap();
     started.finish().unwrap()
@@ -135,6 +138,10 @@ fn cap_webp_lossless(s: &Src) -> Vec<u8> {
 }
 
 fn libwebp(s: &Src, lossless: bool, quality: f32, method: i32) -> Vec<u8> {
+    libwebp_cfg(s, lossless, quality, method, false)
+}
+
+fn libwebp_cfg(s: &Src, lossless: bool, quality: f32, method: i32, sharp: bool) -> Vec<u8> {
     let (w, h) = s.rgba.dimensions();
     let enc = webp::Encoder::from_rgba(s.rgba.as_raw(), w, h);
     let mut cfg = webp::WebPConfig::new().unwrap();
@@ -143,6 +150,7 @@ fn libwebp(s: &Src, lossless: bool, quality: f32, method: i32) -> Vec<u8> {
     cfg.method = method;
     // Keep RGB under fully transparent pixels exactly (lossless must round-trip).
     cfg.exact = i32::from(lossless);
+    cfg.use_sharp_yuv = i32::from(sharp);
     enc.encode_advanced(&cfg).unwrap().to_vec()
 }
 
@@ -294,7 +302,7 @@ fn run_image(s: &Src, out: &Path) {
     let (b, ms) = timed(|| cap_webp_lossless(s));
     emit(s, out, "cap-webp-lossless", "webp", "app: image-webp lossless", false, &b, ms);
     if s.opaque {
-        for q in [50u8, 60, 70, 75, 80, 85, 90, 95] {
+        for q in [50u8, 60, 70, 75, 80, 85, 90, 93, 95, 97, 100] {
             let (b, ms) = timed(|| cap_jpeg(s, q));
             let tag = if q == 90 { "app default" } else { "app encoder" };
             emit(s, out, &format!("cap-jpeg-q{q}"), "jpeg", tag, true, &b, ms);
@@ -328,12 +336,16 @@ fn run_image(s: &Src, out: &Path) {
     }
 
     // Lossy candidates (equal-quality search happens in metrics.py).
-    for q in [50u8, 60, 70, 75, 80, 85, 90, 95] {
+    for q in [50u8, 60, 70, 75, 80, 85, 90, 93, 95, 97, 100] {
         if s.opaque {
-            let (b, ms) = timed(|| moz_jpeg(s, q));
-            emit(s, out, &format!("mozjpeg-q{q}"), "jpeg", "mozjpeg defaults (progressive, trellis)", true, &b, ms);
+            let (b, ms) = timed(|| moz_jpeg(s, q, false));
+            emit(s, out, &format!("mozjpeg-q{q}"), "jpeg", "mozjpeg defaults (4:2:0, progressive, trellis)", true, &b, ms);
+            let (b, ms) = timed(|| moz_jpeg(s, q, true));
+            emit(s, out, &format!("mozjpeg444-q{q}"), "jpeg", "mozjpeg 4:4:4", true, &b, ms);
         }
         let (b, ms) = timed(|| libwebp(s, false, f32::from(q), 4));
         emit(s, out, &format!("libwebp-q{q}"), "webp", "libwebp lossy method 4", true, &b, ms);
+        let (b, ms) = timed(|| libwebp_cfg(s, false, f32::from(q), 4, true));
+        emit(s, out, &format!("libwebpsharp-q{q}"), "webp", "libwebp lossy method 4, sharp YUV", true, &b, ms);
     }
 }

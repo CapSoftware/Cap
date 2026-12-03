@@ -63,7 +63,9 @@ function Check([string[]]$exp) {
   $all = "$($script:Log).all"; Get-Content $script:Log, "$($script:Log).err" -ErrorAction SilentlyContinue | Set-Content $all
   $row = & python "$Here\steps.py" check $script:Step $P $all @exp; $row | Add-Content $Res; $row }
 
-$note = Start-Process notepad -PassThru; Start-Sleep 2
+$txt = Join-Path $Out "text-target.txt"
+"The quick brown fox jumps over the lazy dog 0123456789`r`nCapture text harness line two: Screenshots stay fast" | Set-Content $txt
+$note = Start-Process notepad -ArgumentList $txt -PassThru; Start-Sleep 2
 
 Store @(); Launch "full" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotDisplay" }; WaitLog "screenshot captured" 25 | Out-Null; Start-Sleep 2; Shot "full-card"
 Check @("bundle", "file:png", "size:${SW}x${SH}", "log:screenshot captured", "log:screenshot saved"); Stop-App
@@ -84,7 +86,9 @@ Start-Sleep 1; Shot "timer-countdown"; WaitLog "screenshot captured" 8 | Out-Nul
 Store @(); Launch "aio" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotAllInOne" }; Start-Sleep 4; Shot "aio-hud"; Drag 600 300 1000 600; Start-Sleep -Milliseconds 500; Key 0x41
 WaitLog "screenshot captured" 8 | Out-Null; Check @("log:All-In-One opened", "file:png"); Stop-App
 
-Store @(); Launch "text" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotText" }; Start-Sleep 4; Drag 0 0 600 120; Start-Sleep 5; Shot "text"
+Set-Clipboard -Value "none"
+Store @(); Launch "text" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotText" }; Start-Sleep 4; Drag 90 120 900 200; Start-Sleep 5; Shot "text"
+"text-clipboard`t$(if ((Get-Clipboard) -match 'quick brown') { 'PASS' } else { 'FAIL' })`tclipboard=$((Get-Clipboard) -join ' ')`t" | Add-Content $Res
 "text`tINFO`t$((Select-String -Path $script:Log, "$($script:Log).err" -Pattern 'capture text.{0,60}' | Select-Object -Last 2 | ForEach-Object { $_.Matches.Value }) -join ' ')`t" | Add-Content $Res; Stop-App
 Store @(); Launch "scroll" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotScrolling" }; Start-Sleep 4; Shot "scroll"
 "scrolling`tINFO`t$((Select-String -Path $script:Log, "$($script:Log).err" -Pattern 'scrolling capture.{0,60}' | Select-Object -Last 2 | ForEach-Object { $_.Matches.Value }) -join ' ')`t" | Add-Content $Res; Stop-App
@@ -93,7 +97,7 @@ Store @("screenshot_after_capture.save=false"); Launch "card" @{ CAP_GPUI_AUTO_H
 Start-Sleep 14; Shot "card-after"; Check @("log:screenshot card auto action", "file:png"); Stop-App
 
 $newest = Get-ChildItem "$P\appdata\screenshots" -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
-Store @(); Launch "pin" @{ CAP_GPUI_AUTO_PIN = (Join-Path $newest.FullName "original.png"); CAP_GPUI_AUTO_PIN_STEPS = "log,wait:500,log"; CAP_GPUI_AUTO_PIN_LOG = (Join-Path $Out "pin.log") }
+Store @(); Launch "pin" @{ CAP_GPUI_AUTO_PIN = (Join-Path $newest.FullName "original.png"); CAP_GPUI_AUTO_PIN_STEPS = "log;wait:500;log"; CAP_GPUI_AUTO_PIN_LOG = (Join-Path $Out "pin.log") }
 Start-Sleep 6; Shot "pin"; Check @("log:screenshot pinned"); Stop-App
 
 Store @(); Launch "history" @{ CAP_GPUI_AUTO_HOTKEY = "openCaptureHistory" }; Start-Sleep 5; Shot "history"; Check @("log:capture history opened"); Stop-App

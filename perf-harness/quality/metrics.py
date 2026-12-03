@@ -114,7 +114,7 @@ if some:
 
 # 3. Lossy at equal quality.
 print("## Lossy: fewest bytes at the quality Cap's JPEG q90 gives today\n")
-fams = {"cap-jpeg": "cap-jpeg-q", "mozjpeg": "mozjpeg-q", "libwebp": "libwebp-q"}
+fams = {"cap-jpeg": "cap-jpeg-q", "mozjpeg": "mozjpeg-q", "mozjpeg444": "mozjpeg444-q", "libwebp": "libwebp-q", "libwebpsharp": "libwebpsharp-q"}
 print("| image | cap q90 KB | cap q90 " + score_key + " | " + " | ".join(f"{f} (q, KB, ms)" for f in fams) + " |")
 print("|---|---|---|" + "---|" * len(fams))
 sums = defaultdict(int)
@@ -137,6 +137,21 @@ for img, rs in sorted(by_img.items()):
         picks.append((img, best))
         cells.append(f"q{best['encoder'].split('-q')[-1]}, {best['bytes'] / 1024:.0f}, {best['ms']:.0f}")
     print(f"| {img} | {ref90['bytes'] / 1024:.0f} | {target:.2f} | " + " | ".join(cells) + " |")
+reached = defaultdict(set)
+for img, b in picks:
+    reached[b["encoder"].rsplit("-q", 1)[0]].add(img)
+common = set.intersection(*[reached[f] for f in fams if f != "cap-jpeg"]) if all(reached.get(f) for f in fams if f != "cap-jpeg") else set()
+if common:
+    print(f"\nOn the {len(common)} images every family reaches ({', '.join(sorted(common))}):\n")
+    print("| family | KB | vs cap q90 |\n|---|---|---|")
+    c90 = sum(r["bytes"] for i in common for r in by_img[i] if r["encoder"] == "cap-jpeg-q90")
+    for f in fams:
+        tb = sum(b["bytes"] for i, b in picks if i in common and b["encoder"].rsplit("-q", 1)[0] == f)
+        print(f"| {f} | {tb / 1024:.0f} | {100 * (tb / c90 - 1):+.1f}% |")
+for f in fams:
+    if f != "cap-jpeg":
+        print(f"\n{f} reaches cap q90 quality on {len(reached.get(f, ()))} of {len(by_img) - sum(1 for rs in by_img.values() if not any(r['encoder'] == 'cap-jpeg-q90' for r in rs))} images.", end="")
+print()
 if sums["cap-q90"]:
     print("\n| family | total KB at equal quality | vs cap q90 |\n|---|---|---|")
     print(f"| cap-jpeg q90 (today) | {sums['cap-q90'] / 1024:.0f} | |")
@@ -148,7 +163,7 @@ if sums["cap-q90"]:
 if BA and picks:
     print("\n## Butteraugli at the chosen points (lower is better; max norm / 3-norm)\n")
     print("| image | encoder | butteraugli max | 3-norm |\n|---|---|---|---|")
-    for img, r in picks + [(i, {x["encoder"]: x for x in rs}["cap-jpeg-q90"]) for i, rs in sorted(by_img.items()) if any(x["encoder"] == "cap-jpeg-q90" for x in rs)]:
+    for img, r in sorted(picks, key=lambda p: p[0]):
         o = run([BA, ref(img), os.path.join(encdir, r["decoded"])])
         lines = [l for l in o.strip().splitlines() if l.strip()]
         mx = lines[0].strip() if lines else "?"
