@@ -400,7 +400,7 @@ impl Hints {
             (
                 gpui::rgb(0x353434).into(),
                 gpui::hsla(0., 0., 1., 0.12),
-                gpui::rgb(0xe9e8e9).into(),
+                gpui::rgb(0xffffff).into(),
             )
         } else {
             (
