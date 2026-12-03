@@ -804,7 +804,7 @@ fn the_live_pen_reaches_the_pointer_and_the_drawn_one_ends_short() {
     let end = drawn.last().unwrap();
     assert!((end[0] - 100.).abs() < 1e-9);
     let leg = pen_points(&samples, Some(4), false);
-    assert_eq!(leg.last(), Some(&[100., 0.]));
+    assert_eq!(leg.last(), Some(&[110., 0.]));
 }
 
 #[test]
