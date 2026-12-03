@@ -917,6 +917,7 @@ pub fn strict_email_joins(lines: &[LineContext<'_>]) -> Vec<Vec<Finding>> {
             continue;
         };
         let upper_len = upper.text.chars().count();
+        let found_before = (results[upper_index].len(), results[lower_index].len());
         for joiner in [" ", ""] {
             let gap = joiner.len();
             let joined = format!("{}{joiner}{}", upper.text, lower.text);
@@ -952,8 +953,103 @@ pub fn strict_email_joins(lines: &[LineContext<'_>]) -> Vec<Vec<Finding>> {
                 }
             }
         }
+        // An address with one character misread at the join: the trailing
+        // token of the upper line and the leading token of the lower one.
+        if found_before == (results[upper_index].len(), results[lower_index].len())
+            && same_left_edge(upper, lower)
+            && !glues_word_onto_address(upper.text, lower.text)
+            && !glues_word_after_address(upper.text, lower.text)
+            && let Some((upper_part, lower_part)) = slipped_email_parts(upper.text, lower.text)
+        {
+            let joined = format!("{}{}", upper.text, lower.text);
+            if no_wider(upper, lower)
+                || mostly_on_one_line(
+                    &joined,
+                    upper_part.start,
+                    upper_len + lower_part.end,
+                    upper_len,
+                    0,
+                )
+            {
+                results[upper_index].push(upper_part);
+                results[lower_index].push(lower_part);
+            }
+        }
     }
     results
+}
+
+/// The trailing token of `upper` and the leading token of `lower` when an
+/// address with one character misread at the join runs across them: a
+/// character too many within three of the join, or a missing `.`, `-` or `_`
+/// within two of it. A missing `@` is never assumed, nor a separator after an
+/// `@` that starts the lower line, and the address holds no whitespace.
+fn slipped_email_parts(upper: &str, lower: &str) -> Option<(Finding, Finding)> {
+    let joined = format!("{upper}{lower}").chars().collect::<Vec<_>>();
+    let at = upper.chars().count();
+    if !joined.contains(&'@') {
+        return None;
+    }
+    // A separator is assumed after an '@' only when the '@' is on the upper
+    // line: one on the lower line has its whole domain there.
+    let at_on_upper = joined[..at].contains(&'@');
+    let before_an_at = |i: usize| joined[i..].contains(&'@');
+    let whole = |text: &[char], split: usize| {
+        let text = text.iter().collect::<String>();
+        let index = CharIndex::new(&text);
+        EMAIL.find_iter(&text).any(|found| {
+            let (start, end) = index.chars(found.start(), found.end());
+            start < split && end > split && !found.as_str().chars().any(char::is_whitespace)
+        })
+    };
+    let deleted = (at.saturating_sub(3)..(at + 3).min(joined.len())).any(|i| {
+        let mut text = joined.clone();
+        text.remove(i);
+        whole(&text, if i < at { at - 1 } else { at })
+    });
+    let inserted = || {
+        (at.saturating_sub(2)..=(at + 2).min(joined.len()))
+            .filter(|&i| at_on_upper || before_an_at(i))
+            .any(|i| {
+                ['.', '-', '_'].iter().any(|&ch| {
+                    let mut text = joined.clone();
+                    text.insert(i, ch);
+                    whole(&text, if i <= at { at + 1 } else { at })
+                })
+            })
+    };
+    if !deleted && !inserted() {
+        return None;
+    }
+    let upper_chars = upper.chars().collect::<Vec<_>>();
+    let upper_end = upper_chars.len()
+        - upper_chars
+            .iter()
+            .rev()
+            .take_while(|c| c.is_whitespace())
+            .count();
+    let start = upper_chars[..upper_end]
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .map_or(0, |i| i + 1);
+    let lower_chars = lower.chars().collect::<Vec<_>>();
+    let lead = lower_chars.iter().take_while(|c| c.is_whitespace()).count();
+    let end = lower_chars[lead..]
+        .iter()
+        .position(|c| c.is_whitespace())
+        .map_or(lower_chars.len(), |i| lead + i);
+    (start < upper_end && end > lead).then_some((
+        Finding {
+            category: RedactCategory::Email,
+            start,
+            end: upper_end,
+        },
+        Finding {
+            category: RedactCategory::Email,
+            start: lead,
+            end,
+        },
+    ))
 }
 
 /// Whether `upper` only glues a word onto an address `lower` already holds
