@@ -217,25 +217,56 @@ pub(crate) fn token_label(token: Token) -> &'static str {
     }
 }
 
-/// The sheet fades in place: the reference's first frame lands ~204 ms after
-/// mouse-down and it settles ~465 ms after, on an ease-in curve (retake 7,
-/// SET-FN-026, fitted from `sheet.mov` with the motion kit's `fitq.py`). The
-/// delay covers what Cap's click path does not already take.
-const SHEET_FADE_DELAY_MS: u64 = 50;
-const SHEET_FADE_MS: u64 = 290;
-const SHEET_FADE_EASE: (f32, f32, f32, f32) = (0.10, 0.0, 1.0, 1.0);
+/// One leg of the sheet's entrance, timed from when it opens.
+struct SheetTween {
+    delay_ms: u64,
+    duration_ms: u64,
+    ease: (f32, f32, f32, f32),
+}
+
+impl SheetTween {
+    fn progress(&self, since_open: std::time::Duration) -> f32 {
+        let delay = std::time::Duration::from_millis(self.delay_ms);
+        let Some(running) = since_open.checked_sub(delay) else {
+            return 0.;
+        };
+        let t = running.as_secs_f32() / (self.duration_ms as f32 / 1000.);
+        if t >= 1. {
+            return 1.;
+        }
+        let (x1, y1, x2, y2) = self.ease;
+        cubic_bezier(x1, y1, x2, y2, t).clamp(0., 1.)
+    }
+
+    fn end_ms(&self) -> u64 {
+        self.delay_ms + self.duration_ms
+    }
+}
+
+/// The sheet fades in while it slides down from under the title bar, like a
+/// system sheet. Fitted per frame against the reference's `sheet.mov` (retake
+/// 7, SET-FN-026): opacity on `ease` from ~166 ms after mouse-down over
+/// ~302 ms, and 32.5 pt of travel on `ease-in-out` from ~178 ms over ~278 ms.
+/// The delays cover what Cap's click path does not already take.
+const SHEET_FADE: SheetTween = SheetTween {
+    delay_ms: 20,
+    duration_ms: 300,
+    ease: (0.25, 0.1, 0.25, 1.0),
+};
+const SHEET_SLIDE: SheetTween = SheetTween {
+    delay_ms: 32,
+    duration_ms: 280,
+    ease: (0.42, 0.0, 0.58, 1.0),
+};
+const SHEET_SLIDE_PT: f32 = 32.5;
 
 fn sheet_opacity(since_open: std::time::Duration) -> f32 {
-    let delay = std::time::Duration::from_millis(SHEET_FADE_DELAY_MS);
-    let Some(running) = since_open.checked_sub(delay) else {
-        return 0.;
-    };
-    let t = running.as_secs_f32() / (SHEET_FADE_MS as f32 / 1000.);
-    if t >= 1. {
-        return 1.;
-    }
-    let (x1, y1, x2, y2) = SHEET_FADE_EASE;
-    cubic_bezier(x1, y1, x2, y2, t).clamp(0., 1.)
+    SHEET_FADE.progress(since_open)
+}
+
+/// How far above its resting place the sheet still is.
+fn sheet_lift(since_open: std::time::Duration) -> f32 {
+    SHEET_SLIDE_PT * (1. - SHEET_SLIDE.progress(since_open))
 }
 
 fn bezier(a: f32, b: f32, s: f32) -> f32 {
@@ -315,7 +346,8 @@ impl SettingsWindow {
     /// Repaints every few milliseconds until the sheet's fade-in settles.
     fn start_sheet_fade(&mut self, cx: &mut Context<Self>) {
         self.output.sheet_opened = std::time::Instant::now();
-        let end = std::time::Duration::from_millis(SHEET_FADE_DELAY_MS + SHEET_FADE_MS + 20);
+        let end =
+            std::time::Duration::from_millis(SHEET_FADE.end_ms().max(SHEET_SLIDE.end_ms()) + 20);
         self.output.fade = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -986,6 +1018,8 @@ impl SettingsWindow {
             .pt(px(15.))
             .pb(px(17.))
             .rounded(px(12.))
+            .relative()
+            .top(px(-sheet_lift(self.output.sheet_opened.elapsed())))
             .opacity(sheet_opacity(self.output.sheet_opened.elapsed()))
             .bg(Hsla::from(theme.gray_2))
             .border_1()
@@ -1528,19 +1562,22 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_fades_in_after_its_delay_on_an_ease_in_curve() {
+    fn the_sheet_fades_in_and_slides_down_into_place() {
         use std::time::Duration;
         let ms = |n| Duration::from_millis(n);
         assert_eq!(sheet_opacity(ms(0)), 0.);
-        assert_eq!(sheet_opacity(ms(SHEET_FADE_DELAY_MS)), 0.);
-        assert_eq!(sheet_opacity(ms(SHEET_FADE_DELAY_MS + SHEET_FADE_MS)), 1.);
-        let mut last = 0.;
-        for step in 0..=SHEET_FADE_MS {
-            let o = sheet_opacity(ms(SHEET_FADE_DELAY_MS + step));
-            assert!((0. ..=1.).contains(&o));
-            last = o;
+        assert_eq!(sheet_opacity(ms(SHEET_FADE.delay_ms)), 0.);
+        assert_eq!(sheet_opacity(ms(SHEET_FADE.end_ms())), 1.);
+        assert_eq!(sheet_lift(ms(0)), SHEET_SLIDE_PT);
+        assert_eq!(sheet_lift(ms(SHEET_SLIDE.end_ms())), 0.);
+        let (mut opacity, mut lift) = (0., SHEET_SLIDE_PT);
+        for step in 0..=SHEET_FADE.end_ms().max(SHEET_SLIDE.end_ms()) {
+            let (o, l) = (sheet_opacity(ms(step)), sheet_lift(ms(step)));
+            assert!((0. ..=1.).contains(&o) && o >= opacity);
+            assert!((0. ..=SHEET_SLIDE_PT).contains(&l) && l <= lift);
+            (opacity, lift) = (o, l);
         }
-        assert_eq!(last, 1.);
+        assert_eq!((opacity, lift), (1., 0.));
         assert!((cubic_bezier(0.42, 0., 0.58, 1., 0.5) - 0.5).abs() < 1e-3);
     }
 
