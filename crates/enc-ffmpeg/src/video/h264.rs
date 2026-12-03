@@ -2932,21 +2932,16 @@ mod video_encoder_choice_tests {
             return;
         }
         ffmpeg::init().unwrap();
-        let realtime = literal(&[
-            ("realtime", "true"),
-            ("prio_speed", "true"),
-            ("profile", "main"),
-        ]);
-        for (width, height, fps, expected) in [
-            (1920, 1080, 60, Some(&realtime)),
-            (1920, 1080, 165, Some(&realtime)),
-            (1920, 1080, 180, None),
-            (2560, 1440, 120, Some(&realtime)),
-            (2560, 1440, 144, None),
-            (3024, 1964, 90, Some(&realtime)),
-            (3024, 1964, 120, None),
-            (3840, 2160, 30, Some(&realtime)),
-            (3840, 2160, 60, None),
+        for (width, height, fps, expect_realtime) in [
+            (1920, 1080, 60, true),
+            (1920, 1080, 165, true),
+            (1920, 1080, 180, false),
+            (2560, 1440, 120, true),
+            (2560, 1440, 144, false),
+            (3024, 1964, 90, true),
+            (3024, 1964, 120, false),
+            (3840, 2160, 30, true),
+            (3840, 2160, 60, false),
         ] {
             let automatic = builder(
                 width,
@@ -2956,11 +2951,19 @@ mod video_encoder_choice_tests {
                 false,
                 VideoEncoderChoice::Automatic,
             );
-            assert_eq!(
-                plan(&automatic),
-                expected.map(|options| (VideoToolboxHwInputSession::Realtime, options.clone())),
-                "{width}x{height}@{fps}"
-            );
+            let expected = expect_realtime.then(|| {
+                let keyframe_interval = keyframe_interval_string(&automatic.input_config);
+                (
+                    VideoToolboxHwInputSession::Realtime,
+                    literal(&[
+                        ("realtime", "true"),
+                        ("prio_speed", "true"),
+                        ("profile", "main"),
+                        ("g", &keyframe_interval),
+                    ]),
+                )
+            });
+            assert_eq!(plan(&automatic), expected, "{width}x{height}@{fps}");
         }
 
         for &(width, height) in SIZES {
@@ -2996,11 +2999,6 @@ mod video_encoder_choice_tests {
             return;
         }
         ffmpeg::init().unwrap();
-        let non_realtime = literal(&[
-            ("realtime", "false"),
-            ("prio_speed", "true"),
-            ("profile", "main"),
-        ]);
         let mut past_ceiling = 0;
         for &(width, height) in SIZES {
             for &fps in RATES {
@@ -3029,9 +3027,16 @@ mod video_encoder_choice_tests {
                             None => {
                                 past_ceiling += 1;
                                 assert!(!is_export, "{case}");
+                                let keyframe_interval =
+                                    keyframe_interval_string(&hardware.input_config);
                                 Some((
                                     VideoToolboxHwInputSession::NonRealtime,
-                                    non_realtime.clone(),
+                                    literal(&[
+                                        ("realtime", "false"),
+                                        ("prio_speed", "true"),
+                                        ("profile", "main"),
+                                        ("g", &keyframe_interval),
+                                    ]),
                                 ))
                             }
                         };
