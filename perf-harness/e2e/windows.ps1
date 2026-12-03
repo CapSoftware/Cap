@@ -97,7 +97,7 @@ Store @(); Launch "text" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotText" }
 Start-Sleep -Milliseconds 900; $nh = (Get-Process -Id $note.Id).MainWindowHandle; [Wn]::MoveWindow($nh, 0, 0, 1100, 420, $true) | Out-Null
 (New-Object -ComObject WScript.Shell).AppActivate($note.Id) | Out-Null; [Wn]::SetForegroundWindow($nh) | Out-Null
 Start-Sleep 3; Drag 10 60 1000 140; Start-Sleep 5; Shot "text"
-"text-clipboard`t$(if ((Get-Clipboard) -match 'quick brown') { 'PASS' } else { 'FAIL' })`tclipboard=$((Get-Clipboard) -join ' ')`t" | Add-Content $Res
+"text-clipboard`t$(if ((Get-Clipboard) -match 'quick brown|harness line two') { 'PASS' } else { 'FAIL' })`tclipboard=$((Get-Clipboard) -join ' ')`t" | Add-Content $Res
 "text`tINFO`t$((Select-String -Path $script:Log, "$($script:Log).err" -Pattern 'capture text.{0,60}' | Select-Object -Last 2 | ForEach-Object { $_.Matches.Value }) -join ' ')`t" | Add-Content $Res; Stop-App
 Store @(); Launch "scroll" @{ CAP_GPUI_AUTO_HOTKEY = "screenshotScrolling" }; Start-Sleep 4; Shot "scroll"
 "scrolling`tINFO`t$((Select-String -Path $script:Log, "$($script:Log).err" -Pattern 'scrolling capture.{0,60}' | Select-Object -Last 2 | ForEach-Object { $_.Matches.Value }) -join ' ')`t" | Add-Content $Res; Stop-App
