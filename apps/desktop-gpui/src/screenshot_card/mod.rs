@@ -739,22 +739,22 @@ fn sync_window(model: &Entity<Stack>, cx: &mut App) {
                     && !shape.folded
             });
             if only_count && cfg!(any(target_os = "macos", windows)) {
-                model.update(cx, |stack, _| {
+                let extend = model.update(cx, |stack, _| {
                     stack.shape = Some(shape);
                     // The resize keeps the window's bottom where it is; the
                     // stored bounds follow, since card positions count from
-                    // the top.
-                    let height = gpui::px(layout::stack_height(
-                        shape.cards,
-                        stack.prefs.card_height(),
-                    ));
+                    // the top. Room a fold is using below the stack stays.
+                    let height = gpui::px(
+                        layout::stack_height(shape.cards, stack.prefs.card_height()) + stack.extend,
+                    );
                     if let Some(placed) = &mut stack.placed {
                         let bottom = placed.bounds.origin.y + placed.bounds.size.height;
                         placed.bounds.origin.y = bottom - height;
                         placed.bounds.size.height = height;
                     }
+                    stack.extend
                 });
-                resize_window(handle, shape, cx);
+                resize_window(handle, shape, extend, cx);
             } else {
                 model.update(cx, |stack, cx| {
                     stack.window = None;
@@ -939,11 +939,13 @@ fn grow_window(
     }
 }
 
-fn resize_window(handle: WindowHandle<CardView>, shape: Shape, cx: &mut App) {
+/// `extend` is the room a fold animation has added below the stack; it is
+/// kept so the fold's own shrink later lands on the stack's height.
+fn resize_window(handle: WindowHandle<CardView>, shape: Shape, extend: f32, cx: &mut App) {
     #[cfg(any(target_os = "macos", windows))]
     {
         let card_height = Settings::load().card.card_height();
-        let height = f64::from(layout::stack_height(shape.cards, card_height));
+        let height = f64::from(layout::stack_height(shape.cards, card_height) + extend);
         if let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
             (platform::native_window(window), window.scale_factor())
         }) {
@@ -965,7 +967,7 @@ fn resize_window(handle: WindowHandle<CardView>, shape: Shape, cx: &mut App) {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = (handle, shape, cx);
+        let _ = (handle, shape, extend, cx);
     }
 }
 
