@@ -2734,12 +2734,12 @@ mod mac {
             REST.with(Cell::get).unwrap_or_else(|| ns_window.frame())
         };
         let lead = if showing { 0. } else { HIDE_LEAD_MS };
-        let started = Instant::now() - std::time::Duration::from_secs_f64(lead / 1000.);
+        let started = Instant::now();
         loop {
             if RUN.with(Cell::get) != run {
                 return;
             }
-            let elapsed = started.elapsed().as_secs_f64() * 1000.;
+            let elapsed = started.elapsed().as_secs_f64() * 1000. + lead;
             let (up, alpha) = band_pose(motion, showing, elapsed);
             let mut frame = rest;
             // AppKit's y grows upwards.
