@@ -128,6 +128,33 @@ Check @("log:queueing screenshot URL action", "log:screenshot pinned"); Stop-App
 Store @(); Launch "history"; Url "cap-desktop://screenshot/history"; Start-Sleep 4; Shot "history"
 Check @("log:screenshot entry action=CaptureHistory", "log:capture history opened"); Stop-App
 
+# Cold launch: Cap is not running; the shell starts Cap.exe "<url>". Its console output is not ours, so
+# read the new part of Cap's own log file. The entry must run after capture startup, never before.
+$LogDir = Join-Path $env:LOCALAPPDATA "so.cap.desktop\logs"
+function Cold($step, $name, $expect) {
+  $script:Step = $step; $script:App = $null; Set-Content -Path "$P\.launched" -Value (Get-Date -Format o)
+  $before = @{}; Get-ChildItem $LogDir -File -ErrorAction SilentlyContinue | ForEach-Object { $before[$_.FullName] = $_.Length }
+  Url "cap-desktop://screenshot/$name"
+  $script:Log = Join-Path $Out "$step.log"
+  for ($i = 0; $i -lt 200; $i++) {
+    $text = ""; Get-ChildItem $LogDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+      $start = [int64]($before[$_.FullName]); $fs = [System.IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite')
+      $fs.Seek($start, 'Begin') | Out-Null; $text += (New-Object System.IO.StreamReader($fs)).ReadToEnd(); $fs.Close() }
+    Set-Content -Path $script:Log -Value $text
+    if ($text.Contains($expect)) { break }; Start-Sleep -Milliseconds 100 }
+  Start-Sleep 2; Shot $step
+  $lines = Get-Content $script:Log
+  $ready = ($lines | Select-String -SimpleMatch "capture startup done" | Select-Object -First 1).LineNumber
+  $entry = ($lines | Select-String -SimpleMatch "screenshot entry" | Select-Object -First 1).LineNumber
+  "$step-order`t$(if ($ready -and $entry -and $entry -gt $ready) { 'PASS' } else { 'FAIL' })`tstartup line $ready, entry line $entry`t" | Add-Content $Res
+}
+Store @(); Cold "cold-history" "history" "capture history opened"
+Check @("log:screenshot entry action=CaptureHistory", "log:capture history opened"); Stop-App
+Store @(); Cold "cold-all-in-one" "all-in-one" "All-In-One opened"; Drag 600 300 1000 600; Start-Sleep -Milliseconds 500; Key 0x41; Start-Sleep 4
+Check @("file:png", "log:screenshot entry action=AllInOne", "log:All-In-One opened"); Stop-App
+Store @(); Cold "cold-fullscreen" "fullscreen" "screenshot captured"
+Check @("file:png", "log:screenshot entry action=Fullscreen", "log:screenshot captured"); Stop-App
+
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 Store @("general_settings.didAskAboutUrlSchemeApi=false", "general_settings.urlSchemeApiSeeded=true", "general_settings.allowUrlSchemeApi=true")
 Launch "gate-ask"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4; Shot "gate-ask"

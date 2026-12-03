@@ -77,6 +77,23 @@ store; launch pin-last; url cap-desktop://screenshot/pin-last; sleep 3; shot pin
 if grep -q "queueing screenshot URL action action=\"\?pin-last" "$LOG" && ! grep -q "screenshot pinned" "$LOG"; then
   printf 'pin-last\tN/A\tqueued (pin-last), pins not on this platform\t\n' | tee -a "$RES"; else printf 'pin-last\tFAIL\tno queue line\t\n' | tee -a "$RES"; fi
 
+# Cold launch: Cap is not running; xdg-open starts it with the URL. The entry must run after capture
+# startup has registered the screenshot entries, never before.
+cold() { # cold <step> <name> <expect log>
+  STEP=$1; LOG=$OUT/$STEP.opener.log; touch "$P/.launched"; : > "$LOG"
+  echo "$(date +%T) $STEP cold xdg-open cap-desktop://screenshot/$2" >> "$OUT/run.log"
+  xdg-open "cap-desktop://screenshot/$2" >> "$LOG" 2>&1 &
+  waitlog "$3" 20; sleep 2; APP=$(pgrep -n -f "^$BIN"); shot "$STEP"
+  local ready entry; ready=$(grep -n "capture startup done" "$LOG" | head -1 | cut -d: -f1); entry=$(grep -n "screenshot entry" "$LOG" | head -1 | cut -d: -f1)
+  printf '%s-order\t%s\tstartup line %s, entry line %s\t\n' "$STEP" "$([ -n "$ready" ] && [ -n "$entry" ] && [ "$entry" -gt "$ready" ] && echo PASS || echo FAIL)" "${ready:-none}" "${entry:-none}" | tee -a "$RES"
+}
+store; cold cold-history history "capture history opened"; stop
+check "log:screenshot entry action=CaptureHistory" "log:capture history opened"
+store; cold cold-all-in-one all-in-one "All-In-One opened"; drag 600 300 1000 600; sleep 0.5; xdotool key a; waitlog "screenshot captured" 8; sleep 2; stop
+check file:png "log:screenshot entry action=AllInOne" "log:All-In-One opened" "log:screenshot captured"
+store; cold cold-fullscreen fullscreen "screenshot captured"; stop
+check file:png "log:screenshot entry action=Fullscreen" "log:screenshot captured"
+
 # Gate, unchanged: a new install not yet asked sees the prompt and nothing runs before an answer.
 store "general_settings.didAskAboutUrlSchemeApi=false" "general_settings.urlSchemeApiSeeded=true" "general_settings.allowUrlSchemeApi=true"
 launch gate-ask; url cap-desktop://screenshot/fullscreen; sleep 4; shot gate-ask; stop
