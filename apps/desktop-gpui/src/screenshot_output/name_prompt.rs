@@ -36,6 +36,7 @@ pub fn ask(png: PathBuf, cx: &mut App) -> Task<Option<PathBuf>> {
     };
     let info = CaptureInfo::load(&bundle);
     let suggested = super::template_stem(&settings, &info);
+    let offered = suggested.clone();
     let (sender, receiver) = flume::bounded::<Answer>(1);
 
     let bounds = gpui::Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
@@ -73,7 +74,8 @@ pub fn ask(png: PathBuf, cx: &mut App) -> Task<Option<PathBuf>> {
             .await
             .unwrap_or(Answer::Keep(String::new()));
         match answer {
-            Answer::Keep(name) => {
+            Answer::Keep(typed) => {
+                let name = kept_name(&typed, &offered).unwrap_or_default();
                 if let Err(error) = store_name(&bundle, &name) {
                     tracing::warn!("could not keep the typed name: {error}");
                 }
@@ -91,6 +93,15 @@ pub fn ask(png: PathBuf, cx: &mut App) -> Task<Option<PathBuf>> {
             }
         }
     })
+}
+
+/// The name to keep for a capture, or `None` to keep using the template. A
+/// suggestion accepted unchanged stays on the template, so `%i` and `%r`
+/// still advance when the file is saved instead of freezing at the values
+/// shown in the prompt.
+pub fn kept_name(typed: &str, suggested: &str) -> Option<String> {
+    let typed = typed.trim();
+    (!typed.is_empty() && typed != suggested.trim()).then(|| typed.to_string())
 }
 
 /// Writes the name into the bundle's capture details. An empty name keeps
@@ -222,6 +233,14 @@ impl Render for NamePrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_suggestion_stays_on_the_template() {
+        assert_eq!(kept_name("Shot 1", "Shot 1"), None);
+        assert_eq!(kept_name("  Shot 1 ", "Shot 1"), None);
+        assert_eq!(kept_name("", "Shot 1"), None);
+        assert_eq!(kept_name("Launch hero", "Shot 1"), Some("Launch hero".into()));
+    }
 
     #[test]
     fn a_kept_name_lands_in_the_capture_details_and_blank_clears_it() {
