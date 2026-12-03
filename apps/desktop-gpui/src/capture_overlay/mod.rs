@@ -941,15 +941,25 @@ pub fn keys_at_capture(event: gpui::Modifiers) -> gpui::Modifiers {
 }
 
 /// gpui on macOS turns a press and release of the primary button with ⌃
-/// held into a secondary click, with ⌃ cleared. A secondary press with ⌃
-/// held and the secondary button itself up is one of those.
-pub fn is_control_click(secondary_held: Option<bool>, flags: Option<u64>) -> bool {
-    secondary_held == Some(false) && flags.is_some_and(|flags| flags & FLAG_CONTROL != 0)
+/// held into a secondary click, with ⌃ cleared. A secondary press with the
+/// secondary button itself up, and ⌃ or the primary button held, is one of
+/// those.
+pub fn is_control_click(
+    primary_held: Option<bool>,
+    secondary_held: Option<bool>,
+    flags: Option<u64>,
+) -> bool {
+    secondary_held == Some(false)
+        && (primary_held == Some(true) || flags.is_some_and(|flags| flags & FLAG_CONTROL != 0))
 }
 
 /// Whether the secondary press now arriving is a ⌃-click gpui remapped.
 pub fn control_click_now() -> bool {
-    is_control_click(secondary_button_down(), held_modifier_flags())
+    is_control_click(
+        primary_button_down(),
+        secondary_button_down(),
+        held_modifier_flags(),
+    )
 }
 
 /// Modifiers for a remapped ⌃-click: ⌃ put back.

@@ -263,14 +263,19 @@ fn control_held_at_release_counts_whatever_the_event_says() {
 fn a_real_right_click_is_not_taken_for_a_control_click() {
     const CONTROL: u64 = 0x0004_0000;
     // ⌃ + primary press: gpui says secondary, but that button is up.
-    assert!(is_control_click(Some(false), Some(CONTROL)));
+    assert!(is_control_click(Some(true), Some(false), Some(CONTROL)));
+    // ⌃ only on the event: the primary button is still down.
+    assert!(is_control_click(Some(true), Some(false), Some(0)));
+    // ⌃ held, the primary press already released when it was handled.
+    assert!(is_control_click(Some(false), Some(false), Some(CONTROL)));
     // A real secondary press, with or without ⌃.
-    assert!(!is_control_click(Some(true), Some(CONTROL)));
-    assert!(!is_control_click(Some(true), Some(0)));
-    // A secondary press already released before it was handled, no ⌃.
-    assert!(!is_control_click(Some(false), Some(0)));
+    assert!(!is_control_click(Some(false), Some(true), Some(CONTROL)));
+    assert!(!is_control_click(Some(false), Some(true), Some(0)));
+    assert!(!is_control_click(Some(true), Some(true), Some(0)));
+    // A quick secondary click already released before it was handled.
+    assert!(!is_control_click(Some(false), Some(false), Some(0)));
     // Where the window server cannot be asked, no remap happens.
-    assert!(!is_control_click(None, None));
+    assert!(!is_control_click(None, None, None));
 }
 
 #[test]
