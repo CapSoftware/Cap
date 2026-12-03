@@ -2262,6 +2262,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if screenshot {
         if opened {
             crate::desktop_icons::picker_opened(cx);
+            // Cap's own windows go as the picker shows, in the same turn.
+            #[cfg(target_os = "macos")]
+            clear_captures_for_picker(cx);
         }
         picker_screen_ready(cx);
     }
@@ -2291,7 +2294,15 @@ fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         return PreparedScreen::default();
     }
-    let (cleared, ordered_out) = clear_captures_for_picker(cx);
+    // macOS leaves Cap's own windows out of the freeze grab and puts them
+    // away as the picker shows; elsewhere they leave before the grab.
+    #[cfg(target_os = "macos")]
+    let cleared = {
+        exclude_captures_from_grab(cx);
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let cleared = clear_captures_for_picker(cx);
     let hides_icons = crate::desktop_icons::hide_while_capturing();
     let icons_painted = if hides_icons {
         cx.default_global::<PickerIconsHeld>().0 = true;
@@ -2301,35 +2312,40 @@ fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
     };
     PreparedScreen {
         cleared: cleared || icons_painted.is_some(),
-        icons_painted: both_done(ordered_out, icons_painted, cx),
+        icons_painted,
     }
 }
 
-/// One signal for two: resolves once both have (or their senders are gone).
-fn both_done(
-    first: Option<flume::Receiver<()>>,
-    second: Option<flume::Receiver<()>>,
-    cx: &App,
-) -> Option<flume::Receiver<()>> {
-    match (first, second) {
-        (None, only) | (only, None) => only,
-        (Some(first), Some(second)) => {
-            let (done, both) = flume::bounded(1);
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = first.recv_async().await;
-                    let _ = second.recv_async().await;
-                    let _ = done.send(());
-                })
-                .detach();
-            Some(both)
-        }
-    }
+/// The screenshot cards, History and the Studio stack on screen now.
+fn capture_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    crate::screenshot_card::windows_on_screen(cx)
+        .into_iter()
+        .chain(crate::capture_history::windows_on_screen(cx))
+        .chain(crate::recordings_overlay::windows_on_screen(cx))
+        .collect()
+}
+
+/// The freeze grab (and the area picker's glass) leave Cap's own windows
+/// out until the picker is up; [`picker_screen_ready`] ends it.
+#[cfg(target_os = "macos")]
+fn exclude_captures_from_grab(cx: &mut App) {
+    let numbers: Vec<u32> = capture_ui_windows(cx)
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::window_number(window))
+                .ok()
+                .flatten()
+        })
+        .filter_map(|number| u32::try_from(number).ok())
+        .collect();
+    crate::overlay_backdrop::exclude_from_grabs(numbers);
 }
 
 /// The picker is up (or could not open): it now keeps the icons hidden on
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
+    crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
         crate::desktop_icons::end_capture(cx);
@@ -2351,15 +2367,12 @@ struct PickerClearedHistory(bool);
 impl Global for PickerClearedHistory {}
 
 /// Hides the screenshot cards, the Studio stack and the capture history band
-/// for a screenshot picker. Where the platform can order those windows out
-/// at once (macOS), it does, and the receiver resolves a frame later, so the
-/// freeze grab need not wait for their closes; otherwise the bool says
-/// something was on screen and the grab waits for it to leave.
-fn clear_captures_for_picker(cx: &mut App) -> (bool, Option<flume::Receiver<()>>) {
-    let natives: Vec<platform::NativeWindow> = crate::screenshot_card::windows_on_screen(cx)
+/// for a screenshot picker. True when something was on screen.
+fn clear_captures_for_picker(cx: &mut App) -> bool {
+    // Ordered out at once, with no gpui borrow held, so they leave in the
+    // same turn as the picker shows rather than when their windows close.
+    let natives: Vec<platform::NativeWindow> = capture_ui_windows(cx)
         .into_iter()
-        .chain(crate::capture_history::windows_on_screen(cx))
-        .chain(crate::recordings_overlay::windows_on_screen(cx))
         .filter_map(|handle| {
             handle
                 .update(cx, |_, window, _| platform::native_window(window))
@@ -2374,25 +2387,15 @@ fn clear_captures_for_picker(cx: &mut App) -> (bool, Option<flume::Receiver<()>>
     if history {
         cx.default_global::<PickerClearedHistory>().0 = true;
     }
-    let cleared = studio || cards || history;
-    // Measured on macOS only; elsewhere the grab still waits for the closes.
-    if !cleared || natives.is_empty() || !cfg!(target_os = "macos") {
-        return (cleared, None);
+    if cfg!(target_os = "macos") && !natives.is_empty() {
+        cx.spawn(async move |_| {
+            for native in &natives {
+                platform::hide_native(native);
+            }
+        })
+        .detach();
     }
-    let (done, ordered_out) = flume::bounded(1);
-    // Ordering re-enters gpui's window callbacks: no borrow may be held.
-    cx.spawn(async move |cx| {
-        for native in &natives {
-            platform::hide_native(native);
-        }
-        // One frame for the compositor to drop them from the screen.
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(17))
-            .await;
-        let _ = done.send(());
-    })
-    .detach();
-    (false, Some(ordered_out))
+    studio || cards || history
 }
 
 /// A cancelled screenshot picker puts back what it cleared.

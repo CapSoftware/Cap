@@ -238,16 +238,37 @@ mod mac {
 
     /// Display images are 32-bit little-endian with the alpha byte skipped,
     /// so in memory they are BGRX: one copy per row, and alpha set opaque.
+    /// While [`super::exclude_from_grabs`] names windows, the display is put
+    /// together from every other on-screen window instead.
     pub fn display_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+        let excluded = super::excluded_windows();
+        if !excluded.is_empty() {
+            return display_bgra_without(display, &excluded);
+        }
         let display = scap_targets::Display::from_id(display)?;
         let image = unsafe { CGDisplayCreateImage(display.raw_handle().inner().id) };
         unsafe { image_bgra(image) }
+    }
+
+    /// The display as on screen, less the windows numbered in `excluded`,
+    /// at the display's full size.
+    fn display_bgra_without(display: &DisplayId, excluded: &[u32]) -> Option<image::RgbaImage> {
+        on_screen_bgra(display, |_, number| !excluded.contains(&(number as u32)))
     }
 
     /// The display's desktop alone: every on-screen window below the normal
     /// level (the wallpaper, the desktop icons, anything covering them), no
     /// app windows and no menu bar, at the display's full size.
     pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+        on_screen_bgra(display, |layer, _| crate::capture_overlay::is_desktop_layer(layer))
+    }
+
+    /// The on-screen windows `keep` accepts (by layer and window number),
+    /// drawn front to back over the display's bounds at its full size.
+    fn on_screen_bgra(
+        display: &DisplayId,
+        keep: impl Fn(i64, i64) -> bool,
+    ) -> Option<image::RgbaImage> {
         use core_foundation::array::{CFArray, CFArrayRef};
         use core_foundation::base::CFType;
         use core_foundation::dictionary::CFDictionary;
@@ -306,10 +327,8 @@ mod mac {
             .iter()
             .filter_map(|window| {
                 let field = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i64();
-                crate::capture_overlay::is_desktop_layer(field(&layer_key)?)
-                    .then(|| field(&number_key))
-                    .flatten()
-                    .map(|number| number as usize as *const c_void)
+                let number = field(&number_key)?;
+                keep(field(&layer_key)?, number).then_some(number as usize as *const c_void)
             })
             .collect();
         if ids.is_empty() {
@@ -360,6 +379,22 @@ mod mac {
         };
         pixels
     }
+}
+
+/// Cap's own windows to leave out of the screen grabs above (the
+/// screenshot cards, History and the Studio stack while a picker opens).
+static EXCLUDED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Names the windows the next grabs leave out; an empty list ends it.
+pub fn exclude_from_grabs(windows: Vec<u32>) {
+    if let Ok(mut excluded) = EXCLUDED.lock() {
+        *excluded = windows;
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn excluded_windows() -> Vec<u32> {
+    EXCLUDED.lock().map(|excluded| excluded.clone()).unwrap_or_default()
 }
 
 /// Whether a capture of `size` pixels can stand in for an overlay drawn at
