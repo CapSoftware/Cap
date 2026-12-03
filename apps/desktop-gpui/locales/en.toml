@@ -4742,7 +4742,7 @@ dont_ask = "Don't ask for confirmation"
 
 
 [screenshot_card.actions]
-group = "Quick Access Overlay"
+group = "Quick access overlay"
 hide_overlays = "Hide Overlays"
 show_overlays = "Show Overlays"
 toggle_label = "Hide/Show Overlays"
