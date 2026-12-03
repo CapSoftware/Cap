@@ -165,6 +165,7 @@ class CapDetailModel(
                 var wait = POLL_FIRST
                 repeat(POLL_ATTEMPTS) {
                     delay(wait)
+                    wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                     val fresh =
                         try {
                             api.cap(id)
@@ -186,7 +187,6 @@ class CapDetailModel(
                         poll = null
                         return@launch
                     }
-                    wait = (wait * 2).coerceAtMost(POLL_LONGEST)
                 }
                 poll = null
             }
