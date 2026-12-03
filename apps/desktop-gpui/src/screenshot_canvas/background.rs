@@ -280,6 +280,7 @@ impl Presets {
         }
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn next_name(&self, base: &str) -> String {
         (1..)
             .map(|n| format!("{base} {n}"))
@@ -299,15 +300,36 @@ pub fn preset_names() -> Vec<String> {
 
 /// A new screenshot starts with the default preset the user picked under
 /// Presets… > Default Preset, when there is one.
-pub fn apply_default_preset(config: &mut ProjectConfiguration) -> bool {
+pub fn apply_default_preset(config: &mut ProjectConfiguration, image: (u32, u32)) -> bool {
     let presets = Presets::load();
     match presets.default.as_deref().and_then(|name| presets.find(name)) {
         Some(preset) => {
-            preset.apply(config);
+            apply_preset_to_capture(preset, config, image);
             true
         }
         None => false,
     }
+}
+
+/// A preset on a new capture, its alignment included (the panel places the
+/// image itself when it applies one by hand).
+pub fn apply_preset_to_capture(preset: &BackgroundPreset, config: &mut ProjectConfiguration, image: (u32, u32)) {
+    preset.apply(config);
+    if preset.alignment == Alignment::CENTER {
+        return;
+    }
+    let options = cap_rendering::RenderOptions {
+        camera_size: None,
+        screen_size: XY::new(image.0, image.1),
+        preserve_screen_alpha: true,
+    };
+    let (base_w, base_h) = cap_rendering::ProjectUniforms::get_base_size(&options, config);
+    let base = XY::new(base_w, base_h);
+    let output = cap_rendering::ProjectUniforms::get_output_size(&options, config, base);
+    let offset = cap_rendering::ProjectUniforms::display_offset(&options, config, base).coord;
+    config.background.display_position = preset
+        .alignment
+        .display_position((f64::from(output.0), f64::from(output.1)), (offset.x, offset.y));
 }
 
 #[allow(dead_code)]
@@ -324,6 +346,24 @@ pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_preset_keeps_its_alignment_on_a_new_capture() {
+        let mut styled = ProjectConfiguration::default();
+        styled.background.padding = 20.;
+        styled.aspect_ratio = Some(AspectRatio::Square);
+        let mut preset = BackgroundPreset::capture("Corner", &styled);
+        preset.alignment = Alignment { col: 0, row: 0 };
+        let mut capture = ProjectConfiguration::default();
+        apply_preset_to_capture(&preset, &mut capture, (600, 300));
+        let position = capture.background.display_position.expect("aligned");
+        assert!(position.x <= 0.5 && position.y < 0.5, "{position:?}");
+
+        preset.alignment = Alignment::CENTER;
+        let mut centred = ProjectConfiguration::default();
+        apply_preset_to_capture(&preset, &mut centred, (600, 300));
+        assert!(centred.background.display_position.is_none());
+    }
 
     #[test]
     fn presets_keep_their_padding_mode_and_old_ones_read_as_proportional() {

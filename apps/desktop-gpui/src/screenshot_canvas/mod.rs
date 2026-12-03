@@ -13,6 +13,7 @@ pub mod settings;
 #[cfg(target_os = "macos")]
 mod share_mac;
 pub mod window;
+pub mod window_shot;
 mod zoom;
 
 use std::cell::Cell;
@@ -226,6 +227,8 @@ pub struct CanvasUi {
     /// The share picker is AppKit's, which never says when it closes: the
     /// Share tooltip waits for the pointer to leave the button instead.
     pub(crate) share_tip_hidden: bool,
+    /// Where a file being dragged over the window is, for the drop zones.
+    pub(crate) file_drag: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) reveal_scheduled: bool,
 }
 
@@ -265,6 +268,7 @@ impl CanvasUi {
             pending_flatten: false,
             flatten_after_restart: false,
             share_tip_hidden: false,
+            file_drag: None,
             reveal_scheduled: false,
         }
     }

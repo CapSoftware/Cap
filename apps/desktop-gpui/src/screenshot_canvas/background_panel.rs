@@ -4,7 +4,7 @@ use std::sync::Arc;
 use cap_project::{BackgroundSource, ProjectConfiguration, XY};
 use cap_rendering::{ProjectUniforms, RenderOptions};
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, RenderImage,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
@@ -31,7 +31,7 @@ const PANEL_CLOSE_CURVE: (f64, f64, f64, f64) = (0., 0.407, 0.739, 1.);
 /// Even padding: every side gets this share of the shorter side, so a
 /// 600 x 300 shot gets 88 pt all round (776 x 476), as in the reference.
 const FIRST_PICK_PADDING: f64 = 29.34;
-const FIRST_PICK_SHADOW: f32 = 20.;
+const FIRST_PICK_SHADOW: f32 = 28.;
 const FIRST_PICK_ROUNDING: f64 = 8.;
 
 fn seed_first_background(project: &mut ProjectConfiguration) {
@@ -125,6 +125,23 @@ pub(crate) struct PanelState {
     pub(crate) inset_drag: Option<u32>,
     blurred: Vec<Arc<RenderImage>>,
     blurred_task: Option<gpui::Task<()>>,
+    /// The slider whose value box shows (pointer over it), and the one being
+    /// typed into.
+    pub(crate) hovered_value: Option<PanelSlider>,
+    pub(crate) editing_value: Option<PanelSlider>,
+    value_input: Option<gpui::Entity<ui::TextInputState>>,
+    value_subscription: Option<gpui::Subscription>,
+    /// The preset last applied or saved; its name shows in the popup.
+    pub(crate) active_preset: Option<String>,
+}
+
+/// The panel's sliders that show a typed value on hover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelSlider {
+    Padding,
+    Inset,
+    Shadow,
+    Corners,
 }
 
 /// Thumbnails for the Blurred row: the screenshot, cover-fitted to a tile
@@ -287,21 +304,19 @@ impl ScreenshotEditorWindow {
 
 
     pub(crate) fn preset_menu_items(&self) -> Vec<ui::MenuItem> {
+        let active = self.canvas.panel.active_preset.as_deref();
         let mut items: Vec<ui::MenuItem> = self
             .canvas
             .presets
             .presets
             .iter()
-            .map(|preset| ui::MenuItem::new(preset.name.clone(), false))
+            .map(|preset| ui::MenuItem::new(preset.name.clone(), active == Some(preset.name.as_str())))
             .collect();
         items.push(ui::MenuItem::new(
             format!("{}  ›", tr::screenshot_canvas::background::default_preset()),
             false,
         ));
         items.push(ui::MenuItem::new(tr::screenshot_canvas::background::add_preset(), false));
-        if !self.canvas.presets.presets.is_empty() {
-            items.push(ui::MenuItem::new(tr::screenshot_canvas::background::remove_presets(), false));
-        }
         items
     }
 
@@ -314,46 +329,100 @@ impl ScreenshotEditorWindow {
             self.toggle_canvas_menu(CanvasMenu::DefaultPreset, CanvasAnchor::Presets, window, cx);
         } else if index == count + 1 {
             self.add_preset(window, cx);
-        } else {
-            self.canvas.presets = background::Presets::default();
-            let presets = self.canvas.presets.clone();
-            cx.background_executor().spawn(async move { presets.save() }).detach();
         }
     }
 
-    /// The preset new captures get: None, or one of the saved presets.
+    /// The preset new captures get: each saved preset, then None.
     pub(crate) fn default_preset_menu_items(&self) -> Vec<ui::MenuItem> {
         let presets = &self.canvas.presets;
-        std::iter::once(ui::MenuItem::new(
-            tr::screenshot_canvas::background::none(),
-            presets.default.is_none(),
-        ))
-        .chain(presets.presets.iter().map(|preset| {
-            ui::MenuItem::new(
-                preset.name.clone(),
-                presets.default.as_deref() == Some(preset.name.as_str()),
-            )
-        }))
-        .collect()
+        presets
+            .presets
+            .iter()
+            .map(|preset| {
+                ui::MenuItem::new(
+                    preset.name.clone(),
+                    presets.default.as_deref() == Some(preset.name.as_str()),
+                )
+            })
+            .chain(std::iter::once(ui::MenuItem::new(
+                tr::screenshot_canvas::background::none(),
+                presets.default.is_none(),
+            )))
+            .collect()
     }
 
     pub(crate) fn commit_default_preset(&mut self, index: usize, cx: &mut Context<Self>) {
-        let default = match index {
-            0 => None,
-            other => match self.canvas.presets.presets.get(other - 1) {
-                Some(preset) => Some(preset.name.clone()),
-                None => return,
-            },
+        let count = self.canvas.presets.presets.len();
+        let default = match self.canvas.presets.presets.get(index) {
+            Some(preset) => Some(preset.name.clone()),
+            None if index == count => None,
+            None => return,
         };
         self.canvas.presets.default = default;
+        self.save_presets(cx);
+    }
+
+    fn save_presets(&self, cx: &mut Context<Self>) {
         let presets = self.canvas.presets.clone();
         cx.background_executor().spawn(async move { presets.save() }).detach();
+    }
+
+    /// The background no longer matches the active preset as saved.
+    pub(crate) fn active_preset_modified(&self) -> bool {
+        let Some(name) = self.canvas.panel.active_preset.as_deref() else {
+            return false;
+        };
+        let Some(saved) = self.canvas.presets.find(name) else {
+            return false;
+        };
+        let mut now = BackgroundPreset::capture(name, &self.project);
+        now.alignment = self.canvas.panel.alignment;
+        serde_json::to_value(&now).ok() != serde_json::to_value(saved).ok()
+    }
+
+    /// ✓: the active preset takes the current background, no prompt.
+    fn save_active_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.canvas.panel.active_preset.clone() else {
+            return;
+        };
+        self.save_preset_named(name, cx);
+    }
+
+    /// Trash: confirm, then delete the active preset (and its default role).
+    fn delete_active_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.canvas.panel.active_preset.clone() else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = crate::platform::confirm_dialog(
+                &tr::screenshot_canvas::background::delete_preset_title(&name),
+                tr::screenshot_canvas::background::delete_preset_detail(),
+                tr::screenshot_canvas::background::delete(),
+                tr::common::cancel(),
+                true,
+            );
+            if !confirmed {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.canvas.presets.remove(&name);
+                if this.canvas.presets.default.as_deref() == Some(name.as_str()) {
+                    this.canvas.presets.default = None;
+                }
+                this.canvas.panel.active_preset = None;
+                this.save_presets(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.reloading {
             return;
         }
+        self.canvas.panel.active_preset = Some(preset.name.clone());
         self.canvas.panel.alignment = preset.alignment;
         self.canvas.panel.align_state = None;
         let inset_changes = self
@@ -382,7 +451,7 @@ impl ScreenshotEditorWindow {
     /// "+" / Add New Preset…: asks for a name (macOS), then saves the current
     /// background under it.
     pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let suggested = self.canvas.presets.next_name(tr::screenshot_canvas::background::preset_base());
+        let suggested = tr::screenshot_canvas::background::preset_default_name().to_string();
         #[cfg(target_os = "macos")]
         {
             self.canvas.menu = None;
@@ -402,16 +471,17 @@ impl ScreenshotEditorWindow {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = window;
-            self.save_preset_named(suggested, cx);
+            let name = self.canvas.presets.next_name(&suggested);
+            self.save_preset_named(name, cx);
         }
     }
 
     fn save_preset_named(&mut self, name: String, cx: &mut Context<Self>) {
-        let mut preset = BackgroundPreset::capture(name, &self.project);
+        let mut preset = BackgroundPreset::capture(name.clone(), &self.project);
         preset.alignment = self.canvas.panel.alignment;
         self.canvas.presets.upsert(preset);
-        let presets = self.canvas.presets.clone();
-        cx.background_executor().spawn(async move { presets.save() }).detach();
+        self.canvas.panel.active_preset = Some(name);
+        self.save_presets(cx);
         cx.notify();
     }
 
@@ -525,6 +595,9 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn canvas_render_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_after_first_frame(window, cx);
+        if self.canvas.file_drag.is_some() && !cx.has_active_drag() {
+            self.canvas.file_drag = None;
+        }
         if let Some(start) = self.canvas.panel_slide {
             if start.elapsed() >= PANEL_SLIDE {
                 self.canvas.panel_slide = None;
@@ -554,6 +627,193 @@ impl ScreenshotEditorWindow {
         }
     }
 
+
+    /// What the value box shows: padding in pixels of the image's shorter
+    /// side, inset in pixels, shadow and corners on their own scale.
+    pub(crate) fn panel_value(&self, slider: PanelSlider) -> f64 {
+        match slider {
+            PanelSlider::Padding => {
+                let shorter = self.shorter_side();
+                (shorter * self.project.background.padding / 100.).round()
+            }
+            PanelSlider::Inset => f64::from(self.canvas.panel.inset_drag.unwrap_or(self.project.background.inset)),
+            PanelSlider::Shadow => f64::from(self.style_slider_value(StyleSlider::Shadow)).round(),
+            PanelSlider::Corners => f64::from(self.style_slider_value(StyleSlider::Rounding)).round(),
+        }
+    }
+
+    fn shorter_side(&self) -> f64 {
+        self.image_size
+            .map(|(w, h)| f64::from(w.min(h)))
+            .filter(|side| *side > 0.)
+            .unwrap_or(100.)
+    }
+
+    /// A typed value, clamped to what the slider allows.
+    pub(crate) fn set_panel_value(&mut self, slider: PanelSlider, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+        match slider {
+            PanelSlider::Padding => {
+                let percent = (value / self.shorter_side() * 100.) as f32;
+                self.set_style_value(StyleSlider::Padding, percent, window, cx);
+            }
+            PanelSlider::Inset => {
+                let inset = value.round().clamp(0., f64::from(background::MAX_INSET)) as u32;
+                self.apply_canvas_inset(inset, window, cx);
+            }
+            PanelSlider::Shadow => self.set_style_value(StyleSlider::Shadow, value as f32, window, cx),
+            PanelSlider::Corners => self.set_style_value(StyleSlider::Rounding, value as f32, window, cx),
+        }
+    }
+
+    fn start_value_edit(&mut self, slider: PanelSlider, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.canvas.panel.value_input.clone() {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+                self.canvas.panel.value_subscription = Some(cx.subscribe_in(
+                    &input,
+                    window,
+                    |this, _input, event: &ui::TextInputEvent, window, cx| match event {
+                        ui::TextInputEvent::Confirmed => this.commit_value_edit(window, cx),
+                        ui::TextInputEvent::Cancelled | ui::TextInputEvent::Blurred => {
+                            this.canvas.panel.editing_value = None;
+                            cx.notify();
+                        }
+                        ui::TextInputEvent::Changed => {}
+                    },
+                ));
+                self.canvas.panel.value_input = Some(input.clone());
+                input
+            }
+        };
+        self.canvas.panel.editing_value = Some(slider);
+        let text = format!("{}", self.panel_value(slider) as i64);
+        input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            input.select_all_text(cx);
+        });
+        let focus = input.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Return: a number applies (clamped) and the text stays selected; anything
+    /// else keeps the value.
+    fn commit_value_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(slider), Some(input)) = (self.canvas.panel.editing_value, self.canvas.panel.value_input.clone()) else {
+            return;
+        };
+        if let Some(value) = parse_value(&input.read(cx).text()) {
+            self.set_panel_value(slider, value, window, cx);
+        }
+        self.refresh_value_text(cx);
+    }
+
+    fn step_value(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slider) = self.canvas.panel.editing_value else {
+            return;
+        };
+        let next = self.panel_value(slider) + delta;
+        self.set_panel_value(slider, next.max(0.), window, cx);
+        self.refresh_value_text(cx);
+    }
+
+    fn refresh_value_text(&mut self, cx: &mut Context<Self>) {
+        let (Some(slider), Some(input)) = (self.canvas.panel.editing_value, self.canvas.panel.value_input.clone()) else {
+            return;
+        };
+        let text = format!("{}", self.panel_value(slider) as i64);
+        input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            input.select_all_text(cx);
+        });
+        cx.notify();
+    }
+
+    /// The value box at the right of a slider's label: shown while the pointer
+    /// is over that slider or while it is typed into. One click drives the
+    /// slider at that spot; a double-click types.
+    fn render_value_box(&self, slider: PanelSlider, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme;
+        let panel = &self.canvas.panel;
+        if panel.editing_value == Some(slider) {
+            let input = panel.value_input.clone()?;
+            return Some(
+                div()
+                    .id(SharedString::from(format!("screenshot-canvas-value-edit-{slider:?}")))
+                    .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        let delta = match event.keystroke.key.as_str() {
+                            "up" => 1.,
+                            "down" => -1.,
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        this.step_value(delta, window, cx);
+                    }))
+                    .child(
+                        ui::TextInput::plain(&theme, SharedString::from(format!("screenshot-canvas-value-{slider:?}")), &input)
+                            .width(px(40.))
+                            .padding_x(px(4.))
+                            .height(px(18.))
+                            .radius(px(4.))
+                            .text_size(px(11.))
+                            .bg(Hsla::from(theme.gray_4))
+                            .border(Hsla::from(theme.blue_9)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if panel.hovered_value != Some(slider) {
+            return None;
+        }
+        Some(
+            div()
+                .id(SharedString::from(format!("screenshot-canvas-value-{slider:?}")))
+                .min_w(px(28.))
+                .h(px(18.))
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(theme.gray_4)
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(px(11.))
+                .text_color(theme.gray_12)
+                .child(format!("{}", self.panel_value(slider) as i64))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if event.click_count >= 2 {
+                            this.start_value_edit(slider, window, cx);
+                            return;
+                        }
+                        match slider {
+                            PanelSlider::Inset => this.begin_inset_drag(event, cx),
+                            PanelSlider::Padding => this.begin_slider(StyleSlider::Padding, event.position, window, cx),
+                            PanelSlider::Shadow => this.begin_slider(StyleSlider::Shadow, event.position, window, cx),
+                            PanelSlider::Corners => this.begin_slider(StyleSlider::Rounding, event.position, window, cx),
+                        }
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn set_hovered_value(&mut self, slider: PanelSlider, hovered: bool, cx: &mut Context<Self>) {
+        let panel = &mut self.canvas.panel;
+        let next = if hovered {
+            Some(slider)
+        } else if panel.hovered_value == Some(slider) {
+            None
+        } else {
+            return;
+        };
+        if panel.hovered_value != next {
+            panel.hovered_value = next;
+            cx.notify();
+        }
+    }
 
     fn begin_inset_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
@@ -681,31 +941,61 @@ impl ScreenshotEditorWindow {
         };
 
         let presets_cell = self.canvas.anchor(CanvasAnchor::Presets);
+        let active = self.canvas.panel.active_preset.clone();
+        let modified = self.active_preset_modified();
+        let presets_label: SharedString = match &active {
+            Some(name) if modified => format!("{name}*").into(),
+            Some(name) => name.clone().into(),
+            None => tr::screenshot_canvas::background::presets().into(),
+        };
+        let small_button = |id: &'static str, icon: &'static str| {
+            ui::EditorButton::plain(&theme, id)
+                .left_icon(icon)
+                .icon_size(px(13.))
+                .width(px(18.))
+                .height(px(24.))
+        };
         let presets = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(super::anchored(
                 presets_cell,
                 super::dropdown(
                     &theme,
                     "screenshot-canvas-presets",
-                    tr::screenshot_canvas::background::presets(),
-                    (200., 24.),
+                    presets_label,
+                    (if active.is_some() { 160. } else { 200. }, 24.),
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_canvas_menu(CanvasMenu::Presets, CanvasAnchor::Presets, window, cx);
                     }),
                 ),
             ))
+            .when(active.is_some(), |row| {
+                row.child(
+                    small_button("screenshot-canvas-delete-preset", "icons/trash.svg")
+                        .tooltip(&theme, tr::screenshot_canvas::background::delete_preset())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.delete_active_preset(window, cx);
+                        })),
+                )
+            })
+            .when(active.is_some() && modified, |row| {
+                row.child(
+                    small_button("screenshot-canvas-save-preset", "icons/check.svg")
+                        .tooltip(&theme, tr::screenshot_canvas::background::save_preset())
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.save_active_preset(cx);
+                        })),
+                )
+            })
             .child(
-                ui::EditorButton::plain(&theme, "screenshot-canvas-add-preset")
-                    .left_icon("icons/plus.svg")
-                    .icon_size(px(14.))
-                    .width(px(16.))
-                    .height(px(24.))
-                    .tooltip(&theme, tr::screenshot_canvas::background::add_preset())
+                small_button("screenshot-canvas-add-preset", "icons/plus.svg")
+                    .tooltip(&theme, tr::screenshot_canvas::background::add_preset_tooltip())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.add_preset(window, cx);
@@ -1007,11 +1297,32 @@ impl ScreenshotEditorWindow {
                     .text_color(theme.gray_12)
                     .child(tr::screenshot_canvas::background::auto_balance()),
             );
-        let inset = div()
+        let value_label = |label: &'static str, value: Option<AnyElement>| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(px(18.))
+                .child(heading(label))
+                .children(value)
+                .into_any_element()
+        };
+        let hover_row = |id: &'static str, kind: PanelSlider, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    this.set_hovered_value(kind, *hovered, cx);
+                }))
+        };
+        let inset = hover_row("screenshot-canvas-inset-row", PanelSlider::Inset, cx)
             .flex()
             .flex_col()
             .gap(px(SLIDER_LABEL_GAP))
-            .child(heading(tr::screenshot_canvas::background::inset()))
+            .child(div().w(px(98.)).child(value_label(
+                tr::screenshot_canvas::background::inset(),
+                self.render_value_box(PanelSlider::Inset, cx),
+            )))
             .child(
                 div()
                     .flex()
@@ -1033,25 +1344,45 @@ impl ScreenshotEditorWindow {
                     .child(auto_balance_toggle),
             );
 
-        let labelled = |label: &'static str, slider: AnyElement| {
-            div().flex().flex_col().gap(px(SLIDER_LABEL_GAP)).child(heading(label)).child(slider)
+        let labelled = |id: &'static str, label: &'static str, kind: PanelSlider, slider: AnyElement, cx: &mut Context<Self>| {
+            let value = self.render_value_box(kind, cx);
+            hover_row(id, kind, cx)
+                .flex()
+                .flex_col()
+                .gap(px(SLIDER_LABEL_GAP))
+                .child(value_label(label, value))
+                .child(slider)
         };
+        let padding_slider = self.slider(StyleSlider::Padding, None, cx).into_any_element();
         let padding_row = labelled(
+            "screenshot-canvas-padding-row",
             tr::screenshot_editor::style::padding(),
-            self.slider(StyleSlider::Padding, None, cx).into_any_element(),
+            PanelSlider::Padding,
+            padding_slider,
+            cx,
+        );
+        let shadow_slider = self.slider(StyleSlider::Shadow, None, cx).into_any_element();
+        let shadow_row = labelled(
+            "screenshot-canvas-shadow-row",
+            tr::screenshot_editor::style::shadow(),
+            PanelSlider::Shadow,
+            shadow_slider,
+            cx,
+        );
+        let corners_slider = self.slider(StyleSlider::Rounding, None, cx).into_any_element();
+        let corners_row = labelled(
+            "screenshot-canvas-corners-row",
+            tr::screenshot_canvas::background::corners(),
+            PanelSlider::Corners,
+            corners_slider,
+            cx,
         );
         let shadow_corners = div()
             .flex()
             .flex_row()
             .gap(px(22.))
-            .child(div().w(px(98.)).child(labelled(
-                tr::screenshot_editor::style::shadow(),
-                self.slider(StyleSlider::Shadow, None, cx).into_any_element(),
-            )))
-            .child(div().w(px(98.)).child(labelled(
-                tr::screenshot_canvas::background::corners(),
-                self.slider(StyleSlider::Rounding, None, cx).into_any_element(),
-            )));
+            .child(div().w(px(98.)).child(shadow_row))
+            .child(div().w(px(98.)).child(corners_row));
 
         let alignment = self.canvas.panel.alignment;
         let mut grid_rows: Vec<AnyElement> = Vec::new();
@@ -1237,9 +1568,22 @@ impl ScreenshotEditorWindow {
     }
 }
 
+/// A typed slider value: a finite number, else nothing (the value stays).
+fn parse_value(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_values_take_numbers_only() {
+        assert_eq!(parse_value(" 88 "), Some(88.));
+        assert_eq!(parse_value("999"), Some(999.));
+        assert_eq!(parse_value("abc"), None);
+        assert_eq!(parse_value("NaN"), None);
+    }
 
     #[test]
     fn the_image_slides_half_a_panel_into_place() {

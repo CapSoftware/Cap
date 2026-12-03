@@ -380,7 +380,7 @@ async fn write_bundle(
     // The Settings preset wins; the editor's Default Preset fills in when
     // Settings has none. ⇧ at capture skips both.
     if crate::screenshot_output::prepare_capture(&bundle, &capture_info, &mut config) {
-        crate::screenshot_canvas::background::apply_default_preset(&mut config);
+        crate::screenshot_canvas::background::apply_default_preset(&mut config, (image.width(), image.height()));
     }
     config
         .write(&bundle)

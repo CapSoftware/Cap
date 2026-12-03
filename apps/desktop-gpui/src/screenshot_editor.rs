@@ -159,6 +159,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         }
     };
     let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
@@ -1466,6 +1467,23 @@ impl ScreenshotEditorWindow {
             }
             return;
         }
+        self.edit_project(move |project| slider.apply(project, value), window, cx);
+    }
+
+    pub(crate) fn style_slider_value(&self, slider: StyleSlider) -> f32 {
+        slider.value(&self.project)
+    }
+
+    /// Set a style slider outright (a typed value), clamped to its range.
+    pub(crate) fn set_style_value(
+        &mut self,
+        slider: StyleSlider,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (min, max, _) = slider.range();
+        let value = value.clamp(min, max);
         self.edit_project(move |project| slider.apply(project, value), window, cx);
     }
 
@@ -3821,6 +3839,11 @@ impl ScreenshotEditorWindow {
         let top = anchor
             .map(|bounds| f32::from(bounds.origin.y + bounds.size.height) + 8.)
             .unwrap_or(HEADER_HEIGHT + 8.);
+        // A trigger in the lower half (the background panel's extras row)
+        // opens its popover above itself, so it stays in the window.
+        let above = anchor
+            .filter(|bounds| bounds.origin.y + bounds.size.height > viewport.height / 2.)
+            .map(|bounds| f32::from(viewport.height - bounds.origin.y) + 8.);
 
         let body = match popover {
             Popover::Background => self.render_background_popover(cx),
@@ -3854,7 +3877,10 @@ impl ScreenshotEditorWindow {
                         .occlude()
                         .absolute()
                         .left(px(left))
-                        .top(px(top))
+                        .map(|popover| match above {
+                            Some(bottom) => popover.bottom(px(bottom)),
+                            None => popover.top(px(top)),
+                        })
                         .w(px(width))
                         .overflow_hidden()
                         .rounded(px(12.))
@@ -4372,7 +4398,15 @@ impl Render for ScreenshotEditorWindow {
         }
 
         let crop_mode = self.canvas.crop.is_some();
-        root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+        root.on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _window, cx| {
+                if this.canvas.file_drag != Some(event.event.position) {
+                    this.canvas.file_drag = Some(event.event.position);
+                    cx.notify();
+                }
+            },
+        ))
+        .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
             this.add_dropped_files(paths.paths(), window, cx);
         }))
         .child(if crop_mode {
