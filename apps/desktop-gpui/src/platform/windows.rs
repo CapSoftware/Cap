@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{ForcedAppearance, MaterialKind, PanelBehavior};
 
 mod capture_exclusion;
+pub mod file_drag;
 mod hidden_frame;
 mod session_end;
 mod url_scheme;
@@ -66,6 +67,10 @@ fn native_handle(window: &Window) -> Option<isize> {
         return None;
     };
     Some(handle.hwnd.get())
+}
+
+pub fn window_hwnd(window: &Window) -> Option<isize> {
+    native_handle(window)
 }
 
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
@@ -862,8 +867,11 @@ mod tests {
     }
 }
 
-pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
-    false
+/// Drags `path` out of the window from the press being handled now, with the
+/// file's own icon following the pointer.
+pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
+    native_handle(window)
+        .is_some_and(|hwnd| file_drag::begin(hwnd, path, None, false, |_| {}))
 }
 
 pub fn system_settings_frame() -> Option<(f64, f64, f64, f64)> {

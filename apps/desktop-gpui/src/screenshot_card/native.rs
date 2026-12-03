@@ -183,7 +183,29 @@ pub fn begin_file_drag(
     mac::begin_file_drag(window, card, file, image, size)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn begin_file_drag(
+    window: &gpui::Window,
+    card: u64,
+    file: &Path,
+    image: &Path,
+    size: (f64, f64),
+) -> bool {
+    use crate::platform::file_drag;
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    let picture = file_drag::Picture { path: image, size };
+    file_drag::begin(hwnd, file, Some(picture), false, move |ended| {
+        let _ = drag_channel().0.send(DragEnded {
+            card,
+            dropped: ended.dropped,
+            keep: ended.alt,
+        });
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn begin_file_drag(
     _window: &gpui::Window,
     _card: u64,
@@ -223,7 +245,7 @@ pub fn scroll_inverted() -> bool {
 }
 
 pub fn drag_supported() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", windows))
 }
 
 #[cfg(target_os = "macos")]

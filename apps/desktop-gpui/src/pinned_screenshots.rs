@@ -48,7 +48,7 @@ mod win;
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Dragging an image out into another app is an AppKit drag session.
-const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
+const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 /// Only AppKit draws a shadow for a borderless window; the option is hidden
 /// elsewhere.
@@ -2031,6 +2031,31 @@ impl PinView {
                 };
                 tracing::info!(dropped = end.dropped, keep = end.option_held, "pin dragged out");
                 if end.dropped && !end.option_held {
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
+                }
+            })
+            .detach();
+        }
+        // The drag starts once the pointer leaves the system drag rectangle,
+        // so a click on the handle does not drop the file onto the pin.
+        #[cfg(windows)]
+        {
+            let Some(hwnd) = crate::platform::window_hwnd(_window) else {
+                return;
+            };
+            let (ended_tx, ended) = flume::bounded(1);
+            let started = crate::platform::file_drag::begin(hwnd, &self.png, None, true, move |end| {
+                let _ = ended_tx.send(end);
+            });
+            if !started {
+                return;
+            }
+            cx.spawn_in(_window, async move |this, cx| {
+                let Ok(end) = ended.recv_async().await else {
+                    return;
+                };
+                tracing::info!(dropped = end.dropped, keep = end.alt, "pin dragged out");
+                if end.dropped && !end.alt {
                     this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
                 }
             })
