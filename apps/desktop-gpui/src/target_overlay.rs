@@ -4455,7 +4455,11 @@ impl OverlayWindow {
         let scrolling = crate::scrolling_capture::picker_armed();
         if self.screenshot_aids(cx) && !scrolling {
             self.show_picker_cursor(cx);
-            root = root.children(self.render_capture_aids(window, cx));
+            // All-In-One draws no crosshair, magnifier or readout over its
+            // selection, whatever the crosshair setting.
+            if !self.all_in_one_shown(cx) {
+                root = root.children(self.render_capture_aids(window, cx));
+            }
         }
         if crop.is_none() && !interacting && !scrolling && !shot && !self.all_in_one_shown(cx) {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
@@ -6335,9 +6339,16 @@ impl OverlayWindow {
                 Some(AreaDrag::Move { .. } | AreaDrag::Resize { .. })
             );
         if self.screenshot_aids(cx) && !on_selection {
-            crate::capture_overlay::cursors::set(
-                crate::capture_overlay::cursors::PickerCursor::Crosshair,
-            );
+            if self
+                .pointer
+                .is_some_and(|pointer| self.over_all_in_one_hud(pointer, cx))
+            {
+                crate::capture_overlay::cursors::release();
+            } else {
+                crate::capture_overlay::cursors::set(
+                    crate::capture_overlay::cursors::PickerCursor::Crosshair,
+                );
+            }
         }
     }
 
