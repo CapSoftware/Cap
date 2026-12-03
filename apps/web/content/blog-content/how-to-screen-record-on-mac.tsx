@@ -19,7 +19,7 @@ export const howToScreenRecordOnMacContent = {
 		{
 			title: "Screen record with the built-in Screenshot app",
 			description:
-				"macOS has two built-in recorders, the Screenshot app and QuickTime Player. Both capture the whole screen or a part of it. These steps follow <a href='https://support.apple.com/en-us/102618'>Apple's support guide</a>.",
+				"macOS has two built-in recorders, the Screenshot app and QuickTime Player. Both capture the whole screen or a part of it.",
 			steps: [
 				{
 					title: "Use the Screenshot app",
@@ -32,6 +32,7 @@ export const howToScreenRecordOnMacContent = {
               <li>When you are finished, click the Stop button in the menu bar or press <strong>Command-Control-Esc</strong>.</li>
             </ol>
             <p>A thumbnail appears in the corner of the screen. Click it to edit the recording, or leave it and the file lands on your desktop.</p>
+            <p>These steps follow <a href="https://support.apple.com/en-us/102618">Apple's support guide</a>.</p>
           `,
 				},
 				{
