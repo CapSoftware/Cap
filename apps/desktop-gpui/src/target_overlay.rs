@@ -3947,10 +3947,8 @@ impl OverlayWindow {
             return root;
         }
         let scrolling = crate::scrolling_capture::picker_armed();
-        if crop.is_none() && !interacting {
-            if !scrolling {
-                root = root.child(self.render_selection_hint(hint_started, window, cx));
-            }
+        if crop.is_none() && !interacting && !scrolling {
+            root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if scrolling {
             if let Some(shown) = shown.filter(|_| !interacting) {
@@ -3960,6 +3958,7 @@ impl OverlayWindow {
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
             }
+            // No area toolbar while scrolling, dragging or not.
             return root;
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
