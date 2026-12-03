@@ -57,7 +57,7 @@ const INDICATOR_INSET: f32 = 15.;
 /// lower-left, as measured in the reference.
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
-const OVERLAY_FADE: Duration = Duration::from_millis(155);
+pub(crate) const OVERLAY_FADE: Duration = Duration::from_millis(155);
 /// The longest the picker stays up after Start Capture when the session's
 /// dim never reports a frame on screen.
 const PICKER_HANDOFF: Duration = Duration::from_millis(250);
@@ -226,9 +226,9 @@ fn end_handoff(cx: &mut App) {
 
 /// The picker's dim for a scrolling capture fades in from its first frame,
 /// where a plain area capture's appears at once. `None` once the fade is
-/// over.
+/// over. macOS fades the whole window in through the window server instead.
 pub(crate) fn picker_dim_progress() -> Option<f32> {
-    if HANDING_OFF.load(Ordering::Acquire) {
+    if cfg!(target_os = "macos") || HANDING_OFF.load(Ordering::Acquire) {
         return None;
     }
     let since = {
@@ -3050,20 +3050,23 @@ mod tests {
         assert_eq!(picker_dim_progress(), None);
         disarm_picker();
         assert!(!picker_armed());
-        // The fade holds at nothing until the picker is on screen.
-        *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
-        assert_eq!(picker_dim_progress(), Some(0.));
-        picker_placed();
-        assert!(matches!(
-            *FADE_CLOCK.lock().unwrap(),
-            Some(FadeClock::Placed)
-        ));
-        assert!(picker_dim_progress().is_some_and(|progress| progress < 0.05));
-        assert!(matches!(
-            *FADE_CLOCK.lock().unwrap(),
-            Some(FadeClock::Since(_))
-        ));
-        *FADE_CLOCK.lock().unwrap() = None;
+        // Elsewhere the fade holds at nothing until the picker is on screen;
+        // macOS fades the window itself.
+        if !cfg!(target_os = "macos") {
+            *FADE_CLOCK.lock().unwrap() = Some(FadeClock::Waiting(None));
+            assert_eq!(picker_dim_progress(), Some(0.));
+            picker_placed();
+            assert!(matches!(
+                *FADE_CLOCK.lock().unwrap(),
+                Some(FadeClock::Placed)
+            ));
+            assert!(picker_dim_progress().is_some_and(|progress| progress < 0.05));
+            assert!(matches!(
+                *FADE_CLOCK.lock().unwrap(),
+                Some(FadeClock::Since(_))
+            ));
+            *FADE_CLOCK.lock().unwrap() = None;
+        }
     }
 
     #[test]

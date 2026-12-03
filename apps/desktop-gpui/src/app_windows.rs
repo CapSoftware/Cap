@@ -3045,14 +3045,28 @@ fn open_overlay(
                     return;
                 }
                 if let Some(native) = &native {
-                    platform::place_overlay_panel(
-                        native,
-                        x,
-                        y,
-                        width,
-                        height,
-                        platform::target_overlay_level(),
-                    );
+                    let place = || {
+                        platform::place_overlay_panel(
+                            native,
+                            x,
+                            y,
+                            width,
+                            height,
+                            platform::target_overlay_level(),
+                        )
+                    };
+                    #[cfg(target_os = "macos")]
+                    if crate::scrolling_capture::picker_armed() {
+                        platform::fade_in_native(
+                            native,
+                            crate::scrolling_capture::OVERLAY_FADE,
+                            place,
+                        );
+                    } else {
+                        place();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    place();
                 }
                 handle
                     .update(cx, |view, window, cx| {
