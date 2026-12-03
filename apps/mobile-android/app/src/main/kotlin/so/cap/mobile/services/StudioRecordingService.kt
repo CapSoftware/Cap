@@ -83,6 +83,9 @@ class StudioRecordingService : Service() {
     private val services
         get() = (application as CapApplication).services
 
+    private val writers: StudioWriterFactory
+        get() = application as? StudioWriterFactory ?: StudioWriterFactory.Default
+
     private val projects: StudioProjects
         get() = services.studioProjects
 
@@ -159,7 +162,8 @@ class StudioRecordingService : Service() {
         val screenSegments = projects.screenSegments(id).apply { mkdirs() }
         val writer =
             try {
-                SegmentWriter(
+                writers.writer(
+                    StudioWriterTrack.SCREEN,
                     screenSegments,
                     VideoFormat(
                         size.width,
@@ -167,8 +171,6 @@ class StudioRecordingService : Service() {
                         FPS,
                         VideoFormat.screenBitrate(size.width, size.height),
                     ),
-                    audio = true,
-                    onSegment = {},
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
                 )
             } catch (_: SegmentWriterException) {
@@ -246,11 +248,10 @@ class StudioRecordingService : Service() {
         renderer.setDisplayRotation(ContextCompat.getDisplayOrDefault(this).rotation * 90)
         val writer =
             try {
-                SegmentWriter(
+                writers.writer(
+                    StudioWriterTrack.CAMERA,
                     directory,
                     VideoFormat(CAMERA_WIDTH, CAMERA_HEIGHT, FPS, VideoFormat.CAMERA_BITRATE),
-                    audio = false,
-                    onSegment = {},
                     onFailure = {},
                 )
             } catch (_: SegmentWriterException) {
