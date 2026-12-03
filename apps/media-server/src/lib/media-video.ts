@@ -49,6 +49,7 @@ import {
 	canDecodeOnGpu,
 	fitWithinEven,
 	GPU_DECODE_FORMAT_FILTER,
+	keyframeIntervalForFps,
 	logNvencFallback,
 	type NvencOptions,
 	nvencFallbackReason,
@@ -1979,6 +1980,7 @@ async function decideProcessVideo(
 		extraOutputArgs,
 		sourceWidth: metadata.width,
 		sourceHeight: metadata.height,
+		sourceFps: metadata.fps,
 		hdr,
 		hdrColor: traits?.hdrColor,
 		maxOutputSeconds,
@@ -2175,6 +2177,7 @@ export interface ProcessVideoArgsInput {
 	outputPath: string;
 	videoCodec: string;
 	hasAudio: boolean;
+	sourceFps?: number;
 	opts: Pick<
 		Required<VideoProcessingOptions>,
 		"maxWidth" | "maxHeight" | "preset" | "crf" | "audioBitrate"
@@ -2192,6 +2195,48 @@ export interface ProcessVideoArgsInput {
 	hdrColor?: HdrColor | null;
 	nvenc?: { options: NvencOptions; gpuDecode: boolean } | null;
 	maxOutputSeconds?: number | null;
+}
+
+const PROCESS_VIDEO_VBV_TIERS = [
+	{ minShortSide: 2160, maxBitrateKbps: 14_000 },
+	{ minShortSide: 1440, maxBitrateKbps: 8_000 },
+	{ minShortSide: 1080, maxBitrateKbps: 4_500 },
+	{ minShortSide: 720, maxBitrateKbps: 2_500 },
+	{ minShortSide: 480, maxBitrateKbps: 1_200 },
+	{ minShortSide: 0, maxBitrateKbps: 700 },
+] as const;
+
+export function processVideoVbvCap(targetHeight: number): {
+	maxrate: string;
+	bufsize: string;
+} {
+	const tier =
+		PROCESS_VIDEO_VBV_TIERS.find(
+			(candidate) => targetHeight >= candidate.minShortSide,
+		) ?? PROCESS_VIDEO_VBV_TIERS[PROCESS_VIDEO_VBV_TIERS.length - 1];
+	const maxBitrateKbps = tier?.maxBitrateKbps ?? 700;
+	return {
+		maxrate: `${maxBitrateKbps}k`,
+		bufsize: `${maxBitrateKbps * 2}k`,
+	};
+}
+
+function processVideoTargetHeight(input: ProcessVideoArgsInput): number {
+	const { opts } = input;
+	if (
+		input.sourceWidth !== undefined &&
+		input.sourceHeight !== undefined &&
+		input.sourceWidth > 0 &&
+		input.sourceHeight > 0
+	) {
+		return fitWithinEven(
+			input.sourceWidth,
+			input.sourceHeight,
+			opts.maxWidth,
+			opts.maxHeight,
+		).height;
+	}
+	return opts.maxHeight;
 }
 
 export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
@@ -2252,9 +2297,14 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 			`h264_metadata=level=${input.targetH264Level}`,
 		);
 	} else if (input.videoTranscode) {
+		const vbv = processVideoVbvCap(processVideoTargetHeight(input));
 		if (nvenc) {
 			ffmpegArgs.push(
-				...buildNvencEncodeArgs(nvenc.options, opts.crf),
+				...buildNvencEncodeArgs(nvenc.options, opts.crf, input.sourceFps),
+				"-maxrate",
+				vbv.maxrate,
+				"-bufsize",
+				vbv.bufsize,
 				...(gpuDecode
 					? ["-vf", GPU_DECODE_FORMAT_FILTER]
 					: ["-vf", cpuScaleFilter, "-pix_fmt", "yuv420p"]),
@@ -2267,6 +2317,12 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 				opts.preset,
 				"-crf",
 				opts.crf.toString(),
+				"-maxrate",
+				vbv.maxrate,
+				"-bufsize",
+				vbv.bufsize,
+				"-g",
+				String(keyframeIntervalForFps(input.sourceFps)),
 				"-vf",
 				cpuScaleFilter,
 				"-pix_fmt",

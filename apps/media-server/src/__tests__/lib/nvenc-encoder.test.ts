@@ -68,8 +68,11 @@ const nvencVideoArgs = [
 	"-profile:v",
 	"high",
 	"-g",
-	"250",
+	"60",
 ];
+const vbv1080Args = ["-maxrate", "4500k", "-bufsize", "9000k"];
+const vbv720Args = ["-maxrate", "2500k", "-bufsize", "5000k"];
+const keyframeArgs = ["-g", "60"];
 const gpuScale = "scale_cuda=format=nv12";
 const cpuScale =
 	"scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2";
@@ -112,6 +115,7 @@ function processArgs(
 		decodeThreads: "2",
 		sourceWidth: source.width,
 		sourceHeight: source.height,
+		sourceFps: source.fps,
 		...overrides,
 	};
 }
@@ -228,7 +232,7 @@ describe("nvenc encoder selection", () => {
 			"-profile:v",
 			"high",
 			"-g",
-			"250",
+			"60",
 		]);
 	});
 
@@ -421,6 +425,8 @@ describe("process video args", () => {
 			"medium",
 			"-crf",
 			"23",
+			...vbv1080Args,
+			...keyframeArgs,
 			"-vf",
 			cpuScale,
 			"-pix_fmt",
@@ -454,6 +460,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mp4",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -494,6 +501,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mov",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			`${toSdr},${cpuScale}`,
 			"-pix_fmt",
@@ -519,6 +527,8 @@ describe("process video args", () => {
 			"medium",
 			"-crf",
 			"23",
+			...vbv1080Args,
+			...keyframeArgs,
 			"-vf",
 			`${toSdr.replace("smpte2084", "arib-std-b67")},${cpuScale}`,
 			"-pix_fmt",
@@ -609,6 +619,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mov",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -649,6 +660,7 @@ describe("process video args", () => {
 			"-i",
 			"in.webm",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -689,6 +701,7 @@ describe("process video args", () => {
 			"-i",
 			"in.webm",
 			...nvencVideoArgs,
+			...vbv720Args,
 			"-vf",
 			cpuScale,
 			"-pix_fmt",
@@ -879,7 +892,7 @@ describe("edit re-encode args", () => {
 			"-profile:v",
 			"high",
 			"-g",
-			"250",
+			"60",
 			"-pix_fmt",
 			"yuv420p",
 			"-enc_time_base:v",
