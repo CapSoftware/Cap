@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture.Facing
+import so.cap.media.SegmentWriterException
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
@@ -247,6 +248,14 @@ class RecordModel(
             throwAway(jobId)
             becomeReady()
             return
+        }
+        val failure = result.exceptionOrNull() as? SegmentWriterException
+        if (failure?.reason == SegmentWriterException.Reason.UNFINISHED) {
+            session.toasts.show(
+                "Couldn't finish saving, ${duration.toInt()} s kept",
+                R.drawable.ic_warning,
+                Toast.Style.Error,
+            )
         }
         recordings.finish(jobId, duration)
         RecordingUploads.markActive(jobId, false)

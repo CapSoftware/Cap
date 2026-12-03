@@ -302,7 +302,10 @@ class ScreenRecordingService : Service() {
                 notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
             } else if (kept) {
                 services.recordingCoordinator.screenRecordingStopped(job.id)
-                saved(uploads.job(job.id), reason)
+                val unfinished =
+                    (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
+                        SegmentWriterException.Reason.UNFINISHED
+                saved(uploads.job(job.id), reason, duration.takeIf { unfinished })
             } else if (
                 reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
             ) {
@@ -319,7 +322,15 @@ class ScreenRecordingService : Service() {
         }
     }
 
-    private fun saved(job: RecordingJob?, reason: ScreenRecordingStop) {
+    private fun saved(job: RecordingJob?, reason: ScreenRecordingStop, unfinished: Double?) {
+        if (unfinished != null) {
+            val text = getString(R.string.screen_recording_unfinished, unfinished.toInt())
+            notifications.post(
+                SAVED_NOTIFICATION_ID,
+                notifications.recordingSaved(job?.capId, text),
+            )
+            return
+        }
         if (reason == ScreenRecordingStop.APP) return
         val text =
             getString(
