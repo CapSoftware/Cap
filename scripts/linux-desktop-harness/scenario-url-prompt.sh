@@ -34,7 +34,8 @@ wait_log() {
   return 1
 }
 
-# Past onboarding, but never asked about the URL scheme.
+# A new install past onboarding that was never asked about the URL scheme
+# (an install from before the prompt counts as already asked).
 profile="$out/profile"
 mkdir -p "$profile"
 cat >"$profile/store" <<'JSON'
@@ -42,6 +43,7 @@ cat >"$profile/store" <<'JSON'
   "general_settings": {
     "hasCompletedStartup": true,
     "hasCompletedOnboarding": true,
+    "urlSchemeApiSeeded": true,
     "enableNotifications": false,
     "enableTelemetry": false
   }
