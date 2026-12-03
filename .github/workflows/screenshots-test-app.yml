@@ -6,10 +6,11 @@ on:
   push:
     branches:
       - shots064/all
+      - shots064-probe/card-perf
   workflow_dispatch:
 
 concurrency:
-  group: screenshots-test-app
+  group: screenshots-test-app-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
