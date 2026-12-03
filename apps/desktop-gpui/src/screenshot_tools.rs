@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_project::{
     Annotation, AnnotationKind, AnnotationStyle, AnnotationType, ArrowStyle, CounterStyle,
@@ -41,6 +40,7 @@ pub fn controls(tool: Tool) -> &'static [Control] {
         Tool::Spotlight => &[SpotlightShape, Dim],
         Tool::Counter => &[Color, Size, CounterStyle],
         Tool::Draw => &[Color, Size, Lock],
+        // No opacity control: the reference highlighter has none; it keeps the default alpha.
         Tool::Highlighter => &[Color, Size, Lock],
     }
 }
@@ -93,7 +93,6 @@ pub fn is_kind(annotation: &Annotation, kind: AnnotationKind) -> bool {
 pub const STROKE_WIDTHS: [f64; 6] = [1., 3., 7., 10., 15., 25.];
 pub const COUNTER_SIZES: [f64; 6] = [11., 14., 20., 24., 31., 45.];
 pub const DEFAULT_COUNTER_SIZE: f64 = 20.;
-// A counter of size 20 is a 28 pt badge.
 pub const COUNTER_DIAMETER_PER_SIZE: f64 = 1.4;
 pub const TEXT_SIZES: [f64; 13] = [
     10., 13., 16., 20., 24., 30., 36., 48., 72., 96., 144., 216., 288.,
@@ -109,8 +108,6 @@ pub const DEFAULT_HIGHLIGHTER_OPACITY: f64 = 0.3;
 pub const DEFAULT_BEND: f64 = -0.22;
 pub const DUPLICATE_OFFSET: f64 = 20.;
 
-/// The highlighter band for a width: 16 pt at the default 7, 52 pt at 25,
-/// the height of its capsule cursor.
 pub fn highlighter_band(width: f64) -> f64 {
     width * 2. + 2.
 }
@@ -119,8 +116,6 @@ pub fn highlighter_width(band: f64) -> f64 {
     ((band - 2.) / 2.).max(1.)
 }
 
-/// The pen's cursor in screen points: a ring for Draw, an upright capsule for
-/// the highlighter, each 2 pt wider than the stroke on screen.
 pub fn pen_cursor_size(tool: Tool, width: f64, zoom: f64) -> Option<(f64, f64)> {
     let across = width * zoom + 2.;
     match tool {
@@ -307,7 +302,7 @@ pub mod keys {
     pub const SHOW_COLOR_NAMES: &str = "showColorNames";
 }
 
-static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SAVE_PENDING: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
 static SAVE_WRITER: Mutex<()> = Mutex::new(());
 
 pub const SETTINGS_KEYS: [&str; 4] = [
@@ -365,7 +360,7 @@ impl ToolSettings {
             redact_level: number_in(map, keys::REDACT_LEVEL, REDACT_RANGE.0, REDACT_RANGE.1)
                 .unwrap_or(defaults.redact_level),
             spotlight_shape: enum_from(map, keys::SPOTLIGHT_SHAPE).unwrap_or(defaults.spotlight_shape),
-            spotlight_dim: number_in(map, keys::SPOTLIGHT_DIM, 0.05, 0.95)
+            spotlight_dim: number_in(map, keys::SPOTLIGHT_DIM, 0., 0.95)
                 .unwrap_or(defaults.spotlight_dim),
             counter_style: enum_from(map, keys::COUNTER_STYLE).unwrap_or(defaults.counter_style),
             counter_start: map
@@ -424,23 +419,38 @@ impl ToolSettings {
         map
     }
 
-    pub fn save(&self) {
-        // Editor unit tests reach this; they must never write the real store.
-        if cfg!(test) {
-            return;
-        }
+    /// Writes only what changed since `saved` (this editor's last load or
+    /// save), so two open editors do not overwrite each other's choices.
+    pub fn save_changes(&self, saved: &mut Map<String, Value>) -> Vec<String> {
         let mut map = self.to_map();
         for key in SETTINGS_KEYS {
             map.remove(key);
         }
-        let generation = SAVE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        std::thread::spawn(move || {
-            let _writer = SAVE_WRITER.lock();
-            // Saves race on separate threads; a snapshot that is no longer
-            // the newest must not overwrite the one that is.
-            if SAVE_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
+        map.retain(|key, value| saved.get(key) != Some(value));
+        let written: Vec<String> = map.keys().cloned().collect();
+        if map.is_empty() {
+            return written;
+        }
+        for (key, value) in &map {
+            saved.insert(key.clone(), value.clone());
+        }
+        // Editor unit tests reach this; they must never write the real store.
+        if cfg!(test) {
+            return written;
+        }
+        // Changes queue in order and the writer drains the queue, so a slow
+        // write never puts an older value back over a newer one.
+        if let Ok(mut pending) = SAVE_PENDING.lock() {
+            let queued = pending.get_or_insert_with(Map::new);
+            for (key, value) in map {
+                queued.insert(key, value);
             }
+        }
+        std::thread::spawn(|| {
+            let _writer = SAVE_WRITER.lock();
+            let Some(map) = SAVE_PENDING.lock().ok().and_then(|mut pending| pending.take()) else {
+                return;
+            };
             crate::store::update_store_section(SECTION, |section| {
                 for (key, value) in map {
                     section.insert(key, value);
@@ -448,6 +458,7 @@ impl ToolSettings {
                 true
             });
         });
+        written
     }
 
     pub fn refresh_settings(&mut self) {
@@ -460,6 +471,7 @@ impl ToolSettings {
 
     pub fn size_for(&self, tool: Tool) -> f64 {
         match tool {
+            Tool::Counter => self.counter_size,
             Tool::Text => self.text_size,
             Tool::Mask => self.redact_level,
             _ => self.stroke_width,
@@ -468,6 +480,7 @@ impl ToolSettings {
 
     pub fn key_sizes(tool: Tool) -> &'static [f64] {
         match tool {
+            Tool::Counter => &COUNTER_SIZES,
             Tool::Text => &TEXT_KEY_SIZES,
             Tool::Mask => &REDACT_LEVELS,
             _ => &STROKE_WIDTHS,
@@ -483,6 +496,7 @@ impl ToolSettings {
 
     pub fn set_size_for(&mut self, tool: Tool, value: f64) {
         match tool {
+            Tool::Counter => self.counter_size = value,
             Tool::Text => self.text_size = value,
             Tool::Mask => self.redact_level = value,
             _ => self.stroke_width = value,
@@ -492,7 +506,8 @@ impl ToolSettings {
 
 pub fn size_of(annotation: &Annotation) -> Option<f64> {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => None,
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => None,
+        Tool::Counter => Some(annotation.width.abs() / COUNTER_DIAMETER_PER_SIZE),
         Tool::Highlighter => Some(highlighter_width(annotation.stroke_width)),
         Tool::Text => Some(annotation.height),
         Tool::Mask => annotation.mask_level,
@@ -515,13 +530,11 @@ pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
     (angle.cos() * length, angle.sin() * length)
 }
 
-/// ⇧ squares a shape to the pointer distance ÷ √2, keeping the drag's direction.
 pub fn square_from_drag(width: f64, height: f64) -> (f64, f64) {
     let side = width.hypot(height) / std::f64::consts::SQRT_2;
     (side.copysign(width), side.copysign(height))
 }
 
-/// The redaction style is one per document: a pick restyles every region.
 pub fn restyle_redactions(annotations: &mut [Annotation], style: RedactStyle) -> bool {
     let mut changed = false;
     for annotation in annotations
@@ -539,7 +552,6 @@ pub fn restyle_redactions(annotations: &mut [Annotation], style: RedactStyle) ->
     changed
 }
 
-/// Resizes a counter badge around its centre to the counter-menu size.
 pub fn apply_counter_size(annotation: &mut Annotation, size: f64) -> bool {
     let diameter = counter_diameter(size);
     if annotation.width == diameter && annotation.height == diameter {
@@ -558,7 +570,8 @@ pub fn apply_counter_size(annotation: &mut Annotation, size: f64) -> bool {
 
 pub fn apply_size(annotation: &mut Annotation, value: f64) -> bool {
     match tool_for_annotation(annotation) {
-        Tool::Select | Tool::FilledRectangle | Tool::Spotlight | Tool::Counter => false,
+        Tool::Select | Tool::FilledRectangle | Tool::Spotlight => false,
+        Tool::Counter => apply_counter_size(annotation, value),
         Tool::Highlighter => {
             let band = highlighter_band(value);
             if annotation.stroke_width == band {
@@ -635,7 +648,6 @@ pub fn new_annotation(
         }
         Tool::Arrow => {
             style.arrow_style = Some(settings.arrow_style);
-            // Curved and Double start straight; the mid grip bends them.
             if matches!(settings.arrow_style, ArrowStyle::Curved | ArrowStyle::Double) {
                 style.bend = Some(0.);
             }
@@ -793,6 +805,23 @@ pub fn counter_labels(annotations: &[Annotation]) -> HashMap<String, String> {
         index += 1;
     }
     labels
+}
+
+/// A new badge continues the sequence already on the canvas; undo can leave the
+/// saved counter choices out of step with it.
+pub fn continue_counters(counter: &mut Annotation, existing: &[Annotation]) {
+    let Some(last) = existing
+        .iter()
+        .rev()
+        .find(|annotation| is_kind(annotation, AnnotationKind::Counter))
+        .and_then(|annotation| annotation.style.as_ref())
+    else {
+        return;
+    };
+    let (style, start) = (last.counter_style, last.counter_start);
+    let entry = counter.style.get_or_insert_with(AnnotationStyle::default);
+    entry.counter_style = style.or(entry.counter_style);
+    entry.counter_start = start.or(entry.counter_start);
 }
 
 pub fn restyle_counters(annotations: &mut [Annotation], style: CounterStyle, start: i64) -> bool {
@@ -1336,7 +1365,6 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
-/// How far either side of a stroke a press still lands on it.
 pub const STROKE_REACH: f64 = 3.;
 
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
@@ -1520,11 +1548,9 @@ pub struct TextLook {
     pub color: Rgba,
     pub outline: Option<(Rgba, f64)>,
     pub boxed: Option<(Rgba, f64)>,
-    /// The box's padding around the text, as fractions of the size.
     pub box_pad: (f64, f64),
 }
 
-/// A light tint of the text colour, opaque over white, for the Box styles.
 const BOX_TINT: f32 = 0.08;
 const BOX_PAD: (f64, f64) = (0.32, 0.14);
 const PILL_PAD: (f64, f64) = (0.6, 0.3);
@@ -1555,7 +1581,6 @@ pub fn text_look(style: TextStyle, color: Rgba, size: f64, unit: f64) -> TextLoo
             boxed: None,
             box_pad: BOX_PAD,
         },
-        // The text keeps its colour: on a light tint of it, or on white for Mono Box.
         TextStyle::Box | TextStyle::MonoBox | TextStyle::RoundedBox => {
             let fill = if style == TextStyle::MonoBox {
                 ([255, 255, 255], alpha)
@@ -1744,12 +1769,10 @@ pub fn apply_band(annotation: &mut Annotation, band: Band) {
     annotation.points = Some(vec![[0., 0.5], [1., 0.5]]);
 }
 
-/// An empty text box is 100 pt wide at the default 30 pt.
 pub fn empty_text_width(size: f64) -> f64 {
     size * 10. / 3.
 }
 
-/// The text caret: on for 600 ms of every second, each change one step.
 const CARET_ON: std::time::Duration = std::time::Duration::from_millis(600);
 const CARET_PERIOD: std::time::Duration = std::time::Duration::from_millis(1000);
 
@@ -1767,8 +1790,6 @@ pub fn caret_next_change(elapsed: std::time::Duration) -> std::time::Duration {
     std::time::Duration::from_nanos((next - phase) as u64)
 }
 
-/// The pen keeps every third pointer sample, so the stroke grows in steps and
-/// ends on the last kept one.
 pub const PEN_SAMPLE_STEP: usize = 3;
 const PEN_CURVE_STEPS: usize = 6;
 
@@ -1800,7 +1821,6 @@ pub fn pen_points(samples: &[[f64; 2]], leg_from: Option<usize>, live: bool) -> 
     points
 }
 
-/// A Catmull-Rom curve through the kept samples.
 pub fn pen_curve(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if points.len() < 3 {
         return points.to_vec();

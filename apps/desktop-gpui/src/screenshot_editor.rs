@@ -1322,7 +1322,6 @@ impl ScreenshotEditorWindow {
             })
             .map(|annotation| annotation.id.clone());
         self.project = config;
-        // An undone delete brings the object back selected.
         if restored.is_some() {
             self.selected_annotation = restored;
         }

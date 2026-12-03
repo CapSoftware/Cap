@@ -208,7 +208,6 @@ fn hex_hsla(value: &str) -> Hsla {
 }
 
 impl ScreenshotEditorWindow {
-    /// Puts the pen's own cursor up while Draw or the highlighter is over bare canvas.
     pub(super) fn show_pen_cursor(&self) -> bool {
         let Some((width, height)) = tools::pen_cursor_size(
             self.tool,
@@ -224,6 +223,7 @@ impl ScreenshotEditorWindow {
     pub(super) fn init_tool_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = ToolSettings::load();
         self.tool = settings.tool;
+        self.annotation_state.tools_saved = settings.to_map();
         self.annotation_state.tools = settings;
         for control in ALL_CONTROLS {
             self.annotation_state
@@ -253,6 +253,11 @@ impl ScreenshotEditorWindow {
             .unwrap_or(self.tool)
     }
 
+    fn save_tools(&mut self) {
+        let state = &mut self.annotation_state;
+        state.tools.save_changes(&mut state.tools_saved);
+    }
+
     pub(crate) fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
         if tool != Tool::Select {
@@ -262,7 +267,7 @@ impl ScreenshotEditorWindow {
         self.annotation_state.picking = false;
         if self.annotation_state.tools.tool != tool {
             self.annotation_state.tools.tool = tool;
-            self.annotation_state.tools.save();
+            self.save_tools();
         }
         cx.notify();
     }
@@ -289,6 +294,28 @@ impl ScreenshotEditorWindow {
         );
     }
 
+    /// Refits the box before the edit is recorded and saved, so undo and the
+    /// saved project keep the width that matches the new font or size.
+    fn edit_selected_text(
+        &mut self,
+        change: impl FnOnce(&mut Annotation) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self
+            .selected()
+            .filter(|annotation| annotation.annotation_type == AnnotationType::Text)
+            .map(|annotation| annotation.id.clone())
+        else {
+            return;
+        };
+        if !self.annotation_mut(&id).is_some_and(change) {
+            return;
+        }
+        self.fit_text_width(&id, window);
+        self.commit_annotations(window, cx);
+    }
+
     fn selection_is(&self, tool: Tool) -> bool {
         self.selected()
             .is_some_and(|annotation| tools::tool_for_annotation(annotation) == tool)
@@ -304,7 +331,7 @@ impl ScreenshotEditorWindow {
             return;
         };
         self.annotation_state.tools.color = color.clone();
-        self.annotation_state.tools.save();
+        self.save_tools();
         self.edit_selected(move |annotation| tools::apply_color(annotation, &color), window, cx);
         cx.notify();
     }
@@ -312,21 +339,18 @@ impl ScreenshotEditorWindow {
     fn set_tool_size(&mut self, value: f64, window: &mut Window, cx: &mut Context<Self>) {
         let tool = self.options_tool();
         self.annotation_state.tools.set_size_for(tool, value);
-        self.annotation_state.tools.save();
-        if self.selected().is_some() {
+        self.save_tools();
+        if tool == Tool::Text {
+            self.edit_selected_text(move |annotation| tools::apply_size(annotation, value), window, cx);
+        } else if self.selected().is_some() {
             self.edit_selected(move |annotation| tools::apply_size(annotation, value), window, cx);
-            if tool == Tool::Text
-                && let Some(id) = self.selected_annotation.clone()
-            {
-                self.fit_text_width(&id, window);
-            }
         }
         cx.notify();
     }
 
     fn set_arrow_style(&mut self, style: ArrowStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.arrow_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Arrow) {
             self.edit_selected(
                 move |annotation| {
@@ -351,11 +375,11 @@ impl ScreenshotEditorWindow {
 
     fn set_text_style(&mut self, style: TextStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.text_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Text)
             && self.selected().is_some_and(|annotation| annotation.style.is_some())
         {
-            self.edit_selected(
+            self.edit_selected_text(
                 move |annotation| {
                     let entry = annotation.style.get_or_insert_with(Default::default);
                     if entry.text_style == Some(style) {
@@ -367,16 +391,13 @@ impl ScreenshotEditorWindow {
                 window,
                 cx,
             );
-            if let Some(id) = self.selected_annotation.clone() {
-                self.fit_text_width(&id, window);
-            }
         }
         cx.notify();
     }
 
     fn set_redact_style(&mut self, style: RedactStyle, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.redact_style = style;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if tools::restyle_redactions(&mut self.project.annotations, style) {
             self.commit_annotations(window, cx);
         }
@@ -390,7 +411,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.annotation_state.tools.spotlight_shape = shape;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self.selection_is(Tool::Spotlight) {
             self.edit_selected(
                 move |annotation| {
@@ -418,7 +439,7 @@ impl ScreenshotEditorWindow {
         let start = start.clamp(0, 9999);
         self.annotation_state.tools.counter_style = style;
         self.annotation_state.tools.counter_start = start;
-        self.annotation_state.tools.save();
+        self.save_tools();
         self.edit_project(
             move |project| tools::restyle_counters(&mut project.annotations, style, start),
             window,
@@ -430,7 +451,7 @@ impl ScreenshotEditorWindow {
     fn toggle_lock(&mut self, cx: &mut Context<Self>) {
         let tools = &mut self.annotation_state.tools;
         tools.lock_canvas = !tools.lock_canvas;
-        tools.save();
+        self.save_tools();
         cx.notify();
     }
 
@@ -507,16 +528,31 @@ impl ScreenshotEditorWindow {
                 (Tool::Highlighter, set_opacity)
             }
         };
-        if self.selection_is(tool) {
+        if slider == ToolSlider::Dim {
+            // One dim covers the page, so every spotlight takes the new value.
+            self.edit_project(
+                move |project| {
+                    let mut changed = false;
+                    for annotation in project.annotations.iter_mut().filter(|annotation| {
+                        tools::is_kind(annotation, AnnotationKind::Spotlight)
+                    }) {
+                        changed |= apply(annotation, value);
+                    }
+                    changed
+                },
+                window,
+                cx,
+            );
+        } else if self.selection_is(tool) {
             self.edit_selected(move |annotation| apply(annotation, value), window, cx);
         }
         cx.notify();
     }
 
-    fn end_tool_slider(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_tool_slider(&mut self, cx: &mut Context<Self>) {
         if self.annotation_state.tool_slider.take().is_some() {
             self.history.resume(&self.project);
-            self.annotation_state.tools.save();
+            self.save_tools();
         }
         cx.notify();
     }
@@ -630,7 +666,6 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    /// No tooltip comes up over an open menu.
     fn tooltips_quiet(&self) -> bool {
         self.annotation_state.tool_popover.is_some() || self.header_menu_open()
     }
@@ -854,6 +889,13 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.favorites_full = false;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
+                if popover == ToolPopover::Color
+                    && let Some(input) = self.annotation_state.hex_input.clone()
+                {
+                    let color = self.current_color();
+                    input.update(cx, |input, cx| input.set_text(color, cx));
+                    self.annotation_state.hex_edited = false;
+                }
                 let focus = self.focus.clone();
                 window.focus(&focus, cx);
                 Some(popover)
@@ -1029,7 +1071,13 @@ impl ScreenshotEditorWindow {
                     cx,
                 ),
                 Control::Intensity
-                    if self.annotation_state.tools.redact_style == RedactStyle::BlackOut =>
+                    if self
+                        .selected()
+                        .filter(|annotation| annotation.annotation_type == AnnotationType::Mask)
+                        .map_or(self.annotation_state.tools.redact_style, |mask| {
+                            tools::redact_style_of(mask).unwrap_or(RedactStyle::Pixelate)
+                        })
+                        == RedactStyle::BlackOut =>
                 {
                     continue;
                 }
@@ -1281,7 +1329,6 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    /// For the window's Esc: closes a tool popover at once, no fade.
     pub(crate) fn dismiss_tool_popover(&mut self, cx: &mut Context<Self>) {
         self.annotation_state.own_button_close = false;
         self.annotation_state.popover_fade = None;
@@ -1514,7 +1561,7 @@ impl ScreenshotEditorWindow {
                                 let settings = &mut this.annotation_state.tools;
                                 this.annotation_state.favorites_full =
                                     tools::add_favorite(&mut settings.favorites, &color).is_err();
-                                settings.save();
+                                this.save_tools();
                                 cx.notify();
                             })),
                     ),
@@ -1541,7 +1588,7 @@ impl ScreenshotEditorWindow {
                                     .favorites
                                     .retain(|entry| *entry != remove);
                                 this.annotation_state.favorites_full = false;
-                                this.annotation_state.tools.save();
+                                this.save_tools();
                                 cx.notify();
                                 return;
                             }
@@ -1583,11 +1630,14 @@ impl ScreenshotEditorWindow {
         };
         match event {
             ui::TextInputEvent::Confirmed | ui::TextInputEvent::Blurred => {
-                if let Some(color) = tools::normalize_hex(&text) {
+                if std::mem::take(&mut self.annotation_state.hex_edited)
+                    && let Some(color) = tools::normalize_hex(&text)
+                {
                     self.set_tool_color(color, window, cx);
                 }
             }
-            ui::TextInputEvent::Changed | ui::TextInputEvent::Cancelled => {}
+            ui::TextInputEvent::Changed => self.annotation_state.hex_edited = true,
+            ui::TextInputEvent::Cancelled => self.annotation_state.hex_edited = false,
         }
     }
 
@@ -1858,7 +1908,6 @@ impl ScreenshotEditorWindow {
         )
     }
 
-    /// Icon-only rows, the label left to the tooltip.
     fn render_spotlight_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let current = self
@@ -2033,7 +2082,6 @@ impl ScreenshotEditorWindow {
         column.into_any_element()
     }
 
-    /// The counter menu's Size submenu, beside its row.
     fn render_counter_size_menu(&self, opacity: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = self.annotation_state.counter_size_row.get()?;
         let theme = self.theme;
@@ -2091,7 +2139,7 @@ impl ScreenshotEditorWindow {
 
     fn set_counter_size(&mut self, size: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.annotation_state.tools.counter_size = size;
-        self.annotation_state.tools.save();
+        self.save_tools();
         if self
             .selected()
             .is_some_and(|annotation| tools::is_kind(annotation, AnnotationKind::Counter))
@@ -2102,7 +2150,6 @@ impl ScreenshotEditorWindow {
     }
 }
 
-/// What marks the chosen entry in a menu: white on the dark popover, near-black on the light one.
 fn emphasis(theme: Theme) -> Hsla {
     if theme.is_dark() {
         gpui::white()
@@ -2252,9 +2299,7 @@ impl Render for ToolTooltip {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) enum EditorCursor {
-    /// Draw's ring or the highlighter's capsule, in screen points.
     Pen(f64, f64),
-    /// An arrow with a small four-way move badge, over a grip.
     Grip,
 }
 
@@ -2319,7 +2364,6 @@ pub(super) fn set_system_cursor(crosshair: bool) {
 #[cfg(not(target_os = "macos"))]
 pub(super) fn set_system_cursor(_crosshair: bool) {}
 
-/// Cap's own cursor art as SVG: its size in points and the hot spot.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn cursor_svg(cursor: EditorCursor) -> (String, (f64, f64), (f64, f64)) {
     match cursor {

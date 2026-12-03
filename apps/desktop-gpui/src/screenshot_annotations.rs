@@ -628,7 +628,6 @@ const SELECTION_BLUE: u32 = 0x3b82f6;
 /// (`:498`), and a mask thinner than this on either axis is deleted by the
 /// clamp effect (`:118`).
 const MIN_SIZE: f64 = 5.;
-/// A drag of 3 × 3 pt or less with a shape tool creates nothing.
 const MIN_DRAWN: f64 = 4.;
 /// A text annotation's defaults (`:229-232`).
 const TEXT_DEFAULT_SIZE: f64 = 40.;
@@ -1224,7 +1223,6 @@ struct Creating {
     /// A mask joins the live list the moment its drag starts (`:236-238`), so
     /// its blur preview follows the pointer.
     in_list: bool,
-    /// Every pointer sample of a pen stroke, before the pen thins them.
     samples: Vec<[f64; 2]>,
     /// While ⇧ is held the stroke runs straight from this sample.
     leg_from: Option<usize>,
@@ -1251,7 +1249,6 @@ struct Dragging {
 struct TextEdit {
     id: String,
     original: String,
-    /// The caret blinks from here; typing restarts it.
     caret_since: std::time::Instant,
 }
 
@@ -1399,6 +1396,7 @@ pub struct AnnotationState {
     mask_pending: Option<Vec<MaskRequest>>,
     mask_task: Option<gpui::Task<()>>,
     pub(crate) tools: crate::screenshot_tools::ToolSettings,
+    tools_saved: serde_json::Map<String, serde_json::Value>,
     tool_popover: Option<tool_bar::ToolPopover>,
     tool_anchors: HashMap<crate::screenshot_tools::Control, BoundsCell>,
     held_tool: Option<(Tool, bool)>,
@@ -1417,7 +1415,7 @@ pub struct AnnotationState {
     custom_open: bool,
     counter_size_open: bool,
     counter_size_row: BoundsCell,
-    /// One of the editor's own cursors is showing over gpui's.
+    hex_edited: bool,
     custom_cursor: bool,
     caret_task: Option<gpui::Task<()>>,
 }
@@ -1753,7 +1751,6 @@ impl ScreenshotEditorWindow {
         }
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
-        // Any tool grabs the object under the press instead of drawing over it.
         if !locked
             && (self.press_on_selection(point, window)
                 || self.hit_test_measured(point, self.handle_size(), window).is_some())
@@ -1861,7 +1858,7 @@ impl ScreenshotEditorWindow {
         } else {
             point
         };
-        let Some(annotation) = crate::screenshot_tools::new_annotation(
+        let Some(mut annotation) = crate::screenshot_tools::new_annotation(
             tool,
             &self.annotation_state.tools,
             point,
@@ -1869,6 +1866,9 @@ impl ScreenshotEditorWindow {
         ) else {
             return;
         };
+        if tool == Tool::Counter {
+            crate::screenshot_tools::continue_counters(&mut annotation, &self.project.annotations);
+        }
 
         if is_mask {
             self.project.annotations.push(annotation.clone());
@@ -1944,7 +1944,6 @@ impl ScreenshotEditorWindow {
                 .copied()
                 .unwrap_or([temp.x, temp.y]);
             if shift {
-                // ⇧ draws a straight leg, snapped to 45°, from where it was pressed.
                 let from = *creating
                     .leg_from
                     .get_or_insert(creating.samples.len().saturating_sub(1));
@@ -2242,6 +2241,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.end_annotation_slider(cx);
+        self.end_tool_slider(cx);
         self.finish_annotation_gesture(false, window, cx);
         self.finish_reorder(window, cx);
     }
@@ -2383,7 +2383,6 @@ impl ScreenshotEditorWindow {
 
         let id = annotation.id.clone();
         let is_text = annotation.annotation_type == AnnotationType::Text;
-        // Only redactions and text stay selected once drawn.
         let keep_selected = !styled
             || matches!(
                 annotation.annotation_type,
@@ -2507,8 +2506,6 @@ impl ScreenshotEditorWindow {
         let Some(point) = self.frame_point(event.position) else {
             return;
         };
-        // No hover highlight: only the cursor answers. An arrow over a grip,
-        // an open hand over anything the press would grab.
         let handle_size = self.handle_size();
         let locked = self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter);
@@ -4914,7 +4911,6 @@ fn paint_selection(
     let is_text = annotation.annotation_type == AnnotationType::Text;
     if is_text && annotation.style.is_some() {
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
-        // Solid while typing, dashed once the edit ends.
         let mut border = if editing {
             PathBuilder::stroke(px(1.))
         } else {
@@ -5015,10 +5011,9 @@ fn paint_selection(
 
 const TOOL_SELECTION: (u8, u8, u8) = (109, 165, 250);
 const TOOL_GRIP: f32 = 12.;
-/// The selection band's reach either side of a stroke, in screen points.
+const BEND_GRIP: f32 = 8.;
 const SELECTION_BAND: f64 = 3.;
 
-/// Shapes show their selection as a band hugging the shape, under it.
 fn has_halo(annotation: &Annotation) -> bool {
     annotation.style.is_some()
         && !matches!(
@@ -5077,8 +5072,14 @@ fn paint_tool_selection(
         paint_fill(outline, blue.opacity(0.45), window);
     }
     let radius = TOOL_GRIP / 2.;
-    for (_, (x, y)) in handles(annotation, handle_size) {
+    for (handle, (x, y)) in handles(annotation, handle_size) {
         let center = map_point(origin, scale, x, y);
+        if handle == Handle::Bend {
+            let own = annotation_color(&annotation.stroke_color, 1.).unwrap_or(blue);
+            paint_disc(window, center, BEND_GRIP / 2. + 2., gpui::white());
+            paint_disc(window, center, BEND_GRIP / 2., own);
+            continue;
+        }
         paint_disc(window, center, radius + 2., gpui::white());
         paint_disc(window, center, radius, blue);
     }

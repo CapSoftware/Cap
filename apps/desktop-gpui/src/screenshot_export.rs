@@ -97,6 +97,7 @@ pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds 
 }
 
 fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> ExportBounds {
+    let labels = tools::counter_labels(scaled);
     let mut min_x = 0f64;
     let mut min_y = 0f64;
     let mut max_x = f64::from(canvas.0);
@@ -117,6 +118,13 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
             let shadow = tools::shadow_ops(annotation, &ops, unit);
             if let Some(rect) = tools::ops_bounds(&[ops, shadow].concat()) {
                 include(rect.x, rect.y, rect.width, rect.height);
+            }
+            if let Some(label) = labels.get(&annotation.id) {
+                let rect = annotations::normalized_rect(annotation);
+                let size = tools::counter_font_size(rect.width);
+                let width = measure_run(label, annotations::TEXT_FONT, true, size as f32);
+                let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+                include(center.0 - width / 2., center.1 - size * 0.75, width, size * 1.5);
             }
             if annotation.annotation_type == AnnotationType::Text {
                 if let Some(rect) = tools::ops_bounds(&styled_text_box_ops(annotation, unit)) {
