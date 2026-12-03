@@ -608,6 +608,24 @@ pub fn toggle_visibility(cx: &mut App) {
     crate::tray::refresh_menu(cx);
 }
 
+/// ⌘W with the pointer over a pin closes that pin, even when another window
+/// has the keyboard. Returns whether one was closed.
+pub fn close_hovered(cx: &mut App) -> bool {
+    if !cx.has_global::<Pins>() {
+        return false;
+    }
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let Some(hovered) = handles
+        .into_iter()
+        .find(|handle| handle.read(cx).is_ok_and(|view| view.hovered && !view.locked))
+    else {
+        return false;
+    };
+    hovered
+        .update(cx, |view, window, cx| view.close(window, cx))
+        .is_ok()
+}
+
 pub fn close_all(cx: &mut App) {
     let handles: Vec<_> = pins(cx).entries.drain(..).map(|entry| entry.handle).collect();
     pins(cx).hidden = false;
@@ -2165,6 +2183,11 @@ impl Render for PinView {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key))
+            // ⌘W is the app's Close Window binding, which matches before the
+            // key handler: take the action here so it closes this pin.
+            .on_action(cx.listener(|this, _: &crate::menus::CloseWindow, window, cx| {
+                this.close(window, cx)
+            }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(
