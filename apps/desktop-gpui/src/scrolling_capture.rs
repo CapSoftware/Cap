@@ -369,16 +369,6 @@ fn help_button() -> gpui::Stateful<gpui::Div> {
         .child("?")
 }
 
-pub(crate) fn picker_prompt() -> impl IntoElement {
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(pill(tr::scrolling_capture::drag_prompt(), true))
-}
-
 pub(crate) fn escape(cx: &mut App) -> bool {
     if cx.has_global::<GuideWindow>() {
         close_guide(cx);
@@ -2877,10 +2867,6 @@ mod tests {
     #[test]
     fn english_strings() {
         assert_eq!(tr::scrolling_capture::menu(), "Scrolling Capture");
-        assert_eq!(
-            tr::scrolling_capture::drag_prompt(),
-            "Drag to capture the scrolling part of the screen."
-        );
         assert_eq!(tr::scrolling_capture::start_capture(), "Start Capture");
         assert_eq!(tr::scrolling_capture::slow_down(), "Please slow down...");
         assert_eq!(

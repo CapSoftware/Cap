@@ -4667,7 +4667,6 @@ shortcuts = "Atajos de teclado"
 
 [scrolling_capture]
 menu = "Captura con desplazamiento"
-drag_prompt = "Arrastra para capturar la parte de la pantalla que se desplaza."
 scroll_slowly = "Desplázate despacio hacia abajo por el contenido"
 move_cursor_here = "Mueve el puntero aquí para empezar a desplazarte"
 slow_down = "Más despacio, por favor..."

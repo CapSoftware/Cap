@@ -4669,7 +4669,6 @@ shortcuts = "Keyboard shortcuts"
 
 [scrolling_capture]
 menu = "Scrolling Capture"
-drag_prompt = "Drag to capture the scrolling part of the screen."
 scroll_slowly = "Slowly scroll down the content"
 move_cursor_here = "Move cursor here to start scrolling"
 slow_down = "Please slow down..."

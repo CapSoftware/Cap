@@ -3945,11 +3945,9 @@ impl OverlayWindow {
         }
         let scrolling = crate::scrolling_capture::picker_armed();
         if crop.is_none() && !interacting {
-            root = if scrolling {
-                root.child(crate::scrolling_capture::picker_prompt())
-            } else {
-                root.child(self.render_selection_hint(hint_started, window, cx))
-            };
+            if !scrolling {
+                root = root.child(self.render_selection_hint(hint_started, window, cx));
+            }
         }
         if scrolling {
             if let Some(shown) = shown.filter(|_| !interacting) {

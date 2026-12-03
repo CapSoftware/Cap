@@ -4667,7 +4667,6 @@ shortcuts = "Tastenkürzel"
 
 [scrolling_capture]
 menu = "Scrollende Aufnahme"
-drag_prompt = "Ziehe über den scrollenden Teil des Bildschirms, um ihn aufzunehmen."
 scroll_slowly = "Scrolle langsam durch den Inhalt nach unten"
 move_cursor_here = "Bewege den Zeiger hierher, um mit dem Scrollen zu beginnen"
 slow_down = "Bitte langsamer..."

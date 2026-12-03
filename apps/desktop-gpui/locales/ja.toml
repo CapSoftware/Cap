@@ -4667,7 +4667,6 @@ shortcuts = "キーボードショートカット"
 
 [scrolling_capture]
 menu = "スクロールキャプチャ"
-drag_prompt = "画面のスクロールする部分をドラッグして選択してください。"
 scroll_slowly = "コンテンツをゆっくり下にスクロールしてください"
 move_cursor_here = "ここにポインタを移動してスクロールを開始"
 slow_down = "もう少しゆっくり..."
