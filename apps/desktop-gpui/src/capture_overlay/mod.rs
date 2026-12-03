@@ -478,6 +478,17 @@ pub fn countdown(cx: &App) -> Option<Countdown> {
     cx.try_global::<CaptureState>()?.countdown.clone()
 }
 
+/// Stop a self-timer countdown with nothing taken, for another capture that
+/// was asked for during it. False when none was running.
+pub fn cancel_countdown(cx: &mut App) -> bool {
+    if countdown(cx).is_none() {
+        return false;
+    }
+    tracing::info!("self-timer countdown cancelled");
+    crate::app_windows::dismiss_target_overlays(cx);
+    true
+}
+
 /// The picker closed (cancelled, or handed its capture off): what it froze,
 /// its armed timer and any countdown go with it.
 pub fn picker_closed(cx: &mut App) {

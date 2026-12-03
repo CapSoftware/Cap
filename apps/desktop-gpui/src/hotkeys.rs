@@ -1188,11 +1188,45 @@ fn actions_for(bindings: &[(HotKey, HotkeyAction)], id: u32) -> Vec<HotkeyAction
 /// Tauri commands' own early returns.
 fn dispatch(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
     tracing::info!(?action, "global hotkey");
+    // Another capture asked for during a self-timer countdown: the countdown
+    // stops with nothing taken, and the new capture opens as it would.
+    if starts_a_capture(action) && crate::capture_overlay::cancel_countdown(cx) {
+        tracing::info!(?action, "self-timer countdown cancelled for a new capture");
+    }
     match mode_plan(action, selected_mode(action, cx)) {
         ModePlan::Start(mode) => start_from_hotkey(mode, cx),
         ModePlan::Picker(kind, mode) => app_windows::arm_picker(kind, mode, cx),
         ModePlan::Select(mode) => app_windows::set_recording_mode(mode, cx),
         ModePlan::Capture | ModePlan::Unrelated => dispatch_without_mode(action, pressed_at, cx),
+    }
+}
+
+/// Whether `action` starts a screenshot capture (a picker, a session or a
+/// shot), as opposed to opening a window or acting on earlier captures.
+fn starts_a_capture(action: HotkeyAction) -> bool {
+    use crate::screenshot_entry::ShotAction;
+    match action {
+        HotkeyAction::ScreenshotDisplay
+        | HotkeyAction::ScreenshotWindow
+        | HotkeyAction::ScreenshotArea
+        | HotkeyAction::CaptureTextWithLineBreaks
+        | HotkeyAction::CaptureTextWithoutLineBreaks => true,
+        HotkeyAction::Shot(shot) => matches!(
+            shot,
+            ShotAction::AllInOne
+                | ShotAction::Area
+                | ShotAction::PreviousArea
+                | ShotAction::Fullscreen
+                | ShotAction::Window
+                | ShotAction::Scrolling
+                | ShotAction::SelfTimer
+                | ShotAction::Text
+                | ShotAction::AreaCopy
+                | ShotAction::AreaSave
+                | ShotAction::AreaAnnotate
+                | ShotAction::AreaPin
+        ),
+        _ => false,
     }
 }
 
@@ -1466,6 +1500,36 @@ fn stored_target() -> Option<ScreenCaptureTarget> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_capture_shortcuts_cut_a_self_timer_countdown_short() {
+        use super::{HotkeyAction, starts_a_capture};
+        use crate::screenshot_entry::ShotAction;
+        for action in [
+            HotkeyAction::ScreenshotArea,
+            HotkeyAction::ScreenshotWindow,
+            HotkeyAction::ScreenshotDisplay,
+            HotkeyAction::CaptureTextWithLineBreaks,
+            HotkeyAction::Shot(ShotAction::Scrolling),
+            HotkeyAction::Shot(ShotAction::AllInOne),
+            HotkeyAction::Shot(ShotAction::PreviousArea),
+            HotkeyAction::Shot(ShotAction::SelfTimer),
+        ] {
+            assert!(starts_a_capture(action), "{action:?}");
+        }
+        for action in [
+            HotkeyAction::StartRecording,
+            HotkeyAction::StopRecording,
+            HotkeyAction::ToggleMeetingNotes,
+            HotkeyAction::PinLastScreenshot,
+            HotkeyAction::CloseAllPins,
+            HotkeyAction::Shot(ShotAction::CaptureHistory),
+            HotkeyAction::Shot(ShotAction::ToggleDesktopIcons),
+            HotkeyAction::Shot(ShotAction::OpenFile),
+        ] {
+            assert!(!starts_a_capture(action), "{action:?}");
+        }
+    }
+
     #[test]
     fn the_manager_is_only_kept_while_a_shortcut_is_registered() {
         use super::{Code, HotKey, HotkeyAction, Hotkeys, Modifiers};
