@@ -1649,7 +1649,8 @@ impl ScreenshotEditorWindow {
     ) -> bool {
         // `handleMouseDown`'s first act (`AnnotationLayer.tsx:159-164`): a press
         // outside the open editor commits it; one inside belongs to the field.
-        if self.annotation_state.editing.is_some() {
+        let ended_edit = self.annotation_state.editing.is_some();
+        if ended_edit {
             if self
                 .text_editor_bounds()
                 .is_some_and(|bounds| bounds.contains(&event.position))
@@ -1686,14 +1687,20 @@ impl ScreenshotEditorWindow {
         if !locked && self.press_on_selection(point, window) {
             return self.begin_select_gesture(point, event.click_count, window, cx);
         }
-        if self.tool == Tool::Text
-            && let Some(index) = self.hit_test_measured(point, self.handle_size(), window)
-            && self.project.annotations[index].annotation_type == AnnotationType::Text
-        {
-            let id = self.project.annotations[index].id.clone();
-            self.selected_annotation = Some(id.clone());
-            self.begin_text_edit(id, window, cx);
-            return true;
+        if self.tool == Tool::Text {
+            if self
+                .hit_test_measured(point, self.handle_size(), window)
+                .is_some_and(|index| {
+                    self.project.annotations[index].annotation_type == AnnotationType::Text
+                })
+            {
+                return self.begin_select_gesture(point, event.click_count, window, cx);
+            }
+            let had_selection = self.selected_annotation.take().is_some();
+            if ended_edit || had_selection {
+                cx.notify();
+                return true;
+            }
         }
         self.begin_create(self.tool, point, cx);
         true
@@ -2462,7 +2469,7 @@ impl ScreenshotEditorWindow {
         };
         input.update(cx, |input, cx| {
             input.set_text(original.clone(), cx);
-            input.select_all_text(cx);
+            input.move_to_end(cx);
         });
         // The double-click that opens the editor is still mid-dispatch, and
         // the root's `track_focus` click-to-focus runs *after* this listener:
@@ -6086,6 +6093,26 @@ mod tests {
                     );
                 });
             }
+        }
+
+        #[gpui::test]
+        fn arrow_keys_nudge_the_selection_as_one_undo_step_each(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, vec![rectangle()]);
+            cx.simulate_keystrokes("right");
+            editor.update(cx, |editor, _| {
+                assert_eq!(editor.project.annotations[0].x, 100.);
+                editor.selected_annotation = Some("a".into());
+            });
+            cx.simulate_keystrokes("right shift-down");
+            editor.read_with(cx, |editor, _| {
+                let annotation = &editor.project.annotations[0];
+                assert_eq!((annotation.x, annotation.y), (101., 110.));
+            });
+            cx.simulate_keystrokes("ctrl-z");
+            editor.read_with(cx, |editor, _| {
+                let annotation = &editor.project.annotations[0];
+                assert_eq!((annotation.x, annotation.y), (101., 100.));
+            });
         }
 
         #[gpui::test]

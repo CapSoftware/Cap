@@ -5220,6 +5220,7 @@ rectangle = "矩形"
 redact = "遮盖"
 spotlight = "聚光灯"
 text_tool = "文字"
+with_key = "{action}（{key}）"
 
 
 [screenshot_canvas.add]

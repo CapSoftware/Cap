@@ -5220,6 +5220,7 @@ rectangle = "Rechteck"
 redact = "Schwärzen"
 spotlight = "Spotlight"
 text_tool = "Text"
+with_key = "{action} ({key})"
 
 
 [screenshot_canvas.add]

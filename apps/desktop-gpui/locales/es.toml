@@ -5220,6 +5220,7 @@ rectangle = "Rectángulo"
 redact = "Ocultar"
 spotlight = "Foco"
 text_tool = "Texto"
+with_key = "{action} ({key})"
 
 
 [screenshot_canvas.add]

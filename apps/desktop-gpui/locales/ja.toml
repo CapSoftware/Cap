@@ -5220,6 +5220,7 @@ rectangle = "四角形"
 redact = "墨消し"
 spotlight = "スポットライト"
 text_tool = "テキスト"
+with_key = "{action}（{key}）"
 
 
 [screenshot_canvas.add]

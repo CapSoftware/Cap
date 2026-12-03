@@ -639,3 +639,12 @@ fn a_closing_popover_fades_over_200_ms_with_the_measured_curve() {
     let span = crossing(0.05) - crossing(0.95);
     assert!((span - 150.).abs() <= 16., "{span}");
 }
+
+#[test]
+fn arrow_keys_nudge_one_point_and_ten_with_shift() {
+    assert_eq!(nudge("left", false), Some((-1., 0.)));
+    assert_eq!(nudge("right", false), Some((1., 0.)));
+    assert_eq!(nudge("up", true), Some((0., -10.)));
+    assert_eq!(nudge("down", true), Some((0., 10.)));
+    assert_eq!(nudge("a", false), None);
+}

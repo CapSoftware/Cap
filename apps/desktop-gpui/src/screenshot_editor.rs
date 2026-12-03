@@ -1095,6 +1095,11 @@ impl ScreenshotEditorWindow {
             }
         })
         .detach();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.theme = Theme::for_window(window, cx, false);
+            cx.notify();
+        })
+        .detach();
         // Every shortcut (Cmd+C included) is a key listener on the root div,
         // and with nothing focused gpui dispatches keys to the root view only,
         // so the editor ignored the keyboard until something in it was clicked.

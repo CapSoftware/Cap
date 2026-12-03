@@ -1010,6 +1010,10 @@ fn english_messages_format_like_the_literals_they_replaced() {
         tr::all_in_one::hint::with_key("Capture Window", "Space/W"),
         "Capture Window (Space/W)"
     );
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
+    );
 }
 
 #[test]
