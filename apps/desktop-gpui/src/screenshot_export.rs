@@ -693,6 +693,7 @@ fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
         annotation.y + annotation.height,
         measured.max(annotation.height * 0.5),
         annotation.height,
+        look.box_pad,
     );
     let fill = tools::Op::Fill {
         path: tools::rounded_rect_path(rect, radius),
@@ -721,6 +722,7 @@ fn styled_text(
             baseline,
             measured.max(annotation.height * 0.5),
             annotation.height,
+            look.box_pad,
         )
     });
     let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
