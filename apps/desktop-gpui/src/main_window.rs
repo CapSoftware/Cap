@@ -2828,14 +2828,16 @@ impl MainWindow {
                         .await;
                     if let Some(area) = area {
                         tracing::info!(?area, "seeding area selection");
-                        cx.update(|_, cx| app_windows::seed_area_selection(None, area, cx))
+                        cx.update(|_, cx| {
+                            app_windows::seed_area_selection(auto_display(), area, cx)
+                        })
                             .ok();
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(300))
                             .await;
                     }
                     tracing::info!("auto-record start requested");
-                    cx.update(|_, cx| app_windows::start_from_overlay(None, cx))
+                    cx.update(|_, cx| app_windows::start_from_overlay(auto_display(), cx))
                         .unwrap_or(false)
                 }
             };
@@ -9014,6 +9016,13 @@ pub(crate) fn auto_window_title() -> Option<String> {
 
 fn window_matches(window: &crate::devices::WindowOption, title: &str) -> bool {
     window.label == title
+}
+
+/// `CAP_GPUI_AUTO_DISPLAY=<n>`: the overlay on the n-th display as listed,
+/// where a person would click; the first overlay without it.
+fn auto_display() -> Option<scap_targets::DisplayId> {
+    let index = std::env::var("CAP_GPUI_AUTO_DISPLAY").ok()?.parse::<usize>().ok()?;
+    scap_targets::Display::list().get(index).map(|display| display.id())
 }
 
 /// `CAP_GPUI_AUTO_AREA=x,y,width,height`, the harness's stand-in for drawing a
