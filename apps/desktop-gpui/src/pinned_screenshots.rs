@@ -609,19 +609,42 @@ pub fn toggle_visibility(cx: &mut App) {
 }
 
 /// ⌘W with the pointer over a pin closes that pin, even when another window
-/// has the keyboard. Returns whether one was closed.
+/// has the keyboard: only a shown, unlocked pin that is the frontmost window
+/// under the pointer. Returns whether one was closed.
 pub fn close_hovered(cx: &mut App) -> bool {
-    if !cx.has_global::<Pins>() {
+    if !cx.has_global::<Pins>() || pins(cx).hidden {
         return false;
     }
     let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
-    let Some(hovered) = handles
+    let hovered: Vec<_> = handles
         .into_iter()
-        .find(|handle| handle.read(cx).is_ok_and(|view| view.hovered && !view.locked))
-    else {
+        .filter(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|view| view.hovered && !view.locked && !view.closing)
+        })
+        .collect();
+    #[cfg(target_os = "macos")]
+    let target = {
+        let Some(front) = mac::window_number_under_pointer() else {
+            return false;
+        };
+        hovered.into_iter().find(|handle| {
+            handle
+                .update(cx, |_, window, _| {
+                    platform::ns_window(window).map(|native| mac::window_number(&native))
+                })
+                .ok()
+                .flatten()
+                == Some(front)
+        })
+    };
+    #[cfg(not(target_os = "macos"))]
+    let target = hovered.into_iter().next();
+    let Some(target) = target else {
         return false;
     };
-    hovered
+    target
         .update(cx, |view, window, cx| view.close(window, cx))
         .is_ok()
 }
@@ -1627,7 +1650,7 @@ impl PinView {
             self.hover_polling = false;
             return false;
         }
-        let inside = pointer_inside(window);
+        let inside = !pins(cx).hidden && pointer_inside(window);
         if inside != self.hovered {
             self.hovered = inside;
             self.sync_transitions(cx);

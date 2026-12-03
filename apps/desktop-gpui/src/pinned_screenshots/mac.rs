@@ -322,6 +322,23 @@ pub fn set_levels(windows: &[PinWindow], level: isize) {
     }
 }
 
+/// The number of the frontmost window that would take a click at the pointer.
+pub fn window_number_under_pointer() -> Option<isize> {
+    unsafe {
+        let location: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+        let number: isize = msg_send![
+            class!(NSWindow),
+            windowNumberAtPoint: location,
+            belowWindowWithWindowNumber: 0isize
+        ];
+        (number > 0).then_some(number)
+    }
+}
+
+pub fn window_number(window: &PinWindow) -> isize {
+    unsafe { msg_send![&**window, windowNumber] }
+}
+
 pub fn pointer() -> Option<(f32, f32)> {
     let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
     let primary_height = scap_targets::Display::primary()
