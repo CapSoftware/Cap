@@ -1101,8 +1101,8 @@ fn open_video_encoder_inner(
             encoder.set_bit_rate(0);
         } else {
             encoder.set_bit_rate(bitrate);
+            apply_streaming_rate_control(&mut encoder, bitrate);
         }
-        apply_streaming_rate_control(&mut encoder, bitrate);
 
         encoder.open_as_with(codec, encoder_options)
     };
@@ -3642,6 +3642,22 @@ mod video_bitrate_tests {
                 "{fps} fps: {}",
                 encoder.bit_rate()
             );
+        }
+    }
+
+    #[test]
+    fn crf_encoding_stays_outside_the_streaming_vbv_cap() {
+        ffmpeg::init().ok();
+        let config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 1280, 720, 30);
+        let encoder = H264EncoderBuilder::new(config)
+            .with_crf(18)
+            .build_software_detached()
+            .expect("libx264 opens");
+        unsafe {
+            let context = encoder.encoder.as_ptr();
+            assert_eq!((*context).bit_rate, 0);
+            assert_eq!((*context).rc_max_rate, 0);
+            assert_eq!((*context).rc_buffer_size, 0);
         }
     }
 }
