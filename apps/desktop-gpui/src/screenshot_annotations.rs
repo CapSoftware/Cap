@@ -4931,6 +4931,7 @@ fn paint_selection(
 
 const TOOL_SELECTION: (u8, u8, u8) = (109, 165, 250);
 const TOOL_GRIP: f32 = 12.;
+const BEND_GRIP: f32 = 8.;
 /// The selection band's reach either side of a stroke, in screen points.
 const SELECTION_BAND: f64 = 3.;
 
@@ -4993,8 +4994,15 @@ fn paint_tool_selection(
         paint_fill(outline, blue.opacity(0.45), window);
     }
     let radius = TOOL_GRIP / 2.;
-    for (_, (x, y)) in handles(annotation, handle_size) {
+    for (handle, (x, y)) in handles(annotation, handle_size) {
         let center = map_point(origin, scale, x, y);
+        if handle == Handle::Bend {
+            // The bend point: a small disc in the arrow's own colour.
+            let own = annotation_color(&annotation.stroke_color, 1.).unwrap_or(blue);
+            paint_disc(window, center, BEND_GRIP / 2. + 2., gpui::white());
+            paint_disc(window, center, BEND_GRIP / 2., own);
+            continue;
+        }
         paint_disc(window, center, radius + 2., gpui::white());
         paint_disc(window, center, radius, blue);
     }
