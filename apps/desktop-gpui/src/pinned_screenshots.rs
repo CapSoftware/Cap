@@ -341,9 +341,10 @@ pub fn anchored_origin(
 
 /// Pinch and ⌘-scroll keep the pin's centre still.
 pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -> (f32, f32) {
+    // Unrounded: rounding on every step walks the centre over many zooms.
     (
-        (origin.0 + (start.0 - next.0) / 2.).round(),
-        (origin.1 + (start.1 - next.1) / 2.).round(),
+        origin.0 + (start.0 - next.0) / 2.,
+        origin.1 + (start.1 - next.1) / 2.,
     )
 }
 
