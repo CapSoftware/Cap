@@ -68,7 +68,7 @@ impl SettingsWindow {
         if capture::SELF_TIMER_SUPPORTED {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::timer_label(),
-                Some(tr::capture_overlay::settings::timer_description()),
+                None,
                 timer.into_any_element(),
             ));
         }
@@ -92,7 +92,7 @@ impl SettingsWindow {
         }
         capture_rows.push(self.setting_row(
             tr::capture_overlay::settings::coordinates_label(),
-            Some(tr::capture_overlay::settings::coordinates_description()),
+            None,
             self.toggle(
                 "screenshot-show-coordinates",
                 tr::capture_overlay::settings::coordinates_label(),
@@ -122,7 +122,7 @@ impl SettingsWindow {
         });
         let mut crosshair_rows = vec![self.setting_row(
             tr::capture_overlay::settings::crosshair_label(),
-            Some(tr::capture_overlay::settings::crosshair_description()),
+            None,
             crosshair.into_any_element(),
         )];
         if capture::MAGNIFIER_SUPPORTED {
