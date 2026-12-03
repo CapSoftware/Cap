@@ -58,9 +58,14 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
         let codes = vn::DetectBarcodesRequest::new();
         let text_request: &vn::Request = &text;
         let codes_request: &vn::Request = &codes;
+        let started = std::time::Instant::now();
         handler
             .perform(&ns::Array::from_slice(&[text_request, codes_request]))
             .map_err(|error| format!("Text recognition failed: {error}"))?;
+        tracing::info!(
+            perform_ms = started.elapsed().as_millis() as u64,
+            "text capture vision requests done"
+        );
 
         let mut found = Recognized::default();
         if let Some(results) = text.results() {
