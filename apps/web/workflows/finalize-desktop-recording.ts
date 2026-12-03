@@ -83,6 +83,8 @@ type DesktopSegmentsOutputUpload =
 	  };
 
 const COMPLETION_POLL_INTERVAL_MS = 15_000;
+const COMPLETION_POLL_FAST_INTERVAL_MS = 2_000;
+const COMPLETION_POLL_MEDIUM_INTERVAL_MS = 5_000;
 const IMMUTABLE_MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const ATTEMPT_MAX_DURATION_MS = 6 * 60 * 60 * 1_000;
 const PRESIGNED_EXPIRES_SECONDS = 6 * 60 * 60;
@@ -176,8 +178,9 @@ export async function finalizeDesktopRecordingWorkflow(
 			}
 			const deadline = new Date(Date.now() + ATTEMPT_MAX_DURATION_MS);
 			const jobId = started;
+			let completionPollIntervalMs = COMPLETION_POLL_FAST_INTERVAL_MS;
 			for (;;) {
-				await sleep(COMPLETION_POLL_INTERVAL_MS);
+				await sleep(completionPollIntervalMs);
 				const status = await pollDesktopRecordingAttempt({
 					videoId: attempt.videoId,
 					generation: attempt.generation,
@@ -189,7 +192,13 @@ export async function finalizeDesktopRecordingWorkflow(
 					completedJobId = jobId;
 					break processing;
 				}
-				if (status === "waiting") continue;
+				if (status === "waiting") {
+					completionPollIntervalMs =
+						completionPollIntervalMs === COMPLETION_POLL_FAST_INTERVAL_MS
+							? COMPLETION_POLL_MEDIUM_INTERVAL_MS
+							: COMPLETION_POLL_INTERVAL_MS;
+					continue;
+				}
 				if (status === "retry") break;
 				return { success: false, jobId, reason: status };
 			}

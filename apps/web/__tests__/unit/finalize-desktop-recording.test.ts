@@ -294,6 +294,26 @@ beforeEach(() => {
 	vi.stubGlobal("fetch", mocks.fetch);
 });
 
+describe("desktop completion polling", () => {
+	it("backs off from fast completion polling to the steady interval", async () => {
+		let polls = 0;
+		withCurrent({ leaseExpiresAt: null });
+		mocks.observe.mockImplementation(async () => {
+			polls++;
+			if (polls < 3) return { status: "active", delivered: false };
+			withCurrent({ state: "verified" });
+			return { status: "terminal", delivered: true };
+		});
+		const result = await finalizeDesktopRecordingWorkflow({
+			videoId,
+			userId,
+			generation: fixture.generation,
+		});
+		expect(result).toMatchObject({ success: true, jobId: "remote-job" });
+		expect(mocks.sleep.mock.calls).toEqual([[2_000], [5_000], [15_000]]);
+	});
+});
+
 describe("durable post-publication transcription enqueue", () => {
 	it.each(["returned failure", "thrown failure"])(
 		"retries %s without creating another media attempt",
@@ -317,7 +337,7 @@ describe("durable post-publication transcription enqueue", () => {
 			expect(mocks.claim).toHaveBeenCalledOnce();
 			expect(mocks.retry).not.toHaveBeenCalled();
 			expect(current?.state).toBe("verified");
-			expect(mocks.sleep.mock.calls).toEqual([[15_000], [15_000]]);
+			expect(mocks.sleep.mock.calls).toEqual([[2_000], [15_000]]);
 		},
 	);
 
