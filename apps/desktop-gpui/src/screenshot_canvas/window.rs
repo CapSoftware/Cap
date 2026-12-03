@@ -158,17 +158,37 @@ pub(crate) fn grow_for_panel(window: &mut Window, cx: &mut gpui::App) {
     #[cfg(target_os = "macos")]
     if let Some(native) = crate::platform::native_window(window) {
         let (x, y, width, height) = crate::platform::window_frame(&native);
-        let grow = f64::from(PANEL_WINDOW_HEIGHT) - height;
+        let visible = crate::platform::window_visible_frame(&native);
+        let (new_y, new_height) = panel_frame(y, height, f64::from(PANEL_WINDOW_HEIGHT), visible);
         // `setFrame:` re-enters gpui's window callbacks, so it runs from a
         // fresh run-loop turn with no app borrow held.
         cx.spawn(async move |_| {
-            crate::platform::set_window_frame(&native, x, y - grow, width, height + grow);
+            crate::platform::set_window_frame(&native, x, new_y, width, new_height);
         })
         .detach();
         return;
     }
     let _ = cx;
     window.resize(gpui::size(size.width, gpui::px(PANEL_WINDOW_HEIGHT)));
+}
+
+/// The grown window in AppKit coordinates (origin at the bottom): the top
+/// stays put, and the window stays inside the screen's visible frame, moving
+/// up or stopping short when the Dock or the screen edge is in the way.
+pub fn panel_frame(y: f64, height: f64, target: f64, visible: Option<(f64, f64, f64, f64)>) -> (f64, f64) {
+    let top = y + height;
+    let Some((_, visible_y, _, visible_height)) = visible else {
+        return (top - target, target);
+    };
+    let height = target.min(visible_height);
+    let mut bottom = top - height;
+    if bottom < visible_y {
+        bottom = visible_y;
+    }
+    if bottom + height > visible_y + visible_height {
+        bottom = visible_y + visible_height - height;
+    }
+    (bottom, height)
 }
 
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
@@ -200,6 +220,17 @@ pub fn opening_size_for(bundle: &std::path::Path) -> Option<gpui::Size<gpui::Pix
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_panel_grows_down_but_stays_above_the_dock() {
+        // Room below: the top stays and the window grows down to 875.
+        assert_eq!(super::panel_frame(500., 504., 875., Some((0., 78., 1920., 972.))), (129., 875.));
+        // A 1080 pt display with a Dock: the bottom stops at the Dock and the
+        // window moves up instead.
+        assert_eq!(super::panel_frame(312., 504., 875., Some((0., 78., 1920., 972.))), (78., 875.));
+        // Shorter than 875 to begin with: the window fills the visible height.
+        assert_eq!(super::panel_frame(200., 504., 875., Some((0., 50., 1280., 700.))), (50., 700.));
+    }
+
     #[test]
     fn a_600_by_300_shot_opens_at_the_reference_size() {
         assert_eq!(super::opening_size((600., 300.)), (990., 504.));
