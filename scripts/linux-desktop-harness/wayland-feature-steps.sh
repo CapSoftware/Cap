@@ -105,6 +105,12 @@ if want freeze; then
       stop
       continue
     fi
+    if [[ $kde == yes ]]; then
+      placed=$(kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass)).map(w => [w.caption, w.output ? w.output.name : '', w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width])")
+    else
+      placed=$(shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '')).map(w => [w.get_title(), w.get_monitor(), w.get_frame_rect().x, w.get_frame_rect().y, w.get_frame_rect().width])")
+    fi
+    note "$name picker windows (title, monitor, x, y, width): $placed"
     # The desktop changes while the frozen picker is up.
     swapped=$(date -u +%Y-%m-%dT%H:%M:%S.%N)
     desktop_picture "$inverted"
@@ -245,15 +251,15 @@ if want text; then
   for kind in text qr; do
     area="280,290,700,90"
     [[ $kind == qr ]] && area="290,410,300,300"
-    printf 'placeholder' | timeout 5 wl-copy 2>>"$out/actions.log"
     # Capture Text arms the area picker; the harness area and start follow.
     launch "text-$kind" CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=area \
       CAP_GPUI_AUTO_AREA="$area" CAP_GPUI_AUTO_DISPLAY=0 CAP_GPUI_AUTO_RECORD_DELAY=1 \
-      CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000 CAP_GPUI_AUTO_HOTKEY=wait,screenshotText
+      CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000 CAP_GPUI_AUTO_HOTKEY=wait,screenshotText \
+      CAP_GPUI_AUTO_TEXT_LOG="$out/text-$kind.txt"
     if wait_log "text recognised" 40; then
       sleep 1
-      got=$(timeout 5 wl-paste --no-newline 2>>"$out/actions.log" | tr -s ' \n' ' ' | sed 's/ *$//')
-      note "text-$kind clipboard: $got"
+      got=$(tr -s ' \n' ' ' <"$out/text-$kind.txt" 2>/dev/null | sed 's/ *$//')
+      note "text-$kind recognised: $got"
       if [[ $kind == text ]]; then
         result text_cer "$(python3 -c 'import sys
 a, b = sys.argv[1], sys.argv[2]
@@ -271,6 +277,30 @@ print(f"{d[-1] / max(len(b), 1):.4f}")' "$got" "$want_text")"
     fi
     stop
   done
+  # The clipboard, after a person drags the area: GNOME Shell reads it back.
+  if [[ $kde == no ]]; then
+    pointer "move-to 100 600"
+    launch text-clipboard CAP_GPUI_AUTO_HOTKEY=wait,screenshotText
+    if wait_log "overlays opened" 30; then
+      sleep 1.5
+      pointer "drag 280 290 980 380"
+      if wait_log "text recognised" 30; then
+        sleep 1
+        gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+          --method org.gnome.Shell.Eval "imports.gi.St.Clipboard.get_default().get_text(imports.gi.St.ClipboardType.CLIPBOARD, (_, text) => { global._capClip = text || ''; })" \
+          >/dev/null 2>&1
+        sleep 1
+        clip=$(shell_json "global._capClip || ''" | tr -s ' \n' ' ' | sed 's/ *$//')
+        note "text clipboard: $clip"
+        result text_clipboard "$([[ -n $clip && $clip != placeholder ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo empty)"
+      else
+        result text_clipboard not-recognised
+      fi
+    else
+      result text_clipboard no-picker
+    fi
+    stop
+  fi
   desktop_picture "$coded"
 fi
 

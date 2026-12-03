@@ -23,10 +23,12 @@ pub fn set_click_through(window: &mut Window, click_through: bool) -> bool {
         return true;
     }
     let Some(surface) = window.wayland_surface() else {
+        tracing::info!("click-through: the window has neither an X11 window nor a Wayland surface");
         return false;
     };
     if click_through {
         let Some(region) = empty_region(&surface) else {
+            tracing::info!("click-through: no Wayland region to set");
             return false;
         };
         surface.set_input_region(Some(&region));
@@ -37,6 +39,7 @@ pub fn set_click_through(window: &mut Window, click_through: bool) -> bool {
     // The region is applied with the surface's next commit, which the next
     // frame makes.
     window.refresh();
+    tracing::info!(click_through, "click-through set on the Wayland surface");
     true
 }
 

@@ -597,6 +597,14 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
 }
 
 pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
+    // `CAP_GPUI_AUTO_TEXT_LOG=<file>` (debug builds): the harness reads what
+    // was recognised where it cannot read the clipboard.
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("CAP_GPUI_AUTO_TEXT_LOG")
+        && let Err(error) = std::fs::write(&path, clip.text())
+    {
+        tracing::warn!(%error, "CAP_GPUI_AUTO_TEXT_LOG not written");
+    }
     #[cfg(target_os = "macos")]
     if let Clip::Link(link) | Clip::CodeLink(link) = clip {
         return write_link(link);

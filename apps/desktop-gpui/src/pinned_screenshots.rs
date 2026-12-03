@@ -59,14 +59,14 @@ pub fn available() -> bool {
 
 /// How a pin's window lives on Wayland.
 #[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum WaylandPin {
     /// X11, where the pin places its own window.
     #[default]
     No,
     /// A layer-shell overlay, placed by its margins from its display's
-    /// top-left corner.
-    Layer,
+    /// top-left corner (in global points; a Wayland window cannot ask).
+    Layer { display: (f32, f32) },
     /// A normal window: the desktop places it, and moves it for a drag.
     Window,
 }
@@ -848,11 +848,10 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
     let mut wayland = WaylandPin::No;
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal() {
-        let display_bounds = display_id
-            .and_then(|id| cx.find_display(id))
-            .or_else(|| cx.primary_display())
-            .map(|display| display.bounds());
-        if let Some(display_bounds) = display_bounds {
+        // gpui has no global display positions on Wayland: the area is the
+        // display's own bounds from the compositor's layout.
+        let display_bounds = area;
+        {
             let view_png = png.clone();
             let layer = cx.open_window(
                 WindowOptions {
@@ -875,7 +874,12 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             );
             match layer {
                 Ok(handle) => {
-                    wayland = WaylandPin::Layer;
+                    wayland = WaylandPin::Layer {
+                        display: (
+                            f32::from(display_bounds.origin.x),
+                            f32::from(display_bounds.origin.y),
+                        ),
+                    };
                     return finish_open(id, handle, png, zoom, wayland, cx);
                 }
                 Err(error) => {
@@ -937,9 +941,12 @@ fn finish_open(
     cx: &mut App,
 ) {
     #[cfg(target_os = "linux")]
-    handle
-        .update(cx, |view, _, _| view.wayland = wayland)
-        .ok();
+    {
+        tracing::info!(id, ?wayland, "pin window");
+        handle
+            .update(cx, |view, _, _| view.wayland = wayland)
+            .ok();
+    }
     let hidden = {
         let pins = pins(cx);
         pins.entries.push(PinEntry {
@@ -1615,15 +1622,15 @@ impl PinView {
                 WaylandPin::No => {
                     platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
                 }
-                WaylandPin::Layer => {
-                    if let Some(display) = window.display(cx) {
-                        let corner = display.bounds().origin;
-                        window.set_layer_shell_margin(
-                            (origin.1 - f32::from(corner.y)).round() as i32,
-                            0,
-                            0,
-                            (origin.0 - f32::from(corner.x)).round() as i32,
-                        );
+                WaylandPin::Layer { display } => {
+                    let moved = window.set_layer_shell_margin(
+                        (origin.1 - display.1).round() as i32,
+                        0,
+                        0,
+                        (origin.0 - display.0).round() as i32,
+                    );
+                    if !moved {
+                        tracing::warn!("the pin's layer surface did not take its margins");
                     }
                     window.resize(size(px(width), px(height)));
                 }

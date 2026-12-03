@@ -848,7 +848,7 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
     cx.defer(move |cx| {
         for handle in handles {
             if !set_click_through(handle.into(), click_through, cx) {
-                tracing::debug!("this platform keeps the countdown overlay clickable");
+                tracing::info!("this platform keeps the countdown overlay clickable");
             }
         }
     });
