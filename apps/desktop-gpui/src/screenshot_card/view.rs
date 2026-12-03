@@ -933,9 +933,12 @@ impl Render for CardView {
         let slid_in = frozen_down
             || hiding_since
                 .is_some_and(|since| reduce || anim::progress(since, now, anim::HIDE) >= 1.);
+        // From this window's own place: once the tab's window has opened, the
+        // stack's stored placement is the tab's, not this window's.
+        let here = window.bounds().origin;
         let tab_here = slid_in.then_some(placed).flatten().map(|placed| {
             let tab = layout::tab_bounds(placed.work_area, card_layout.2, card_layout.0);
-            (tab.origin - placed.bounds.origin, tab.size)
+            (tab.origin - here, tab.size)
         });
         let veil = match hiding_since {
             Some(since) if !reduce => {
