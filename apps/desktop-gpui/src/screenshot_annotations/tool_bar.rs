@@ -905,6 +905,11 @@ impl ScreenshotEditorWindow {
                 self.annotation_state.favorites_full = false;
                 self.annotation_state.counter_size_open = false;
                 self.annotation_state.tools.refresh_settings();
+                // Another editor may have changed the saved colours since this one loaded them.
+                self.annotation_state.tools_saved.insert(
+                    tools::keys::FAVORITES.into(),
+                    serde_json::Value::from(self.annotation_state.tools.favorites.clone()),
+                );
                 if popover == ToolPopover::Color
                     && let Some(input) = self.annotation_state.hex_input.clone()
                 {

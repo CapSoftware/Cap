@@ -463,6 +463,7 @@ impl ToolSettings {
 
     pub fn refresh_settings(&mut self) {
         let stored = Self::load();
+        self.favorites = stored.favorites;
         self.inverse_arrow = stored.inverse_arrow;
         self.smooth_drawing = stored.smooth_drawing;
         self.draw_shadow = stored.draw_shadow;
