@@ -2279,6 +2279,35 @@ impl SettingsWindow {
         .detach();
     }
 
+    pub(crate) fn render_url_api(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.section(
+            tr::url_api::settings::title(),
+            None,
+            None,
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::url_api::settings::label(),
+                    Some(tr::url_api::settings::description()),
+                    self.toggle(
+                        "url-scheme-api",
+                        tr::url_api::settings::label(),
+                        crate::url_api::allowed(),
+                        cx,
+                        |_, cx| {
+                            if !crate::url_api::set_allowed(!crate::url_api::allowed()) {
+                                tracing::warn!("saving the URL scheme API switch failed");
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .into_any_element(),
+                )])
+                .into_any_element(),
+            ],
+        )
+        .into_any_element()
+    }
+
     /// The demo hook types into the search field.
     #[cfg(debug_assertions)]
     pub(crate) fn demo_search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {

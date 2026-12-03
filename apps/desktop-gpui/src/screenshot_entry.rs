@@ -602,17 +602,17 @@ mod tests {
             labels,
             [
                 vec![
-                    "Capture Area",
-                    "Capture Previous Area",
-                    "Capture Fullscreen",
-                    "Capture Window",
-                    "Self-Timer",
+                    "Capture area",
+                    "Capture previous area",
+                    "Capture fullscreen",
+                    "Capture window",
+                    "Self-timer",
                 ],
                 vec![
-                    "Capture Area & Copy to Clipboard",
-                    "Capture Area & Save",
-                    "Capture Area & Annotate",
-                    "Capture Area & Pin to the Screen",
+                    "Capture area & copy to clipboard",
+                    "Capture area & save",
+                    "Capture area & annotate",
+                    "Capture area & pin to the screen",
                 ],
             ]
         );

@@ -1,11 +1,12 @@
-//! The screenshot block of the menu bar menu: the capture rows, then
-//! desktop icons, open and pin, then capture history. It sits under the
-//! recording rows and replaces their "Take a Screenshot" row, which
-//! Capture Fullscreen now covers.
+//! The screenshot block of the menu bar menu, in the reference's layout: the
+//! capture rows with Cap's Record Display / Window / Area closing that group,
+//! then desktop icons, open and pin, then capture history. It replaces the
+//! mode-dependent capture rows and "Take a Screenshot".
 
 use gpui::App;
 
 use super::{Entry, TrayItem, menu_icon};
+use crate::main_window::{Mode, TargetType};
 use crate::screenshot_entry::{self, MENU_CAPTURE, MENU_TOOLS, ShotAction};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,7 +39,8 @@ impl ShotMenu {
 /// The raster Windows draws for a row; macOS draws [`symbol`].
 fn icon(action: ShotAction) -> Option<&'static str> {
     match action {
-        ShotAction::Area | ShotAction::PreviousArea | ShotAction::AllInOne => Some("area"),
+        ShotAction::Area | ShotAction::AllInOne => Some("area"),
+        ShotAction::PreviousArea => Some("previous-area"),
         ShotAction::Fullscreen => Some("display"),
         ShotAction::Window => Some("window"),
         ShotAction::SelfTimer | ShotAction::Scrolling | ShotAction::Text => Some("screenshot"),
@@ -47,16 +49,17 @@ fn icon(action: ShotAction) -> Option<&'static str> {
     }
 }
 
+/// The SF Symbol for a row on macOS, or `None` where Cap draws its own glyph.
 #[cfg(target_os = "macos")]
-pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
-    match action {
+pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> Option<&'static str> {
+    Some(match action {
         ShotAction::AllInOne => "1.circle",
         ShotAction::Area
         | ShotAction::AreaCopy
         | ShotAction::AreaSave
         | ShotAction::AreaAnnotate
         | ShotAction::AreaPin => "viewfinder",
-        ShotAction::PreviousArea => "arrow.clockwise.circle",
+        ShotAction::PreviousArea => return None,
         ShotAction::Fullscreen => "display",
         ShotAction::Window => "macwindow",
         ShotAction::Scrolling => "arrow.down",
@@ -69,7 +72,7 @@ pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> &'static str {
         ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => {
             "clock.arrow.circlepath"
         }
-    }
+    })
 }
 
 fn row(action: ShotAction, menu: &ShotMenu) -> Entry {
@@ -105,29 +108,56 @@ pub fn entries(menu: &ShotMenu) -> Vec<Entry> {
     entries
 }
 
-/// Drop the old "Take a Screenshot" row and put the block, closed by a
-/// separator, right after the recording rows: before the Notes rows and
-/// Previous, which the Notes block also lands in front of.
+fn is_mode_row(entry: &Entry) -> bool {
+    matches!(
+        entry,
+        Entry::Item {
+            item: Some(
+                TrayItem::RecordDisplay
+                    | TrayItem::RecordWindow
+                    | TrayItem::RecordArea
+                    | TrayItem::ScreenshotDisplay
+                    | TrayItem::ScreenshotWindow
+                    | TrayItem::ScreenshotArea
+                    | TrayItem::TakeScreenshot
+            ),
+            ..
+        }
+    )
+}
+
+/// Put the block where the mode's capture rows were. Those rows (and "Take a
+/// Screenshot", which Capture Fullscreen covers) leave; Record Display,
+/// Window and Area close the block's capture group whatever the mode, where
+/// the reference has its Record Screen row, so no action is listed twice.
 pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
     if block.is_empty() {
         return;
     }
-    entries.retain(|entry| {
-        !matches!(
-            entry,
-            Entry::Item {
-                item: Some(TrayItem::TakeScreenshot),
-                ..
-            }
-        )
-    });
     let previous = crate::i18n::tr::tray::previous();
     let at = entries
         .iter()
-        .position(|entry| matches!(entry, Entry::Submenu { title, .. } if title == previous))
+        .position(is_mode_row)
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Submenu { title, .. } if title == previous))
+        })
         .unwrap_or(entries.len());
+    let had_mode_rows = entries.iter().any(is_mode_row);
+    entries.retain(|entry| !is_mode_row(entry));
+
     let mut block = block;
-    block.push(Entry::Separator);
+    let captures_end = block
+        .iter()
+        .position(|entry| matches!(entry, Entry::Separator))
+        .unwrap_or(block.len());
+    let recording = [TargetType::Display, TargetType::Window, TargetType::Area]
+        .map(|target| super::capture_entry(target, Mode::Studio));
+    block.splice(captures_end..captures_end, recording);
+    if !had_mode_rows {
+        block.push(Entry::Separator);
+    }
     entries.splice(at..at, block);
 }
 
@@ -234,26 +264,56 @@ mod tests {
         assert!(!titles.iter().any(|title| title == "Hide Desktop Icons"));
     }
 
-    /// The block replaces "Take a Screenshot" and sits between the recording
-    /// rows and Previous, ahead of the Notes rows; every other row stays.
-    #[test]
-    fn the_block_sits_under_the_recording_rows() {
-        let mut menu = super::super::build_menu(Mode::Studio, &[], "0.1.0");
-        let before = titles(&menu);
-        insert(&mut menu, entries(&ShotMenu::everything()));
-        let after = titles(&menu);
-        let area = after.iter().position(|title| title == "Record Area").unwrap();
-        assert_eq!(after[area + 1], "-");
-        assert_eq!(after[area + 2], "All-In-One");
-        let previous = after.iter().position(|title| title == "Previous").unwrap();
-        assert_eq!(after[previous - 1], "-");
-        assert_eq!(after[previous - 2], "Capture History...");
-        assert!(!after.iter().any(|title| title == "Take a Screenshot"));
-        let kept: Vec<_> = before
+    fn mode_rows(entries: &[Entry]) -> Vec<TrayItem> {
+        entries
             .iter()
-            .filter(|title| *title != "Take a Screenshot")
-            .collect();
-        assert!(kept.iter().all(|title| after.contains(title)));
+            .filter_map(|entry| match entry {
+                Entry::Item {
+                    item: Some(item), ..
+                } if is_mode_row(entry) => Some(item.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The block replaces the mode's capture rows in every mode: Record
+    /// Display / Window / Area close the capture group, nothing is listed
+    /// twice, and the rows after it (Notes, Previous, Settings) stay.
+    #[test]
+    fn the_block_takes_the_place_of_the_mode_rows() {
+        for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
+            let mut menu = super::super::build_menu(mode, &[], "0.1.0");
+            insert(&mut menu, entries(&ShotMenu::everything()));
+            let titles = titles(&menu);
+            let text = titles
+                .iter()
+                .position(|title| title == "Capture Text (OCR)")
+                .unwrap();
+            assert_eq!(
+                &titles[text + 1..text + 5],
+                &["Record Display", "Record Window", "Record Area", "-"],
+                "{mode:?}"
+            );
+            assert_eq!(
+                mode_rows(&menu),
+                vec![
+                    TrayItem::RecordDisplay,
+                    TrayItem::RecordWindow,
+                    TrayItem::RecordArea
+                ],
+                "{mode:?}"
+            );
+            assert!(!titles.iter().any(|title| title.starts_with("Screenshot ")));
+            assert!(!titles.iter().any(|title| title == "Take a Screenshot"));
+            let all_in_one = titles.iter().position(|title| title == "All-In-One").unwrap();
+            assert_eq!(titles[all_in_one - 1], "-");
+            let previous = titles.iter().position(|title| title == "Previous").unwrap();
+            assert_eq!(titles[previous - 1], "-");
+            assert_eq!(titles[previous - 2], "Capture History...");
+            assert!(titles.iter().any(|title| title == "Settings..."));
+        }
+        let mut menu = super::super::build_menu(Mode::Studio, &[], "0.1.0");
+        insert(&mut menu, entries(&ShotMenu::everything()));
         let mut meeting = menu.clone();
         super::super::meetings::insert(
             &mut meeting,
@@ -287,7 +347,10 @@ mod tests {
     fn every_row_symbol_exists_on_this_macos() {
         for action in crate::screenshot_entry::ALL {
             for hidden in [false, true] {
-                let symbol = symbol(action, hidden);
+                let Some(symbol) = symbol(action, hidden) else {
+                    assert!(icon(action).and_then(menu_icon).is_some(), "{action:?}");
+                    continue;
+                };
                 assert!(
                     super::super::mac::row_image(symbol).is_some(),
                     "{symbol} has no image"

@@ -102,7 +102,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_display(), "Screenshot Display".into()),
         (tr::tray::screenshot_window(), "Screenshot Window".into()),
         (tr::tray::select_mode(), "Select Mode".into()),
-        (tr::tray::settings(), "Settings".into()),
+        (tr::tray::settings(), "Settings...".into()),
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
         (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
@@ -534,6 +534,7 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
                 && !key.starts_with("shot_entry.")
+                && !key.starts_with("url_api.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,

@@ -84,7 +84,7 @@ screenshot_area = "Capturar área"
 screenshot_display = "Capturar pantalla"
 screenshot_window = "Capturar ventana"
 select_mode = "Seleccionar modo"
-settings = "Ajustes"
+settings = "Ajustes..."
 streaming_mode = "Modo streaming"
 take_screenshot = "Hacer una captura de pantalla"
 tooltip_recording = "Cap - Detener grabación"
@@ -4775,3 +4775,14 @@ two = "2.  Abre el panel **Teclado** y haz clic en **Funciones rápidas de tecla
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."
 set_up = "Configurar"
 title = "¿Usar Cap para tus capturas de pantalla?"
+
+[url_api.prompt]
+allow = "Abrir y permitir"
+deny = "No permitir"
+message = "Cap ha recibido una solicitud de comando de una app externa:\n\n«{command}»\n\n¿Quieres permitir que apps de terceros ejecuten comandos y accedan a tu pantalla?"
+title = "Una app externa quiere controlar Cap"
+
+[url_api.settings]
+description = "Desactiva esta opción para impedir que apps externas controlen Cap mediante la API de esquema de URL."
+label = "Permitir la API de esquema de URL"
+title = "API"
