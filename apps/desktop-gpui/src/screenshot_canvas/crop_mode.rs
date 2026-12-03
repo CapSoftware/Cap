@@ -1291,6 +1291,7 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-canvas-image-size-flatten")
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
@@ -1394,7 +1395,7 @@ impl ScreenshotEditorWindow {
                                                 ),
                                             ))),
                                     )
-                                    .child(div().pl(px(72.)).child(checkbox)),
+                                    .child(div().w_full().pl(px(72.)).child(checkbox)),
                             )
                             .child(div().h(px(1.)).w_full().bg(theme.gray_4))
                             .child(
