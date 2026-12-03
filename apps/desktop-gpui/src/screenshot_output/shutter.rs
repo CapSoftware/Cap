@@ -280,15 +280,18 @@ fn read_aiff(bytes: &[u8]) -> Option<Clip> {
     })
 }
 
-/// The output every screenshot sound plays through, kept open while sounds
-/// keep coming: the picker opens it, so the shutter does not wait on a device,
-/// and the card's Copy and Save and text recognition right after reuse it.
+/// The output every screenshot sound plays through. The picker opens it, so
+/// the shutter does not wait on a device, and a sound right after reuses it.
+/// A running output keeps the audio device busy, so it closes a few seconds
+/// after its last sound.
 static OUTPUT: std::sync::Mutex<OutputSlot> = std::sync::Mutex::new(None);
 type OutputSlot = Option<(u64, std::sync::mpsc::Sender<Cue>)>;
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How long the output stays open after its last sound, or with a picker up.
-const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a picker's output waits for the shutter.
+const PICKER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long the output stays open after its last sound has played.
+const TAIL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Opens the output as a screenshot picker appears.
 pub fn prime_shutter() {
@@ -365,13 +368,21 @@ fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
     #[cfg(target_os = "macos")]
     let _ = system_shutter();
     tracing::info!("screenshot sound output open");
-    let mut playing_until = std::time::Instant::now();
+    let opened_at = std::time::Instant::now();
+    let mut playing_until = opened_at;
+    let mut played = false;
     loop {
-        match cues.recv_timeout(IDLE) {
+        let close_at = if played {
+            playing_until + TAIL
+        } else {
+            opened_at + PICKER_WAIT
+        };
+        match cues.recv_timeout(close_at.saturating_duration_since(std::time::Instant::now())) {
             Ok(cue) => match start(&handle, cue) {
                 Ok(length) => {
                     tracing::info!(?cue, "screenshot sound plays");
                     playing_until = playing_until.max(std::time::Instant::now() + length);
+                    played = true;
                 }
                 Err(error) => tracing::warn!(?cue, %error, "screenshot sound unavailable"),
             },
