@@ -500,10 +500,17 @@ pub fn size_of(annotation: &Annotation) -> Option<f64> {
     }
 }
 
-/// Snaps a drag to the nearest 45° keeping its length.
+/// Snaps a pen leg keeping its length: to a diagonal within 15° of one,
+/// otherwise to the nearest axis (a −27° leg goes flat).
 pub fn snap_angle(dx: f64, dy: f64) -> (f64, f64) {
-    let quarter = std::f64::consts::FRAC_PI_4;
-    let angle = (dy.atan2(dx) / quarter).round() * quarter;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let raw = dy.atan2(dx);
+    let diagonal = ((raw - FRAC_PI_4) / FRAC_PI_2).round() * FRAC_PI_2 + FRAC_PI_4;
+    let angle = if (raw - diagonal).abs() <= 15f64.to_radians() {
+        diagonal
+    } else {
+        (raw / FRAC_PI_2).round() * FRAC_PI_2
+    };
     let length = dx.hypot(dy);
     (angle.cos() * length, angle.sin() * length)
 }
