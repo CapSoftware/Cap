@@ -63,11 +63,14 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: ./scripts/build-desktop-binaries.sh "$TARGET"
 
+      # A test build carries no updater files, so it needs no updater key.
       - name: Build Cap
         shell: bash
         env:
           CI: false
-        run: node scripts/bundle-gpui.mjs "$TARGET" --bundles app
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/test-app.conf.json"
+          node scripts/bundle-gpui.mjs "$TARGET" --bundles app --config "$RUNNER_TEMP/test-app.conf.json"
 
       - name: Sign ad hoc and zip
         shell: bash
