@@ -884,6 +884,10 @@ impl Render for CardView {
         div()
             .id("screenshot-card-stack")
             .size_full()
+            // A press anywhere on the stack is a click outside the preview.
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.update_stack(cx, |stack, cx| stack.close_preview(cx));
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 let at = window.bounds().origin + event.position;
                 this.model.update(cx, |stack, _| stack.pointer_moved(at));

@@ -1041,7 +1041,7 @@ impl Stack {
             let due = Instant::now() + anim::TOOLTIP_DELAY;
             self.tip_pending = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(anim::TOOLTIP_DELAY - anim::TOOLTIP_OPEN_EARLY)
+                    .timer(anim::TOOLTIP_DELAY.saturating_sub(anim::TOOLTIP_OPEN_EARLY))
                     .await;
                 this.update(cx, |stack, cx| stack.show_tip(&key, tip, due, cx)).ok();
             }));
@@ -1392,12 +1392,24 @@ impl Stack {
         let Some(index) = self.cards.iter().position(|card| card.id == id) else {
             return;
         };
-        let card = self.cards.remove(index);
-        if card.visible {
-            tracing::info!(id, "screenshot card closed");
-            self.closed.push(card.png.clone());
+        if self.cards[index].saving {
+            // Off screen, but still counted as work in flight until its save
+            // lands; `drop_if_spent` lets it go then.
+            let card = &mut self.cards[index];
+            if card.visible {
+                tracing::info!(id, "screenshot card closed while saving");
+                card.visible = false;
+                let png = card.png.clone();
+                self.closed.push(png);
+            }
+        } else {
+            let card = self.cards.remove(index);
+            if card.visible {
+                tracing::info!(id, "screenshot card closed");
+                self.closed.push(card.png.clone());
+            }
+            forget_thumbnails(&card);
         }
-        forget_thumbnails(&card);
         if self.hovered == Some(id) {
             self.release_keys(cx);
         }
@@ -1763,11 +1775,13 @@ impl Stack {
     /// A card kept only to run After Capture jobs, with "Show card" off,
     /// goes once none of them is running.
     fn drop_if_spent(&mut self, id: u64, cx: &mut Context<Self>) {
-        let before = self.cards.len();
-        self.cards.retain(|card| {
-            card.id != id || card.visible || card.state.is_busy() || card.saving
-        });
-        if self.cards.len() != before {
+        let spent = self
+            .cards
+            .iter()
+            .position(|card| card.id == id && !card.visible && !card.state.is_busy() && !card.saving);
+        if let Some(index) = spent {
+            let card = self.cards.remove(index);
+            forget_thumbnails(&card);
             cx.notify();
         }
     }
