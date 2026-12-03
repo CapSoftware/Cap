@@ -925,6 +925,10 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
+    );
 }
 
 #[test]

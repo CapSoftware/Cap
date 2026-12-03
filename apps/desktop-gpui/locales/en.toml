@@ -4747,3 +4747,4 @@ rectangle = "Rectangle"
 redact = "Redact"
 spotlight = "Spotlight"
 text_tool = "Text"
+with_key = { text = "{action} ({key})", context = "Tooltip on a screenshot editor tool: the tool name, then its key, for example Rectangle (R)." }

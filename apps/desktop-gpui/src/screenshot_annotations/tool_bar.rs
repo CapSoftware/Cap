@@ -1,5 +1,5 @@
 use cap_project::{ArrowStyle, CounterStyle, RedactStyle, SpotlightShape, TextStyle};
-use gpui::SharedString;
+use gpui::{Render, SharedString};
 
 use super::*;
 use crate::screenshot_tools::{self as tools, Control, ToolSettings};
@@ -546,6 +546,11 @@ impl ScreenshotEditorWindow {
             }
             return false;
         }
+        if !modifiers.alt
+            && let Some(offset) = tools::nudge(key, modifiers.shift)
+        {
+            return self.nudge_selected_annotation(offset, window, cx);
+        }
         if modifiers.alt || modifiers.function {
             return false;
         }
@@ -577,6 +582,34 @@ impl ScreenshotEditorWindow {
             .unwrap_or_else(|| self.annotation_state.tools.size_for(tool));
         let value = tools::step_size(ToolSettings::step_sizes(tool), current, up);
         self.set_tool_size(value, window, cx);
+        true
+    }
+
+    fn nudge_selected_annotation(
+        &mut self,
+        (dx, dy): (f64, f64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.selected_annotation.clone() else {
+            return false;
+        };
+        let rect = self.annotation_image_rect();
+        let Some(annotation) = self.annotation_mut(&id) else {
+            return false;
+        };
+        annotation.x += dx;
+        annotation.y += dy;
+        if annotation.annotation_type == AnnotationType::Mask {
+            annotation.x =
+                clamp_value(annotation.x, rect.x, rect.x + rect.width - annotation.width);
+            annotation.y = clamp_value(
+                annotation.y,
+                rect.y,
+                rect.y + rect.height - annotation.height,
+            );
+        }
+        self.commit_annotations(window, cx);
         true
     }
 
@@ -631,9 +664,13 @@ impl ScreenshotEditorWindow {
                             } else {
                                 theme.gray_12.into()
                             }))
-                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
                             .tooltip(move |_window, cx| {
-                                ui::Tooltip::new(&theme, label).keys([key]).view(cx)
+                                ToolTooltip::view(
+                                    tr::screenshot_tools::tool::with_key(label, key),
+                                    theme,
+                                    cx,
+                                )
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -777,8 +814,8 @@ impl ScreenshotEditorWindow {
                         .text_color(theme.gray_10),
                 )
                 .when(!open, |this| {
-                    this.tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                        .tooltip(move |_window, cx| ui::Tooltip::new(&theme, tooltip).view(cx))
+                    this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                        .tooltip(move |_window, cx| ToolTooltip::view(tooltip, theme, cx))
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1007,10 +1044,13 @@ impl ScreenshotEditorWindow {
                                         theme.gray_12.into()
                                     }),
                             )
-                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
                             .tooltip(move |_window, cx| {
-                                ui::Tooltip::new(&theme, tr::screenshot_tools::control::lock_canvas())
-                                    .view(cx)
+                                ToolTooltip::view(
+                                    tr::screenshot_tools::control::lock_canvas(),
+                                    theme,
+                                    cx,
+                                )
                             })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 cx.stop_propagation();
@@ -1583,7 +1623,7 @@ impl ScreenshotEditorWindow {
                     .size(px(diameter))
                     .rounded_full()
                     .bg(if index == selected_index {
-                        gpui::white()
+                        emphasis(theme)
                     } else {
                         theme.gray_11.into()
                     })
@@ -1630,7 +1670,7 @@ impl ScreenshotEditorWindow {
                     .gap(px(28.))
                     .px(px(12.))
                     .child(svg().path(icon).size(px(28.)).text_color(if selected {
-                        gpui::white()
+                        emphasis(theme)
                     } else {
                         theme.gray_10.into()
                     }))
@@ -1751,7 +1791,7 @@ impl ScreenshotEditorWindow {
                     .gap(px(14.))
                     .px(px(8.))
                     .child(svg().path(icon).size(px(16.)).text_color(if selected {
-                        gpui::white()
+                        emphasis(theme)
                     } else {
                         theme.gray_10.into()
                     }))
@@ -1909,9 +1949,18 @@ impl ScreenshotEditorWindow {
     }
 }
 
+/// What marks the chosen entry in a menu: white on the dark popover, near-black on the light one.
+fn emphasis(theme: Theme) -> Hsla {
+    if theme.is_dark() {
+        gpui::white()
+    } else {
+        theme.gray_12.into()
+    }
+}
+
 fn line_sample(weight: f32, selected: bool, theme: Theme) -> AnyElement {
     let color: Hsla = if selected {
-        gpui::white()
+        emphasis(theme)
     } else {
         theme.gray_10.into()
     };
@@ -1990,5 +2039,56 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         };
         let _: () = msg_send![&*sampler, showSamplerWithSelectionHandler: &*handler];
         std::mem::forget(sampler);
+    }
+}
+
+struct ToolTooltip {
+    text: SharedString,
+    dark: bool,
+}
+
+impl ToolTooltip {
+    fn view(text: impl Into<SharedString>, theme: Theme, cx: &mut App) -> gpui::AnyView {
+        let text = text.into();
+        cx.new(|_| Self {
+            text,
+            dark: theme.is_dark(),
+        })
+        .into()
+    }
+}
+
+impl Render for ToolTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // gpui puts a tooltip at the pointer + (1, 1); the system one sits 3 pt left of it and
+        // 18 pt below.
+        let label = div()
+            .ml(px(-4.))
+            .border_1()
+            .whitespace_nowrap()
+            .font_weight(FontWeight::NORMAL)
+            .child(self.text.clone());
+        let label = if self.dark {
+            label
+                .px(px(7.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(gpui::rgb(0x353434))
+                .border_color(gpui::hsla(0., 0., 1., 0.12))
+                .text_size(px(12.5))
+                .line_height(px(16.))
+                .text_color(gpui::rgb(0xe9e8e9))
+        } else {
+            label
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(2.))
+                .bg(gpui::rgb(0xd8d9de))
+                .border_color(gpui::rgb(0xc2c3c8))
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(gpui::rgb(0x27272a))
+        };
+        div().pt(px(17.)).child(label)
     }
 }
