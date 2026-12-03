@@ -1,4 +1,5 @@
-//! Settings › General: "After capture" and "Screenshot card".
+//! Settings › General: "After Capture" and the Quick Access Overlay's
+//! appearance and behaviour.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -54,6 +55,23 @@ fn auto_close_action_label(action: AutoCloseAction) -> &'static str {
     match action {
         AutoCloseAction::SaveAndClose => tr::screenshot_card::settings::save_and_close(),
         AutoCloseAction::Close => tr::screenshot_card::settings::close(),
+    }
+}
+
+/// ⌥ (Alt elsewhere) on Save does the other choice, so the hint names
+/// whichever one that is.
+fn save_button_hint(button: SaveButton) -> &'static str {
+    match (button, cfg!(target_os = "macos")) {
+        (SaveButton::ExportLocation, true) => {
+            tr::screenshot_card::settings::save_button_description()
+        }
+        (SaveButton::ExportLocation, false) => {
+            tr::screenshot_card::settings::save_button_description_alt()
+        }
+        (SaveButton::Ask, true) => tr::screenshot_card::settings::save_button_description_ask(),
+        (SaveButton::Ask, false) => {
+            tr::screenshot_card::settings::save_button_description_ask_alt()
+        }
     }
 }
 
@@ -209,13 +227,16 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    pub(crate) fn render_screenshot_card(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Two sections, as the reference reads: where the overlay sits and how
+    /// big it is, then what it does, with closing and the Save button in a
+    /// group of their own.
+    pub(crate) fn render_screenshot_card(&self, cx: &mut Context<Self>) -> [gpui::AnyElement; 2] {
         let prefs = Settings::load().card;
         let auto_close = prefs.auto_close;
         let follow = prefs.follow_active_screen;
         let close_after_drag = prefs.close_after_drag;
         let close_after_upload = prefs.close_after_upload;
-        let mut rows = vec![
+        let appearance = vec![
             self.setting_row(
                 tr::screenshot_card::settings::position(),
                 None,
@@ -240,6 +261,8 @@ impl SettingsWindow {
                 .into_any_element(),
             ),
             self.render_card_size(prefs.size, cx),
+        ];
+        let mut behavior = vec![
             self.setting_row(
                 tr::screenshot_card::settings::auto_close(),
                 None,
@@ -254,74 +277,101 @@ impl SettingsWindow {
             ),
         ];
         // Shown either way, greyed out until auto-close is on.
-        rows.push(self.setting_row(
-            tr::screenshot_card::settings::auto_close_action(),
-            None,
-            self.select(
-                "screenshot-card-auto-close-action",
-                auto_close_action_label(prefs.auto_close_action),
-                MenuKind::ScreenshotCard(CardMenu::AutoCloseAction),
-                cx,
-            )
-            .disabled(!auto_close)
-            .into_any_element(),
-        ));
-        rows.push(self.setting_row(
-            tr::screenshot_card::settings::interval(),
-            None,
-            self.select(
-                "screenshot-card-interval",
-                interval_label(prefs.auto_close_secs),
-                MenuKind::ScreenshotCard(CardMenu::Interval),
-                cx,
-            )
-            .disabled(!auto_close)
-            .into_any_element(),
-        ));
-        if super::native::drag_supported() {
-            rows.push(self.setting_row(
-                tr::screenshot_card::settings::close_after_drag(),
-                Some(tr::screenshot_card::settings::close_after_drag_description()),
-                self.toggle(
-                    "screenshot-card-close-after-drag",
-                    tr::screenshot_card::settings::close_after_drag(),
-                    close_after_drag,
+        behavior.push(
+            self.setting_row(
+                tr::screenshot_card::settings::auto_close_action(),
+                None,
+                self.select(
+                    "screenshot-card-auto-close-action",
+                    auto_close_action_label(prefs.auto_close_action),
+                    MenuKind::ScreenshotCard(CardMenu::AutoCloseAction),
                     cx,
-                    move |this, cx| this.card_change(Change::CloseAfterDrag(!close_after_drag), cx),
+                )
+                .disabled(!auto_close)
+                .into_any_element(),
+            ),
+        );
+        behavior.push(
+            self.setting_row(
+                tr::screenshot_card::settings::interval(),
+                None,
+                self.select(
+                    "screenshot-card-interval",
+                    interval_label(prefs.auto_close_secs),
+                    MenuKind::ScreenshotCard(CardMenu::Interval),
+                    cx,
+                )
+                .disabled(!auto_close)
+                .into_any_element(),
+            ),
+        );
+        let mut closing = Vec::new();
+        if super::native::drag_supported() {
+            closing.push(
+                self.setting_row(
+                    tr::screenshot_card::settings::close_after_drag(),
+                    Some(tr::screenshot_card::settings::close_after_drag_description()),
+                    self.toggle(
+                        "screenshot-card-close-after-drag",
+                        tr::screenshot_card::settings::close_after_drag(),
+                        close_after_drag,
+                        cx,
+                        move |this, cx| {
+                            this.card_change(Change::CloseAfterDrag(!close_after_drag), cx)
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
+        closing.push(
+            self.setting_row(
+                tr::screenshot_card::settings::close_after_upload(),
+                None,
+                self.toggle(
+                    "screenshot-card-close-after-upload",
+                    tr::screenshot_card::settings::close_after_upload(),
+                    close_after_upload,
+                    cx,
+                    move |this, cx| {
+                        this.card_change(Change::CloseAfterUpload(!close_after_upload), cx)
+                    },
                 )
                 .into_any_element(),
-            ));
-        }
-        rows.push(self.setting_row(
-            tr::screenshot_card::settings::close_after_upload(),
-            None,
-            self.toggle(
-                "screenshot-card-close-after-upload",
-                tr::screenshot_card::settings::close_after_upload(),
-                close_after_upload,
-                cx,
-                move |this, cx| this.card_change(Change::CloseAfterUpload(!close_after_upload), cx),
+            ),
+        );
+        closing.push(
+            self.setting_row(
+                tr::screenshot_card::settings::save_button(),
+                Some(save_button_hint(prefs.save_button)),
+                self.select(
+                    "screenshot-card-save-button",
+                    save_button_label(prefs.save_button),
+                    MenuKind::ScreenshotCard(CardMenu::SaveButton),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        );
+        [
+            self.section(
+                tr::screenshot_card::settings::appearance_title(),
+                None,
+                None,
+                vec![self.rows(appearance).into_any_element()],
             )
             .into_any_element(),
-        ));
-        rows.push(self.setting_row(
-            tr::screenshot_card::settings::save_button(),
-            Some(tr::screenshot_card::settings::save_button_description()),
-            self.select(
-                "screenshot-card-save-button",
-                save_button_label(prefs.save_button),
-                MenuKind::ScreenshotCard(CardMenu::SaveButton),
-                cx,
+            self.section(
+                tr::screenshot_card::settings::behavior_title(),
+                None,
+                None,
+                vec![
+                    self.rows(behavior).into_any_element(),
+                    self.rows(closing).into_any_element(),
+                ],
             )
             .into_any_element(),
-        ));
-        self.section(
-            tr::screenshot_card::settings::title(),
-            Some(tr::screenshot_card::settings::description()),
-            None,
-            vec![self.rows(rows).into_any_element()],
-        )
-        .into_any_element()
+        ]
     }
 
     fn render_card_size(&self, size: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -356,9 +406,22 @@ impl SettingsWindow {
                 .tab_index(0)
                 .aria_label(tr::screenshot_card::settings::card_size())
                 .flex()
-                .items_center()
+                .flex_col()
                 .w(px(180.))
-                .child(slider)
+                .child(div().flex().items_center().child(slider))
+                // A dot under each of the five stops.
+                .child(div().relative().w_full().h(px(3.)).mt(px(2.)).children(
+                    (0..settings::SIZE_STEPS.len()).map(|stop| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(gpui::relative(size_fraction(stop)))
+                            .ml(px(-1.5))
+                            .size(px(3.))
+                            .rounded_full()
+                            .bg(theme.settings_muted())
+                    }),
+                ))
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                     let next = match event.keystroke.key.as_str() {
                         "left" | "down" => size.saturating_sub(1),
@@ -426,7 +489,9 @@ impl SettingsWindow {
                 .collect(),
             CardMenu::Interval => settings::AUTO_CLOSE_INTERVALS
                 .iter()
-                .map(|secs| ui::MenuItem::new(interval_label(*secs), *secs == prefs.auto_close_secs))
+                .map(|secs| {
+                    ui::MenuItem::new(interval_label(*secs), *secs == prefs.auto_close_secs)
+                })
                 .collect(),
             CardMenu::SaveButton => SAVE_BUTTONS
                 .iter()

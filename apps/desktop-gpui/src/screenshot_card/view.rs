@@ -394,6 +394,7 @@ impl CardView {
         &self,
         card: &CardSnapshot,
         newest: bool,
+        bottom: bool,
         layout: (f32, f32, settings::Side),
         motion: Motion,
         cx: &mut Context<Self>,
@@ -405,6 +406,7 @@ impl CardView {
             stack_y,
             leave_distance,
             below,
+            veil,
         } = motion;
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
@@ -694,6 +696,37 @@ impl CardView {
                         .border_color(Hsla::from(gpui::rgb(0x5990e6)).opacity(outline)),
                 )
             })
+            // Going into the tab: the cards frost over, and the bottom one
+            // shows the tab's chevron where the tab will be.
+            .when(veil > 0., |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(RADIUS))
+                        .bg(gpui::white().opacity(0.45 * veil)),
+                )
+                .when(bottom, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(layout::TAB_TUCK))
+                            .h(px(layout::TAB_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(veil)
+                            .child(
+                                svg()
+                                    .path("icons/chevron-up.svg")
+                                    .size(px(18.))
+                                    .text_color(gpui::black()),
+                            ),
+                    )
+                })
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let hovered = *hovered;
                 if !hovered && this.held == Some(id) {
@@ -879,16 +912,45 @@ impl Render for CardView {
         }
         let now = std::time::Instant::now();
         let reduce = cx.reduce_motion();
-        let (cards, fold_anim, leave_distance, distance, top_anchor, extend): (Vec<CardSnapshot>, _, _, _, _, _) = {
+        let (cards, fold_anim, leave_distance, distance, top_anchor, extend, placed) = {
             let stack = self.model.read(cx);
             (
-                stack.visible_cards().map(CardSnapshot::from).collect(),
+                stack
+                    .visible_cards()
+                    .map(CardSnapshot::from)
+                    .collect::<Vec<_>>(),
                 stack.fold_anim,
                 stack.leave_distance(),
                 stack.fold_distance,
                 stack.top_anchor || frozen_down,
                 stack.extend,
+                stack.placed,
             )
+        };
+        // Once the slide into the tab has run, this window draws the tab
+        // itself, so it is at rest the moment the slide ends instead of when
+        // the tab's own window first draws.
+        let hiding_since = match fold_anim {
+            Some((since, true)) => Some(since),
+            _ => None,
+        };
+        let slid_in = frozen_down
+            || hiding_since
+                .is_some_and(|since| reduce || anim::progress(since, now, anim::HIDE) >= 1.);
+        // From this window's own place: once the tab's window has opened, the
+        // stack's stored placement is the tab's, not this window's.
+        let here = window.bounds().origin;
+        let tab_here = slid_in.then_some(placed).flatten().map(|placed| {
+            let tab = layout::tab_bounds(placed.work_area, card_layout.2, card_layout.0);
+            (tab.origin - here, tab.size)
+        });
+        let veil = match hiding_since {
+            Some(since) if !reduce => {
+                anim::EASE_OUT.at(anim::progress(since, now, anim::HIDE_VEIL))
+            }
+            Some(_) => 1.,
+            None if frozen_down => 1.,
+            None => 0.,
         };
         // Sliding into the tab, or back out of it.
         let mut animating = false;
@@ -919,13 +981,16 @@ impl Render for CardView {
             stack_y,
             leave_distance,
             below: if top_anchor { extend } else { 0. },
+            veil,
         };
+        let last = cards.len().saturating_sub(1);
         let elements: Vec<AnyElement> = cards
             .iter()
             .enumerate()
+            .filter(|_| tab_here.is_none())
             .map(|(index, card)| {
                 let (element, moving) =
-                    self.render_card(card, index == 0, card_layout, motion, cx);
+                    self.render_card(card, index == 0, index == last, card_layout, motion, cx);
                 animating |= moving;
                 element
             })
@@ -983,6 +1048,17 @@ impl Render for CardView {
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
             .children(elements)
+            .when_some(tab_here, |this, (at, size)| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .w(size.width)
+                        .h(size.height)
+                        .child(self.render_tab(cx)),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1000,6 +1076,8 @@ struct Motion {
     leave_distance: f32,
     /// Room the window has grown below the stack for a fold.
     below: f32,
+    /// How far the cards have frosted over on their way into the tab.
+    veil: f32,
 }
 
 struct CardSnapshot {

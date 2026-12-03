@@ -3566,8 +3566,8 @@ impl SettingsWindow {
         sections.extend([
             self.render_recording(cx).into_any_element(),
             self.render_after_capture(cx),
-            self.render_screenshot_card(cx),
         ]);
+        sections.extend(self.render_screenshot_card(cx));
         // The reference's capture options follow Recording: Text Recognition,
         // All-In-One, then Pinned Screenshots.
         sections.extend(self.render_text_recognition(cx));
