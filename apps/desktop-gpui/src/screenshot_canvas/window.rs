@@ -206,12 +206,11 @@ pub fn panel_frame(y: f64, height: f64, target: f64, visible: Option<(f64, f64, 
 
 pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
     (
-        (image_points.0 + CANVAS_MARGIN * 2.)
-            .max(MIN_WINDOW_WIDTH)
-            .min(MAX_OPENING_WIDTH),
-        (image_points.1 + CANVAS_MARGIN_HEIGHT + CHROME_HEIGHT)
-            .max(crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT)
-            .min(MAX_OPENING_HEIGHT),
+        (image_points.0 + CANVAS_MARGIN * 2.).clamp(MIN_WINDOW_WIDTH, MAX_OPENING_WIDTH),
+        (image_points.1 + CANVAS_MARGIN_HEIGHT + CHROME_HEIGHT).clamp(
+            crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_HEIGHT,
+            MAX_OPENING_HEIGHT,
+        ),
     )
 }
 
