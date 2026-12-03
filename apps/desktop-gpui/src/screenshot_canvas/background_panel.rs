@@ -313,7 +313,7 @@ impl ScreenshotEditorWindow {
         } else if index == count {
             self.toggle_canvas_menu(CanvasMenu::DefaultPreset, CanvasAnchor::Presets, window, cx);
         } else if index == count + 1 {
-            self.add_preset(cx);
+            self.add_preset(window, cx);
         } else {
             self.canvas.presets = background::Presets::default();
             let presets = self.canvas.presets.clone();
@@ -379,8 +379,34 @@ impl ScreenshotEditorWindow {
         );
     }
 
-    pub(crate) fn add_preset(&mut self, cx: &mut Context<Self>) {
-        let name = self.canvas.presets.next_name(tr::screenshot_canvas::background::preset_base());
+    /// "+" / Add New Preset…: asks for a name (macOS), then saves the current
+    /// background under it.
+    pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let suggested = self.canvas.presets.next_name(tr::screenshot_canvas::background::preset_base());
+        #[cfg(target_os = "macos")]
+        {
+            self.canvas.menu = None;
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(name) = super::share_mac::prompt_text(
+                    tr::screenshot_canvas::background::preset_name_prompt(),
+                    &suggested,
+                    tr::common::ok(),
+                    tr::common::cancel(),
+                ) else {
+                    return;
+                };
+                this.update(cx, |this, cx| this.save_preset_named(name, cx)).ok();
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            self.save_preset_named(suggested, cx);
+        }
+    }
+
+    fn save_preset_named(&mut self, name: String, cx: &mut Context<Self>) {
         let mut preset = BackgroundPreset::capture(name, &self.project);
         preset.alignment = self.canvas.panel.alignment;
         self.canvas.presets.upsert(preset);
@@ -680,9 +706,9 @@ impl ScreenshotEditorWindow {
                     .width(px(16.))
                     .height(px(24.))
                     .tooltip(&theme, tr::screenshot_canvas::background::add_preset())
-                    .on_click(cx.listener(|this, _, _window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.add_preset(cx);
+                        this.add_preset(window, cx);
                     })),
             );
 
@@ -1128,6 +1154,13 @@ impl ScreenshotEditorWindow {
                 "screenshot-canvas-more-corners",
                 "icons/corners.svg",
                 tr::screenshot_editor::style::corner_rounding(),
+            ))
+            .child(more_button(
+                Popover::Border,
+                Anchor::Border,
+                Popover::Border.id(),
+                Popover::Border.icon(),
+                Popover::Border.tooltip(),
             ));
 
         div()

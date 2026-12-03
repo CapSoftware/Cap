@@ -871,12 +871,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::annotation::transparent(),
             "Transparent",
         ),
-        (tr::screenshot_editor::aspect::auto(), "Auto"),
-        (tr::screenshot_editor::aspect::classic(), "Classic ⋅4:3"),
-        (tr::screenshot_editor::aspect::square(), "Square ⋅1:1"),
-        (tr::screenshot_editor::aspect::tall(), "Tall ⋅3:4"),
-        (tr::screenshot_editor::aspect::vertical(), "Vertical ⋅9:16"),
-        (tr::screenshot_editor::aspect::wide(), "Wide ⋅16:9"),
         (
             tr::screenshot_editor::background::animated_gradient(),
             "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it.",
@@ -927,10 +921,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::error::upgrade_required(),
             "This feature requires an upgraded plan",
         ),
-        (
-            tr::screenshot_editor::header::aspect_ratio(),
-            "Aspect Ratio",
-        ),
         (tr::screenshot_editor::layers::empty(), "No layers yet"),
         (
             tr::screenshot_editor::layers::empty_hint(),
@@ -941,8 +931,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Drag to reorder • Top = front",
         ),
         (tr::screenshot_editor::layers::title(), "Layers"),
-        (tr::screenshot_editor::menu::delete(), "Delete"),
-        (tr::screenshot_editor::menu::open_folder(), "Open Folder"),
         (
             tr::screenshot_editor::share::preparing(),
             "Preparing upload",

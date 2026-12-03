@@ -158,7 +158,8 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
-    let config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
         image,
@@ -560,13 +561,33 @@ impl Popover {
         }
     }
 
-    fn tooltip(self) -> &'static str {
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Self::Background => "icons/image.svg",
+            Self::Padding => "icons/padding.svg",
+            Self::Rounding => "icons/corners.svg",
+            Self::Shadow => "icons/shadow.svg",
+            Self::Border => "icons/square.svg",
+        }
+    }
+
+    pub(crate) fn tooltip(self) -> &'static str {
         match self {
             Self::Background => tr::screenshot_editor::style::background(),
             Self::Padding => tr::screenshot_editor::style::padding(),
             Self::Rounding => tr::screenshot_editor::style::corner_rounding(),
             Self::Shadow => tr::screenshot_editor::style::shadow(),
             Self::Border => tr::screenshot_editor::style::border(),
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Background => "screenshot-popover-background",
+            Self::Padding => "screenshot-popover-padding",
+            Self::Rounding => "screenshot-popover-rounding",
+            Self::Shadow => "screenshot-popover-shadow",
+            Self::Border => "screenshot-popover-border",
         }
     }
 }
@@ -576,25 +597,21 @@ impl Popover {
 /// into a shared cell, the way `ui::Slider` does with its track.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Anchor {
-    Aspect,
     Background,
     Padding,
     Rounding,
     Shadow,
     Border,
-    More,
     CornerStyle,
 }
 
 impl Anchor {
-    const ALL: [Anchor; 8] = [
-        Anchor::Aspect,
+    const ALL: [Anchor; 6] = [
         Anchor::Background,
         Anchor::Padding,
         Anchor::Rounding,
         Anchor::Shadow,
         Anchor::Border,
-        Anchor::More,
         Anchor::CornerStyle,
     ];
 }
@@ -602,8 +619,6 @@ impl Anchor {
 /// The three `KSelect` / `KDropdownMenu` popups on the chrome.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
-    Aspect,
-    More,
     CornerStyle,
 }
 
@@ -2438,107 +2453,6 @@ impl ScreenshotEditorWindow {
 
     /// The header's Delete: confirm, remove the bundle, close this window --
     /// `Header.tsx`'s delete (`remove(path)` then close).
-    fn delete_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bundle = self.bundle.clone();
-        cx.spawn_in(window, async move |_this, cx| {
-            if !crate::platform::confirm_dialog(
-                "Cap",
-                tr::main::delete_screenshot_confirm(),
-                tr::common::yes(),
-                tr::common::no(),
-                false,
-            ) {
-                return;
-            }
-            let deleted = cx
-                .background_executor()
-                .spawn({
-                    let bundle = bundle.clone();
-                    async move { crate::library::delete_screenshot(&bundle) }
-                })
-                .await;
-            if let Err(error) = deleted {
-                tracing::error!(path = %bundle.display(), "deleting the screenshot failed: {error}");
-                return;
-            }
-            cx.update(|_, cx| crate::app_windows::close_screenshot_editor_after_delete(&bundle, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    // -- Aspect ratio -------------------------------------------------------
-
-    const ASPECT_OPTIONS: [Option<cap_project::AspectRatio>; 6] = [
-        None,
-        Some(cap_project::AspectRatio::Wide),
-        Some(cap_project::AspectRatio::Vertical),
-        Some(cap_project::AspectRatio::Square),
-        Some(cap_project::AspectRatio::Classic),
-        Some(cap_project::AspectRatio::Tall),
-    ];
-
-    fn aspect_option_label(value: &Option<cap_project::AspectRatio>) -> &'static str {
-        match value {
-            None => tr::screenshot_editor::aspect::auto(),
-            Some(cap_project::AspectRatio::Wide) => tr::screenshot_editor::aspect::wide(),
-            Some(cap_project::AspectRatio::Vertical) => tr::screenshot_editor::aspect::vertical(),
-            Some(cap_project::AspectRatio::Square) => tr::screenshot_editor::aspect::square(),
-            Some(cap_project::AspectRatio::Classic) => tr::screenshot_editor::aspect::classic(),
-            Some(cap_project::AspectRatio::Tall) => tr::screenshot_editor::aspect::tall(),
-            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
-            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
-            Some(cap_project::AspectRatio::FourByFive) => "4:5",
-        }
-    }
-
-    /// `KSelect.Value` (`AspectRatioSelect.tsx:78-88`) -- the trigger shows the
-    /// bare ratio, not the option's name.
-    fn aspect_label(&self) -> &'static str {
-        match &self.project.aspect_ratio {
-            None => tr::screenshot_editor::aspect::auto(),
-            Some(cap_project::AspectRatio::Wide) => "16:9",
-            Some(cap_project::AspectRatio::Vertical) => "9:16",
-            Some(cap_project::AspectRatio::Square) => "1:1",
-            Some(cap_project::AspectRatio::Classic) => "4:3",
-            Some(cap_project::AspectRatio::Tall) => "3:4",
-            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
-            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
-            Some(cap_project::AspectRatio::FourByFive) => "4:5",
-        }
-    }
-
-    fn aspect_menu_items(&self) -> Vec<ui::MenuItem> {
-        Self::ASPECT_OPTIONS
-            .iter()
-            .map(|value| {
-                ui::MenuItem::new(
-                    Self::aspect_option_label(value),
-                    aspect_eq(value, &self.project.aspect_ratio),
-                )
-            })
-            .collect()
-    }
-
-    fn choose_aspect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        let Some(next) = Self::ASPECT_OPTIONS.get(index) else {
-            return;
-        };
-        let next = next.clone();
-        self.edit_project(
-            move |project| {
-                if aspect_eq(&project.aspect_ratio, &next) {
-                    return false;
-                }
-                project.aspect_ratio = next;
-                true
-            },
-            window,
-            cx,
-        );
-    }
-
     const CORNER_STYLES: [CornerStyle; 2] = [CornerStyle::Squircle, CornerStyle::Rounded];
 
     fn corner_style_name(style: CornerStyle) -> &'static str {
@@ -2554,14 +2468,6 @@ impl ScreenshotEditorWindow {
 
     fn menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
-            MenuKind::Aspect => self.aspect_menu_items(),
-            MenuKind::More => vec![
-                ui::MenuItem::new(tr::screenshot_editor::menu::open_folder(), false),
-                ui::MenuItem::new(tr::screenshot_editor::menu::delete(), false),
-                ui::MenuItem::new(tr::screenshot_editor::header::aspect_ratio(), false),
-                ui::MenuItem::new(tr::screenshot_editor::layers::title(), self.layers_panel_open),
-                ui::MenuItem::new(Popover::Border.tooltip(), self.active_popover == Some(Popover::Border)),
-            ],
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
                 .map(|style| {
@@ -2579,23 +2485,6 @@ impl ScreenshotEditorWindow {
             return;
         };
         match kind {
-            MenuKind::Aspect => self.choose_aspect(index, window, cx),
-            MenuKind::More => {
-                self.menu = None;
-                match index {
-                    0 => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
-                    1 => self.delete_screenshot(window, cx),
-                    2 => self.toggle_menu(MenuKind::Aspect, Anchor::More, window, cx),
-                    3 => self.toggle_layers_panel(cx),
-                    4 => {
-                        // Opens under More, where Border now lives.
-                        self.anchor(Anchor::Border).set(self.anchor(Anchor::More).get());
-                        self.toggle_popover(Popover::Border, window, cx);
-                    }
-                    _ => {}
-                }
-                cx.notify();
-            }
             MenuKind::CornerStyle => {
                 self.menu = None;
                 let Some(style) = Self::CORNER_STYLES.get(index) else {
@@ -2635,12 +2524,7 @@ impl ScreenshotEditorWindow {
             .anchor(anchor)
             .get()
             .map(|bounds| {
-                let x = match kind {
-                    // `placement="bottom-end"` (`Header.tsx:168`).
-                    MenuKind::More => bounds.origin.x + bounds.size.width - px(200.),
-                    _ => bounds.origin.x,
-                };
-                gpui::point(x.max(px(8.)), bounds.origin.y + bounds.size.height + px(4.))
+                gpui::point(bounds.origin.x.max(px(8.)), bounds.origin.y + bounds.size.height + px(4.))
             })
             .unwrap_or_else(|| gpui::point(px(16.), px(HEADER_HEIGHT)));
         self.menu = Some((kind, ui::MenuState::new(origin, &items)));
@@ -2887,7 +2771,10 @@ impl ScreenshotEditorWindow {
             .overflow_x_scroll()
             .when(cfg!(target_os = "windows"), |row| row.occlude())
             // Above the title bar's drag layer, so the tools take clicks.
-            .child(tools.flex_shrink_0().occlude());
+            .child(crate::screenshot_canvas::anchored(
+                self.canvas.anchor(crate::screenshot_canvas::CanvasAnchor::Tools),
+                tools.flex_shrink_0().occlude(),
+            ));
 
         let header = div()
             .relative()
@@ -4917,14 +4804,6 @@ pub(crate) async fn run_renderer(
 
 /// `AspectRatio` derives no `PartialEq`; same discriminant comparison the
 /// video editor's `aspect_ratio_eq` uses.
-fn aspect_eq(a: &Option<cap_project::AspectRatio>, b: &Option<cap_project::AspectRatio>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => std::mem::discriminant(a) == std::mem::discriminant(b),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5546,6 +5425,50 @@ mod tests {
                 assert!(editor.export_status == ExportStatus::Rendering);
             });
         }
+    }
+
+    /// At the default window width (990 pt for a 600 x 300 capture) the tool
+    /// row ends before Save as. Windows gives that width to its caption
+    /// buttons instead.
+    #[cfg(not(target_os = "windows"))]
+    #[gpui::test]
+    fn the_header_fits_at_the_default_width(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_canvas::CanvasAnchor;
+        use gpui::{AppContext as _, Render, size};
+
+        struct Shell(Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+
+        impl Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        cx.simulate_resize(size(px(990.), px(503.)));
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update(cx, |editor, _| editor.ready = true);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+
+        editor.read_with(cx, |editor, _| {
+            let save_as = editor.canvas.anchor(CanvasAnchor::SaveAs).get().expect("Save as is laid out");
+            let tools = editor.canvas.anchor(CanvasAnchor::Tools).get().expect("the tool row is laid out");
+            assert!(
+                tools.right() <= save_as.left(),
+                "the tools end at {:?}, past Save as at {:?}",
+                tools.right(),
+                save_as.left()
+            );
+            assert!(tools.left() >= px(72.), "the tools start under the traffic lights at {:?}", tools.left());
+        });
     }
 
     #[cfg(target_os = "linux")]

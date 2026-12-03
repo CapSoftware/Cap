@@ -1845,14 +1845,6 @@ pixelate = "Pixelar"
 stroke = "Trazo"
 transparent = "Transparente"
 
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Clásico ⋅4:3"
-square = "Cuadrado ⋅1:1"
-tall = "Alto ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Panorámico ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "El degradado animado se muestra como imagen fija en las capturas de pantalla. Elige otro fondo para reemplazarlo."
 blur_title = "Desenfoque del fondo"
@@ -1891,18 +1883,11 @@ too_large = "Las dimensiones de la imagen superan el máximo: {width}x{height}"
 upgrade_required = "Esta función requiere un plan superior"
 upload_task = "La tarea de subida falló: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Relación de aspecto"
-
 [screenshot_editor.layers]
 empty = "Aún no hay capas"
 empty_hint = "Usa las herramientas de arriba para añadir anotaciones"
 reorder_hint = "Arrastra para reordenar • Arriba = delante"
 title = "Capas"
-
-[screenshot_editor.menu]
-delete = "Eliminar"
-open_folder = "Abrir carpeta"
 
 [screenshot_editor.share]
 preparing = "Preparando la subida"
@@ -5248,6 +5233,7 @@ inset = "Margen interior"
 none = "Ninguno"
 plain_color = "Color sólido"
 preset_base = "Preajuste"
+preset_name_prompt = "Introduce el nombre del preajuste:"
 presets = "Preajustes…"
 ratio = "Proporción"
 remove_presets = "Quitar todos los preajustes"

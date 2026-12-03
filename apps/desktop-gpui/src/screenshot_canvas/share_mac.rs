@@ -203,3 +203,182 @@ pub(super) fn begin_save_sheet(
     }
 }
 
+/// Drag Me: the editor hides while a ~115 x 58 shadowed thumbnail of the
+/// image follows the pointer, and comes back when the drag ends (dropped or
+/// cancelled with Esc). Starts from the mouse event being handled now.
+pub(super) fn begin_image_drag(ns: &objc2_app_kit::NSWindow, path: &Path) -> bool {
+    const THUMB: (f64, f64) = (115., 58.);
+    const MARGIN: f64 = 10.;
+    let source = image_drag_source();
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let event: *mut AnyObject = msg_send![app, currentEvent];
+        let view: *mut AnyObject = msg_send![ns, contentView];
+        if event.is_null() || view.is_null() || source.is_null() {
+            return false;
+        }
+        let path_string = NSString::from_str(&path.to_string_lossy());
+        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*path_string];
+        if url.is_null() {
+            return false;
+        }
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithContentsOfFile: &*path_string];
+        let Some(image) = Retained::from_raw(image) else {
+            return false;
+        };
+        let size: NSSize = msg_send![&*image, size];
+        let scale = (THUMB.0 / size.width.max(1.)).min(THUMB.1 / size.height.max(1.));
+        let thumb = NSSize::new((size.width * scale).max(1.), (size.height * scale).max(1.));
+        let canvas_size = NSSize::new(thumb.width + MARGIN * 2., thumb.height + MARGIN * 2.);
+        let contents: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let contents: *mut AnyObject = msg_send![contents, initWithSize: canvas_size];
+        let Some(contents) = Retained::from_raw(contents) else {
+            return false;
+        };
+        let _: () = msg_send![&*contents, lockFocus];
+        let shadow: *mut AnyObject = msg_send![class!(NSShadow), new];
+        if let Some(shadow) = Retained::from_raw(shadow) {
+            let color: *mut AnyObject =
+                msg_send![class!(NSColor), colorWithWhite: 0f64, alpha: 0.35f64];
+            let _: () = msg_send![&*shadow, setShadowColor: color];
+            let _: () = msg_send![&*shadow, setShadowBlurRadius: 6f64];
+            let _: () = msg_send![&*shadow, setShadowOffset: NSSize::new(0., -2.)];
+            let _: () = msg_send![&*shadow, set];
+        }
+        let target = NSRect::new(NSPoint::new(MARGIN, MARGIN), thumb);
+        let from = NSRect::new(NSPoint::new(0., 0.), size);
+        let _: () = msg_send![
+            &*image,
+            drawInRect: target,
+            fromRect: from,
+            operation: 2usize,
+            fraction: 1f64
+        ];
+        let _: () = msg_send![&*contents, unlockFocus];
+
+        let item: *mut AnyObject = msg_send![class!(NSDraggingItem), alloc];
+        let item: *mut AnyObject = msg_send![item, initWithPasteboardWriter: url];
+        let Some(item) = Retained::from_raw(item) else {
+            return false;
+        };
+        let location: NSPoint = msg_send![event, locationInWindow];
+        let point: NSPoint =
+            msg_send![view, convertPoint: location, fromView: std::ptr::null_mut::<AnyObject>()];
+        let frame = NSRect::new(
+            NSPoint::new(point.x - canvas_size.width / 2., point.y - canvas_size.height / 2.),
+            canvas_size,
+        );
+        let _: () = msg_send![&*item, setDraggingFrame: frame, contents: &*contents];
+        let items: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
+        let session: *mut AnyObject = msg_send![
+            view,
+            beginDraggingSessionWithItems: items,
+            event: event,
+            source: source
+        ];
+        if session.is_null() {
+            return false;
+        }
+        let _: () = msg_send![session, setAnimatesToStartingPositionsOnCancelOrFail: false];
+        DRAGGING_WINDOW.store(ns as *const objc2_app_kit::NSWindow as usize, std::sync::atomic::Ordering::SeqCst);
+        let _: () = msg_send![ns, setAlphaValue: 0f64];
+        true
+    }
+}
+
+/// The editor window hidden by the drag in flight, put back when it ends.
+static DRAGGING_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `NSDraggingSource` for [`begin_image_drag`]: copy/link/generic outside the
+/// app, and the hidden editor comes back when the session ends.
+fn image_drag_source() -> *mut AnyObject {
+    use std::sync::OnceLock;
+
+    use objc2::runtime::{AnyProtocol, ClassBuilder, NSObject, Sel};
+    use objc2::{ClassType, sel};
+
+    unsafe extern "C" fn operation_mask(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        context: isize,
+    ) -> usize {
+        const OUTSIDE_APPLICATION: isize = 0;
+        const COPY_LINK_GENERIC: usize = 1 | 2 | 4;
+        if context == OUTSIDE_APPLICATION { COPY_LINK_GENERIC } else { 0 }
+    }
+
+    unsafe extern "C" fn ended(
+        _receiver: *mut AnyObject,
+        _selector: Sel,
+        _session: *mut AnyObject,
+        _point: NSPoint,
+        _operation: usize,
+    ) {
+        let window = DRAGGING_WINDOW.swap(0, std::sync::atomic::Ordering::SeqCst) as *mut AnyObject;
+        if !window.is_null() {
+            unsafe {
+                let _: () = msg_send![window, setAlphaValue: 1f64];
+            }
+        }
+    }
+
+    static SOURCE: OnceLock<usize> = OnceLock::new();
+    *SOURCE.get_or_init(|| {
+        let Some(mut builder) = ClassBuilder::new(c"CapImageDragSource", NSObject::class()) else {
+            return 0;
+        };
+        unsafe {
+            builder.add_method(
+                sel!(draggingSession:sourceOperationMaskForDraggingContext:),
+                operation_mask as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, isize) -> usize,
+            );
+            builder.add_method(
+                sel!(draggingSession:endedAtPoint:operation:),
+                ended as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, NSPoint, usize),
+            );
+        }
+        if let Some(protocol) = AnyProtocol::get(c"NSDraggingSource") {
+            builder.add_protocol(protocol);
+        }
+        let class = builder.register();
+        let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+        instance as usize
+    }) as *mut AnyObject
+}
+
+/// A modal alert with one text field ("Enter preset name:"). Runs AppKit's
+/// own modal loop, so call it with no app borrow held. `None` on Cancel or an
+/// empty name.
+pub(super) fn prompt_text(message: &str, default: &str, ok: &str, cancel: &str) -> Option<String> {
+    unsafe {
+        let alert: *mut AnyObject = msg_send![class!(NSAlert), new];
+        let alert = Retained::from_raw(alert)?;
+        let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(message)];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(ok)];
+        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+        let field: *mut AnyObject = msg_send![class!(NSTextField), alloc];
+        let field: *mut AnyObject =
+            msg_send![field, initWithFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(240., 24.))];
+        let field = Retained::from_raw(field)?;
+        let _: () = msg_send![&*field, setStringValue: &*NSString::from_str(default)];
+        let _: () = msg_send![&*alert, setAccessoryView: &*field];
+        let window: *mut AnyObject = msg_send![&*alert, window];
+        if !window.is_null() {
+            let _: () = msg_send![window, setInitialFirstResponder: &*field];
+        }
+        let response: isize = msg_send![&*alert, runModal];
+        const FIRST_BUTTON: isize = 1000;
+        if response != FIRST_BUTTON {
+            return None;
+        }
+        let value: *mut NSString = msg_send![&*field, stringValue];
+        if value.is_null() {
+            return None;
+        }
+        let name = (*value).to_string().trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+}
+

@@ -1845,14 +1845,6 @@ pixelate = "Verpixeln"
 stroke = "Kontur"
 transparent = "Transparent"
 
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Klassisch ⋅4:3"
-square = "Quadratisch ⋅1:1"
-tall = "Hoch ⋅3:4"
-vertical = "Vertikal ⋅9:16"
-wide = "Breit ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "Der animierte Verlauf wird bei Bildschirmfotos als Standbild dargestellt. Wählen Sie einen anderen Hintergrund, um ihn zu ersetzen."
 blur_title = "Hintergrundunschärfe"
@@ -1891,18 +1883,11 @@ too_large = "Die Bildgröße überschreitet das Maximum: {width}x{height}"
 upgrade_required = "Diese Funktion erfordert einen höheren Tarif"
 upload_task = "Der Upload ist fehlgeschlagen: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Seitenverhältnis"
-
 [screenshot_editor.layers]
 empty = "Noch keine Ebenen"
 empty_hint = "Fügen Sie mit den Werkzeugen oben Anmerkungen hinzu"
 reorder_hint = "Zum Sortieren ziehen • Oben = vorne"
 title = "Ebenen"
-
-[screenshot_editor.menu]
-delete = "Löschen"
-open_folder = "Ordner öffnen"
 
 [screenshot_editor.share]
 preparing = "Upload wird vorbereitet"
@@ -5248,6 +5233,7 @@ inset = "Einzug"
 none = "Keiner"
 plain_color = "Einfarbig"
 preset_base = "Vorlage"
+preset_name_prompt = "Name der Vorlage eingeben:"
 presets = "Vorlagen…"
 ratio = "Seitenverhältnis"
 remove_presets = "Alle Vorlagen entfernen"

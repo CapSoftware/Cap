@@ -1845,14 +1845,6 @@ pixelate = "पिक्सलेट"
 stroke = "स्ट्रोक"
 transparent = "पारदर्शी"
 
-[screenshot_editor.aspect]
-auto = "ऑटो"
-classic = "क्लासिक ⋅4:3"
-square = "वर्ग ⋅1:1"
-tall = "लंबा ⋅3:4"
-vertical = "वर्टिकल ⋅9:16"
-wide = "वाइड ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "स्क्रीनशॉट में एनिमेटेड ग्रेडिएंट एक स्थिर इमेज के रूप में दिखता है। इसे बदलने के लिए कोई दूसरा बैकग्राउंड चुनें।"
 blur_title = "बैकग्राउंड ब्लर"
@@ -1891,18 +1883,11 @@ too_large = "इमेज का आकार सीमा से ज़्य�
 upgrade_required = "इस फ़ीचर के लिए अपग्रेड किया गया प्लान चाहिए"
 upload_task = "अपलोड टास्क विफल रहा: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "आस्पेक्ट रेशियो"
-
 [screenshot_editor.layers]
 empty = "अभी कोई लेयर नहीं"
 empty_hint = "एनोटेशन जोड़ने के लिए ऊपर दिए टूल इस्तेमाल करें"
 reorder_hint = "क्रम बदलने के लिए खींचें • ऊपर = सबसे आगे"
 title = "लेयर"
-
-[screenshot_editor.menu]
-delete = "हटाएँ"
-open_folder = "फ़ोल्डर खोलें"
 
 [screenshot_editor.share]
 preparing = "अपलोड की तैयारी हो रही है"
@@ -5248,6 +5233,7 @@ inset = "इनसेट"
 none = "कोई नहीं"
 plain_color = "सादा रंग"
 preset_base = "प्रीसेट"
+preset_name_prompt = "प्रीसेट का नाम लिखें:"
 presets = "प्रीसेट…"
 ratio = "अनुपात"
 remove_presets = "सभी प्रीसेट हटाएँ"

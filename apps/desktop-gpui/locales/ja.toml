@@ -1845,14 +1845,6 @@ pixelate = "モザイク"
 stroke = "線"
 transparent = "透明"
 
-[screenshot_editor.aspect]
-auto = "自動"
-classic = "クラシック ⋅4:3"
-square = "正方形 ⋅1:1"
-tall = "縦長 ⋅3:4"
-vertical = "縦 ⋅9:16"
-wide = "ワイド ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "スクリーンショットではアニメーショングラデーションは静止画として描画されます。置き換えるには別の背景を選んでください。"
 blur_title = "背景のぼかし"
@@ -1891,18 +1883,11 @@ too_large = "画像サイズが上限を超えています：{width}x{height}"
 upgrade_required = "この機能を使うにはプランのアップグレードが必要です"
 upload_task = "アップロード処理に失敗しました：{error}"
 
-[screenshot_editor.header]
-aspect_ratio = "アスペクト比"
-
 [screenshot_editor.layers]
 empty = "レイヤーはまだありません"
 empty_hint = "上のツールで注釈を追加できます"
 reorder_hint = "ドラッグで並べ替え • 上 = 最前面"
 title = "レイヤー"
-
-[screenshot_editor.menu]
-delete = "削除"
-open_folder = "フォルダを開く"
 
 [screenshot_editor.share]
 preparing = "アップロードを準備中"
@@ -5248,6 +5233,7 @@ inset = "インセット"
 none = "なし"
 plain_color = "単色"
 preset_base = "プリセット"
+preset_name_prompt = "プリセット名を入力:"
 presets = "プリセット…"
 ratio = "比率"
 remove_presets = "すべてのプリセットを削除"
