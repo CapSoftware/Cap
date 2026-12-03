@@ -435,6 +435,8 @@ pub fn set_window_logical_frame(native: &NativeWindow, x: f64, y: f64, width: f6
     set_physical_frame(native, physical);
 }
 
+pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
+
 pub fn place_overlay_panel(
     native: &NativeWindow,
     x: f64,

@@ -194,13 +194,14 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
         // screen never shows a frame without one.
         Some(region) => {
             let first = first_frame(&region, cx);
+            // The backdrop ends it from its first frame on screen.
+            HANDING_OFF.store(true, Ordering::Release);
             open(region, target, phase, first, cx);
             if !cx.has_global::<SessionWindows>() {
+                HANDING_OFF.store(false, Ordering::Release);
                 app_windows::prepare_for_screenshot_capture(cx);
                 return;
             }
-            // The backdrop ends it from its first frame on screen.
-            HANDING_OFF.store(true, Ordering::Release);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(PICKER_HANDOFF).await;
                 cx.update(end_handoff);
@@ -240,6 +241,18 @@ fn first_frame(_region: &Region, _cx: &mut App) -> Option<Frame> {
 fn end_handoff(cx: &mut App) {
     if !HANDING_OFF.swap(false, Ordering::AcqRel) {
         return;
+    }
+    // The capture's dim shows and the picker's goes in one turn, so the
+    // window server swaps them on the same refresh.
+    if let Some(backdrop) = cx
+        .try_global::<SessionWindows>()
+        .and_then(|windows| windows.backdrop)
+        && let Some(native) = backdrop
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+    {
+        platform::set_panel_clear(&native, false);
     }
     app_windows::prepare_for_screenshot_capture(cx);
     // Closing the picker released Escape, which the session needs.
@@ -1444,6 +1457,7 @@ impl ScrollSession {
 struct SessionWindows {
     session: gpui::Entity<ScrollSession>,
     windows: Vec<gpui::AnyWindowHandle>,
+    backdrop: Option<gpui::AnyWindowHandle>,
 }
 
 impl Global for SessionWindows {}
@@ -1530,11 +1544,13 @@ fn open(
     });
 
     let mut windows = Vec::new();
+    let mut backdrop = None;
     let level = platform::target_overlay_level();
-    if let Some(handle) = open_panel(display, false, level, cx, {
+    if let Some(handle) = open_panel(display, false, true, level, cx, {
         let session = session.clone();
         move |_, cx| Backdrop::new(session, cx)
     }) {
+        backdrop = Some(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
             .ok()
@@ -1546,21 +1562,25 @@ fn open(
         windows.push(handle.into());
     }
     if let Some((frame, _)) = preview_box
-        && let Some(handle) = open_panel(frame.offset(display), false, level, cx, {
+        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
             let session = session.clone();
             move |_, cx| Preview::new(session, cx)
         })
     {
         windows.push(handle.into());
     }
-    match open_panel(controls.offset(display), true, level, cx, {
+    match open_panel(controls.offset(display), true, false, level, cx, {
         let session = session.clone();
         move |_, cx| Bar::new(session, cx)
     }) {
         Some(handle) => windows.push(handle.into()),
         None => {
             tracing::error!("scrolling capture bar failed to open");
-            cx.set_global(SessionWindows { session, windows });
+            cx.set_global(SessionWindows {
+                session,
+                windows,
+                backdrop,
+            });
             cancel(cx);
             return;
         }
@@ -1569,6 +1589,7 @@ fn open(
     cx.set_global(SessionWindows {
         session: session.clone(),
         windows,
+        backdrop,
     });
     tracing::info!(
         x = region.local.x,
@@ -1642,7 +1663,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     let level = platform::target_overlay_level();
     let mut opened = Vec::new();
     if let Some(frame) = indicator_frame(region.local)
-        && let Some(handle) = open_panel(frame.offset(display), false, level, cx, {
+        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
             let session = session.clone();
             move |_, cx| Indicator::new(session, cx)
         })
@@ -1653,7 +1674,7 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
         .then(|| chip_frame(region.local))
         .flatten()
         .and_then(|frame| {
-            open_panel(frame.offset(display), true, level, cx, {
+            open_panel(frame.offset(display), true, false, level, cx, {
                 let session = session.clone();
                 move |_, cx| Chip::new(session, cx)
             })
@@ -1679,9 +1700,12 @@ fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
     cx.global_mut::<SessionWindows>().windows.extend(opened);
 }
 
+/// `clear_while_handing_off` orders the panel in fully clear while the
+/// picker is still up; [`end_handoff`] shows it.
 fn open_panel<V: Render + 'static>(
     frame: Rect,
     takes_mouse: bool,
+    clear_while_handing_off: bool,
     level: isize,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -1735,6 +1759,9 @@ fn open_panel<V: Render + 'static>(
         let open = cx.update(|cx| handle.update(cx, |_, _, _| ()).is_ok());
         if !open {
             return;
+        }
+        if clear_while_handing_off && HANDING_OFF.load(Ordering::Acquire) {
+            platform::set_panel_clear(&native, true);
         }
         platform::place_overlay_panel(&native, frame.x, frame.y, frame.width, frame.height, level);
         cx.update(|cx| {
@@ -1949,12 +1976,13 @@ impl Backdrop {
 
 impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The picker's dim goes as this one draws its first frame on screen.
+        // The picker's dim hands over once this one's first frame on screen
+        // has been presented.
         if platform::window_is_visible(window) {
             let shared = &self.session.read(cx).shared;
             shared.backdrop_shown.store(true, Ordering::Release);
             if HANDING_OFF.load(Ordering::Acquire) {
-                cx.defer(end_handoff);
+                window.on_next_frame(|_, cx| cx.defer(end_handoff));
             }
         }
         let session = self.session.read(cx);
