@@ -663,7 +663,9 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             display_id,
             titlebar: None,
             kind: WindowKind::PopUp,
-            focus: false,
+            // A new pin takes the keyboard (arrows, ⌘=, Esc) without
+            // activating Cap: a non-activating panel can be key on its own.
+            focus: true,
             show: true,
             is_resizable: false,
             is_minimizable: false,
@@ -701,8 +703,6 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                     shadow: view.settings.shadow,
                 },
             );
-            platform::take_key_only_on_click(window);
-            platform::show_window_without_focus(window);
             let _ = cx;
             platform::native_window(window)
         })
@@ -1135,7 +1135,11 @@ impl PinView {
             generation: Rc::new(Cell::new(0)),
             applied: Rc::new(Cell::new(0)),
             corner_drag: None,
-            focus: cx.focus_handle(),
+            focus: {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                focus
+            },
             theme: crate::theme::Theme::for_window(window, cx, false),
             locked_hover: false,
             dim_armed: false,
@@ -1950,6 +1954,32 @@ impl Render for PinView {
                         });
                     },
                 ))
+            })
+            // The controls' glyphs and badge text are drawn invisibly while
+            // the controls are hidden, so the first hover does not pay for
+            // rasterizing and shaping them inside its first frame.
+            .when(!chrome_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .opacity(0.002)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .children(
+                            [
+                                ("icons/x.svg", CLOSE_GLYPH),
+                                ("icons/lock-open.svg", LOCK_GLYPH_SIZE),
+                                ("icons/lock.svg", LOCK_GLYPH_SIZE),
+                                ("icons/align-center.svg", 10.),
+                                ("icons/file-text.svg", 12.),
+                            ]
+                            .map(|(icon, size)| svg().path(icon).size(px(size)).text_color(ink)),
+                        )
+                        .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
+                )
             })
             .when(locked && chrome < 0.999, |this| {
                 this.child(
