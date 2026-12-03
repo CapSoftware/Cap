@@ -20,11 +20,7 @@ app.connect("activate", () => {
 	area.set_draw_func((_area, cr, width, height) => {
 		for (let y = 0; y < height; y += 8) {
 			for (let x = 0; x < width; x += 8) {
-				cr.setSourceRGB(
-					(x % 256) / 255,
-					(y % 256) / 255,
-					((x + y) % 97) / 96,
-				);
+				cr.setSourceRGB((x % 256) / 255, (y % 256) / 255, ((x + y) % 97) / 96);
 				cr.rectangle(x, y, 8, 8);
 				cr.fill();
 			}
