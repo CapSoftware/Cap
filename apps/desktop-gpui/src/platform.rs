@@ -3964,6 +3964,91 @@ mod stub {
             .is_ok()
     }
 
+    /// Cut `hole` (x, y, width, height in the window's points) out of an X11
+    /// window: what lies under the hole is on screen there, for the eye and
+    /// for a screen grab alike, compositor or not. False on Wayland or when
+    /// the X server refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_shape_hole(window: &Window, hole: (f64, f64, f64, f64)) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = f64::from(window.scale_factor());
+        let size = window.viewport_size();
+        let size = (
+            (f64::from(f32::from(size.width)) * scale).round() as i32,
+            (f64::from(f32::from(size.height)) * scale).round() as i32,
+        );
+        let hole = (
+            (hole.0 * scale).round() as i32,
+            (hole.1 * scale).round() as i32,
+            (hole.2 * scale).round() as i32,
+            (hole.3 * scale).round() as i32,
+        );
+        x11_bounding_shape(window_id, &rects_around(size, hole))
+            .inspect_err(|error| tracing::debug!(%error, "x11 shape hole not set"))
+            .is_ok()
+    }
+
+    /// The parts of a `size` window outside `hole`, as rectangles: the band
+    /// above, the band below, and the two sides between them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn rects_around(
+        size: (i32, i32),
+        hole: (i32, i32, i32, i32),
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let (width, height) = size;
+        let left = hole.0.clamp(0, width);
+        let top = hole.1.clamp(0, height);
+        let right = (hole.0 + hole.2).clamp(left, width);
+        let bottom = (hole.1 + hole.3).clamp(top, height);
+        let rect = |x: i32, y: i32, w: i32, h: i32| x11rb::protocol::xproto::Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: w as u16,
+            height: h as u16,
+        };
+        [
+            rect(0, 0, width, top),
+            rect(0, bottom, width, height - bottom),
+            rect(0, top, left, bottom - top),
+            rect(right, top, width - right, bottom - top),
+        ]
+        .into_iter()
+        .filter(|rect| rect.width > 0 && rect.height > 0)
+        .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_bounding_shape(
+        window_id: u32,
+        rects: &[x11rb::protocol::xproto::Rectangle],
+    ) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        connection
+            .shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window_id, 0, 0, rects)?
+            .check()?;
+        connection.flush()?;
+        Ok(())
+    }
+
+    /// Whether an X11 window is mapped and viewable; false on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_viewable(window: &Window) -> bool {
+        use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11rb::connect(None)
+            .ok()
+            .and_then(|(connection, _)| connection.get_window_attributes(window_id).ok()?.reply().ok())
+            .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+    }
+
     #[cfg(target_os = "linux")]
     fn x11_input_shape(window_id: u32, click_through: bool) -> anyhow::Result<()> {
         use x11rb::connection::Connection;

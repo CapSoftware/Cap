@@ -266,7 +266,7 @@ wayland-client = "0.31"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
-x11rb = { version = "0.13", features = ["shape"] }
+x11rb = { version = "0.13", features = ["shape", "xtest"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # QR codes in Capture Text where the system recogniser reads text only
