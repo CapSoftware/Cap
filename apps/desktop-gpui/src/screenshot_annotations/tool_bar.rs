@@ -2233,15 +2233,22 @@ fn sample_screen_color(send: tokio::sync::oneshot::Sender<[u8; 3]>) {
         };
         let _ = send.send(rgb);
     });
-    unsafe {
-        let sampler: Option<objc2::rc::Retained<AnyObject>> =
-            msg_send![class!(NSColorSampler), new];
-        let Some(sampler) = sampler else {
-            return;
-        };
-        let _: () = msg_send![&*sampler, showSamplerWithSelectionHandler: &*handler];
-        std::mem::forget(sampler);
+    thread_local! {
+        static SAMPLER: std::cell::RefCell<Option<objc2::rc::Retained<AnyObject>>> =
+            const { std::cell::RefCell::new(None) };
     }
+    // One sampler per thread, reused for every pick rather than one per pick.
+    SAMPLER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = unsafe { msg_send![class!(NSColorSampler), new] };
+        }
+        if let Some(sampler) = slot.as_ref() {
+            unsafe {
+                let _: () = msg_send![&**sampler, showSamplerWithSelectionHandler: &*handler];
+            }
+        }
+    });
 }
 
 struct ToolTooltip {
