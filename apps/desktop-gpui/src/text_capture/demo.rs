@@ -3,6 +3,7 @@
 //! selection, then its Start button), for recorded demos on machines where
 //! synthetic input is not allowed. With `CAP_GPUI_TEXT_CAPTURE_DEMO_OUT` set,
 //! each step appends what the system clipboard then holds as a JSON line.
+//! `CAP_GPUI_TEXT_CAPTURE_DEMO_DELAY_MS` sets the wait before the first step.
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,10 +46,14 @@ pub fn drive_from_env(cx: &mut App) {
     }
     ACTIVE.store(true, Ordering::Relaxed);
     let out = std::env::var_os("CAP_GPUI_TEXT_CAPTURE_DEMO_OUT").map(std::path::PathBuf::from);
+    let delay = std::env::var("CAP_GPUI_TEXT_CAPTURE_DEMO_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(4000);
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
         let pause = |ms| executor.timer(Duration::from_millis(ms));
-        pause(4000).await;
+        pause(delay).await;
         for (index, (area, breaks)) in steps.into_iter().enumerate() {
             tracing::info!(index, ?area, ?breaks, "text capture demo step");
             cx.update(|cx| super::start(breaks, cx));
