@@ -56,17 +56,19 @@ pub fn remember_answer(allow: bool) {
     }
 }
 
-/// Asks about one command, showing it the way it arrived. Modal, so it runs
-/// from a task with no borrow held.
+/// Asks about one command, showing it the way it arrived. "Don't Allow" is
+/// the default button (Return), as in the reference. Modal, so it runs from
+/// a task with no borrow held.
 pub fn ask(command: &str) -> bool {
     crate::platform::activate_app();
-    crate::platform::confirm_dialog(
+    let denied = crate::platform::confirm_dialog(
         tr::url_api::prompt::title(),
         &tr::url_api::prompt::message(command),
-        tr::url_api::prompt::allow(),
         tr::url_api::prompt::deny(),
-        false,
-    )
+        tr::url_api::prompt::allow(),
+        true,
+    );
+    !denied
 }
 
 #[cfg(test)]
