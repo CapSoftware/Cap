@@ -1688,6 +1688,7 @@ impl SettingsWindow {
             return;
         }
         self.pages.shortcut_blocked = None;
+        self.tool_key_listening = None;
         self.pages.listening = Some(ListeningHotkey {
             action,
             modifiers: window.modifiers(),

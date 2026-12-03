@@ -130,6 +130,7 @@ impl SettingsWindow {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.shortcuts_cancel(cx);
                 this.tool_key_listening = (this.tool_key_listening != Some(slot)).then_some(slot);
                 this.focus_root(window, cx);
                 cx.notify();
