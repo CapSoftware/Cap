@@ -4882,6 +4882,7 @@ save = "Enregistrer"
 save_tooltip = "Enregistrer à l'emplacement d'exportation"
 show_tooltip = "Afficher les captures"
 upload_tooltip = "Envoyer vers le cloud"
+uploaded = "Envoyé"
 uploading = "Envoi en cours"
 nothing_to_restore = "Rien à restaurer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
@@ -4914,6 +4915,10 @@ show_card_description = "Une miniature dans le coin de l’écran pour la copier
 title = "Après la capture"
 upload = "Envoyer vers le cloud et copier le lien"
 upload_description = "Nécessite Cap Pro."
+clipboard = "Presse-papiers"
+clipboard_description = "Vous avez choisi deux actions qui utilisent le presse-papiers. Choisissez ce qui doit être copié."
+clipboard_link = "Lien cloud"
+clipboard_image = "Image"
 
 [screenshot_card.settings]
 ask_where = "Demander la destination"

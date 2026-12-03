@@ -4882,6 +4882,7 @@ save = "Sichern"
 save_tooltip = "Am Speicherort sichern"
 show_tooltip = "Screenshots einblenden"
 upload_tooltip = "In die Cloud hochladen"
+uploaded = "Hochgeladen"
 uploading = "Wird hochgeladen"
 nothing_to_restore = "Nichts wiederherzustellen"
 nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wiederherstellen gefunden."
@@ -4914,6 +4915,10 @@ show_card_description = "Eine Miniatur in der Bildschirmecke zum Kopieren, Siche
 title = "Nach der Aufnahme"
 upload = "In die Cloud hochladen und Link kopieren"
 upload_description = "Erfordert Cap Pro."
+clipboard = "Zwischenablage"
+clipboard_description = "Sie haben zwei Aktionen gewählt, die die Zwischenablage nutzen. Wählen Sie, was kopiert werden soll."
+clipboard_link = "Cloud-Link"
+clipboard_image = "Bild"
 
 [screenshot_card.settings]
 ask_where = "Ziel erfragen"

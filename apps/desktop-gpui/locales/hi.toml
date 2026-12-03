@@ -4882,6 +4882,7 @@ save = "सेव करें"
 save_tooltip = "एक्सपोर्ट लोकेशन पर सेव करें"
 show_tooltip = "स्क्रीनशॉट दिखाएँ"
 upload_tooltip = "क्लाउड पर अपलोड करें"
+uploaded = "अपलोड हो गया"
 uploading = "अपलोड हो रहा है"
 nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
 nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
@@ -4914,6 +4915,10 @@ show_card_description = "स्क्रीन के कोने में ए
 title = "कैप्चर के बाद"
 upload = "क्लाउड पर अपलोड करें और लिंक कॉपी करें"
 upload_description = "Cap Pro ज़रूरी है।"
+clipboard = "क्लिपबोर्ड"
+clipboard_description = "आपने दो ऐसे काम चुने हैं जो क्लिपबोर्ड का उपयोग करते हैं। चुनें कि क्या कॉपी होना चाहिए।"
+clipboard_link = "क्लाउड लिंक"
+clipboard_image = "इमेज"
 
 [screenshot_card.settings]
 ask_where = "जगह पूछें"
