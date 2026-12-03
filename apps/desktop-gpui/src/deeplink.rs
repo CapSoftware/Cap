@@ -31,6 +31,11 @@
 //!   starts; both roads feed one channel, and the channel buffers until the
 //!   drain task exists, so neither ordering loses the action.
 //!
+//! Screenshots have their own short form, `cap-desktop://screenshot/<name>`
+//! ([`ScreenshotUrlAction`]), named like the shortcut slots so launchers and
+//! scripts can call them without JSON. Both forms pass the same URL scheme
+//! API gate ([`crate::url_api`]) and the same queue.
+//!
 //! Execution mirrors `DeepLinkActionExecutor` (`deeplink_actions.rs:69-105`):
 //! a single queue, actions run strictly in arrival order. Over there the
 //! consumer is a dedicated thread `block_on`-ing each action; here it is one
@@ -40,6 +45,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cap_recording::feeds::camera::DeviceOrModelID;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
@@ -52,6 +58,7 @@ use crate::{
     feeds::{Feeds, SelectedCamera},
     i18n::tr,
     library, recording,
+    screenshot_entry::ShotAction,
     session::{Phase, RecordingSession},
     settings_window::Page,
 };
@@ -191,17 +198,121 @@ impl TryFrom<&Url> for DeepLinkAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotUrlAction {
+    Shot(ShotAction),
+    PinLast,
+}
+
+const fn shot(action: ShotAction) -> ScreenshotUrlAction {
+    ScreenshotUrlAction::Shot(action)
+}
+
+pub const SCREENSHOT_URL_ACTIONS: [(&str, ScreenshotUrlAction); 10] = [
+    ("area", shot(ShotAction::Area)),
+    ("window", shot(ShotAction::Window)),
+    ("fullscreen", shot(ShotAction::Fullscreen)),
+    ("previous", shot(ShotAction::PreviousArea)),
+    ("all-in-one", shot(ShotAction::AllInOne)),
+    ("scrolling", shot(ShotAction::Scrolling)),
+    ("timer", shot(ShotAction::SelfTimer)),
+    ("text", shot(ShotAction::Text)),
+    ("history", shot(ShotAction::CaptureHistory)),
+    ("pin-last", ScreenshotUrlAction::PinLast),
+];
+
+impl ScreenshotUrlAction {
+    pub fn name(self) -> &'static str {
+        SCREENSHOT_URL_ACTIONS
+            .iter()
+            .find(|(_, action)| *action == self)
+            .map_or("", |(name, _)| name)
+    }
+
+    /// The exact name and nothing else: no query, fragment, credentials or
+    /// further path, so a URL means one thing only.
+    fn from_url(url: &Url) -> Result<Self, ActionParseFromUrlError> {
+        let name = url.path().strip_prefix('/').unwrap_or_default();
+        let name = name.strip_suffix('/').unwrap_or(name);
+        if url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return Err(ActionParseFromUrlError::Invalid);
+        }
+        SCREENSHOT_URL_ACTIONS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, action)| *action)
+            .ok_or(ActionParseFromUrlError::Invalid)
+    }
+
+    fn url(self) -> String {
+        format!("cap-desktop://screenshot/{}", self.name())
+    }
+
+    fn execute(self, cx: &mut App) {
+        match self {
+            Self::Shot(action) => crate::screenshot_entry::run(action, cx),
+            Self::PinLast => crate::pinned_screenshots::pin_last_screenshot(cx),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UrlAction {
+    Action(DeepLinkAction),
+    Screenshot(ScreenshotUrlAction),
+}
+
+impl From<DeepLinkAction> for UrlAction {
+    fn from(action: DeepLinkAction) -> Self {
+        Self::Action(action)
+    }
+}
+
+/// Exact host match, like [`DeepLinkAction::try_from`]: `action` and
+/// `screenshot` are ours, anything else (the sign-in callback's `auth`) is
+/// [`ActionParseFromUrlError::NotAction`].
+pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
+    if url.domain() == Some("screenshot") {
+        return ScreenshotUrlAction::from_url(url).map(UrlAction::Screenshot);
+    }
+    DeepLinkAction::try_from(url).map(UrlAction::Action)
+}
+
 #[derive(Debug, PartialEq)]
 enum QueuedAction {
     DeepLink(DeepLinkAction),
+    Screenshot(ScreenshotUrlAction),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Reopen,
 }
 
 impl QueuedAction {
+    /// The command the URL scheme API prompt shows, for actions another app
+    /// can send. A reopen is the user's own click and is never gated.
+    fn gated_command(&self) -> Option<String> {
+        match self {
+            Self::DeepLink(link) => Some(format!(
+                "cap-desktop://action?value={}",
+                serde_json::to_string(link).unwrap_or_default()
+            )),
+            Self::Screenshot(action) => Some(action.url()),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::Reopen => None,
+        }
+    }
+
     fn execute(self, cx: &mut App) -> Result<(), String> {
         match self {
             Self::DeepLink(action) => action.execute(cx),
+            Self::Screenshot(action) => {
+                action.execute(cx);
+                Ok(())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Reopen => {
                 app_windows::handle_dock_reopen(cx);
@@ -209,6 +320,21 @@ impl QueuedAction {
             }
         }
     }
+}
+
+/// Set once the screenshot entries are registered (`capture_startup`, after
+/// the main window's first frame). A screenshot URL that opened Cap waits for
+/// it in the queue, so it never runs before its hook exists.
+static SCREENSHOT_ENTRIES_READY: AtomicBool = AtomicBool::new(false);
+
+fn screenshot_entries_ready_signal() -> &'static (flume::Sender<()>, flume::Receiver<()>) {
+    static SIGNAL: OnceLock<(flume::Sender<()>, flume::Receiver<()>)> = OnceLock::new();
+    SIGNAL.get_or_init(flume::unbounded)
+}
+
+pub fn screenshot_entries_ready() {
+    SCREENSHOT_ENTRIES_READY.store(true, Ordering::Release);
+    let _ = screenshot_entries_ready_signal().0.send(());
 }
 
 /// The action queue. Unbounded and created on first touch, so URLs submitted
@@ -225,6 +351,18 @@ pub(crate) fn submit_action(action: DeepLinkAction) {
     tracing::info!("queueing deep link action");
     if channel().0.send(QueuedAction::DeepLink(action)).is_err() {
         tracing::error!("failed to queue deep link action");
+    }
+}
+
+pub(crate) fn submit_url_action(action: UrlAction) {
+    match action {
+        UrlAction::Action(action) => submit_action(action),
+        UrlAction::Screenshot(action) => {
+            tracing::info!(action = action.name(), "queueing screenshot URL action");
+            if channel().0.send(QueuedAction::Screenshot(action)).is_err() {
+                tracing::error!("failed to queue screenshot URL action");
+            }
+        }
     }
 }
 
@@ -263,8 +401,8 @@ fn submit_action_url(raw: &str) {
         tracing::debug!("deep link is not a URL; ignored");
         return;
     };
-    match DeepLinkAction::try_from(&url) {
-        Ok(action) => submit_action(action),
+    match parse_url(&url) {
+        Ok(action) => submit_url_action(action),
         Err(ActionParseFromUrlError::ParseFailed(message)) => {
             tracing::error!(
                 scheme = url.scheme(),
@@ -299,7 +437,12 @@ pub fn init(cx: &mut App) {
     let rx = channel().1.clone();
     cx.spawn(async move |cx| {
         while let Ok(action) = rx.recv_async().await {
-            if let QueuedAction::DeepLink(link) = &action {
+            if matches!(action, QueuedAction::Screenshot(_))
+                && !SCREENSHOT_ENTRIES_READY.load(Ordering::Acquire)
+            {
+                let _ = screenshot_entries_ready_signal().1.recv_async().await;
+            }
+            if let Some(command) = action.gated_command() {
                 match crate::url_api::current_gate() {
                     crate::url_api::Gate::Run => {}
                     crate::url_api::Gate::Drop => {
@@ -307,10 +450,6 @@ pub fn init(cx: &mut App) {
                         continue;
                     }
                     crate::url_api::Gate::Ask => {
-                        let command = format!(
-                            "cap-desktop://action?value={}",
-                            serde_json::to_string(link).unwrap_or_default()
-                        );
                         let allow = crate::url_api::ask(&command);
                         crate::url_api::remember_answer(allow);
                         if !allow {
@@ -789,6 +928,95 @@ fn camera_selection(id: DeviceOrModelID) -> SelectedCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_screenshot_url_names_its_slot() {
+        let expected = [
+            ("area", shot(ShotAction::Area)),
+            ("window", shot(ShotAction::Window)),
+            ("fullscreen", shot(ShotAction::Fullscreen)),
+            ("previous", shot(ShotAction::PreviousArea)),
+            ("all-in-one", shot(ShotAction::AllInOne)),
+            ("scrolling", shot(ShotAction::Scrolling)),
+            ("timer", shot(ShotAction::SelfTimer)),
+            ("text", shot(ShotAction::Text)),
+            ("history", shot(ShotAction::CaptureHistory)),
+            ("pin-last", ScreenshotUrlAction::PinLast),
+        ];
+        for (name, action) in expected {
+            for scheme in ["cap-desktop", "cap"] {
+                for raw in [
+                    format!("{scheme}://screenshot/{name}"),
+                    format!("{scheme}://screenshot/{name}/"),
+                ] {
+                    let url = Url::parse(&raw).unwrap();
+                    assert_eq!(parse_url(&url), Ok(UrlAction::Screenshot(action)), "{raw}");
+                }
+            }
+            assert_eq!(action.name(), name);
+            assert_eq!(action.url(), format!("cap-desktop://screenshot/{name}"));
+        }
+    }
+
+    #[test]
+    fn screenshot_urls_accept_only_the_exact_name() {
+        for raw in [
+            "cap-desktop://screenshot",
+            "cap-desktop://screenshot/",
+            "cap-desktop://screenshot/Area",
+            "cap-desktop://screenshot/area/copy",
+            "cap-desktop://screenshot//area",
+            "cap-desktop://screenshot/area?value=1",
+            "cap-desktop://screenshot/area#x",
+            "cap-desktop://user@screenshot/area",
+            "cap-desktop://screenshot:1/area",
+            "cap-desktop://screenshot/record",
+            "cap-desktop://screenshot/toggle-desktop-icons",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                parse_url(&url),
+                Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "cap-desktop://screenshots/area",
+            "cap-desktop://auth?token=x",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                parse_url(&url),
+                Err(ActionParseFromUrlError::NotAction),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn action_urls_still_parse_as_before() {
+        let url = Url::parse("cap-desktop://action?value=%22stop_recording%22").unwrap();
+        assert_eq!(
+            parse_url(&url),
+            Ok(UrlAction::Action(DeepLinkAction::StopRecording))
+        );
+    }
+
+    /// Screenshot URLs go through the URL scheme API gate with their own
+    /// URL as the command the prompt shows.
+    #[test]
+    fn screenshot_urls_are_gated_like_action_urls() {
+        for (name, action) in SCREENSHOT_URL_ACTIONS {
+            assert_eq!(
+                QueuedAction::Screenshot(action).gated_command(),
+                Some(format!("cap-desktop://screenshot/{name}"))
+            );
+        }
+        assert_eq!(
+            QueuedAction::DeepLink(DeepLinkAction::StopRecording).gated_command(),
+            Some("cap-desktop://action?value=\"stop_recording\"".to_string())
+        );
+    }
 
     #[test]
     fn open_editor_paths_must_be_on_a_local_drive() {
