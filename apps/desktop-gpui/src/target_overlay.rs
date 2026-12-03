@@ -1594,6 +1594,9 @@ pub struct OverlayWindow {
     /// Logical size, which is this window's size and the space every
     /// coordinate here lives in.
     display_size: (f32, f32),
+    /// The display's top-left in global points, for a drag the pointer
+    /// carries onto another display.
+    display_origin: Option<(f64, f64)>,
     capture_scale: f32,
     controls_work_area: AreaRect,
     /// Physical pixels, for the `1920x1080 · 60FPS` line.
@@ -1801,12 +1804,12 @@ impl OverlayWindow {
         #[cfg(target_os = "macos")]
         import_legacy_area_selection();
         let area_screen = AreaScreen::of(&display.id(), cx);
-        let pointer = display.raw_handle().logical_bounds().and_then(|bounds| {
-            crate::capture_overlay::pointer_on_display(
-                (bounds.position().x(), bounds.position().y()),
-                logical,
-            )
-        });
+        let display_origin = display
+            .raw_handle()
+            .logical_bounds()
+            .map(|bounds| (bounds.position().x(), bounds.position().y()));
+        let pointer = display_origin
+            .and_then(|origin| crate::capture_overlay::pointer_on_display(origin, logical));
         let locked_area = locked_area_for(
             &area_screen,
             logical,
@@ -1823,6 +1826,7 @@ impl OverlayWindow {
                 .name()
                 .unwrap_or_else(|| tr::overlay::display_fallback(display.id())),
             display_size: logical,
+            display_origin,
             capture_scale,
             controls_work_area,
             physical_size: display
@@ -5978,6 +5982,10 @@ impl OverlayWindow {
     /// windows under the picker) would leave the drag stuck: when the
     /// window server says the button is up and the drag is still going, it
     /// ends where the pointer last was.
+    ///
+    /// A pointer carried onto another display sends this window no events,
+    /// so the drag follows it from the window server, held to this display
+    /// one axis at a time.
     fn watch_for_release(&mut self, generation: u64, cx: &mut Context<Self>) {
         // Only a drag the button is really holding: the picker probe drags
         // with the button up.
@@ -5985,9 +5993,10 @@ impl OverlayWindow {
             return;
         }
         cx.spawn(async move |this, cx| {
+            let mut followed = None;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(30))
+                    .timer(Duration::from_millis(16))
                     .await;
                 let Ok(dragging) = this.read_with(cx, |this, _| {
                     this.drag.is_some() && this.drag_generation == generation
@@ -5998,6 +6007,20 @@ impl OverlayWindow {
                     return;
                 }
                 if crate::capture_overlay::primary_button_down() != Some(false) {
+                    let off = this
+                        .read_with(cx, |this, _| this.pointer_off_display())
+                        .ok()
+                        .flatten();
+                    if let Some(point) = off.filter(|point| followed != Some(*point)) {
+                        followed = Some(point);
+                        this.update(cx, |this, cx| {
+                            let free = snap_off(&this.pointer_modifiers);
+                            this.area_mouse_move(gpui::point(px(point.0), px(point.1)), free, cx);
+                        })
+                        .ok();
+                    } else if off.is_none() {
+                        followed = None;
+                    }
                     continue;
                 }
                 // Give a release already on its way a frame to arrive.
@@ -6008,7 +6031,7 @@ impl OverlayWindow {
                     if this.drag.is_some()
                         && this.drag_generation == generation
                         && crate::capture_overlay::primary_button_down() == Some(false)
-                        && let Some(pointer) = this.pointer
+                        && let Some(pointer) = this.pointer_off_display().or(this.pointer)
                     {
                         tracing::info!("the release never arrived; ending the drag");
                         this.area_mouse_up(gpui::point(px(pointer.0), px(pointer.1)), false, cx);
@@ -6019,6 +6042,11 @@ impl OverlayWindow {
             }
         })
         .detach();
+    }
+
+    /// Where the pointer is, held to this display, while it is on another.
+    fn pointer_off_display(&self) -> Option<(f32, f32)> {
+        crate::capture_overlay::pointer_off_display(self.display_origin?, self.display_size)
     }
 
     fn snap_free_area_to_ratio(

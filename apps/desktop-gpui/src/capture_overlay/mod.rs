@@ -1202,6 +1202,30 @@ pub fn pointer_on_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, 
     (local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1).then_some(local)
 }
 
+/// Where a drag that started on a display whose top-left is at `origin`
+/// (global points) reaches when the pointer is at `global`, held to that
+/// display one axis at a time: past its right edge the corner stops at that
+/// edge and keeps following the pointer up and down. `None` while the
+/// pointer is still on the display, where its own events say where it is.
+pub fn drag_point_off_display(
+    origin: (f64, f64),
+    size: (f32, f32),
+    global: (f64, f64),
+) -> Option<(f32, f32)> {
+    let (x, y) = ((global.0 - origin.0) as f32, (global.1 - origin.1) as f32);
+    let on = x >= 0. && y >= 0. && x < size.0 && y < size.1;
+    (!on).then(|| (x.clamp(0., size.0), y.clamp(0., size.1)))
+}
+
+/// [`drag_point_off_display`] for where the pointer is now.
+pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+    #[cfg(target_os = "macos")]
+    let global = pointer_location();
+    #[cfg(not(target_os = "macos"))]
+    let global: Option<(f64, f64)> = None;
+    drag_point_off_display(origin, size, global?)
+}
+
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) fn warp_pointer_to(point: (f64, f64)) {
     mac_pointer::warp_to(point);
