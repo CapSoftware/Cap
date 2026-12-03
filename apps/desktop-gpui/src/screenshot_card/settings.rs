@@ -372,7 +372,7 @@ impl Settings {
         Self::parse(
             &store::store_section(SECTION),
             legacy_choice(&general),
-            !general.is_empty(),
+            existing_install(&general),
         )
     }
 }
@@ -388,6 +388,17 @@ fn first_choice(legacy: Option<PostScreenshotBehaviour>, existing_install: bool)
     } else {
         AfterCapture::NEW_INSTALL
     }
+}
+
+/// Whether this person used Cap before, by the same signal as the capture
+/// overlay and window capture: startup or onboarding was completed. A
+/// stored "After a screenshot" choice counts too: it was made in an earlier
+/// version even if a store reset or a skipped onboarding left the flags
+/// unset. Anything else in `general_settings` (a theme, a `false` flag)
+/// does not make an install existing.
+fn existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool).unwrap_or(false);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding") || general.contains_key(LEGACY_KEY)
 }
 
 fn legacy_choice(general: &Map<String, Value>) -> Option<PostScreenshotBehaviour> {
@@ -406,12 +417,11 @@ pub fn migrated_section(
         return None;
     }
     let mut next = section.clone();
-    first_choice(legacy_choice(general), !general.is_empty()).write(&mut next);
+    first_choice(legacy_choice(general), existing_install(general)).write(&mut next);
     Some(next)
 }
 
-/// Run at launch, before anything writes `general_settings` on a fresh
-/// install, so "existing install" still means one.
+/// Run at launch, before anything on a fresh install completes startup.
 pub fn migrate() {
     migrate_export_location();
     let general = store::store_section(store::GENERAL_SETTINGS);
@@ -426,7 +436,7 @@ pub fn migrate() {
     });
     if written {
         tracing::info!(
-            existing = !general.is_empty(),
+            existing = existing_install(&general),
             legacy = ?legacy_choice(&general),
             "screenshot after-capture settings migrated"
         );
@@ -541,7 +551,7 @@ mod tests {
 
     #[test]
     fn an_existing_install_that_never_chose_keeps_opening_the_editor() {
-        let general = map(json!({ "theme": "dark" }));
+        let general = map(json!({ "hasCompletedStartup": true, "theme": "dark" }));
         let section = migrated_section(&Map::new(), &general).expect("written");
         let after = Settings::parse(&section, None, false).after;
         assert_eq!(
@@ -551,6 +561,39 @@ mod tests {
                 ..AfterCapture::NONE
             }
         );
+    }
+
+    #[test]
+    fn either_completion_flag_makes_an_install_existing() {
+        for flag in ["hasCompletedStartup", "hasCompletedOnboarding"] {
+            for value in [true, false] {
+                let mut general = Map::new();
+                general.insert(flag.into(), Value::from(value));
+                assert_eq!(existing_install(&general), value, "{flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_older_choice_makes_an_install_existing_without_the_flags() {
+        let general = map(json!({ "postScreenshotBehaviour": "copy" }));
+        assert!(existing_install(&general));
+        let section = migrated_section(&Map::new(), &general).expect("written");
+        let after = Settings::parse(&section, None, false).after;
+        assert!(after.copy && !after.show_card, "{after:?}");
+    }
+
+    #[test]
+    fn other_general_settings_alone_are_a_new_install() {
+        for general in [
+            Map::new(),
+            map(json!({ "theme": "dark" })),
+            map(json!({ "hasCompletedStartup": false, "hasCompletedOnboarding": false })),
+        ] {
+            assert!(!existing_install(&general), "{general:?}");
+            let section = migrated_section(&Map::new(), &general).expect("written");
+            assert_eq!(Settings::parse(&section, None, false).after, AfterCapture::NEW_INSTALL);
+        }
     }
 
     #[test]
@@ -586,10 +629,11 @@ mod tests {
         for general in [
             Map::new(),
             map(json!({ "theme": "dark" })),
+            map(json!({ "hasCompletedOnboarding": true })),
             map(json!({ "postScreenshotBehaviour": "copyAndOpenEditor" })),
         ] {
             let migrated = migrated_section(&Map::new(), &general).expect("written");
-            let existing = !general.is_empty();
+            let existing = existing_install(&general);
             assert_eq!(
                 Settings::parse(&Map::new(), legacy_choice(&general), existing),
                 Settings::parse(&migrated, None, false)
