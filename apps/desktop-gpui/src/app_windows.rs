@@ -2643,6 +2643,9 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
         return false;
     }
     platform::register_escape_hotkey();
+    // Screenshot cards sit above pop-up menus; under a picker they step down
+    // so it gets every click.
+    crate::screenshot_card::set_picker_open(true, cx);
     true
 }
 
@@ -3386,9 +3389,13 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
         return;
     };
     let (_, handle) = overlays.remove(index);
+    let none_left = overlays.is_empty();
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();
+    if none_left {
+        crate::screenshot_card::set_picker_open(false, cx);
+    }
 }
 
 fn close_overlay_windows(cx: &mut App) {
@@ -3404,6 +3411,7 @@ fn close_overlay_windows(cx: &mut App) {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
+    crate::screenshot_card::set_picker_open(false, cx);
 }
 
 // -- Our own windows, for capture exclusion and content protection ----------
