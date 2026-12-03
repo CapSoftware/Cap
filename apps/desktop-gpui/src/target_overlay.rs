@@ -1611,6 +1611,9 @@ pub struct OverlayWindow {
     /// Where the screenshot selection's corner was when ⇧ went down while
     /// drawing; only one axis moves from there while it is held.
     axis_lock: Option<(f32, f32)>,
+    /// A ⌃-click on the window picker, which gpui reports as a secondary
+    /// press, is under way.
+    control_press: bool,
     _main_subscription: Option<gpui::Subscription>,
 }
 
@@ -1805,6 +1808,7 @@ impl OverlayWindow {
             window_hover: None,
             drag_generation: 0,
             axis_lock: None,
+            control_press: false,
             _main_subscription: main_subscription,
         }
     }
@@ -2977,6 +2981,32 @@ impl OverlayWindow {
 
     /// The reference's window picker: the window under the pointer under a
     /// flat blue tint, nothing else on screen, and a click takes it.
+    /// A click on the window picker takes the window under the pointer, or
+    /// the display over the desktop.
+    fn pick_window(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        let listed = self.window_stack_loaded && cfg!(target_os = "macos");
+        let picked = if listed {
+            self.window_hover.clone()
+        } else {
+            self.select.read(cx).hovered_window.clone()
+        };
+        match picked {
+            Some(picked) => {
+                let id = picked.id.clone();
+                self.select
+                    .update(cx, |select, cx| select.set_pinned(picked, cx));
+                self.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+            }
+            // The desktop: the display is what it shows. Only once the
+            // lookup has run; before that a click takes nothing.
+            None if listed || self.select.read(cx).window_probed => {
+                let id = self.display_id.clone();
+                self.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
+            }
+            None => {}
+        }
+    }
+
     fn render_screenshot_window_variant(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.window_stack.is_none() {
             self.window_stack = Some(Vec::new());
@@ -3054,29 +3084,26 @@ impl OverlayWindow {
                 }
             }))
             .on_click(cx.listener(|this, _, window, cx| {
-                let modifiers = window.modifiers();
-                let listed = this.window_stack_loaded && cfg!(target_os = "macos");
-                let picked = if listed {
-                    this.window_hover.clone()
-                } else {
-                    this.select.read(cx).hovered_window.clone()
-                };
-                match picked {
-                    Some(picked) => {
-                        let id = picked.id.clone();
-                        this.select
-                            .update(cx, |select, cx| select.set_pinned(picked, cx));
-                        this.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
-                    }
-                    // The desktop: the display is what it shows. Only once the
-                    // lookup has run; before that a click takes nothing.
-                    None if listed || this.select.read(cx).window_probed => {
-                        let id = this.display_id.clone();
-                        this.capture_screenshot(ScreenCaptureTarget::Display { id }, modifiers, cx);
-                    }
-                    None => {}
-                }
+                this.pick_window(window.modifiers(), cx);
             }))
+            // gpui reports a ⌃-click as a secondary click with ⌃ cleared.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
+                    this.control_press = crate::capture_overlay::control_click_now();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    if std::mem::take(&mut this.control_press) {
+                        this.pick_window(
+                            crate::capture_overlay::with_control(window.modifiers()),
+                            cx,
+                        );
+                    }
+                }),
+            )
             .children(tint.into_iter().map(|(x, y, width, height)| {
                 div()
                     .absolute()
@@ -4101,12 +4128,40 @@ impl OverlayWindow {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _window, cx| {
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                            if !this.screenshot_aids(cx) {
+                                return;
+                            }
+                            // gpui reports a press with ⌃ held as a
+                            // secondary one: it starts a selection as any
+                            // press does.
+                            if crate::capture_overlay::control_click_now() {
+                                this.pointer_modifiers =
+                                    crate::capture_overlay::with_control(event.modifiers);
+                                this.area_mouse_down(event.position, cx);
+                                return;
+                            }
                             // A right-click leaves the screenshot picker
                             // with nothing taken.
-                            if this.screenshot_aids(cx) {
-                                this.drag = None;
-                                this.dismiss(cx);
+                            this.drag = None;
+                            this.dismiss(cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                            // A release with ⌃ held arrives as a secondary
+                            // one. A real secondary press has already closed
+                            // the picker, so a drag still going is the
+                            // primary button's.
+                            if this.screenshot_aids(cx) && this.drag.is_some() {
+                                this.pointer_modifiers =
+                                    crate::capture_overlay::with_control(event.modifiers);
+                                this.area_mouse_up(
+                                    event.position,
+                                    snap_off(&event.modifiers),
+                                    cx,
+                                );
                             }
                         }),
                     )
@@ -6194,6 +6249,7 @@ impl OverlayWindow {
         modifiers: gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = crate::capture_overlay::keys_at_capture(modifiers);
         let mut options = crate::capture_overlay::CaptureOptions::from_modifiers(&modifiers);
         options.remember_area = matches!(target, ScreenCaptureTarget::Area { .. });
         let region = self.capture_region(&target, cx);

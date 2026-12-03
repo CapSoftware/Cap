@@ -197,6 +197,83 @@ fn shift_keeps_the_axis_that_has_moved_less() {
 }
 
 #[test]
+fn no_magnified_pixel_shows_past_the_rounded_corners() {
+    let shape = rounded_square(LOUPE_INNER, LOUPE_INNER_RADIUS, 8);
+    // Every point of a cut cell lies on or inside the rounded inside.
+    let centre_of_corner = LOUPE_INNER_RADIUS;
+    let mut cut = 0;
+    for row in 0..LOUPE_CELLS {
+        for column in 0..LOUPE_CELLS {
+            let origin = (
+                LOUPE_GRID_ORIGIN + column as f32 * LOUPE_CELL,
+                LOUPE_GRID_ORIGIN + row as f32 * LOUPE_CELL,
+            );
+            if let CellFit::Cut(points) = cell_fit(origin, &shape) {
+                cut += 1;
+                for (x, y) in points {
+                    assert!((-0.01..=LOUPE_INNER + 0.01).contains(&x), "{origin:?}");
+                    assert!((-0.01..=LOUPE_INNER + 0.01).contains(&y), "{origin:?}");
+                    // In the top-left corner square, within the arc.
+                    if x < centre_of_corner && y < centre_of_corner {
+                        let d = ((x - centre_of_corner).powi(2) + (y - centre_of_corner).powi(2))
+                            .sqrt();
+                        assert!(d <= LOUPE_INNER_RADIUS + 0.01, "{origin:?} {x},{y} {d}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(cut > 0);
+    // The very corner cell is wholly outside; the middle one wholly inside.
+    assert_eq!(
+        cell_fit((LOUPE_GRID_ORIGIN, LOUPE_GRID_ORIGIN), &shape),
+        CellFit::Outside
+    );
+    let middle = LOUPE_GRID_ORIGIN + (LOUPE_CELLS / 2) as f32 * LOUPE_CELL;
+    assert_eq!(cell_fit((middle, middle), &shape), CellFit::Inside);
+    // A cell hanging over the straight top edge is cut to it.
+    match cell_fit((middle, LOUPE_GRID_ORIGIN), &shape) {
+        CellFit::Cut(points) => assert!(points.iter().all(|(_, y)| *y >= -0.01)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn control_held_at_release_counts_whatever_the_event_says() {
+    const CONTROL: u64 = 0x0004_0000;
+    const SHIFT: u64 = 0x0002_0000;
+    let none = Modifiers::default();
+    // gpui clears ⌃ on the remapped release; the held keys put it back.
+    let keys = with_held_keys(none, Some(CONTROL));
+    assert!(keys.control && !keys.shift);
+    assert!(CaptureOptions::from_modifiers(&keys).copy_to_clipboard);
+    let keys = with_held_keys(none, Some(SHIFT));
+    assert!(CaptureOptions::from_modifiers(&keys).skip_preset);
+    // Nothing held, nothing added; no reading, the event as it was.
+    assert_eq!(with_held_keys(none, Some(0)), none);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    assert_eq!(with_held_keys(shift, None), shift);
+    assert!(with_control(shift).control && with_control(shift).shift);
+}
+
+#[test]
+fn a_real_right_click_is_not_taken_for_a_control_click() {
+    const CONTROL: u64 = 0x0004_0000;
+    // ⌃ + primary press: gpui says secondary, but that button is up.
+    assert!(is_control_click(Some(false), Some(CONTROL)));
+    // A real secondary press, with or without ⌃.
+    assert!(!is_control_click(Some(true), Some(CONTROL)));
+    assert!(!is_control_click(Some(true), Some(0)));
+    // A secondary press already released before it was handled, no ⌃.
+    assert!(!is_control_click(Some(false), Some(0)));
+    // Where the window server cannot be asked, no remap happens.
+    assert!(!is_control_click(None, None));
+}
+
+#[test]
 fn a_selection_under_five_points_takes_nothing() {
     assert!(big_enough_to_capture(5., 5.));
     assert!(!big_enough_to_capture(4., 4.));

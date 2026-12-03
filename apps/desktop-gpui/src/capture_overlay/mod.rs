@@ -881,6 +881,85 @@ pub fn primary_button_down() -> Option<bool> {
     }
 }
 
+/// Whether the secondary button is held, from the window server.
+fn secondary_button_down() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+        }
+        // kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight
+        Some(unsafe { CGEventSourceButtonState(0, 1) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// The modifier keys held right now, from the window server: the overlay
+/// is a panel that never takes key focus, so its own events can miss a key
+/// pressed while the pointer is still.
+fn held_modifier_flags() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceFlagsState(state: i32) -> u64;
+        }
+        // kCGEventSourceStateCombinedSessionState
+        Some(unsafe { CGEventSourceFlagsState(0) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+const FLAG_SHIFT: u64 = 0x0002_0000;
+const FLAG_CONTROL: u64 = 0x0004_0000;
+const FLAG_ALTERNATE: u64 = 0x0008_0000;
+
+/// An event's keys with the ones the window server says are held added.
+pub fn with_held_keys(event: gpui::Modifiers, flags: Option<u64>) -> gpui::Modifiers {
+    let Some(flags) = flags else {
+        return event;
+    };
+    gpui::Modifiers {
+        control: event.control || flags & FLAG_CONTROL != 0,
+        shift: event.shift || flags & FLAG_SHIFT != 0,
+        alt: event.alt || flags & FLAG_ALTERNATE != 0,
+        ..event
+    }
+}
+
+/// The keys held as a capture is taken: the event's, and the window
+/// server's.
+pub fn keys_at_capture(event: gpui::Modifiers) -> gpui::Modifiers {
+    with_held_keys(event, held_modifier_flags())
+}
+
+/// gpui on macOS turns a press and release of the primary button with ⌃
+/// held into a secondary click, with ⌃ cleared. A secondary press with ⌃
+/// held and the secondary button itself up is one of those.
+pub fn is_control_click(secondary_held: Option<bool>, flags: Option<u64>) -> bool {
+    secondary_held == Some(false) && flags.is_some_and(|flags| flags & FLAG_CONTROL != 0)
+}
+
+/// Whether the secondary press now arriving is a ⌃-click gpui remapped.
+pub fn control_click_now() -> bool {
+    is_control_click(secondary_button_down(), held_modifier_flags())
+}
+
+/// Modifiers for a remapped ⌃-click: ⌃ put back.
+pub fn with_control(modifiers: gpui::Modifiers) -> gpui::Modifiers {
+    gpui::Modifiers {
+        control: true,
+        ..modifiers
+    }
+}
+
 /// Where the pointer is on a display whose top-left is at `origin` (global
 /// points), when it is on it: the crosshair and magnifier show from the
 /// moment the picker opens, before the pointer moves.
@@ -1273,6 +1352,142 @@ pub fn centred_rect(
     )
 }
 
+/// The inside's corner radius: the outside's 22 less the 2 pt border.
+pub const LOUPE_INNER_RADIUS: f32 = 22. - LOUPE_BORDER;
+
+/// The inside of the magnifier as a convex polygon (clockwise from the top
+/// edge), its corners rounded with `steps` segments each.
+pub fn rounded_square(size: f32, radius: f32, steps: u32) -> Vec<(f32, f32)> {
+    let centres = [
+        (size - radius, radius, -90f32),
+        (size - radius, size - radius, 0.),
+        (radius, size - radius, 90.),
+        (radius, radius, 180.),
+    ];
+    let mut points = Vec::with_capacity(centres.len() * (steps as usize + 1));
+    for (cx, cy, start) in centres {
+        for step in 0..=steps {
+            let angle = (start + 90. * step as f32 / steps as f32).to_radians();
+            points.push((cx + radius * angle.cos(), cy + radius * angle.sin()));
+        }
+    }
+    points
+}
+
+/// `subject` cut to the convex, clockwise `clip` polygon
+/// (Sutherland-Hodgman).
+pub fn clip_to_convex(subject: &[(f32, f32)], clip: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out = subject.to_vec();
+    for (index, &a) in clip.iter().enumerate() {
+        let b = clip[(index + 1) % clip.len()];
+        // In screen coordinates (y down) a clockwise polygon keeps its
+        // inside where the cross product is positive.
+        let inside = |p: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) >= 0.;
+        let input = std::mem::take(&mut out);
+        for (i, &current) in input.iter().enumerate() {
+            let previous = input[(i + input.len() - 1) % input.len()];
+            let crossing = || {
+                let (dx, dy) = (current.0 - previous.0, current.1 - previous.1);
+                let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+                let denominator = dx * ey - dy * ex;
+                let t = ((a.0 - previous.0) * ey - (a.1 - previous.1) * ex) / denominator;
+                (previous.0 + t * dx, previous.1 + t * dy)
+            };
+            match (inside(previous), inside(current)) {
+                (true, true) => out.push(current),
+                (true, false) => out.push(crossing()),
+                (false, true) => {
+                    out.push(crossing());
+                    out.push(current);
+                }
+                (false, false) => {}
+            }
+        }
+        if out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// Where a cell meets the magnifier's rounded inside.
+#[derive(Debug, PartialEq)]
+pub enum CellFit {
+    Inside,
+    Cut(Vec<(f32, f32)>),
+    Outside,
+}
+
+pub fn cell_fit(origin: (f32, f32), shape: &[(f32, f32)]) -> CellFit {
+    let square = [
+        origin,
+        (origin.0 + LOUPE_CELL, origin.1),
+        (origin.0 + LOUPE_CELL, origin.1 + LOUPE_CELL),
+        (origin.0, origin.1 + LOUPE_CELL),
+    ];
+    let cut = clip_to_convex(&square, shape);
+    if cut.len() < 3 {
+        return CellFit::Outside;
+    }
+    let area = polygon_area(&cut);
+    if area >= LOUPE_CELL * LOUPE_CELL - 0.01 {
+        CellFit::Inside
+    } else {
+        CellFit::Cut(cut)
+    }
+}
+
+fn polygon_area(points: &[(f32, f32)]) -> f32 {
+    let mut twice = 0.;
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        twice += a.0 * b.1 - b.0 * a.1;
+    }
+    (twice / 2.).abs()
+}
+
+/// The magnified pixels, cut to the rounded inside so none shows past the
+/// border's corners, with a faint grid between them.
+fn paint_loupe_cells(
+    origin: gpui::Point<gpui::Pixels>,
+    cells: &[((f32, f32), Hsla)],
+    window: &mut gpui::Window,
+) {
+    let shape = rounded_square(LOUPE_INNER, LOUPE_INNER_RADIUS, 8);
+    let at = |(x, y): (f32, f32)| gpui::point(origin.x + px(x), origin.y + px(y));
+    for &(cell, color) in cells {
+        match cell_fit(cell, &shape) {
+            CellFit::Inside => window.paint_quad(gpui::quad(
+                gpui::Bounds::new(
+                    at(cell),
+                    gpui::size(px(LOUPE_CELL + 0.5), px(LOUPE_CELL + 0.5)),
+                ),
+                px(0.),
+                color,
+                gpui::Edges {
+                    right: px(1.),
+                    bottom: px(1.),
+                    ..Default::default()
+                },
+                gpui::hsla(0., 0., 0., 0.04),
+                gpui::BorderStyle::Solid,
+            )),
+            CellFit::Cut(points) => {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(at(points[0]));
+                for &point in &points[1..] {
+                    path.line_to(at(point));
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            CellFit::Outside => {}
+        }
+    }
+}
+
 /// The magnifier: the pixels of `image` around the one under the pointer at
 /// 8x, with a darker cross through the middle.
 pub fn loupe(
@@ -1286,41 +1501,41 @@ pub fn loupe(
     let bytes = image.as_bytes(0)?;
     let center = pixel_under(pointer, display, frame);
     let (x, y) = loupe_origin(pointer, display);
-    let mut grid = div().absolute().left_0().top_0().size(px(LOUPE_INNER));
-    for (index, pixel) in loupe_pixels(center, frame, LOUPE_CELLS)
+    let cells: Vec<((f32, f32), Hsla)> = loupe_pixels(center, frame, LOUPE_CELLS)
         .into_iter()
         .enumerate()
-    {
-        let (column, row) = (index as u32 % LOUPE_CELLS, index as u32 / LOUPE_CELLS);
-        // Beyond the screen's edge is black.
-        let color = pixel
-            .and_then(|(px_x, px_y)| {
-                let at = (px_y as usize * frame.0 as usize + px_x as usize) * 4;
-                let bgra = bytes.get(at..at + 4)?;
-                Some(Hsla::from(gpui::Rgba {
-                    r: bgra[2] as f32 / 255.,
-                    g: bgra[1] as f32 / 255.,
-                    b: bgra[0] as f32 / 255.,
-                    a: 1.,
-                }))
-            })
-            .unwrap_or_else(gpui::black);
-        // Placed one by one: a wrapped row of fractional widths drops its
-        // last cell.
-        grid = grid.child(
-            div()
-                .absolute()
-                .left(px(LOUPE_GRID_ORIGIN + column as f32 * LOUPE_CELL))
-                .top(px(LOUPE_GRID_ORIGIN + row as f32 * LOUPE_CELL))
-                .w(px(LOUPE_CELL + 0.5))
-                .h(px(LOUPE_CELL + 0.5))
-                .bg(color)
-                // The faint pixel grid.
-                .border_r_1()
-                .border_b_1()
-                .border_color(gpui::hsla(0., 0., 0., 0.04)),
-        );
-    }
+        .map(|(index, pixel)| {
+            let (column, row) = (index as u32 % LOUPE_CELLS, index as u32 / LOUPE_CELLS);
+            // Beyond the screen's edge is black.
+            let color = pixel
+                .and_then(|(px_x, px_y)| {
+                    let at = (px_y as usize * frame.0 as usize + px_x as usize) * 4;
+                    let bgra = bytes.get(at..at + 4)?;
+                    Some(Hsla::from(gpui::Rgba {
+                        r: bgra[2] as f32 / 255.,
+                        g: bgra[1] as f32 / 255.,
+                        b: bgra[0] as f32 / 255.,
+                        a: 1.,
+                    }))
+                })
+                .unwrap_or_else(gpui::black);
+            (
+                (
+                    LOUPE_GRID_ORIGIN + column as f32 * LOUPE_CELL,
+                    LOUPE_GRID_ORIGIN + row as f32 * LOUPE_CELL,
+                ),
+                color,
+            )
+        })
+        .collect();
+    let grid = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| paint_loupe_cells(bounds.origin, &cells, window),
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size(px(LOUPE_INNER));
     let centre = LOUPE_INNER / 2.;
     let line = LOUPE_LINE;
     Some(
