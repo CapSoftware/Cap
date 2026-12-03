@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
-    Styled as _, div, px,
+    AnyElement, Context, HighlightStyle, Hsla, InteractiveElement as _, InteractiveText,
+    IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollAnchor,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, px,
 };
 use serde_json::Value;
 
@@ -9,7 +9,7 @@ use crate::{
     capture_wallpaper::{self, Kind, Source},
     desktop_icons,
     i18n::tr,
-    settings_window::SettingsWindow,
+    settings_window::{Page, SettingsWindow},
     store, ui,
     window_shot::{self, Background},
 };
@@ -20,6 +20,8 @@ pub struct CaptureOutputState {
     hide_while_capturing: bool,
     padding_track: ui::SliderTrack,
     padding_draft: Option<u32>,
+    wallpaper_anchor: Option<ScrollAnchor>,
+    scroll_to_wallpaper: bool,
 }
 
 impl Default for CaptureOutputState {
@@ -30,20 +32,42 @@ impl Default for CaptureOutputState {
             hide_while_capturing: false,
             padding_track: Default::default(),
             padding_draft: None,
+            wallpaper_anchor: None,
+            scroll_to_wallpaper: false,
         }
     }
 }
 
 impl CaptureOutputState {
-    pub fn load() -> Self {
+    pub fn load(page_scroll: &ScrollHandle) -> Self {
         Self {
             window: window_shot::Settings::load(),
             wallpaper: capture_wallpaper::Settings::load(),
             hide_while_capturing: desktop_icons::hide_while_capturing(),
-            padding_track: Default::default(),
-            padding_draft: None,
+            wallpaper_anchor: Some(ScrollAnchor::for_handle(page_scroll.clone())),
+            ..Self::default()
         }
     }
+
+    /// The page's scroll handle was replaced on a page change.
+    pub fn anchor_to(&mut self, page_scroll: &ScrollHandle) {
+        self.wallpaper_anchor = Some(ScrollAnchor::for_handle(page_scroll.clone()));
+    }
+
+    /// A "wallpaper settings" link was followed and the page is ready to
+    /// scroll to the Wallpaper section.
+    pub fn take_wallpaper_scroll(&mut self) -> Option<ScrollAnchor> {
+        if std::mem::take(&mut self.scroll_to_wallpaper) {
+            self.wallpaper_anchor.clone()
+        } else {
+            None
+        }
+    }
+}
+
+/// The byte range of `link` inside `text`, which every locale keeps whole.
+pub fn link_range(text: &str, link: &str) -> Option<std::ops::Range<usize>> {
+    text.find(link).map(|start| start..start + link.len())
 }
 
 fn swatch_rgb(color: [u8; 3]) -> u32 {
@@ -52,14 +76,139 @@ fn swatch_rgb(color: [u8; 3]) -> u32 {
 
 impl SettingsWindow {
     pub(crate) fn render_capture_output(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut sections = vec![
+        vec![
             self.render_window_shots(cx).into_any_element(),
-            self.render_capture_wallpaper(cx).into_any_element(),
-        ];
-        if desktop_icons::SUPPORTED {
-            sections.push(self.render_desktop_icons(cx).into_any_element());
+            div()
+                .id("capture-wallpaper-section")
+                .anchor_scroll(self.capture_output.wallpaper_anchor.clone())
+                .child(self.render_capture_wallpaper(cx))
+                .into_any_element(),
+        ]
+    }
+
+    /// Opens the Wallpaper section, from this page or from General.
+    fn open_wallpaper_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Screenshots {
+            self.set_page(Page::Screenshots, window, cx);
         }
-        sections
+        self.capture_output.scroll_to_wallpaper = true;
+        cx.notify();
+    }
+
+    /// A setting row whose help text links "wallpaper settings" to the
+    /// Wallpaper section.
+    fn wallpaper_link_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        text: &'static str,
+        control: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let Some(range) = link_range(text, tr::capture_output::wallpaper_link()) else {
+            return self.setting_row(label, Some(text), control);
+        };
+        let style = HighlightStyle {
+            color: Some(Hsla::from(theme.blue_9)),
+            ..Default::default()
+        };
+        let styled = StyledText::new(text).with_highlights(vec![(range.clone(), style)]);
+        let this = cx.entity().downgrade();
+        let help = InteractiveText::new(id, styled).on_click(vec![range], move |_, window, cx| {
+            this.update(cx, |this, cx| this.open_wallpaper_settings(window, cx))
+                .ok();
+        });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .min_h(px(46.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).child(label))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.settings_muted())
+                            .child(help),
+                    ),
+            )
+            .child(div().flex().items_center().flex_shrink_0().child(control))
+            .into_any_element()
+    }
+
+    /// General › Capture: hide desktop icons while capturing.
+    pub(crate) fn render_general_capture(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !desktop_icons::SUPPORTED {
+            return None;
+        }
+        let toggle = self.toggle(
+            "hide-desktop-icons-while-capturing",
+            tr::capture_output::hide_while_capturing(),
+            self.capture_output.hide_while_capturing,
+            cx,
+            |this, cx| {
+                let hide = !this.capture_output.hide_while_capturing;
+                this.capture_output.hide_while_capturing = hide;
+                this.write(desktop_icons::WHILE_CAPTURING_KEY, Value::from(hide), cx);
+            },
+        );
+        let row = self.wallpaper_link_row(
+            "hide-desktop-icons-help",
+            tr::capture_output::hide_while_capturing(),
+            tr::capture_output::hide_while_capturing_description(),
+            toggle.into_any_element(),
+            cx,
+        );
+        Some(
+            self.section(
+                tr::capture_output::capture_title(),
+                None,
+                None,
+                vec![self.rows(vec![row]).into_any_element()],
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn wallpaper_kind_label(kind: Kind) -> &'static str {
+        match kind {
+            Kind::Desktop => tr::capture_output::desktop(),
+            Kind::Image => tr::capture_output::image(),
+            Kind::Color => tr::capture_output::color(),
+        }
+    }
+
+    pub(crate) fn capture_wallpaper_menu_items(&self) -> Vec<ui::MenuItem> {
+        let current = self.capture_output.wallpaper.source.kind();
+        Kind::ALL
+            .iter()
+            .map(|kind| ui::MenuItem::new(Self::wallpaper_kind_label(*kind), *kind == current))
+            .collect()
+    }
+
+    pub(crate) fn choose_capture_wallpaper(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(kind) = Kind::ALL.get(index).copied() else {
+            return;
+        };
+        let section = store::store_section(store::GENERAL_SETTINGS);
+        self.capture_output.wallpaper.source = match kind {
+            Kind::Desktop => Source::Desktop,
+            Kind::Image => Source::Image(capture_wallpaper::Settings::stored_image(&section)),
+            Kind::Color => Source::Color(capture_wallpaper::Settings::stored_color(&section)),
+        };
+        self.write(capture_wallpaper::KIND_KEY, Value::from(kind.as_json()), cx);
+        cx.defer(desktop_icons::wallpaper_changed);
     }
 
     fn render_window_shots(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -130,17 +279,27 @@ impl SettingsWindow {
         } else {
             None
         };
+        let background_row = match description {
+            Some(text) => self.wallpaper_link_row(
+                "window-shot-background-help",
+                tr::capture_output::background(),
+                text,
+                background.into_any_element(),
+                cx,
+            ),
+            None => self.setting_row(
+                tr::capture_output::background(),
+                None,
+                background.into_any_element(),
+            ),
+        };
         self.section(
             tr::capture_output::window_title(),
             None,
             None,
             vec![
                 self.rows(vec![
-                    self.setting_row(
-                        tr::capture_output::background(),
-                        description,
-                        background.into_any_element(),
-                    ),
+                    background_row,
                     self.setting_row(
                         tr::capture_output::padding(),
                         None,
@@ -237,34 +396,12 @@ impl SettingsWindow {
     fn render_capture_wallpaper(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let wallpaper = &self.capture_output.wallpaper;
         let kind = wallpaper.source.kind();
-        let picker = ui::SegmentedControl::settings(
-            &self.theme,
+        let picker = self.select(
             "capture-wallpaper-kind",
-            Kind::ALL
-                .iter()
-                .map(|option| {
-                    let label = match option {
-                        Kind::Desktop => tr::capture_output::desktop(),
-                        Kind::Image => tr::capture_output::image(),
-                        Kind::Color => tr::capture_output::color(),
-                    };
-                    ui::SegmentOption::new(label, *option == kind)
-                })
-                .collect(),
-        )
-        .on_select(cx.listener(|this, index: &usize, _, cx| {
-            let Some(kind) = Kind::ALL.get(*index).copied() else {
-                return;
-            };
-            let section = store::store_section(store::GENERAL_SETTINGS);
-            this.capture_output.wallpaper.source = match kind {
-                Kind::Desktop => Source::Desktop,
-                Kind::Image => Source::Image(capture_wallpaper::Settings::stored_image(&section)),
-                Kind::Color => Source::Color(capture_wallpaper::Settings::stored_color(&section)),
-            };
-            this.write(capture_wallpaper::KIND_KEY, Value::from(kind.as_json()), cx);
-            cx.defer(desktop_icons::wallpaper_changed);
-        }));
+            Self::wallpaper_kind_label(kind),
+            crate::settings_window::MenuKind::CaptureWallpaper,
+            cx,
+        );
 
         let mut rows = vec![self.setting_row(
             tr::capture_output::wallpaper(),
@@ -415,57 +552,54 @@ impl SettingsWindow {
             .into_any_element();
         self.setting_row(tr::capture_output::color(), None, swatches)
     }
-
-    fn render_desktop_icons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hidden = desktop_icons::hidden_by_user(cx);
-        let while_capturing = self.toggle(
-            "hide-desktop-icons-while-capturing",
-            tr::capture_output::hide_while_capturing(),
-            self.capture_output.hide_while_capturing,
-            cx,
-            |this, cx| {
-                let hide = !this.capture_output.hide_while_capturing;
-                this.capture_output.hide_while_capturing = hide;
-                this.write(desktop_icons::WHILE_CAPTURING_KEY, Value::from(hide), cx);
-            },
-        );
-        let now = self.toggle(
-            "hide-desktop-icons-now",
-            tr::capture_output::hide_now(),
-            hidden,
-            cx,
-            move |_, cx| {
-                cx.defer(move |cx: &mut gpui::App| desktop_icons::set_hidden(!hidden, cx));
-                cx.notify();
-            },
-        );
-        self.section(
-            tr::capture_output::icons_title(),
-            None,
-            None,
-            vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::capture_output::hide_while_capturing(),
-                        Some(tr::capture_output::hide_while_capturing_description()),
-                        while_capturing.into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::capture_output::hide_now(),
-                        cfg!(target_os = "macos")
-                            .then(tr::capture_output::hide_now_description_mac),
-                        now.into_any_element(),
-                    ),
-                ])
-                .into_any_element(),
-            ],
-        )
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wallpaper_link_is_found_in_every_help_text() {
+        const CHILD: &str = "CAP_GPUI_TEST_WALLPAPER_LINK";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings_capture_output::tests::the_wallpaper_link_is_found_in_every_help_text",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove(crate::i18n::LOCALE_ENV)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        for locale in crate::i18n::Locale::ALL {
+            if locale.code() == "pseudo" {
+                continue;
+            }
+            crate::i18n::init(Some(locale.code()));
+            let link = tr::capture_output::wallpaper_link();
+            for text in [
+                tr::capture_output::window_description_mac(),
+                tr::capture_output::window_description(),
+                tr::capture_output::hide_while_capturing_description(),
+            ] {
+                assert!(
+                    link_range(text, link).is_some(),
+                    "{}: {text}",
+                    locale.code()
+                );
+            }
+        }
+        crate::i18n::init(Some(crate::i18n::Locale::En.code()));
+    }
 
     #[test]
     fn swatches_pack_to_rgb() {
