@@ -1,0 +1,23 @@
+[package]
+name = "shotenc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone: not part of any workspace in the checkout it is built from.
+[workspace]
+
+[dependencies]
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1.5"
+simd-adler32 = "0.3"
+oxipng = { version = "9.1", default-features = false, features = ["parallel", "zopfli"] }
+webp = "0.3"
+mozjpeg = "0.10"
+ssimulacra2 = "0.5"
+serde_json = "1"
+
+[profile.release]
+debug = 0
+opt-level = 3

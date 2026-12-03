@@ -1,0 +1,287 @@
+# Screenshot perf harness (scratch, never merged). Pushed to shots064-probe/perf-* only.
+# Settings live in perf-harness/ci.env on the pushed commit.
+name: Screenshot perf harness
+
+on:
+  push:
+    branches:
+      - "shots064-probe/perf-*"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: shots064-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    outputs:
+      combined_run: ${{ steps.c.outputs.COMBINED_RUN_ID }}
+      base_ref: ${{ steps.c.outputs.BASE_REF }}
+      jobs: ${{ steps.c.outputs.JOBS }}
+      rounds: ${{ steps.c.outputs.ROUNDS }}
+      per: ${{ steps.c.outputs.PER }}
+      reliab_n: ${{ steps.c.outputs.RELIAB_N }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: perf-harness
+      - id: c
+        run: grep -E '^[A-Z_]+=' perf-harness/ci.env | tee -a "$GITHUB_OUTPUT"
+
+  quality:
+    needs: config
+    if: contains(needs.config.outputs.jobs, 'quality')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm cmake ninja-build python3-pil python3-numpy libpng-dev libjpeg-turbo8-dev libgif-dev zlib1g-dev fonts-dejavu-core
+      - name: libjxl metric tools (ssimulacra2, butteraugli_main)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch v0.11.1 --recursive --shallow-submodules https://github.com/libjxl/libjxl "$RUNNER_TEMP/libjxl"
+          cmake -S "$RUNNER_TEMP/libjxl" -B "$RUNNER_TEMP/jxlb" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DJPEGXL_ENABLE_DEVTOOLS=ON -DJPEGXL_ENABLE_TOOLS=ON -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
+            -DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_JPEGLI=OFF \
+            -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_PLUGINS=OFF > /dev/null
+          cmake --build "$RUNNER_TEMP/jxlb" --target ssimulacra2 butteraugli_main -j 4 > /dev/null
+          mkdir -p "$RUNNER_TEMP/jxltools"
+          find "$RUNNER_TEMP/jxlb" -type f \( -name ssimulacra2 -o -name butteraugli_main \) -perm -u+x -exec cp {} "$RUNNER_TEMP/jxltools/" \;
+          ls -la "$RUNNER_TEMP/jxltools"
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Quality vs size
+        env:
+          JXL_TOOLS: ${{ runner.temp }}/jxltools
+        run: bash perf-harness/quality/run.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/quality"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-quality
+          path: |
+            ${{ runner.temp }}/quality/quality.md
+            ${{ runner.temp }}/quality/results.jsonl
+            ${{ runner.temp }}/quality/results-scored.json
+            ${{ runner.temp }}/quality/corpus.txt
+          retention-days: 7
+
+  base-app:
+    needs: config
+    if: contains(needs.config.outputs.jobs, 'mac')
+    name: base test app (release, aarch64)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.config.outputs.base_ref }}
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-release
+          save-cache: false
+          workspaces: |
+            . -> target
+            apps/desktop-gpui -> target
+      - uses: ./.github/actions/setup-js
+      - name: Create .env file in root
+        shell: bash
+        run: |
+          {
+            echo "VITE_ENVIRONMENT=production"
+            echo "NEXT_PUBLIC_WEB_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}"
+            echo 'NEXTAUTH_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo 'VITE_SERVER_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo "RUST_TARGET_TRIPLE=$TARGET"
+          } >> .env
+      - run: bun run cap-setup
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - name: Build desktop binaries
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: ./scripts/build-desktop-binaries.sh "$TARGET"
+      - name: Build Cap
+        env:
+          CI: false
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/test-app.conf.json"
+          node scripts/bundle-gpui.mjs "$TARGET" --bundles app --config "$RUNNER_TEMP/test-app.conf.json"
+      - name: Sign ad hoc and zip
+        run: |
+          set -euo pipefail
+          app="$(find apps/desktop-gpui/target/$TARGET/release/bundle/macos -maxdepth 1 -name '*.app' | head -n1)"
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --keepParent "$app" "Cap-screenshots-base-$(git rev-parse --short=10 HEAD).zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-base-app
+          path: Cap-screenshots-base-*.zip
+          retention-days: 7
+
+  mac-speed:
+    needs: [config, base-app]
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: perf-harness
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-base-app
+          path: ${{ runner.temp }}/z/base
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cap-screenshots-macos-aarch64-*
+          path: ${{ runner.temp }}/z/all
+          merge-multiple: true
+          run-id: ${{ needs.config.outputs.combined_run }}
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -dimsu -t 20000 &
+          bash perf-harness/mac/setup.sh "$RUNNER_TEMP/z/base" "$RUNNER_TEMP/z/all" "$RUNNER_TEMP/apps"
+      - name: Speed (interleaved A/B)
+        run: |
+          . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/speed"
+          bash perf-harness/mac/speed.sh ${{ needs.config.outputs.rounds }} ${{ needs.config.outputs.per }}
+      - name: Idle with cards and pins
+        if: always()
+        run: |
+          . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/idle"
+          bash perf-harness/mac/idle.sh 5 3 60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-mac-speed
+          path: |
+            ${{ runner.temp }}/out
+            !${{ runner.temp }}/out/**/profiles/**
+          retention-days: 7
+
+  mac-reliab:
+    needs: [config, base-app]
+    runs-on: macos-15
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        set:
+          - { name: base-core, variant: base, modes: "area full window" }
+          - { name: all-core, variant: all, modes: "area full prev" }
+          - { name: all-more, variant: all, modes: "window aio text" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: perf-harness
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-base-app
+          path: ${{ runner.temp }}/z/base
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cap-screenshots-macos-aarch64-*
+          path: ${{ runner.temp }}/z/all
+          merge-multiple: true
+          run-id: ${{ needs.config.outputs.combined_run }}
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -dimsu -t 21000 &
+          bash perf-harness/mac/setup.sh "$RUNNER_TEMP/z/base" "$RUNNER_TEMP/z/all" "$RUNNER_TEMP/apps"
+      - name: Reliability loop
+        run: |
+          . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/reliab-${{ matrix.set.name }}" CHURN=1
+          bash perf-harness/mac/reliab.sh ${{ matrix.set.variant }} ${{ needs.config.outputs.reliab_n }} ${{ matrix.set.modes }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-mac-reliab-${{ matrix.set.name }}
+          path: |
+            ${{ runner.temp }}/out
+            !${{ runner.temp }}/out/**/profiles/**
+          retention-days: 7
+
+  e2e:
+    needs: config
+    if: contains(needs.config.outputs.jobs, 'e2e')
+    name: E2E (${{ matrix.os.name }})
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - { name: Windows, target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { name: Linux X11, target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.os.runner }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - name: Window manager and tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -qq openbox mesa-vulkan-drivers libvulkan1 imagemagick xdotool x11-utils xterm python3-pil
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.os.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.os.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.os.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build the app (debug: the card/history harness hooks are debug-only)
+        shell: bash
+        run: cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.os.target }} --bin cap-gpui
+      - name: Display size
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Python Pillow
+        if: runner.os == 'Windows'
+        run: python -m pip install --quiet pillow
+      - name: E2E (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          ./perf-harness/e2e/windows.ps1 -Bin "$env:GITHUB_WORKSPACE\apps\desktop-gpui\target\${{ matrix.os.target }}\debug\cap-gpui.exe" -Out "$env:RUNNER_TEMP\e2e"
+      - name: E2E (Linux X11)
+        if: runner.os == 'Linux'
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          Xvfb :99 -screen 0 1920x1080x24 -noreset & export DISPLAY=:99; sleep 1; openbox & sleep 1
+          bash perf-harness/e2e/linux.sh "$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.os.target }}/debug/cap-gpui" "$RUNNER_TEMP/e2e"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-e2e-${{ runner.os }}
+          path: ${{ runner.temp }}/e2e
+          retention-days: 7
