@@ -5362,7 +5362,7 @@ auto_expand = "Ampliar el lienzo automáticamente"
 auto_expand_help = "Ajusta el lienzo para que quepan todas las anotaciones."
 dock_icon = "Mostrar icono en el Dock"
 remember_background = "Recordar si la herramienta de fondo estaba abierta"
-title = "Editor de capturas"
+title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar al lienzo"

@@ -5362,7 +5362,7 @@ auto_expand = "Agrandir le canevas automatiquement"
 auto_expand_help = "Redimensionne le canevas pour que toutes les annotations tiennent."
 dock_icon = "Afficher l'icône dans le Dock"
 remember_background = "Se souvenir si l'outil Fond était ouvert"
-title = "Éditeur de captures"
+title = "Fenêtre"
 
 [screenshot_canvas.zoom]
 fit = "Ajuster au canevas"

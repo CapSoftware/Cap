@@ -5364,7 +5364,7 @@ auto_expand = "Automatically expand canvas"
 auto_expand_help = "Ensures all annotations fit by dynamically resizing canvas."
 dock_icon = "Show Dock icon"
 remember_background = "Remember if background tool was opened"
-title = "Screenshot editor"
+title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit Canvas"

@@ -5362,7 +5362,7 @@ auto_expand = "कैनवस अपने आप बढ़ाएँ"
 auto_expand_help = "सभी एनोटेशन फ़िट करने के लिए कैनवस का आकार बदलता है।"
 dock_icon = "Dock आइकन दिखाएँ"
 remember_background = "याद रखें कि बैकग्राउंड टूल खुला था या नहीं"
-title = "स्क्रीनशॉट एडिटर"
+title = "विंडो"
 
 [screenshot_canvas.zoom]
 fit = "कैनवस में फ़िट करें"
