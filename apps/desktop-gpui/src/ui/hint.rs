@@ -396,8 +396,6 @@ impl Hints {
                 at
             }
         };
-        // Measured on the reference: dark label in dark mode, a translucent
-        // light one in light mode.
         let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
             (
                 gpui::rgb(0x353434).into(),
@@ -406,20 +404,20 @@ impl Hints {
             )
         } else {
             (
-                gpui::rgba(0xececf0c0).into(),
-                gpui::hsla(0., 0., 0., 0.12),
-                gpui::rgb(0x252528).into(),
+                gpui::rgb(0xd0d0d0).into(),
+                gpui::rgb(0xbbbbbb).into(),
+                gpui::rgb(0x0e0e10).into(),
             )
         };
         let mut label = div()
-            .px(px(7.))
-            .py(px(4.))
-            .rounded(px(6.))
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(3.))
             .bg(fill)
             .border_1()
             .border_color(edge)
-            .text_size(px(12.5))
-            .line_height(px(16.))
+            .text_size(px(11.5))
+            .line_height(px(15.))
             .font_weight(FontWeight::NORMAL)
             .text_color(text)
             .whitespace_nowrap()
