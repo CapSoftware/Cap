@@ -63,7 +63,73 @@ pub fn editors_want_dock(cx: &App) -> bool {
         && EditorSettings::load().show_dock_icon
 }
 
+/// The empty part of a top bar: drags the window, and a double-click does
+/// the system title-bar action. Controls above it occlude it.
+pub(crate) fn title_drag_layer() -> gpui::Div {
+    use gpui::{InteractiveElement as _, Styled as _};
+    gpui::div().absolute().inset_0().on_mouse_down(
+        gpui::MouseButton::Left,
+        |event: &gpui::MouseDownEvent, window, _| {
+            if !cfg!(target_os = "macos") {
+                return;
+            }
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        },
+    )
+}
+
+/// How long a new editor stays hidden waiting for its first image.
+const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// A new editor window stays transparent until its image has been drawn, so
+/// chrome and image appear in the same frame.
+pub(crate) fn hide_until_first_frame(
+    view: &mut ScreenshotEditorWindow,
+    window: &mut Window,
+    cx: &mut Context<ScreenshotEditorWindow>,
+) {
+    let Some(native) = fade_handle(window) else {
+        return;
+    };
+    native.set(0.);
+    view.canvas.revealed = false;
+    cx.spawn_in(window, async move |this, cx| {
+        cx.background_executor().timer(REVEAL_FALLBACK).await;
+        this.update_in(cx, |this, window, _| this.reveal_window(window)).ok();
+    })
+    .detach();
+}
+
 impl ScreenshotEditorWindow {
+    pub(crate) fn reveal_window(&mut self, window: &mut Window) {
+        if self.canvas.revealed {
+            return;
+        }
+        self.canvas.revealed = true;
+        if let Some(native) = fade_handle(window) {
+            native.set(1.);
+        }
+    }
+
+    /// Reveal on the frame after the first image (or an error) was painted.
+    pub(crate) fn reveal_after_first_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.revealed || self.canvas.reveal_scheduled {
+            return;
+        }
+        if self.frame.is_none() && self.error.is_none() {
+            return;
+        }
+        self.canvas.reveal_scheduled = true;
+        let entity = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            entity.update(cx, |this, _| this.reveal_window(window)).ok();
+        });
+    }
+
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bundle = self.bundle.clone();
         let handle = window.window_handle();

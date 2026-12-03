@@ -897,7 +897,7 @@ type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 pub struct ScreenshotEditorWindow {
     pub(crate) theme: Theme,
     pub(crate) bundle: PathBuf,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     /// The live config, published to the render loop on every edit.
     pub(crate) project: ProjectConfiguration,
     /// `projectHistory` (`context.tsx:549-659`), reusing the video editor's.
@@ -1150,6 +1150,9 @@ impl ScreenshotEditorWindow {
         self.export_tx = Some(export_tx);
         self.render_gate = RenderInputGate::published(&mut self.project);
         self.schedule_save(window, cx);
+        if std::mem::take(&mut self.canvas.flatten_after_restart) {
+            self.flatten_annotations(window, cx);
+        }
         cx.notify();
     }
 
@@ -1818,7 +1821,7 @@ impl ScreenshotEditorWindow {
             fit_scale,
             scaled,
             content: (
-                (width - scaled.0) / 2. + self.pan.0,
+                (width - scaled.0) / 2. + self.pan.0 + self.canvas_slide_offset(),
                 (height - scaled.1) / 2. + self.pan.1,
             ),
         })
@@ -2483,11 +2486,27 @@ impl ScreenshotEditorWindow {
             Some(cap_project::AspectRatio::Square) => tr::screenshot_editor::aspect::square(),
             Some(cap_project::AspectRatio::Classic) => tr::screenshot_editor::aspect::classic(),
             Some(cap_project::AspectRatio::Tall) => tr::screenshot_editor::aspect::tall(),
+            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
+            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
+            Some(cap_project::AspectRatio::FourByFive) => "4:5",
         }
     }
 
     /// `KSelect.Value` (`AspectRatioSelect.tsx:78-88`) -- the trigger shows the
     /// bare ratio, not the option's name.
+    fn aspect_label(&self) -> &'static str {
+        match &self.project.aspect_ratio {
+            None => tr::screenshot_editor::aspect::auto(),
+            Some(cap_project::AspectRatio::Wide) => "16:9",
+            Some(cap_project::AspectRatio::Vertical) => "9:16",
+            Some(cap_project::AspectRatio::Square) => "1:1",
+            Some(cap_project::AspectRatio::Classic) => "4:3",
+            Some(cap_project::AspectRatio::Tall) => "3:4",
+            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
+            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
+            Some(cap_project::AspectRatio::FourByFive) => "4:5",
+        }
+    }
 
     fn aspect_menu_items(&self) -> Vec<ui::MenuItem> {
         Self::ASPECT_OPTIONS
@@ -2867,7 +2886,8 @@ impl ScreenshotEditorWindow {
             .h(px(32.))
             .overflow_x_scroll()
             .when(cfg!(target_os = "windows"), |row| row.occlude())
-            .child(tools.flex_shrink_0());
+            // Above the title bar's drag layer, so the tools take clicks.
+            .child(tools.flex_shrink_0().occlude());
 
         let header = div()
             .relative()
@@ -2892,6 +2912,9 @@ impl ScreenshotEditorWindow {
             } else {
                 theme.gray_1
             })
+            .when(!cfg!(target_os = "windows"), |header| {
+                header.child(crate::screenshot_canvas::window::title_drag_layer())
+            })
             // The inset traffic lights' spacer (`Header.tsx:115`).
             .when(!cfg!(target_os = "windows"), |header| {
                 header.child(div().flex().items_center().child(div().w(px(56.))))
@@ -2912,6 +2935,7 @@ impl ScreenshotEditorWindow {
                     .when(cfg!(target_os = "windows"), |actions| {
                         actions.h(px(32.)).flex_shrink_0().occlude()
                     })
+                    .when(!cfg!(target_os = "windows"), |actions| actions.occlude())
                     .children(self.render_save_buttons(exporting, cx)),
             );
 
@@ -4020,11 +4044,7 @@ impl ScreenshotEditorWindow {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .bg(crate::screenshot_canvas::canvas_color(&theme))
             .child(
                 div()
                     .id("screenshot-preview-area")

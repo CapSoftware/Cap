@@ -65,11 +65,30 @@ impl Alignment {
     }
 }
 
-pub const RATIOS: [Option<AspectRatio>; 6] = [
+/// The panel's gradients: Cap's shared presets plus two, for 4 rows of 5.
+pub const GRADIENTS: [([u16; 3], [u16; 3]); 20] = {
+    let shared = crate::editor_sidebar::GRADIENT_PRESETS;
+    let extra = [([255, 154, 158], [250, 208, 196]), ([33, 147, 176], [109, 213, 237])];
+    let mut all = [([0; 3], [0; 3]); 20];
+    let mut index = 0;
+    while index < shared.len() {
+        all[index] = shared[index];
+        index += 1;
+    }
+    all[18] = extra[0];
+    all[19] = extra[1];
+    all
+};
+
+/// The reference's order: landscape and square, then portrait.
+pub const RATIOS: [Option<AspectRatio>; 9] = [
     None,
     Some(AspectRatio::Square),
+    Some(AspectRatio::FiveByFour),
     Some(AspectRatio::Classic),
+    Some(AspectRatio::ThreeByTwo),
     Some(AspectRatio::Wide),
+    Some(AspectRatio::FourByFive),
     Some(AspectRatio::Tall),
     Some(AspectRatio::Vertical),
 ];
@@ -82,6 +101,9 @@ pub fn ratio_label(ratio: &Option<AspectRatio>) -> &'static str {
         Some(AspectRatio::Wide) => "16 : 9",
         Some(AspectRatio::Tall) => "3 : 4",
         Some(AspectRatio::Vertical) => "9 : 16",
+        Some(AspectRatio::FiveByFour) => "5 : 4",
+        Some(AspectRatio::ThreeByTwo) => "3 : 2",
+        Some(AspectRatio::FourByFive) => "4 : 5",
     }
 }
 
@@ -261,6 +283,15 @@ pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_shows_twenty_distinct_gradients() {
+        assert_eq!(GRADIENTS.len(), 20);
+        assert_eq!(&GRADIENTS[..18], &crate::editor_sidebar::GRADIENT_PRESETS[..]);
+        for (index, gradient) in GRADIENTS.iter().enumerate() {
+            assert!(!GRADIENTS[..index].contains(gradient), "gradient {index} repeats");
+        }
+    }
 
     #[test]
     fn centre_alignment_leaves_the_renderer_alone() {

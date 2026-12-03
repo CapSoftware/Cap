@@ -8445,6 +8445,10 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            // The header drags the window itself, so a double-click on one of
+            // its controls never zooms it.
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             focus: true,
             show: true,
@@ -8477,8 +8481,9 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         .screenshot_editors
         .push((key.clone(), handle));
     handle
-        .update(cx, |view, window, _| {
+        .update(cx, |view, window, cx| {
             view.canvas.save_in_place = done;
+            crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),

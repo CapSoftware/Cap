@@ -1895,7 +1895,6 @@ upload_task = { text = "The upload task failed: {error}", context = "{error} is 
 
 [screenshot_editor.header]
 aspect_ratio = "Aspect Ratio"
-copy = "Copy to Clipboard"
 
 [screenshot_editor.layers]
 empty = "No layers yet"
@@ -1908,7 +1907,6 @@ delete = "Delete"
 open_folder = "Open Folder"
 
 [screenshot_editor.share]
-create_link = "Create shareable link"
 preparing = "Preparing upload"
 rendering = "Rendering screenshot"
 uploading = "Uploading screenshot"
@@ -5234,11 +5232,12 @@ move_top = "Move Above"
 take_screenshot = "Take Screenshot"
 
 [screenshot_canvas.background]
-add_preset = "Add New Preset"
+add_preset = "Add New Preset…"
 alignment = "Alignment"
 auto_balance = "Auto-balance"
 blurred = "Blurred"
 corners = "Corners"
+default_preset = "Default Preset"
 gradients = "Gradients"
 inset = "Inset"
 none = "None"
@@ -5252,9 +5251,11 @@ show_more = "Show more"
 wallpapers = "Wallpapers"
 
 [screenshot_canvas.bottom]
+copy = "Copy to clipboard"
 drag_me = "Drag Me"
 pin = "Pin to the screen"
 share = "Share"
+upload = "Upload to Cloud"
 
 [screenshot_canvas.close]
 detail = "Your edits stay in your Cap library either way."
@@ -5264,20 +5265,24 @@ title = "Save the screenshot before closing?"
 crop = "Crop"
 custom_ratio = "Custom Ratio"
 fill = "Fill color"
+flatten = "Flatten Annotations"
+flatten_hint = "(they become part of the image)"
 flip_horizontal = "Flip Horizontal"
 freeform = "Freeform"
-height = "Height"
+height = "Height:"
 image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
 image_size_label = "Image size:"
 keeps_ratio = "Width and height keep the image's proportions."
 original_ratio = "Original Ratio"
-original_size = "Original"
+percent = "percent"
+pixels = "pixels"
+resize = "Resize"
 revert = "Revert to Original"
 rotate = "Rotate"
 snap_hint = "Hold Command ⌘ to disable snapping."
 snap_to_edges = "Snap to edges"
 square = "Square"
-width = "Width"
+width = "Width:"
 
 [screenshot_canvas.fill]
 auto = "Auto"
@@ -5295,6 +5300,9 @@ crop_resize = "Crop & Resize (K)"
 [screenshot_canvas.save]
 done_tooltip = "Save and exit (⌘S)"
 failed = "Something went wrong saving your file."
+format_help = "Select \"Cap Project\" if you want to edit the screenshot later, otherwise select other format."
+format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
+format_label = "Format:"
 project = "Cap Project"
 redactions_detail = "To share a screenshot with sensitive data hidden, save it as an image instead."
 redactions_title = "Redactions will stay editable"

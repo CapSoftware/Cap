@@ -57,12 +57,12 @@ pub fn is_canvas_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    name == "edited.png"
-        || name == "layer.png"
-        || name
-            .strip_prefix("layer-")
+    let numbered = |prefix: &str| {
+        name.strip_prefix(prefix)
             .and_then(|rest| rest.strip_suffix(".png"))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    name == "edited.png" || name == "layer.png" || numbered("layer-") || numbered("flattened-")
 }
 
 /// The edit Done last wrote for this bundle, when there is one.
@@ -122,6 +122,15 @@ impl SaveFormat {
         }
     }
 
+    /// The Format popup's row: "PNG Image", or the project row as is.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn sheet_label(self) -> String {
+        match self {
+            Self::Project => self.label().to_string(),
+            other => tr::screenshot_canvas::save::format_image(other.label()),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Project => tr::screenshot_canvas::save::project(),
@@ -131,6 +140,30 @@ impl SaveFormat {
             Self::WebP => "WebP",
         }
     }
+}
+
+/// The file a Save as sheet answer becomes: the typed name with the chosen
+/// format's extension. A name the sheet never checked is not overwritten.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn sheet_destination(chosen: &Path, format: SaveFormat) -> PathBuf {
+    let extension = format.extension();
+    if chosen
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        return chosen.to_path_buf();
+    }
+    let known = SaveFormat::all();
+    let stem = match chosen.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if known.iter().any(|format| format.extension().eq_ignore_ascii_case(ext)) => {
+            chosen.file_stem()
+        }
+        _ => chosen.file_name(),
+    }
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default();
+    let dir = chosen.parent().unwrap_or_else(|| Path::new("."));
+    unique_path(dir, &stem, extension)
 }
 
 pub fn save_as_menu_items() -> Vec<ui::MenuItem> {
@@ -452,6 +485,101 @@ impl ScreenshotEditorWindow {
         }
     }
 
+    /// Save as… (button, ⇧⌘S, or ⌘S without Done). On macOS the save sheet
+    /// carries the format; ⌥ skips it and saves a PNG beside the others.
+    pub(crate) fn open_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            if window.modifiers().alt {
+                self.save_as_quick(SaveFormat::Png, window, cx);
+            } else {
+                self.open_save_sheet(window, cx);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.toggle_canvas_menu(super::CanvasMenu::SaveAs, super::CanvasAnchor::SaveAs, window, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_save_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.output.prompt_open {
+            return;
+        }
+        let Some(ns) = crate::platform::ns_window(window) else {
+            return;
+        };
+        self.canvas.menu = None;
+        let formats = SaveFormat::all();
+        let labels: Vec<String> = formats.iter().map(|format| format.sheet_label()).collect();
+        let selected = formats.iter().position(|format| *format == SaveFormat::Png).unwrap_or(0);
+        let Some(answer) = super::share_mac::begin_save_sheet(
+            &ns,
+            &self.output_name(),
+            &default_save_dir(),
+            &labels,
+            Some(0),
+            selected,
+            tr::screenshot_canvas::save::format_label(),
+            tr::screenshot_canvas::save::format_help(),
+        ) else {
+            return;
+        };
+        self.canvas.output.prompt_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok().flatten();
+            this.update_in(cx, |this, window, cx| {
+                this.canvas.output.prompt_open = false;
+                if let Some((chosen, index)) = answer
+                    && let Some(format) = formats.get(index).copied()
+                {
+                    this.save_to(format, sheet_destination(&chosen, format), window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Write the edit as `format` to `dest`; the window stays open.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn save_to(&mut self, format: SaveFormat, dest: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if format == SaveFormat::Project {
+            let bundle = self.bundle.clone();
+            self.pending_save().borrow_mut().flush();
+            let redactions = self.has_redactions();
+            cx.spawn_in(window, async move |this, cx| {
+                if redactions && !confirm_editable_redactions() {
+                    return;
+                }
+                let copied = cx
+                    .background_executor()
+                    .spawn(async move { copy_bundle(&bundle, &dest) })
+                    .await;
+                this.update_in(cx, |this, window, cx| match copied {
+                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
+                    Err(error) => this.toast_error(error, window, cx),
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.with_output_image(window, cx, move |_this, image, window, cx| {
+            cx.spawn_in(window, async move |this, cx| {
+                let saved = cx
+                    .background_executor()
+                    .spawn(async move { write_image(&image, format, &dest) })
+                    .await;
+                this.update_in(cx, |this, window, cx| match saved {
+                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
+                    Err(error) => this.toast_error(error, window, cx),
+                })
+                .ok();
+            })
+            .detach();
+        });
+    }
+
     pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
         if format == SaveFormat::Project {
@@ -553,7 +681,8 @@ impl ScreenshotEditorWindow {
     }
 
 
-    /// Copy, then close with the reference's fade (motion row 54).
+    /// Copy, then close with the reference's fade (motion row 54). The fade
+    /// starts once the clipboard holds the image, so the export never stalls it.
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting || self.export_tx.is_none() || self.canvas.output.close_after_copy {
             return;
@@ -562,7 +691,6 @@ impl ScreenshotEditorWindow {
         self.canvas.output.close_after_copy = true;
         self.canvas.output.fade_done = false;
         self.export_image(ExportDestination::Clipboard, window, cx);
-        self.start_close_fade(window, cx);
     }
 
     fn start_close_fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -595,6 +723,9 @@ impl ScreenshotEditorWindow {
             return;
         }
         if self.canvas.output.copy_succeeded {
+            if !self.canvas.output.fade_done && self.canvas.output.fade_task.is_none() {
+                self.start_close_fade(window, cx);
+            }
             self.finish_copy_close(window, cx);
         } else {
             self.canvas.output.close_after_copy = false;
@@ -786,7 +917,7 @@ impl ScreenshotEditorWindow {
     }
 }
 
-async fn render_output(
+pub(super) async fn render_output(
     export_tx: tokio::sync::mpsc::Sender<ExportRequest>,
     config: cap_project::ProjectConfiguration,
     cx: &mut AsyncWindowContext,
@@ -847,12 +978,28 @@ mod tests {
 
     #[test]
     fn canvas_files_are_never_the_capture() {
-        for name in ["edited.png", "layer.png", "layer-1.png", "layer-12.png"] {
+        for name in ["edited.png", "layer.png", "layer-1.png", "layer-12.png", "flattened-1.png"] {
             assert!(is_canvas_file(Path::new(name)), "{name}");
         }
         for name in ["original.png", "Shot 2026.png", "layer-.png", "layer-a.png", "layers.png"] {
             assert!(!is_canvas_file(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn a_sheet_answer_takes_the_format_extension_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = dir.path().join("Shot");
+        assert_eq!(sheet_destination(&typed, SaveFormat::Png), dir.path().join("Shot.png"));
+        assert_eq!(
+            sheet_destination(&dir.path().join("Shot.png"), SaveFormat::Jpeg),
+            dir.path().join("Shot.jpg")
+        );
+        let confirmed = dir.path().join("Kept.png");
+        std::fs::write(&confirmed, b"x").unwrap();
+        assert_eq!(sheet_destination(&confirmed, SaveFormat::Png), confirmed);
+        std::fs::write(dir.path().join("Shot.webp"), b"x").unwrap();
+        assert_eq!(sheet_destination(&typed, SaveFormat::WebP), dir.path().join("Shot 2.webp"));
     }
 
     #[test]

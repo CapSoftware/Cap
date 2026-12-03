@@ -118,6 +118,70 @@ impl ScreenshotEditorWindow {
         self.reload_canvas(next, info.inset, Reload::Edit { clear_project_crop, before }, window, cx);
     }
 
+    /// Flatten Annotations: the image and its annotations (no background)
+    /// become the canvas's new base image, and the annotations go. One undo
+    /// step brings them back.
+    pub(crate) fn flatten_annotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.annotations.is_empty() || self.canvas.reloading {
+            return;
+        }
+        let (Some(export_tx), Some(info)) = (self.export_tx.clone(), self.canvas.info.clone()) else {
+            return;
+        };
+        let mut config = self.project.clone();
+        let background = &mut config.background;
+        background.source = cap_project::BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
+        background.padding = 0.;
+        background.rounding = 0.;
+        background.shadow = 0.;
+        background.advanced_shadow = None;
+        background.border = None;
+        background.frame = None;
+        background.notch = None;
+        background.display_position = None;
+        config.aspect_ratio = None;
+        let bundle = self.bundle.clone();
+        self.canvas.output.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let written = match super::output::render_output(export_tx, config, cx).await {
+                Ok(image) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let name = next_flattened_name(&bundle);
+                            super::output::write_image(&image, super::output::SaveFormat::Png, &bundle.join(&name))
+                                .map(|()| name)
+                        })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.canvas.output.busy = false;
+                match written {
+                    Ok(name) => {
+                        let next = CanvasEdit {
+                            base: Some(name),
+                            fill: info.edit.fill,
+                            ..CanvasEdit::default()
+                        };
+                        this.canvas.pending_flatten = true;
+                        let clear_project_crop = this.project.background.crop.is_some();
+                        let before = state_key(&this.project);
+                        this.reload_canvas(next, 0, Reload::Edit { clear_project_crop, before }, window, cx);
+                    }
+                    Err(error) => this.toast_error(error, window, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn apply_canvas_inset(&mut self, inset: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(info) = self.canvas.info.clone() else {
             return;
@@ -285,6 +349,9 @@ impl ScreenshotEditorWindow {
             if let Some(preset) = self.canvas.pending_preset.take() {
                 preset.apply(&mut self.project);
             }
+            if std::mem::take(&mut self.canvas.pending_flatten) {
+                self.project.annotations.clear();
+            }
             self.project.background.inset = new.inset;
             let (frame, transform) = frame_layout(image_size, &self.project);
             if let Some(to_original) = old_frame_to_original {
@@ -317,6 +384,13 @@ impl ScreenshotEditorWindow {
         })
         .detach();
     }
+}
+
+fn next_flattened_name(bundle: &std::path::Path) -> String {
+    (1..)
+        .map(|n| format!("flattened-{n}.png"))
+        .find(|name| !bundle.join(name).exists())
+        .unwrap_or_else(|| "flattened.png".into())
 }
 
 #[cfg(test)]

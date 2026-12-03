@@ -267,6 +267,9 @@ fn aspect_ratio_value(aspect: &AspectRatio) -> f64 {
         AspectRatio::Square => 1.,
         AspectRatio::Classic => 4. / 3.,
         AspectRatio::Tall => 3. / 4.,
+        AspectRatio::FiveByFour => 5. / 4.,
+        AspectRatio::ThreeByTwo => 3. / 2.,
+        AspectRatio::FourByFive => 4. / 5.,
     }
 }
 

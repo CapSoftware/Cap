@@ -16,6 +16,7 @@ use crate::i18n::tr;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 
+const IMAGE_SIZE_POPOVER_WIDTH: f32 = 336.;
 const TOOLBAR_HEIGHT: f32 = 52.;
 const CANVAS_MARGIN: f32 = 40.;
 const HANDLE_HIT: f32 = 16.;
@@ -97,6 +98,13 @@ pub(crate) struct CropMode {
     area: super::BoundsCell,
     fields: Vec<(SizeField, Entity<ui::TextInputState>)>,
     image_size_open: bool,
+    /// Image size popover: proportions locked, sizes in percent, and the
+    /// resize it opened on, for Cancel.
+    size_locked: bool,
+    size_percent: bool,
+    resize_before: Option<(u32, u32)>,
+    /// Flatten Annotations was ticked for this crop.
+    flatten: bool,
     /// The W and H boxes stay empty until the crop is first changed.
     touched: bool,
     _subscriptions: Vec<gpui::Subscription>,
@@ -105,6 +113,15 @@ pub(crate) struct CropMode {
 impl CropMode {
     pub(crate) fn rect(&self) -> IRect {
         self.rect
+    }
+
+    /// Resize keeps what the popover set; Cancel puts back what it opened on.
+    fn close_image_size(&mut self, keep: bool) {
+        if !keep {
+            self.resize = self.resize_before;
+            self.flatten = false;
+        }
+        self.image_size_open = false;
     }
 
     pub(crate) fn set_rect(&mut self, rect: IRect) {
@@ -148,6 +165,18 @@ impl CropMode {
     }
 }
 
+fn percent_of(value: u32, base: u32) -> String {
+    if base == 0 {
+        return "100".into();
+    }
+    let percent = f64::from(value) * 100. / f64::from(base);
+    if (percent - percent.round()).abs() < 0.05 {
+        format!("{}", percent.round() as i64)
+    } else {
+        format!("{percent:.1}")
+    }
+}
+
 fn compose_and_orient(
     composed: Arc<RgbaImage>,
     quarter_turns: u8,
@@ -165,7 +194,7 @@ fn compose_and_orient(
 }
 
 fn load_composed(bundle: &std::path::Path, edit: &CanvasEdit) -> Option<RgbaImage> {
-    let path = crate::screenshot_editor::bundle_image_path(bundle)?;
+    let path = super::source_image_path(bundle)?;
     let original = cap_gpui_kernels::codec::open_image(&path).ok()?.into_rgba8();
     let mut layers = Vec::new();
     let mut kept = CanvasEdit::default();
@@ -293,6 +322,10 @@ impl ScreenshotEditorWindow {
             area: super::BoundsCell::default(),
             fields,
             image_size_open: false,
+            size_locked: true,
+            size_percent: false,
+            resize_before: None,
+            flatten: false,
             touched: false,
             _subscriptions: subscriptions,
         });
@@ -320,9 +353,17 @@ impl ScreenshotEditorWindow {
             return;
         };
         let edit = mode.edit();
+        let flatten = mode.flatten;
         self.release_crop_mode(window);
         self.canvas.menu = None;
         self.apply_canvas_edit(edit, false, window, cx);
+        if flatten {
+            if self.canvas.reloading {
+                self.canvas.flatten_after_restart = true;
+            } else {
+                self.flatten_annotations(window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -419,6 +460,14 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let command = modifiers.platform || modifiers.control;
+        if let Some(mode) = self.canvas.crop.as_mut()
+            && mode.image_size_open
+            && matches!(key, "escape" | "enter")
+        {
+            mode.close_image_size(key == "enter");
+            cx.notify();
+            return true;
+        }
         match key {
             "escape" => self.cancel_crop_mode(window, cx),
             "enter" => self.commit_crop_mode(window, cx),
@@ -467,6 +516,21 @@ impl ScreenshotEditorWindow {
         }
         debug_assert_eq!(items.len(), RATIO_ROWS);
         items
+    }
+
+    pub(crate) fn size_unit_menu_items(&self) -> Vec<ui::MenuItem> {
+        let percent = self.canvas.crop.as_ref().is_some_and(|mode| mode.size_percent);
+        vec![
+            ui::MenuItem::new(tr::screenshot_canvas::crop::pixels(), !percent),
+            ui::MenuItem::new(tr::screenshot_canvas::crop::percent(), percent),
+        ]
+    }
+
+    pub(crate) fn commit_size_unit(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(mode) = self.canvas.crop.as_mut() {
+            mode.size_percent = index == 1;
+        }
+        cx.notify();
     }
 
     pub(crate) fn commit_crop_ratio(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -588,19 +652,21 @@ impl ScreenshotEditorWindow {
                     mode.rect = IRect::new(cx_ - i64::from(w) / 2, cy_ - i64::from(h) / 2, w, h);
                     mode.resize = None;
                 }
-                SizeField::ImageWidth => {
-                    mode.resize = Some(model::locked_size(
-                        (mode.rect.width, mode.rect.height),
-                        Some(value),
-                        None,
-                    ));
-                }
-                SizeField::ImageHeight => {
-                    mode.resize = Some(model::locked_size(
-                        (mode.rect.width, mode.rect.height),
-                        None,
-                        Some(value),
-                    ));
+                SizeField::ImageWidth | SizeField::ImageHeight => {
+                    let width = field == SizeField::ImageWidth;
+                    let base = if width { mode.rect.width } else { mode.rect.height };
+                    let pixels = if mode.size_percent {
+                        ((f64::from(base) * f64::from(value) / 100.).round() as u32).clamp(1, model::MAX_CANVAS)
+                    } else {
+                        value
+                    };
+                    let (out_w, out_h) = mode.output_size();
+                    mode.resize = Some(match (mode.size_locked, width) {
+                        (true, true) => model::locked_size((mode.rect.width, mode.rect.height), Some(pixels), None),
+                        (true, false) => model::locked_size((mode.rect.width, mode.rect.height), None, Some(pixels)),
+                        (false, true) => (pixels, out_h),
+                        (false, false) => (out_w, pixels),
+                    });
                 }
             }
         }
@@ -615,6 +681,7 @@ impl ScreenshotEditorWindow {
         let fields = mode.fields.clone();
         let rect = mode.rect;
         let touched = mode.touched;
+        let percent = mode.size_percent;
         for (field, input) in fields {
             if input.read(cx).focus_handle().is_focused(window) {
                 continue;
@@ -624,6 +691,8 @@ impl ScreenshotEditorWindow {
                 SizeField::CropHeight if !touched => String::new(),
                 SizeField::CropWidth => rect.width.to_string(),
                 SizeField::CropHeight => rect.height.to_string(),
+                SizeField::ImageWidth if percent => percent_of(out_w, rect.width),
+                SizeField::ImageHeight if percent => percent_of(out_h, rect.height),
                 SizeField::ImageWidth => out_w.to_string(),
                 SizeField::ImageHeight => out_h.to_string(),
             };
@@ -757,6 +826,7 @@ impl ScreenshotEditorWindow {
                     .width(px(36.))
                     .height(px(28.))
                     .pressed(true)
+                    .accent(&theme)
                     .tooltip(&theme, tr::screenshot_canvas::header::crop_resize())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -847,8 +917,14 @@ impl ScreenshotEditorWindow {
                     .on_click(cx.listener(|this, _, _window, cx| {
                         cx.stop_propagation();
                         if let Some(mode) = this.canvas.crop.as_mut() {
-                            mode.image_size_open = !mode.image_size_open;
+                            if mode.image_size_open {
+                                mode.close_image_size(false);
+                            } else {
+                                mode.image_size_open = true;
+                                mode.resize_before = mode.resize;
+                            }
                         }
+                        this.canvas.menu = None;
                         cx.notify();
                     }))),
             ));
@@ -889,8 +965,10 @@ impl ScreenshotEditorWindow {
             .border_color(theme.gray_3)
             .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
             .when(cfg!(target_os = "macos"), |bar| bar.pl(px(96.)))
-            .child(left)
-            .child(right)
+            .relative()
+            .child(super::window::title_drag_layer())
+            .child(left.occlude())
+            .child(right.occlude())
             .into_any_element()
     }
 
@@ -1141,7 +1219,10 @@ impl ScreenshotEditorWindow {
         if mode.image_size_open {
             let anchor = self.canvas.anchor_bounds(CanvasAnchor::ImageSize);
             let (left, top) = anchor
-                .map(|b| (f32::from(b.origin.x), f32::from(b.origin.y + b.size.height) + 6.))
+                .map(|b| {
+                    let centre = f32::from(b.origin.x) + f32::from(b.size.width) / 2.;
+                    ((centre - IMAGE_SIZE_POPOVER_WIDTH / 2.).max(8.), f32::from(b.origin.y + b.size.height) + 6.)
+                })
                 .unwrap_or((200., TOOLBAR_HEIGHT + 6.));
             let field = |kind: SizeField| -> AnyElement {
                 match mode.fields.iter().find(|(f, _)| *f == kind) {
@@ -1150,12 +1231,12 @@ impl ScreenshotEditorWindow {
                         SharedString::from(format!("screenshot-canvas-image-{kind:?}")),
                         input,
                     )
-                    .width(px(80.))
+                    .width(px(100.))
                     .padding_x(px(8.))
-                    .height(px(28.))
-                    .radius(px(6.))
+                    .height(px(22.))
+                    .radius(px(5.))
                     .text_size(px(13.))
-                    .bg(Hsla::from(theme.gray_3))
+                    .bg(Hsla::from(theme.gray_4))
                     .border(Hsla::from(theme.gray_4))
                     .into_any_element(),
                     None => div().into_any_element(),
@@ -1163,11 +1244,79 @@ impl ScreenshotEditorWindow {
             };
             let label = |text: &'static str| {
                 div()
-                    .w(px(56.))
-                    .text_size(px(12.))
-                    .text_color(theme.gray_11)
+                    .w(px(64.))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(13.))
+                    .text_color(theme.gray_12)
                     .child(text)
             };
+            let locked = mode.size_locked;
+            let flatten = mode.flatten;
+            let unit_cell = self.canvas.anchor(CanvasAnchor::SizeUnit);
+            let unit_label = if mode.size_percent {
+                tr::screenshot_canvas::crop::percent()
+            } else {
+                tr::screenshot_canvas::crop::pixels()
+            };
+            let lock = ui::EditorButton::plain(&theme, "screenshot-canvas-image-size-lock")
+                .left_icon(if locked { "icons/lock.svg" } else { "icons/lock-open.svg" })
+                .icon_size(px(12.))
+                .width(px(20.))
+                .height(px(44.))
+                .tooltip(&theme, tr::screenshot_canvas::crop::keeps_ratio())
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    if let Some(mode) = this.canvas.crop.as_mut() {
+                        mode.size_locked = !mode.size_locked;
+                    }
+                    cx.notify();
+                }));
+            let bracket = div()
+                .w(px(6.))
+                .h(px(40.))
+                .border_t_1()
+                .border_b_1()
+                .border_r_1()
+                .rounded_r(px(3.))
+                .border_color(theme.gray_8);
+            let checkbox = div()
+                .id("screenshot-canvas-image-size-flatten")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    if let Some(mode) = this.canvas.crop.as_mut() {
+                        mode.flatten = !mode.flatten;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if flatten { theme.blue_9 } else { theme.gray_7 })
+                        .when(flatten, |this| {
+                            this.bg(theme.blue_9)
+                                .child(gpui::svg().path("icons/check.svg").size(px(10.)).text_color(gpui::white()))
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.gray_12)
+                        .child(tr::screenshot_canvas::crop::flatten()),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.gray_9)
+                        .child(tr::screenshot_canvas::crop::flatten_hint()),
+                );
             overlays.push(
                 div()
                     .absolute()
@@ -1180,8 +1329,9 @@ impl ScreenshotEditorWindow {
                             .occlude()
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if let Some(mode) = this.canvas.crop.as_mut() {
-                                    mode.image_size_open = false;
+                                    mode.close_image_size(false);
                                 }
+                                this.canvas.menu = None;
                                 cx.notify();
                             })),
                     )
@@ -1191,45 +1341,83 @@ impl ScreenshotEditorWindow {
                             .absolute()
                             .left(px(left))
                             .top(px(top))
-                            .w(px(220.))
-                            .p(px(12.))
+                            .w(px(IMAGE_SIZE_POPOVER_WIDTH))
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
-                            .rounded(px(10.))
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(theme.gray_4)
                             .bg(theme.gray_2)
-                            .child(div().flex().items_center().child(label(tr::screenshot_canvas::crop::width())).child(field(SizeField::ImageWidth)))
-                            .child(div().flex().items_center().child(label(tr::screenshot_canvas::crop::height())).child(field(SizeField::ImageHeight)))
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.gray_10)
-                                    .child(tr::screenshot_canvas::crop::keeps_ratio()),
+                                    .px(px(20.))
+                                    .pt(px(18.))
+                                    .pb(px(14.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(11.))
+                                                    .child(div().flex().items_center().gap(px(8.)).child(label(tr::screenshot_canvas::crop::width())).child(field(SizeField::ImageWidth)))
+                                                    .child(div().flex().items_center().gap(px(8.)).child(label(tr::screenshot_canvas::crop::height())).child(field(SizeField::ImageHeight))),
+                                            )
+                                            .child(bracket)
+                                            .child(lock)
+                                            .child(div().ml(px(10.)).child(super::anchored(
+                                                unit_cell,
+                                                super::dropdown(
+                                                    &theme,
+                                                    "screenshot-canvas-image-size-unit",
+                                                    unit_label,
+                                                    (116., 24.),
+                                                    cx.listener(|this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_canvas_menu(CanvasMenu::SizeUnit, CanvasAnchor::SizeUnit, window, cx);
+                                                    }),
+                                                ),
+                                            ))),
+                                    )
+                                    .child(div().pl(px(72.)).child(checkbox)),
                             )
+                            .child(div().h(px(1.)).w_full().bg(theme.gray_4))
                             .child(
                                 div()
                                     .flex()
                                     .justify_end()
-                                    .gap(px(8.))
+                                    .gap(px(10.))
+                                    .px(px(14.))
+                                    .py(px(12.))
                                     .child(
-                                        ui::Button::plain(&theme, "screenshot-canvas-image-size-reset", ui::ButtonVariant::Gray, ui::ButtonSize::Sm)
-                    .label(tr::screenshot_canvas::crop::original_size())
+                                        ui::Button::plain(&theme, "screenshot-canvas-image-size-cancel", ui::ButtonVariant::Gray, ui::ButtonSize::Sm)
+                                            .label(tr::common::cancel())
                                             .on_click(cx.listener(|this, _, _window, cx| {
+                                                cx.stop_propagation();
                                                 if let Some(mode) = this.canvas.crop.as_mut() {
-                                                    mode.resize = None;
+                                                    mode.close_image_size(false);
                                                 }
+                                                this.canvas.menu = None;
                                                 cx.notify();
                                             })),
                                     )
                                     .child(
-                                        ui::Button::plain(&theme, "screenshot-canvas-image-size-done", ui::ButtonVariant::Primary, ui::ButtonSize::Sm)
-                    .label(tr::screenshot_editor::annotation::done())
+                                        ui::Button::plain(&theme, "screenshot-canvas-image-size-resize", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
+                                            .label(tr::screenshot_canvas::crop::resize())
                                             .on_click(cx.listener(|this, _, _window, cx| {
+                                                cx.stop_propagation();
                                                 if let Some(mode) = this.canvas.crop.as_mut() {
-                                                    mode.image_size_open = false;
+                                                    mode.close_image_size(true);
+                                                    mode.touched = true;
                                                 }
+                                                this.canvas.menu = None;
                                                 cx.notify();
                                             })),
                                     ),
@@ -1308,6 +1496,14 @@ pub(crate) fn fill_label(fill: CanvasFill) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_sizes_read_against_the_crop() {
+        assert_eq!(percent_of(300, 600), "50");
+        assert_eq!(percent_of(600, 600), "100");
+        assert_eq!(percent_of(200, 600), "33.3");
+        assert_eq!(percent_of(5, 0), "100");
+    }
 
     #[test]
     fn the_backdrop_takes_the_image_edge_colour() {

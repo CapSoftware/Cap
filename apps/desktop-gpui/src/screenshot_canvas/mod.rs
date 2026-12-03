@@ -27,6 +27,24 @@ use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 use model::{Affine, CanvasEdit};
 
+/// The canvas behind the image: (30,32,38) dark, white light.
+pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
+    if theme.is_dark() {
+        gpui::rgb(0x1e2026)
+    } else {
+        gpui::rgb(0xffffff)
+    }
+}
+
+/// The image the canvas edit starts from: a flattened base, else the capture.
+pub fn source_image_path(bundle: &Path) -> Option<std::path::PathBuf> {
+    CanvasEdit::load(bundle)
+        .base
+        .map(|base| bundle.join(base))
+        .filter(|path| path.is_file())
+        .or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
+}
+
 pub(crate) type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 
@@ -59,6 +77,17 @@ pub fn apply_canvas(
 ) -> Result<image::DynamicImage, String> {
     let mut edit = CanvasEdit::load(bundle);
     let inset = inset.min(background::MAX_INSET);
+    let image = match edit.base.as_deref() {
+        Some(base) => match cap_gpui_kernels::codec::open_image(&bundle.join(base)) {
+            Ok(flattened) => flattened,
+            Err(error) => {
+                tracing::warn!(file = base, "the flattened image could not be read: {error}");
+                edit.base = None;
+                image
+            }
+        },
+        None => image,
+    };
     let original = (image.width(), image.height());
 
     if edit.is_identity() && inset == 0 {
@@ -119,8 +148,10 @@ pub(crate) enum CanvasMenu {
     CropRatio,
     CropFill,
     Presets,
+    DefaultPreset,
     BackgroundRatio,
     MoveImage,
+    SizeUnit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,10 +166,11 @@ pub(crate) enum CanvasAnchor {
     BackgroundRatio,
     Share,
     MoveImage,
+    SizeUnit,
 }
 
 impl CanvasAnchor {
-    const ALL: [CanvasAnchor; 10] = [
+    const ALL: [CanvasAnchor; 11] = [
         CanvasAnchor::Zoom,
         CanvasAnchor::AddScreenshot,
         CanvasAnchor::SaveAs,
@@ -149,6 +181,7 @@ impl CanvasAnchor {
         CanvasAnchor::BackgroundRatio,
         CanvasAnchor::Share,
         CanvasAnchor::MoveImage,
+        CanvasAnchor::SizeUnit,
     ];
 }
 
@@ -180,6 +213,14 @@ pub struct CanvasUi {
     pub(crate) zoom: zoom::ZoomState,
     /// Done saves back into the capture; off when no card holds it.
     pub(crate) save_in_place: bool,
+    pub(crate) revealed: bool,
+    /// When the background panel opened, while the image still slides.
+    pub(crate) panel_slide: Option<std::time::Instant>,
+    /// The next canvas reload is a flatten: it clears the annotations.
+    pub(crate) pending_flatten: bool,
+    /// Flatten once the renderer has the committed crop.
+    pub(crate) flatten_after_restart: bool,
+    pub(crate) reveal_scheduled: bool,
 }
 
 impl CanvasUi {
@@ -213,6 +254,11 @@ impl CanvasUi {
             applied_on_top: None,
             zoom: zoom::ZoomState::default(),
             save_in_place: true,
+            revealed: true,
+            panel_slide: None,
+            pending_flatten: false,
+            flatten_after_restart: false,
+            reveal_scheduled: false,
         }
     }
 
@@ -374,7 +420,7 @@ impl ScreenshotEditorWindow {
                     if alt {
                         self.save_as_quick(output::SaveFormat::Png, window, cx);
                     } else {
-                        self.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
+                        self.open_save_as(window, cx);
                     }
                     true
                 }
@@ -382,7 +428,7 @@ impl ScreenshotEditorWindow {
                     if self.canvas.save_in_place {
                         self.save_and_close(window, cx);
                     } else {
-                        self.toggle_canvas_menu(CanvasMenu::SaveAs, CanvasAnchor::SaveAs, window, cx);
+                        self.open_save_as(window, cx);
                     }
                     true
                 }
@@ -449,6 +495,10 @@ impl ScreenshotEditorWindow {
         }
     }
 
+    pub(crate) fn canvas_menu_open(&self, menu: CanvasMenu) -> bool {
+        self.canvas.menu.as_ref().is_some_and(|(open, _)| *open == menu)
+    }
+
     pub(crate) fn canvas_has_changes(&self) -> bool {
         let canvas_changed = match (&self.canvas.opened, &self.canvas.info) {
             (Some((_, edit)), Some(info)) => *edit != info.edit,
@@ -477,11 +527,13 @@ impl ScreenshotEditorWindow {
         self.canvas.menu = None;
         let open = self.canvas.background_open;
         if open {
+            self.canvas.panel_slide = Some(std::time::Instant::now());
             self.canvas.panel_closing = None;
             self.canvas.panel_close_task = None;
             self.ensure_panel_wallpapers(cx);
             window::grow_for_panel(window, cx);
         } else {
+            self.canvas.panel_slide = None;
             self.start_panel_close(window, cx);
         }
         settings::update(move |settings| settings.background_tool_open = open, cx);
@@ -529,7 +581,9 @@ impl ScreenshotEditorWindow {
             CanvasMenu::SaveAs => output::save_as_menu_items(),
             CanvasMenu::CropRatio => self.crop_ratio_menu_items(),
             CanvasMenu::CropFill => self.crop_fill_menu_items(),
+            CanvasMenu::SizeUnit => self.size_unit_menu_items(),
             CanvasMenu::Presets => self.preset_menu_items(),
+            CanvasMenu::DefaultPreset => self.default_preset_menu_items(),
             CanvasMenu::BackgroundRatio => self.background_ratio_menu_items(),
             CanvasMenu::MoveImage => combine::move_menu_items(),
         }
@@ -550,7 +604,9 @@ impl ScreenshotEditorWindow {
             CanvasMenu::SaveAs => self.commit_save_as_menu(index, window, cx),
             CanvasMenu::CropRatio => self.commit_crop_ratio(index, cx),
             CanvasMenu::CropFill => self.commit_crop_fill(index, window, cx),
+            CanvasMenu::SizeUnit => self.commit_size_unit(index, cx),
             CanvasMenu::Presets => self.commit_preset_menu(index, window, cx),
+            CanvasMenu::DefaultPreset => self.commit_default_preset(index, cx),
             CanvasMenu::BackgroundRatio => self.commit_background_ratio(index, window, cx),
             CanvasMenu::MoveImage => self.commit_move_menu(index, window, cx),
         }

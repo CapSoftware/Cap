@@ -256,6 +256,9 @@ pub struct CanvasEdit {
     pub fill: CanvasFill,
     pub resize: Option<(u32, u32)>,
     pub auto_balance: bool,
+    /// A flattened image in the bundle that stands in for `original.png`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 impl CanvasEdit {
@@ -267,12 +270,14 @@ impl CanvasEdit {
             && self.crop.is_none()
             && self.resize.is_none()
             && !self.auto_balance
+            && self.base.is_none()
     }
 
     pub fn without_geometry(&self) -> Self {
         Self {
             layers: self.layers.clone(),
             auto_balance: self.auto_balance,
+            base: self.base.clone(),
             ..Self::default()
         }
     }
@@ -886,6 +891,21 @@ pub fn move_last_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flattened_base_is_an_edit_and_old_sidecars_read_the_same() {
+        let flattened = CanvasEdit {
+            base: Some("flattened-1.png".into()),
+            ..CanvasEdit::default()
+        };
+        assert!(!flattened.is_identity());
+        assert_eq!(flattened.without_geometry().base, flattened.base);
+        let json = serde_json::to_value(CanvasEdit::default()).unwrap();
+        assert!(json.get("base").is_none(), "no base key unless flattened");
+        let old: CanvasEdit = serde_json::from_str(r#"{"version":1,"quarterTurns":1}"#).unwrap();
+        assert_eq!(old.base, None);
+        assert_eq!(old.quarter_turns, 1);
+    }
 
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba(rgba))

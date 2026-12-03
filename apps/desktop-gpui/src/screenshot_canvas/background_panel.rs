@@ -12,7 +12,7 @@ use gpui::{
 
 use super::background::{self, Alignment, BackgroundPreset};
 use super::{CanvasAnchor, CanvasMenu};
-use crate::editor_sidebar::{self, GRADIENT_PRESETS, color_to_hsla};
+use crate::editor_sidebar::{self, color_to_hsla};
 use crate::i18n::tr;
 use crate::screenshot_editor::{Anchor, Popover, ScreenshotEditorWindow, StyleSlider};
 use crate::ui;
@@ -70,12 +70,31 @@ pub fn cubic_bezier(curve: (f64, f64, f64, f64), x: f64) -> f64 {
     sample(y1, y2, t)
 }
 
+/// On open the image starts where it sat in the full-width canvas and eases
+/// into the narrower one: fitted to the reference clip (RMSE 0.4 px).
+const PANEL_SLIDE: std::time::Duration = std::time::Duration::from_millis(290);
+const PANEL_SLIDE_CURVE: (f64, f64, f64, f64) = (0.4, 0.8, 0.6, 1.);
+
+/// How far left of its resting place the image still is, `elapsed` into
+/// the slide.
+pub fn panel_slide_offset(elapsed: std::time::Duration) -> f32 {
+    let x = elapsed.as_secs_f64() / PANEL_SLIDE.as_secs_f64();
+    if x >= 1. {
+        return 0.;
+    }
+    -(PANEL_WIDTH / 2.) * (1. - cubic_bezier(PANEL_SLIDE_CURVE, x)) as f32
+}
+
 /// How much of the panel is still showing while it closes, 1 to 0.
 pub fn panel_close_remaining(elapsed: std::time::Duration) -> f32 {
     let x = elapsed.as_secs_f64() / PANEL_CLOSE.as_secs_f64();
     (1. - cubic_bezier(PANEL_CLOSE_CURVE, x)) as f32
 }
 const SWATCH: f32 = 36.;
+/// The slider block sits tighter than the swatch sections, so the whole
+/// panel down to the alignment grid fits the 875 pt window.
+const SLIDER_LABEL_GAP: f32 = 4.;
+const SLIDER_SECTION_GAP: f32 = 9.;
 const COLOR_DOT: f32 = 16.;
 const COLOR_GAP: f32 = 9.5;
 const GRADIENT_ANGLE: u16 = 90;
@@ -143,7 +162,7 @@ impl ScreenshotEditorWindow {
         if !self.canvas.panel.blurred.is_empty() || self.canvas.panel.blurred_task.is_some() {
             return;
         }
-        let Some(path) = crate::screenshot_editor::bundle_image_path(&self.bundle) else {
+        let Some(path) = super::source_image_path(&self.bundle) else {
             return;
         };
         self.canvas.panel.blurred_task = Some(cx.spawn(async move |this, cx| {
@@ -229,9 +248,12 @@ impl ScreenshotEditorWindow {
         self.canvas.panel.alignment = Alignment::CENTER;
     }
 
+    /// Nothing shows around the image: no padding, and either no visible
+    /// source or no ratio letterbox for one to fill.
     fn is_none_background(&self) -> bool {
-        crate::screenshot_editor::has_no_visible_background(&self.project.background.source)
-            && self.project.background.padding == 0.
+        self.project.background.padding == 0.
+            && (crate::screenshot_editor::has_no_visible_background(&self.project.background.source)
+                || self.project.aspect_ratio.is_none())
     }
 
     fn pick_custom_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -267,13 +289,12 @@ impl ScreenshotEditorWindow {
             .presets
             .presets
             .iter()
-            .map(|preset| {
-                ui::MenuItem::new(
-                    preset.name.clone(),
-                    self.canvas.presets.default.as_deref() == Some(preset.name.as_str()),
-                )
-            })
+            .map(|preset| ui::MenuItem::new(preset.name.clone(), false))
             .collect();
+        items.push(ui::MenuItem::new(
+            format!("{}  ›", tr::screenshot_canvas::background::default_preset()),
+            false,
+        ));
         items.push(ui::MenuItem::new(tr::screenshot_canvas::background::add_preset(), false));
         if !self.canvas.presets.presets.is_empty() {
             items.push(ui::MenuItem::new(tr::screenshot_canvas::background::remove_presets(), false));
@@ -287,12 +308,43 @@ impl ScreenshotEditorWindow {
             let preset = self.canvas.presets.presets[index].clone();
             self.apply_preset(&preset, window, cx);
         } else if index == count {
+            self.toggle_canvas_menu(CanvasMenu::DefaultPreset, CanvasAnchor::Presets, window, cx);
+        } else if index == count + 1 {
             self.add_preset(cx);
         } else {
             self.canvas.presets = background::Presets::default();
             let presets = self.canvas.presets.clone();
             cx.background_executor().spawn(async move { presets.save() }).detach();
         }
+    }
+
+    /// The preset new captures get: None, or one of the saved presets.
+    pub(crate) fn default_preset_menu_items(&self) -> Vec<ui::MenuItem> {
+        let presets = &self.canvas.presets;
+        std::iter::once(ui::MenuItem::new(
+            tr::screenshot_canvas::background::none(),
+            presets.default.is_none(),
+        ))
+        .chain(presets.presets.iter().map(|preset| {
+            ui::MenuItem::new(
+                preset.name.clone(),
+                presets.default.as_deref() == Some(preset.name.as_str()),
+            )
+        }))
+        .collect()
+    }
+
+    pub(crate) fn commit_default_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        let default = match index {
+            0 => None,
+            other => match self.canvas.presets.presets.get(other - 1) {
+                Some(preset) => Some(preset.name.clone()),
+                None => return,
+            },
+        };
+        self.canvas.presets.default = default;
+        let presets = self.canvas.presets.clone();
+        cx.background_executor().spawn(async move { presets.save() }).detach();
     }
 
     fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
@@ -435,7 +487,22 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    /// The image's offset while it slides beside a newly opened panel.
+    pub(crate) fn canvas_slide_offset(&self) -> f32 {
+        self.canvas
+            .panel_slide
+            .map_or(0., |start| panel_slide_offset(start.elapsed()))
+    }
+
     pub(crate) fn canvas_render_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_after_first_frame(window, cx);
+        if let Some(start) = self.canvas.panel_slide {
+            if start.elapsed() >= PANEL_SLIDE {
+                self.canvas.panel_slide = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
         if self.canvas.crop.is_none() {
             self.zoom_tick(window);
         }
@@ -573,7 +640,16 @@ impl ScreenshotEditorWindow {
                 }
             }
         };
-        let source = self.project.background.source.clone();
+        let none_selected = self.is_none_background();
+        // With None on, no other tile shows as picked.
+        let source = if none_selected {
+            BackgroundSource::Color {
+                value: [0, 0, 0],
+                alpha: 0,
+            }
+        } else {
+            self.project.background.source.clone()
+        };
 
         let presets_cell = self.canvas.anchor(CanvasAnchor::Presets);
         let presets = div()
@@ -607,7 +683,6 @@ impl ScreenshotEditorWindow {
                     })),
             );
 
-        let none_selected = self.is_none_background();
         let none = ring(none_selected)(
             div()
                 .id("screenshot-canvas-bg-none")
@@ -630,9 +705,9 @@ impl ScreenshotEditorWindow {
         }));
 
         let shown = if self.canvas.gradients_expanded {
-            GRADIENT_PRESETS.len()
+            background::GRADIENTS.len()
         } else {
-            background::GRADIENTS_COLLAPSED.min(GRADIENT_PRESETS.len())
+            background::GRADIENTS_COLLAPSED.min(background::GRADIENTS.len())
         };
         let current_gradient = match &source {
             BackgroundSource::Gradient { from, to, .. } => Some((*from, *to)),
@@ -643,7 +718,7 @@ impl ScreenshotEditorWindow {
             .flex_row()
             .flex_wrap()
             .gap(px(10.))
-            .children(GRADIENT_PRESETS.iter().take(shown).enumerate().map(|(index, (from, to))| {
+            .children(background::GRADIENTS.iter().take(shown).enumerate().map(|(index, (from, to))| {
                 let (from, to) = (*from, *to);
                 ring(current_gradient == Some((from, to)))(
                     div()
@@ -906,7 +981,7 @@ impl ScreenshotEditorWindow {
         let inset = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(SLIDER_LABEL_GAP))
             .child(heading(tr::screenshot_canvas::background::inset()))
             .child(
                 div()
@@ -930,7 +1005,7 @@ impl ScreenshotEditorWindow {
             );
 
         let labelled = |label: &'static str, slider: AnyElement| {
-            div().flex().flex_col().gap(px(8.)).child(heading(label)).child(slider)
+            div().flex().flex_col().gap(px(SLIDER_LABEL_GAP)).child(heading(label)).child(slider)
         };
         let padding_row = labelled(
             tr::screenshot_editor::style::padding(),
@@ -1110,11 +1185,17 @@ impl ScreenshotEditorWindow {
                     .child(heading(tr::screenshot_canvas::background::plain_color()))
                     .child(colors),
             )
-            .child(div().h(px(1.)).w_full().bg(theme.gray_4))
-            .child(padding_row)
-            .child(inset)
-            .child(shadow_corners)
-            .child(align_ratio)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(SLIDER_SECTION_GAP))
+                    .child(div().h(px(1.)).w_full().mb(px(4.)).bg(theme.gray_4))
+                    .child(padding_row)
+                    .child(inset)
+                    .child(shadow_corners)
+                    .child(align_ratio),
+            )
             .child(more_options)
             .into_any_element()
     }
@@ -1123,6 +1204,15 @@ impl ScreenshotEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_image_slides_half_a_panel_into_place() {
+        use std::time::Duration;
+        assert_eq!(panel_slide_offset(Duration::ZERO), -PANEL_WIDTH / 2.);
+        let mid = panel_slide_offset(Duration::from_millis(83));
+        assert!((mid / -(PANEL_WIDTH / 2.) - 0.48).abs() < 0.02, "{mid}");
+        assert_eq!(panel_slide_offset(Duration::from_millis(290)), 0.);
+    }
 
     #[test]
     fn a_first_pick_pads_a_600_by_300_shot_about_88_points() {

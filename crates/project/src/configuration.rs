@@ -31,6 +31,12 @@ pub enum AspectRatio {
     Square,
     Classic,
     Tall,
+    /// 5 : 4
+    FiveByFour,
+    /// 3 : 2
+    ThreeByTwo,
+    /// 4 : 5
+    FourByFive,
 }
 
 pub type Color = [u16; 3];
@@ -4363,6 +4369,25 @@ fn keep_unreadable_config(config_path: &Path, contents: &[u8]) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn aspect_ratios_keep_their_names_and_add_three() {
+        let names = [
+            (AspectRatio::Wide, "wide"),
+            (AspectRatio::Vertical, "vertical"),
+            (AspectRatio::Square, "square"),
+            (AspectRatio::Classic, "classic"),
+            (AspectRatio::Tall, "tall"),
+            (AspectRatio::FiveByFour, "fiveByFour"),
+            (AspectRatio::ThreeByTwo, "threeByTwo"),
+            (AspectRatio::FourByFive, "fourByFive"),
+        ];
+        for (ratio, name) in names {
+            assert_eq!(serde_json::to_value(&ratio).unwrap(), Value::String(name.into()));
+            let back: AspectRatio = serde_json::from_value(Value::String(name.into())).unwrap();
+            assert_eq!(serde_json::to_value(&back).unwrap(), Value::String(name.into()));
+        }
+    }
 
     #[test]
     fn new_projects_use_the_newer_screen_motion_and_saved_ones_keep_theirs() {
