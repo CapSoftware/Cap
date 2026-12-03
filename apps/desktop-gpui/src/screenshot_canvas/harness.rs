@@ -49,6 +49,8 @@ pub enum Step {
     Copy,
     Done,
     Escape,
+    /// Opens a header popover, for Esc-with-a-popover runs.
+    Popover,
     Wait(u64),
 }
 
@@ -69,6 +71,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "copy" => Step::Copy,
                 "done" => Step::Done,
                 "escape" => Step::Escape,
+                "popover" => Step::Popover,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -218,6 +221,9 @@ impl ScreenshotEditorWindow {
             Step::Done => self.save_and_close(window, cx),
             Step::Escape => {
                 self.escape_to_close(window, cx);
+            }
+            Step::Popover => {
+                self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
             }
             Step::Wait(_) => {}
         }
