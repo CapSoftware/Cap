@@ -2253,3 +2253,44 @@ mod tooltip_text_tests {
         assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
     }
 }
+
+#[cfg(test)]
+mod editor_done_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// Annotate, then Done: the editor hands the card its edited image. The
+    /// card stays open and shows, copies, saves and drags the edit.
+    #[gpui::test]
+    fn done_in_the_editor_keeps_the_card_open_on_the_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        image::RgbaImage::new(6, 4).save(&edited_png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+
+        cx.update(|cx| edited(&original, &edited_png, cx));
+        cx.run_until_parked();
+
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards.len(), 1);
+            let card = &stack.cards[0];
+            assert!(card.visible, "the card stays open");
+            assert_eq!(card.png, original);
+            assert_eq!(card.content(), edited_png.as_path());
+        });
+
+        // A Done that wrote over the capture itself is no separate edit.
+        cx.update(|cx| edited(&original, &original, cx));
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].content(), original.as_path());
+        });
+    }
+}
+

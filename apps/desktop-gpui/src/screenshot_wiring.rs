@@ -9,8 +9,6 @@ use crate::capture_overlay::{CaptureOptions, CaptureSettings};
 use crate::screenshot_entry::{self, Hook, ShotAction};
 
 pub fn init(cx: &mut App) {
-    // The editor's Done: an open card shows and hands out the edit.
-    crate::screenshot_canvas::output::register_card_hook(crate::screenshot_card::edited, cx);
     register_entry_points(cx);
     register_history(cx);
     register_all_in_one(cx);
