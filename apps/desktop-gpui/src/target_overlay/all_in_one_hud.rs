@@ -106,6 +106,45 @@ impl OverlayWindow {
         self.hints.set_native(Some(all_in_one::HINT_DELAY));
     }
 
+    pub(super) fn render_all_in_one_selection(
+        &self,
+        crop: AreaRect,
+        interactive: bool,
+    ) -> impl IntoElement {
+        let moving = matches!(self.drag, Some(AreaDrag::Move { .. }));
+        let mut region = div()
+            .absolute()
+            .left(px(crop.x))
+            .top(px(crop.y))
+            .w(px(crop.width))
+            .h(px(crop.height));
+        if !interactive {
+            return region;
+        }
+        region = region.cursor(if moving {
+            gpui::CursorStyle::ClosedHand
+        } else {
+            gpui::CursorStyle::OpenHand
+        });
+        let bars = all_in_one::handle_bars(crop);
+        let bar = |(x, y, width, height): (f32, f32, f32, f32), inset: f32| {
+            div()
+                .absolute()
+                .left(px(x - crop.x + inset))
+                .top(px(y - crop.y + inset))
+                .w(px(width - inset * 2.))
+                .h(px(height - inset * 2.))
+                .rounded(px(all_in_one::HANDLE_THICKNESS / 2. - inset))
+        };
+        region = region
+            .children(
+                bars.iter()
+                    .map(|&b| bar(b, 0.).bg(gpui::hsla(0., 0., 0., 0.25))),
+            )
+            .children(bars.iter().map(|&b| bar(b, 1.).bg(gpui::white())));
+        region.children(AreaHandle::ALL.into_iter().map(area_handle_zone))
+    }
+
     pub(super) fn all_in_one_shown(&self, cx: &App) -> bool {
         !self.recording_area
             && all_in_one::active(cx)
@@ -495,7 +534,9 @@ impl OverlayWindow {
             let hint = if enabled {
                 Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below)
             } else {
-                Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below).body(tr::all_in_one::hint::not_available())
+                Hint::new(mode_hint(mode))
+                    .pinned(crate::ui::HintSide::Below)
+                    .body(tr::all_in_one::hint::not_available())
             };
             let button = div()
                 .id(id)
@@ -511,16 +552,17 @@ impl OverlayWindow {
                 .pt(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(ready, |button| {
-                    button.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(1.))
-                            .w(px(BUTTON_WIDTH - 3.))
-                            .h(px(BUTTON_HEIGHT - 2.))
-                            .rounded(px(12.))
-                            .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
-                    )
+                    button
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(1.))
+                                .w(px(BUTTON_WIDTH - 3.))
+                                .h(px(BUTTON_HEIGHT - 2.))
+                                .rounded(px(12.))
+                                .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
+                        )
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.hud_pick(mode, event.modifiers(), cx);
@@ -598,7 +640,9 @@ impl OverlayWindow {
                     .flex()
                     .items_center()
                     .when(edit.is_some_and(|edit| edit.replace), |text_box| {
-                        text_box.bg(gpui::hsla(0.6, 0.8, 0.55, 0.45)).rounded(px(3.))
+                        text_box
+                            .bg(gpui::hsla(0.6, 0.8, 0.55, 0.45))
+                            .rounded(px(3.))
                     })
                     .child(text),
             )
@@ -679,12 +723,15 @@ impl OverlayWindow {
                     .child("×"),
             )
             .child(self.render_size_field(SizeField::Height, cx))
-            .child(self.hinted(
-                toggle,
-                "aio-fullscreen-toggle",
-                Hint::new(tr::all_in_one::hint::toggle_fullscreen()).pinned(crate::ui::HintSide::Below),
-                cx,
-            ))
+            .child(
+                self.hinted(
+                    toggle,
+                    "aio-fullscreen-toggle",
+                    Hint::new(tr::all_in_one::hint::toggle_fullscreen())
+                        .pinned(crate::ui::HintSide::Below),
+                    cx,
+                ),
+            )
             .child(Self::hud_divider())
             .child(self.hinted(
                 ratio,
