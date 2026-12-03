@@ -87,22 +87,22 @@ impl KeySlot {
     }
 
     pub fn label(self) -> &'static str {
-        use crate::i18n::tr::screenshot_tools::keys;
+        use crate::i18n::tr;
         match self {
-            KeySlot::SizeUp => keys::increase_size(),
-            KeySlot::SizeDown => keys::decrease_size(),
-            KeySlot::Tool(Tool::Select) => keys::move_tool(),
-            KeySlot::Tool(Tool::Rectangle) => keys::rectangle(),
-            KeySlot::Tool(Tool::FilledRectangle) => keys::filled_rectangle(),
-            KeySlot::Tool(Tool::Circle) => keys::ellipse(),
-            KeySlot::Tool(Tool::Line) => keys::line(),
-            KeySlot::Tool(Tool::Arrow) => keys::arrow(),
-            KeySlot::Tool(Tool::Text) => keys::text_tool(),
-            KeySlot::Tool(Tool::Mask) => keys::redact(),
-            KeySlot::Tool(Tool::Spotlight) => keys::spotlight(),
-            KeySlot::Tool(Tool::Counter) => keys::counter(),
-            KeySlot::Tool(Tool::Draw) => keys::draw(),
-            KeySlot::Tool(Tool::Highlighter) => keys::highlighter(),
+            KeySlot::SizeUp => tr::screenshot_tools::keys::increase_size(),
+            KeySlot::SizeDown => tr::screenshot_tools::keys::decrease_size(),
+            KeySlot::Tool(Tool::Select) => tr::screenshot_tools::keys::move_tool(),
+            KeySlot::Tool(Tool::Rectangle) => tr::screenshot_tools::keys::rectangle(),
+            KeySlot::Tool(Tool::FilledRectangle) => tr::screenshot_tools::keys::filled_rectangle(),
+            KeySlot::Tool(Tool::Circle) => tr::screenshot_tools::keys::ellipse(),
+            KeySlot::Tool(Tool::Line) => tr::screenshot_tools::keys::line(),
+            KeySlot::Tool(Tool::Arrow) => tr::screenshot_tools::keys::arrow(),
+            KeySlot::Tool(Tool::Text) => tr::screenshot_tools::keys::text_tool(),
+            KeySlot::Tool(Tool::Mask) => tr::screenshot_tools::keys::redact(),
+            KeySlot::Tool(Tool::Spotlight) => tr::screenshot_tools::keys::spotlight(),
+            KeySlot::Tool(Tool::Counter) => tr::screenshot_tools::keys::counter(),
+            KeySlot::Tool(Tool::Draw) => tr::screenshot_tools::keys::draw(),
+            KeySlot::Tool(Tool::Highlighter) => tr::screenshot_tools::keys::highlighter(),
         }
     }
 }
