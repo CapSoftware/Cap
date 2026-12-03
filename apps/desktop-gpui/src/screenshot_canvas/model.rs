@@ -850,6 +850,29 @@ impl Side {
 
 pub const COMBINE_GAP: i64 = 0;
 
+/// The side, in layer (pre-rotation) space, that shows as `side` once the
+/// edit's turns and flips apply.
+pub fn unoriented_side(side: Side, quarter_turns: u8, flip_h: bool, flip_v: bool) -> Side {
+    let Some(back) = orient_affine((1, 1), quarter_turns, flip_h, flip_v).inverse() else {
+        return side;
+    };
+    let (dx, dy) = match side {
+        Side::Top => (0., -1.),
+        Side::Bottom => (0., 1.),
+        Side::Left => (-1., 0.),
+        Side::Right => (1., 0.),
+    };
+    let x = back.a * dx + back.c * dy;
+    let y = back.b * dx + back.d * dy;
+    if x.abs() > y.abs() {
+        if x > 0. { Side::Right } else { Side::Left }
+    } else if y > 0. {
+        Side::Bottom
+    } else {
+        Side::Top
+    }
+}
+
 pub fn place_beside(bounds: IRect, size: (u32, u32), side: Side) -> (i64, i64) {
     let (w, h) = (i64::from(size.0), i64::from(size.1));
     let centre_x = bounds.x + (i64::from(bounds.width) - w) / 2;
@@ -891,6 +914,38 @@ pub fn move_last_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_sides_map_back_through_turns_and_flips() {
+        assert_eq!(unoriented_side(Side::Bottom, 0, false, false), Side::Bottom);
+        assert_eq!(unoriented_side(Side::Bottom, 1, false, false), Side::Right);
+        assert_eq!(unoriented_side(Side::Right, 1, false, false), Side::Top);
+        assert_eq!(unoriented_side(Side::Top, 2, false, false), Side::Bottom);
+        assert_eq!(unoriented_side(Side::Left, 0, true, false), Side::Right);
+        assert_eq!(unoriented_side(Side::Top, 0, false, true), Side::Bottom);
+        for turns in 0..4 {
+            for (h, v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let shown = orient_affine((1, 1), turns, h, v);
+                for side in Side::ALL {
+                    let back = unoriented_side(side, turns, h, v);
+                    let (dx, dy) = match back {
+                        Side::Top => (0., -1.),
+                        Side::Bottom => (0., 1.),
+                        Side::Left => (-1., 0.),
+                        Side::Right => (1., 0.),
+                    };
+                    let screen = (shown.a * dx + shown.c * dy, shown.b * dx + shown.d * dy);
+                    let expected = match side {
+                        Side::Top => (0., -1.),
+                        Side::Bottom => (0., 1.),
+                        Side::Left => (-1., 0.),
+                        Side::Right => (1., 0.),
+                    };
+                    assert_eq!(screen, expected, "{side:?} turns {turns} flips {h} {v}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_flattened_base_is_an_edit_and_old_sidecars_read_the_same() {
