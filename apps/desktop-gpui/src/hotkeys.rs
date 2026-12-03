@@ -432,6 +432,8 @@ pub fn pause(cx: &mut App) -> bool {
         return false;
     }
     unregister_all(cx);
+    #[cfg(target_os = "linux")]
+    crate::wayland_shortcuts::suspend(cx);
     let hotkeys = cx.global_mut::<Hotkeys>();
     hotkeys.paused = true;
     hotkeys.release_idle_manager();

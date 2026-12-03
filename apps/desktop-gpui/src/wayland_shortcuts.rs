@@ -14,22 +14,19 @@ use crate::store;
 /// Where the desktop's screenshot shortcuts stand, for the Shortcuts page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Asked for; the desktop may be showing its approval dialog.
     Pending,
     Ready,
-    /// The user closed the desktop's dialog without approving.
+    /// Some or all were not approved: the dialog was dismissed, or the desktop
+    /// kept or dropped only part of them.
     Declined,
-    /// The desktop offers no global shortcuts to apps.
     Unavailable,
 }
 
-/// One screenshot shortcut as the portal is asked for it.
+/// `id` is the store key, which the portal also uses as the shortcut id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
-    /// The store key, which is also the portal's shortcut id.
     id: &'static str,
     description: &'static str,
-    /// The store's combo in the portal's words, offered as the default.
     trigger: Option<String>,
 }
 
@@ -71,6 +68,22 @@ pub fn sync(cx: &mut App) {
         return;
     }
     start(requested, cx);
+}
+
+/// Lets go of the desktop's shortcuts while the Shortcuts page records a
+/// combo, so pressing one reaches the page; the `hotkeys` resume registers
+/// them again through [`sync`].
+pub fn suspend(cx: &mut App) {
+    if !cx.has_global::<WaylandShortcuts>() {
+        return;
+    }
+    let shortcuts = cx.global_mut::<WaylandShortcuts>();
+    shortcuts.generation += 1;
+    shortcuts.requested.clear();
+    shortcuts.state = None;
+    if let Some(cancel) = shortcuts.cancel.take() {
+        let _ = cancel.send(());
+    }
 }
 
 /// The Shortcuts page's "Approve shortcuts" after the dialog was dismissed.
@@ -144,13 +157,21 @@ fn handle(generation: u64, event: Event, cx: &mut App) {
             }
             return;
         }
-        Event::Ready(granted) => {
+        Event::Ready(granted) if granted >= requested => {
             tracing::info!(
                 granted,
                 requested,
                 "screenshot shortcuts approved by the desktop"
             );
             State::Ready
+        }
+        Event::Ready(granted) => {
+            tracing::info!(
+                granted,
+                requested,
+                "the desktop approved only some screenshot shortcuts"
+            );
+            State::Declined
         }
         Event::Declined => {
             tracing::info!("screenshot shortcuts were not approved");

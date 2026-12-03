@@ -454,6 +454,51 @@ jobs:
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
+  gnome-wayland-shots:
+    name: Screenshots on GNOME with two displays
+    needs: build
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
+
+      - name: Make the build executable
+        run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
+
+      - name: Fetch the Cap package for desktop integration
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
+          echo "$CAP_DEB_SHA256  $RUNNER_TEMP/cap.deb" | sha256sum --check
+
+      - name: GNOME 50 screenshots on two displays (layout crop, window picker, global shortcut)
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-wayland-shots" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080"
+          cat "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          for line in displays=2 distinct_monitors=2 fullscreen0=pixels-match fullscreen1=pixels-match \
+            area0=pixels-match area1=pixels-match previous_area=pixels-match window_size=640x400 \
+            shortcut_approved=yes shortcut_capture=yes shortcut_after_relaunch=yes capture_failed=0 panics=0; do
+            grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
+          done
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-reliability-gnome-wayland-shots
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
   hyprland:
     name: Record on Hyprland
     needs: build
