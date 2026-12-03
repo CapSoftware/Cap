@@ -113,6 +113,9 @@ pub(crate) struct Card {
     pub blurred: Option<PathBuf>,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
+    /// The latest thumbnail request: an older one that finishes later is
+    /// dropped, so a bigger size never loses to a smaller one.
+    thumbs_asked: u64,
     drag_file: Option<PathBuf>,
     pub state: CardState,
     /// The last upload put its link on the clipboard (the Clipboard setting
@@ -622,9 +625,20 @@ fn close_all_now(cx: &mut App) {
 const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Whether captures leave the cards out on their own, so a screenshot need
-/// not take them down first.
-pub fn stays_out_of_captures() -> bool {
-    ALWAYS_EXCLUDED
+/// not take them down first: every card window on screen has to report it
+/// (Windows keeps them capturable on a streamed desktop or when exclusion is
+/// switched off, and then they are taken down as before).
+pub fn stays_out_of_captures(cx: &mut App) -> bool {
+    if !ALWAYS_EXCLUDED {
+        return false;
+    }
+    windows_on_screen(cx).into_iter().all(|handle| {
+        handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+            .is_some_and(|native| platform::window_capture_hidden(&native))
+    })
 }
 
 /// Leaves every card window (stack, tooltip, preview, tip) out of screen
@@ -1944,6 +1958,7 @@ impl Stack {
                 sharp: None,
                 blurred: None,
                 aspect: None,
+                thumbs_asked: 0,
                 drag_file: None,
                 state: CardState::Idle,
                 link_copied: true,
@@ -1980,9 +1995,12 @@ impl Stack {
     }
 
     fn prepare_thumbnails(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card_mut(id) else {
             return;
         };
+        card.thumbs_asked += 1;
+        let asked = card.thumbs_asked;
+        let card = &*card;
         let png = card.content().to_path_buf();
         let dir = match card.edits {
             0 => card.thumbnail_dir(),
@@ -1998,7 +2016,7 @@ impl Stack {
             let made = task.await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
-                if let Some(card) = stack.card_mut(id) {
+                if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
                     match made {
                         Ok(made) => {
                             // The card draws the thumbnails from now on:
@@ -3203,7 +3221,7 @@ mod thumbnail_tests {
     #[test]
     fn cards_stay_out_of_captures_where_the_system_allows() {
         assert_eq!(
-            stays_out_of_captures(),
+            ALWAYS_EXCLUDED,
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
     }

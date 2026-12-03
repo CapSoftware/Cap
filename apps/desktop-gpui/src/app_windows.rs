@@ -8015,7 +8015,7 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
     // Where captures leave the cards out on their own they stay up: nothing
     // to take down and nothing to wait for.
-    let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures() {
+    let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
         overlay_was_visible
     } else {
         crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
