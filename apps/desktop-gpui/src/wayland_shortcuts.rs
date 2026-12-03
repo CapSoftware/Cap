@@ -331,7 +331,16 @@ async fn bind(
             response = portal.bind_shortcuts(&session, &shortcuts, None) => response?.response(),
         };
         match response {
-            Ok(bound) => events.send(Event::Ready(bound.shortcuts().len()))?,
+            Ok(bound) => {
+                for shortcut in bound.shortcuts() {
+                    tracing::info!(
+                        id = shortcut.id(),
+                        trigger = shortcut.trigger_description(),
+                        "screenshot shortcut bound by the desktop"
+                    );
+                }
+                events.send(Event::Ready(bound.shortcuts().len()))?
+            }
             Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
                 events.send(Event::Declined)?;
                 let _ = cancel.recv_async().await;

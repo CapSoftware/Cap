@@ -406,6 +406,8 @@ if wait_log "registering screenshot shortcuts" 30; then
   fi
 fi
 result shortcut_approved "$(wait_log "screenshot shortcuts approved by the desktop" 30 && echo yes || echo no)"
+# The approval dialog holds the keyboard until it has closed.
+sleep 2
 grep -a "screenshot shortcuts\|shortcut session" "$log" | tail -3 >>"$out/actions.log"
 before=$(count "screenshot captured")
 pressed=no
