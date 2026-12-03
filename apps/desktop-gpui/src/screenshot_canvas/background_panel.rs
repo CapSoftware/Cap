@@ -131,6 +131,9 @@ pub(crate) struct PanelState {
     pub(crate) editing_value: Option<PanelSlider>,
     value_input: Option<gpui::Entity<ui::TextInputState>>,
     value_subscription: Option<gpui::Subscription>,
+    /// The value a value box held before its last single press, so the second
+    /// press of a double-click can put it back before typing starts.
+    value_press: Option<(PanelSlider, f32)>,
     /// The preset last applied or saved; its name shows in the popup.
     pub(crate) active_preset: Option<String>,
 }
@@ -451,7 +454,10 @@ impl ScreenshotEditorWindow {
     /// "+" / Add New Preset…: asks for a name (macOS), then saves the current
     /// background under it.
     pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let suggested = tr::screenshot_canvas::background::preset_default_name().to_string();
+        let suggested = self
+            .canvas
+            .presets
+            .unused_name(&tr::screenshot_canvas::background::preset_default_name().to_string());
         #[cfg(target_os = "macos")]
         {
             self.canvas.menu = None;
@@ -464,15 +470,21 @@ impl ScreenshotEditorWindow {
                 ) else {
                     return;
                 };
-                this.update(cx, |this, cx| this.save_preset_named(name, cx)).ok();
+                if name.trim().is_empty() {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    let name = this.canvas.presets.unused_name(&name);
+                    this.save_preset_named(name, cx);
+                })
+                .ok();
             })
             .detach();
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = window;
-            let name = self.canvas.presets.next_name(&suggested);
-            self.save_preset_named(name, cx);
+            self.save_preset_named(suggested, cx);
         }
     }
 
@@ -785,9 +797,15 @@ impl ScreenshotEditorWindow {
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         if event.click_count >= 2 {
+                            if let Some((pressed, value)) = this.canvas.panel.value_press.take()
+                                && pressed == slider
+                            {
+                                this.restore_raw_value(slider, value, window, cx);
+                            }
                             this.start_value_edit(slider, window, cx);
                             return;
                         }
+                        this.canvas.panel.value_press = Some((slider, this.raw_value(slider)));
                         match slider {
                             PanelSlider::Inset => this.begin_inset_drag(event, cx),
                             PanelSlider::Padding => this.begin_slider(StyleSlider::Padding, event.position, window, cx),
@@ -798,6 +816,28 @@ impl ScreenshotEditorWindow {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The slider's stored value, before any rounding for display.
+    fn raw_value(&self, slider: PanelSlider) -> f32 {
+        match slider {
+            PanelSlider::Inset => self.project.background.inset as f32,
+            PanelSlider::Padding => self.style_slider_value(StyleSlider::Padding),
+            PanelSlider::Shadow => self.style_slider_value(StyleSlider::Shadow),
+            PanelSlider::Corners => self.style_slider_value(StyleSlider::Rounding),
+        }
+    }
+
+    fn restore_raw_value(&mut self, slider: PanelSlider, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.raw_value(slider) == value {
+            return;
+        }
+        match slider {
+            PanelSlider::Inset => self.apply_canvas_inset(value as u32, window, cx),
+            PanelSlider::Padding => self.set_style_value(StyleSlider::Padding, value, window, cx),
+            PanelSlider::Shadow => self.set_style_value(StyleSlider::Shadow, value, window, cx),
+            PanelSlider::Corners => self.set_style_value(StyleSlider::Rounding, value, window, cx),
+        }
     }
 
     fn set_hovered_value(&mut self, slider: PanelSlider, hovered: bool, cx: &mut Context<Self>) {

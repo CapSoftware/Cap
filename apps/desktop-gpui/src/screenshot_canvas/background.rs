@@ -280,7 +280,17 @@ impl Presets {
         }
     }
 
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// `name` itself when no preset has it, else the next free numbered name,
+    /// so adding a preset never replaces one.
+    pub fn unused_name(&self, name: &str) -> String {
+        let name = name.trim();
+        if self.find(name).is_none() {
+            name.to_string()
+        } else {
+            self.next_name(name)
+        }
+    }
+
     pub fn next_name(&self, base: &str) -> String {
         (1..)
             .map(|n| format!("{base} {n}"))
@@ -475,6 +485,8 @@ mod tests {
         presets.upsert(BackgroundPreset::capture(name.clone(), &config));
         presets.default = Some(name.clone());
         assert_eq!(presets.next_name("Preset"), "Preset 2");
+        assert_eq!(presets.unused_name("Preset 1"), "Preset 1 1");
+        assert_eq!(presets.unused_name(" Warm "), "Warm");
 
         let mut section = serde_json::Map::new();
         presets.write_section(&mut section);

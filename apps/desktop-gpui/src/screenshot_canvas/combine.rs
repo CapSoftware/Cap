@@ -265,6 +265,12 @@ impl ScreenshotEditorWindow {
                     .map(|(layer, size)| (*size, layer.x, layer.y))
                     .collect();
                 let bounds = model::composed_bounds(info.original, &placed);
+                let side = model::unoriented_side(
+                    side,
+                    info.edit.quarter_turns,
+                    info.edit.flip_horizontal,
+                    info.edit.flip_vertical,
+                );
                 let (x, y) = model::place_beside(bounds, size, side);
                 let mut next = info.edit.clone();
                 next.layers.push(CanvasLayer { file: name, x, y });
