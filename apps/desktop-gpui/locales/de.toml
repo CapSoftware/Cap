@@ -4654,6 +4654,10 @@ move_image = "Hinzugefügtes Bild verschieben"
 move_left = "Nach links verschieben"
 move_right = "Nach rechts verschieben"
 move_top = "Nach oben verschieben"
+place_bottom = "Unten platzieren"
+place_left = "Links platzieren"
+place_right = "Rechts platzieren"
+place_top = "Oben platzieren"
 take_screenshot = "Bildschirmfoto aufnehmen"
 
 [screenshot_canvas.background]

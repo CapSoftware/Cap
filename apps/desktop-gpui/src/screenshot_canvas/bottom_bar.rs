@@ -380,8 +380,58 @@ impl ScreenshotEditorWindow {
         buttons
     }
 
+    /// "Place on the top / bottom / left / right" while a file is dragged
+    /// over the canvas; the one under the pointer is highlighted.
+    fn render_drop_zones(&self) -> Option<AnyElement> {
+        let point = self.canvas.file_drag?;
+        let area = self.preview_area.get()?;
+        let theme = self.theme;
+        let hot = self.drop_side_at(point);
+        let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+        let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+        let band = super::combine::DROP_BAND;
+        let gap = 8.;
+        let zones = super::model::Side::ALL.map(|side| {
+            let (zx, zy, zw, zh) = match side {
+                super::model::Side::Top => (x, y, w, h * band),
+                super::model::Side::Bottom => (x, y + h * (1. - band), w, h * band),
+                super::model::Side::Left => (x, y + h * band, w * band, h * (1. - 2. * band)),
+                super::model::Side::Right => (x + w * (1. - band), y + h * band, w * band, h * (1. - 2. * band)),
+            };
+            let active = hot == Some(side);
+            div()
+                .absolute()
+                .left(px(zx + gap))
+                .top(px(zy + gap))
+                .w(px((zw - gap * 2.).max(0.)))
+                .h(px((zh - gap * 2.).max(0.)))
+                .rounded(px(10.))
+                .border_2()
+                .border_color(if active {
+                    gpui::Hsla::from(theme.blue_9)
+                } else {
+                    Theme::with_alpha(gpui::rgb(0x808080), 0.35).into()
+                })
+                .bg(if active {
+                    Theme::with_alpha(theme.blue_9, 0.18)
+                } else {
+                    Theme::with_alpha(gpui::rgb(0x808080), 0.08)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { theme.blue_11 } else { theme.gray_11 })
+                .child(super::combine::drop_zone_label(side))
+                .into_any_element()
+        });
+        Some(div().absolute().inset_0().children(zones).into_any_element())
+    }
+
     pub(crate) fn render_canvas_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = self.render_crop_overlays(cx);
+        overlays.extend(self.render_drop_zones());
         overlays.extend(self.render_inset_drag_layer(cx));
         if self.canvas.reloading {
             overlays.push(

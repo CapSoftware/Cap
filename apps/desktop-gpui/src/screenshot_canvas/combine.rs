@@ -112,7 +112,7 @@ pub fn claim_capture(png: Option<&Path>, cx: &mut App) -> bool {
     let png = png.to_path_buf();
     handle
         .update(cx, |view, window, cx| {
-            view.add_image_layer(png, Some(captured_bundle), window, cx);
+            view.add_image_layer(png, Some(captured_bundle), Side::Bottom, window, cx);
             window.activate_window();
         })
         .ok();
@@ -175,13 +175,19 @@ impl ScreenshotEditorWindow {
             let Some(path) = picked else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| this.add_image_layer(path, None, window, cx))
+            this.update_in(cx, |this, window, cx| this.add_image_layer(path, None, Side::Bottom, window, cx))
                 .ok();
         })
         .detach();
     }
 
     pub(crate) fn add_dropped_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let side = self
+            .canvas
+            .file_drag
+            .take()
+            .and_then(|point| self.drop_side_at(point))
+            .unwrap_or(Side::Bottom);
         let Some(path) = paths.iter().find(|path| {
             path.extension()
                 .and_then(|ext| ext.to_str())
@@ -189,13 +195,28 @@ impl ScreenshotEditorWindow {
         }) else {
             return;
         };
-        self.add_image_layer(path.clone(), None, window, cx);
+        self.add_image_layer(path.clone(), None, side, window, cx);
+    }
+
+    /// The drop zone under `point` while a file is dragged over the canvas.
+    pub(crate) fn drop_side_at(&self, point: gpui::Point<gpui::Pixels>) -> Option<Side> {
+        let area = self.preview_area.get()?;
+        drop_side(
+            (
+                f32::from(area.origin.x),
+                f32::from(area.origin.y),
+                f32::from(area.size.width),
+                f32::from(area.size.height),
+            ),
+            (f32::from(point.x), f32::from(point.y)),
+        )
     }
 
     pub(crate) fn add_image_layer(
         &mut self,
         source: PathBuf,
         remove_after: Option<PathBuf>,
+        side: Side,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -244,7 +265,7 @@ impl ScreenshotEditorWindow {
                     .map(|(layer, size)| (*size, layer.x, layer.y))
                     .collect();
                 let bounds = model::composed_bounds(info.original, &placed);
-                let (x, y) = model::place_beside(bounds, size, Side::Bottom);
+                let (x, y) = model::place_beside(bounds, size, side);
                 let mut next = info.edit.clone();
                 next.layers.push(CanvasLayer { file: name, x, y });
                 next.crop = None;
@@ -257,9 +278,57 @@ impl ScreenshotEditorWindow {
     }
 }
 
+/// Which side a file dropped at `point` goes to: the band along the nearest
+/// edge of the canvas (a quarter of its height or width), else none.
+pub fn drop_side(area: (f32, f32, f32, f32), point: (f32, f32)) -> Option<Side> {
+    let (x, y, w, h) = area;
+    if w <= 0. || h <= 0. {
+        return None;
+    }
+    let nx = (point.0 - x) / w;
+    let ny = (point.1 - y) / h;
+    if !(0. ..=1.).contains(&nx) || !(0. ..=1.).contains(&ny) {
+        return None;
+    }
+    let edges = [
+        (ny, Side::Top),
+        (1. - ny, Side::Bottom),
+        (nx, Side::Left),
+        (1. - nx, Side::Right),
+    ];
+    let (distance, side) = edges
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or((1., Side::Bottom));
+    (distance <= DROP_BAND).then_some(side)
+}
+
+/// Each zone reaches a quarter of the way into the canvas.
+pub const DROP_BAND: f32 = 0.25;
+
+pub fn drop_zone_label(side: Side) -> &'static str {
+    match side {
+        Side::Top => tr::screenshot_canvas::add::place_top(),
+        Side::Bottom => tr::screenshot_canvas::add::place_bottom(),
+        Side::Left => tr::screenshot_canvas::add::place_left(),
+        Side::Right => tr::screenshot_canvas::add::place_right(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_near_an_edge_go_to_that_side() {
+        let area = (100., 50., 800., 400.);
+        assert_eq!(drop_side(area, (500., 60.)), Some(Side::Top));
+        assert_eq!(drop_side(area, (500., 440.)), Some(Side::Bottom));
+        assert_eq!(drop_side(area, (110., 250.)), Some(Side::Left));
+        assert_eq!(drop_side(area, (890., 250.)), Some(Side::Right));
+        assert_eq!(drop_side(area, (500., 250.)), None, "the middle keeps the default");
+        assert_eq!(drop_side(area, (10., 250.)), None, "outside the canvas");
+    }
 
     #[test]
     fn layer_names_skip_taken_ones() {

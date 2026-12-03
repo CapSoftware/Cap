@@ -525,6 +525,9 @@ impl ScreenshotEditorWindow {
 
     pub(crate) fn canvas_render_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_after_first_frame(window, cx);
+        if self.canvas.file_drag.is_some() && !cx.has_active_drag() {
+            self.canvas.file_drag = None;
+        }
         if let Some(start) = self.canvas.panel_slide {
             if start.elapsed() >= PANEL_SLIDE {
                 self.canvas.panel_slide = None;

@@ -4654,6 +4654,10 @@ move_image = "Mover imagen añadida"
 move_left = "Mover a la izquierda"
 move_right = "Mover a la derecha"
 move_top = "Mover arriba"
+place_bottom = "Colocar abajo"
+place_left = "Colocar a la izquierda"
+place_right = "Colocar a la derecha"
+place_top = "Colocar arriba"
 take_screenshot = "Hacer captura"
 
 [screenshot_canvas.background]

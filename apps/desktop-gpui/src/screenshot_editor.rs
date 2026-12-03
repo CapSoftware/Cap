@@ -160,6 +160,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         }
     };
     let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
@@ -4406,7 +4407,15 @@ impl Render for ScreenshotEditorWindow {
         }
 
         let crop_mode = self.canvas.crop.is_some();
-        root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+        root.on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _window, cx| {
+                if this.canvas.file_drag != Some(event.event.position) {
+                    this.canvas.file_drag = Some(event.event.position);
+                    cx.notify();
+                }
+            },
+        ))
+        .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
             this.add_dropped_files(paths.paths(), window, cx);
         }))
         .child(if crop_mode {

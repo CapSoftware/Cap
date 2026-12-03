@@ -200,7 +200,7 @@ impl ScreenshotEditorWindow {
             Step::Rotate => self.harness_crop_action(true, window, cx),
             Step::Flip => self.harness_crop_action(false, window, cx),
             Step::Commit => self.commit_crop_mode(window, cx),
-            Step::Add(path) => self.add_image_layer(path, None, window, cx),
+            Step::Add(path) => self.add_image_layer(path, None, super::model::Side::Bottom, window, cx),
             Step::Move(side) => {
                 if let Some(index) = Side::ALL.iter().position(|s| *s == side) {
                     self.commit_move_menu(index, window, cx);

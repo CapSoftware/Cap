@@ -4654,6 +4654,10 @@ move_image = "追加した画像を移動"
 move_left = "左に移動"
 move_right = "右に移動"
 move_top = "上に移動"
+place_bottom = "下に配置"
+place_left = "左に配置"
+place_right = "右に配置"
+place_top = "上に配置"
 take_screenshot = "スクリーンショットを撮る"
 
 [screenshot_canvas.background]

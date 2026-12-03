@@ -4654,6 +4654,10 @@ move_image = "移动添加的图片"
 move_left = "移到左侧"
 move_right = "移到右侧"
 move_top = "移到上方"
+place_bottom = "置于底部"
+place_left = "置于左侧"
+place_right = "置于右侧"
+place_top = "置于顶部"
 take_screenshot = "截取屏幕"
 
 [screenshot_canvas.background]
