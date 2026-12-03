@@ -1035,7 +1035,7 @@ impl SettingsWindow {
             .flex_col()
             .px(px(20.))
             .pt(px(15.))
-            .pb(px(18.))
+            .pb(px(17.))
             .rounded(px(12.))
             .relative()
             .top(px(-sheet_lift(self.output.sheet_elapsed())))
