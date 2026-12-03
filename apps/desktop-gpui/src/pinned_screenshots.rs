@@ -71,9 +71,9 @@ pub const HOTKEYS: [&str; 4] = [
 pub const MAX_ZOOM: f32 = 5.0;
 /// The '2' preset; scrolling never goes below it.
 pub const MIN_OPACITY: f32 = 0.2;
-/// The smallest a pin gets, in points: zooming out stops once either side
-/// reaches it.
-pub const MIN_SIZE: (f32, f32) = (64., 20.);
+/// The smallest a pin gets, in points: zooming out stops once its shorter
+/// side reaches it.
+pub const MIN_SIDE: f32 = 20.;
 /// One zoom-key step.
 pub const ZOOM_STEP: f32 = 1.2;
 /// One two-finger scroll event's opacity change.
@@ -190,7 +190,7 @@ pub fn max_zoom_for(base: (f32, f32), height: f32) -> f32 {
 pub fn clamp_zoom(zoom: f32, base: (f32, f32), max: f32) -> f32 {
     let zoom = if zoom.is_finite() { zoom } else { 1. };
     let floor = if base.0 > 0. && base.1 > 0. {
-        (MIN_SIZE.0 / base.0).max(MIN_SIZE.1 / base.1)
+        MIN_SIDE / base.0.min(base.1)
     } else {
         0.
     };
@@ -367,7 +367,7 @@ pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
 }
 
 /// Which hover controls a pin of `size` points has room for. A pin can shrink
-/// to 64 x 20, smaller than the controls; at that size the right-click menu
+/// to 20 pt on its shorter side, smaller than the controls; at that size the right-click menu
 /// and the keys still reach every action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlsFit {
@@ -1482,8 +1482,18 @@ impl PinView {
             .unwrap_or("png")
             .to_ascii_lowercase();
         let suggested = crate::editor_export::export_file_name(&stem, &extension);
+        #[cfg(target_os = "macos")]
+        let pin_windows = self.pin_windows(window, cx);
         cx.spawn_in(window, async move |_, cx| {
-            let Some(destination) = choose_save_path(&suggested, &extension, cx).await else {
+            // The save panel opens at the modal panel level, under pins: they
+            // step below it while it is up. AppKit calls back into gpui here,
+            // so this runs outside any update.
+            #[cfg(target_os = "macos")]
+            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let chosen = choose_save_path(&suggested, &extension, cx).await;
+            #[cfg(target_os = "macos")]
+            mac::set_levels(&pin_windows, pin_level());
+            let Some(destination) = chosen else {
                 return;
             };
             let result = cx
@@ -1635,6 +1645,24 @@ impl PinView {
                 cx.notify();
             }
         }
+    }
+
+    /// Every open pin's window, this one first.
+    #[cfg(target_os = "macos")]
+    fn pin_windows(&self, window: &Window, cx: &mut App) -> Vec<mac::PinWindow> {
+        let others: Vec<_> = pins(cx)
+            .entries
+            .iter()
+            .filter(|entry| entry.id != self.id)
+            .map(|entry| entry.handle)
+            .collect();
+        let mut windows: Vec<_> = platform::ns_window(window).into_iter().collect();
+        for handle in others {
+            if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::ns_window(window)) {
+                windows.push(native);
+            }
+        }
+        windows
     }
 
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {

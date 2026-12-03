@@ -72,6 +72,9 @@ fn zoom_stops_at_the_minimum_size_and_the_usable_height() {
     let floor = clamp_zoom(0.01, base, 10.);
     let (w, h) = scaled(base, floor);
     assert!((w - 64.).abs() <= 1. && (h - 20.).abs() <= 1.5, "{w}x{h}");
+    // The shorter side stops at 20 pt, whichever side it is.
+    assert_eq!(scaled((600., 300.), clamp_zoom(0.01, (600., 300.), 10.)), (40., 20.));
+    assert_eq!(scaled((200., 800.), clamp_zoom(0.01, (200., 800.), 10.)), (20., 80.));
     let max = max_zoom_for((600., 300.), 1410.);
     assert!(close(max, 4.7));
     assert!(close(clamp_zoom(9., (600., 300.), max), 4.7));

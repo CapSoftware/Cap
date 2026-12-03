@@ -14,7 +14,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel},
     sel,
 };
-use objc2_app_kit::NSColor;
+use objc2_app_kit::{NSColor, NSWindow};
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
@@ -297,6 +297,31 @@ fn outset(frame: NSRect) -> NSRect {
 }
 
 /// The pointer in gpui's global space: the primary display's top-left, y down.
+/// A pin's own `NSWindow`.
+pub type PinWindow = Retained<NSWindow>;
+
+/// `NSFloatingWindowLevel`: over ordinary windows, under the save panel
+/// (`NSModalPanelWindowLevel`).
+pub const UNDER_PANEL_LEVEL: isize = 3;
+
+/// Moves pin windows, with their shadow windows, to `level`.
+pub fn set_levels(windows: &[PinWindow], level: isize) {
+    for window in windows {
+        unsafe {
+            let _: () = msg_send![&**window, setLevel: level];
+            let children: *mut AnyObject = msg_send![&**window, childWindows];
+            if children.is_null() {
+                continue;
+            }
+            let count: usize = msg_send![children, count];
+            for index in 0..count {
+                let child: *mut AnyObject = msg_send![children, objectAtIndex: index];
+                let _: () = msg_send![child, setLevel: level];
+            }
+        }
+    }
+}
+
 pub fn pointer() -> Option<(f32, f32)> {
     let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
     let primary_height = scap_targets::Display::primary()
