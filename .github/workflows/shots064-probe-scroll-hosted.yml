@@ -1,0 +1,101 @@
+name: shots064 probe scrolling seam run (hosted)
+
+on:
+  push:
+    branches:
+      - "shots064-probe/scroll-g-hosted"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  seams:
+    name: seam run, base bfeebc3c5a then head 7e95312543
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_RUN: "47341716630"
+      HEAD_RUN: "47348179478"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe-rig
+      - name: Builds
+        run: |
+          set -euo pipefail
+          for v in base head; do
+            run=$([ $v = base ] && echo $BASE_RUN || echo $HEAD_RUN)
+            mkdir -p work/$v
+            gh run download $run -R ${{ github.repository }} -n cap-gpui-macos-debug -D work/$v
+            (cd work/$v && for t in *.tgz; do tar -xzf "$t"; done; cat sha.txt)
+            A=$PWD/apps/Cap-$v.app
+            mkdir -p $A/Contents/MacOS
+            cp work/$v/bin/head/cap-gpui $A/Contents/MacOS/cap-gpui
+            cp -R work/$v/Frameworks $A/Contents/Frameworks
+            [ -d work/$v/onnxruntime ] && cp -R work/$v/onnxruntime $A/Contents/MacOS/onnxruntime
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string so.cap.ci.seam.$v" \
+              -c "Add :CFBundleName string Cap" -c "Add :CFBundleExecutable string cap-gpui" \
+              -c "Add :CFBundlePackageType string APPL" -c "Add :NSHighResolutionCapable bool true" \
+              $A/Contents/Info.plist
+            codesign --force --deep -s - --identifier so.cap.ci.seam.$v $A
+          done
+      - name: Tools and grants
+        run: |
+          set -euo pipefail
+          R=$PWD/probe-rig; mkdir -p $R/bin
+          for t in inp tw; do swiftc -O $R/$t.swift -o $R/bin/$t 2>&1 | grep -v warning || true; done
+          python3 -m pip install --quiet --break-system-packages numpy pillow 2>/dev/null || python3 -m pip install --quiet --user numpy pillow
+          chmod +x $R/seam-hosted.sh
+          db="/Library/Application Support/com.apple.TCC/TCC.db"; now=$(date +%s)
+          clients="$PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui $R/bin/inp $R/bin/tw /bin/bash /bin/zsh /usr/sbin/screencapture $(command -v python3)"
+          for c in /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener /usr/libexec/sshd-keygen-wrapper; do [ -e "$c" ] && clients="$clients $c"; done
+          for client in $clients; do
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" || echo "tcc insert failed for $client $svc"
+            done
+          done
+          for id in so.cap.ci.seam.base so.cap.ci.seam.head; do
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$id',0,2,4,1,'UNUSED',0,$now);" || true
+            done
+          done
+          sudo killall tccd 2>/dev/null || true; sleep 2
+          system_profiler SPDisplaysDataType | grep -E "Resolution|UI Looks" || true
+      - name: Seam runs (base, then head)
+        run: |
+          R=$PWD/probe-rig
+          for v in base head; do
+            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v || echo "seam run $v exited $?"
+          done
+      - name: Report
+        if: always()
+        run: |
+          R=$PWD/probe-rig
+          for v in base head; do
+            [ -d out/$v ] && python3 $R/report.py $PWD/out/$v $v | tee -a out/report.md
+            cat out/$v/display.txt 2>/dev/null || true
+          done
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seam-hosted
+          path: |
+            out/**/report.md
+            out/report.md
+            out/*/stats.txt
+            out/*/trace.txt
+            out/*/app.log
+            out/*/events.ev
+            out/*/display.txt
+            out/*/picker.png
+            out/*/fling.png
+            out/*/bar.png
+            out/*/result.png
+          retention-days: 14
