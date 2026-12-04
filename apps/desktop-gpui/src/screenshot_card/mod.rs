@@ -477,6 +477,62 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     .detach();
 }
 
+/// The fingerprint a link made from an edit is saved with: the edited image's
+/// own bytes, so a link is reused only while it carries exactly that image.
+fn edit_fingerprint(edited: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(edited).ok()?;
+    let digest = sha2::Sha256::digest(&bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(format!("edited-png-sha256:{hex}"))
+}
+
+/// What Get link hands out for a capture: the image it shows (the last
+/// Done edit, else `shown`), and the saved link only when that link was made
+/// from this same image. An edit Done after the link was made is uploaded
+/// into the same record, so the link never shows what the edit hides.
+struct ShareSource {
+    image: PathBuf,
+    /// The saved link, when it already shows `image`.
+    link: Option<String>,
+    /// The saved record to upload into (its link stays the same).
+    video_id: Option<String>,
+    /// The edited image's fingerprint, saved with the link, so a later Get
+    /// link knows whether the link still shows the current edit.
+    content_hash: Option<String>,
+}
+
+fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
+    let sharing = RecordingMeta::load_for_project(bundle)
+        .ok()
+        .and_then(|meta| meta.sharing);
+    let Some(edited) = crate::screenshot_canvas::output::edited_image(bundle) else {
+        return ShareSource {
+            image: shown.to_path_buf(),
+            link: sharing.map(|sharing| sharing.link),
+            video_id: None,
+            content_hash: None,
+        };
+    };
+    let content_hash = edit_fingerprint(&edited);
+    match sharing {
+        Some(sharing) if content_hash.is_some() && sharing.content_hash == content_hash => {
+            ShareSource {
+                image: edited,
+                link: Some(sharing.link),
+                video_id: None,
+                content_hash,
+            }
+        }
+        sharing => ShareSource {
+            image: edited,
+            link: None,
+            video_id: sharing.map(|sharing| sharing.id),
+            content_hash,
+        },
+    }
+}
+
 /// Uploads a capture the way the card's Upload does, for callers with no
 /// card (a pinned screenshot): its existing link when it has one, sign-in or
 /// the upgrade page when needed, then the same private share, with the link
@@ -490,42 +546,64 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
         tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
         return;
     };
-    let existing = RecordingMeta::load_for_project(&bundle)
-        .ok()
-        .and_then(|meta| meta.sharing)
-        .map(|sharing| sharing.link);
-    if let Some(link) = existing {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-        return;
-    }
-    let auth = crate::store::auth_snapshot();
-    if !auth.signed_in() {
-        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-        });
-        return;
-    }
-    if !auth.is_upgraded() {
-        cx.open_url(crate::auth::PRICING_URL);
-        return;
-    }
     cx.spawn(async move |cx| {
-        match crate::recordings_overlay::share_screenshot(png, bundle, cx).await {
-            Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+        let source = cx
+            .background_executor()
+            .spawn({
+                let bundle = bundle.clone();
+                async move { share_source(&bundle, &png) }
+            })
+            .await;
+        match share_link(source, bundle, cx).await {
+            Ok(link) => {
                 cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
-            }
-            Ok(crate::recordings_overlay::ShareOutcome::SignIn) => cx.update(|cx| {
-                crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                    sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-                });
-            }),
-            Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
-                cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
             }
             Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
         }
     })
     .detach();
+}
+
+/// The link for `source`: the saved one when it still shows the image,
+/// otherwise sign-in or the upgrade page when needed, then the upload.
+async fn share_link(
+    source: ShareSource,
+    bundle: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<String, String> {
+    if let Some(link) = source.link {
+        return Ok(link);
+    }
+    let auth = crate::store::auth_snapshot();
+    let outcome = if !auth.signed_in() {
+        crate::recordings_overlay::ShareOutcome::SignIn
+    } else if !auth.is_upgraded() {
+        crate::recordings_overlay::ShareOutcome::Upgrade
+    } else {
+        crate::recordings_overlay::share_screenshot(
+            source.image,
+            bundle,
+            source.video_id,
+            source.content_hash,
+            cx,
+        )
+        .await?
+    };
+    match outcome {
+        crate::recordings_overlay::ShareOutcome::Link(link) => Ok(link),
+        crate::recordings_overlay::ShareOutcome::SignIn => {
+            cx.update(|cx| {
+                crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                    sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+                });
+            });
+            Err(tr::editor::export::sign_in_required().to_string())
+        }
+        crate::recordings_overlay::ShareOutcome::Upgrade => {
+            cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            Err(tr::editor::export::upgrade_message().to_string())
+        }
+    }
 }
 
 /// The three Quick Access Overlay shortcut slots, for the shortcut list to
@@ -2056,6 +2134,16 @@ impl Stack {
                 existing.added = Instant::now();
             }
             let id = existing.id;
+            // An edit Done while the card was away (from Recent, say) is
+            // what it shows, copies and uploads from now on.
+            let newer_edit = crate::screenshot_canvas::output::edited_image(&existing.bundle)
+                .filter(|image| existing.edited.as_ref() != Some(image));
+            if let Some(image) = newer_edit {
+                existing.edited = Some(image);
+                existing.edits += 1;
+                existing.saved_to = None;
+                self.prepare_thumbnails(id, cx);
+            }
             if revived {
                 if let Some(index) = self.cards.iter().position(|card| card.id == id) {
                     let card = self.cards.remove(index);
@@ -2084,6 +2172,9 @@ impl Stack {
             .map(|stem| stem.to_string_lossy().into_owned())
             .filter(|stem| !stem.trim().is_empty())
             .unwrap_or_else(|| "Screenshot".into());
+        // A capture brought back after an edit (Restore, Recent) stands for
+        // the edited image from its first frame.
+        let edited = crate::screenshot_canvas::output::edited_image(&bundle);
         self.closed.forget(&png);
         self.cards.insert(
             0,
@@ -2110,7 +2201,7 @@ impl Stack {
                 exit: anim::Exit::Close,
                 slot_bottom: None,
                 drop: None,
-                edited: None,
+                edited,
                 edits: 0,
                 check: None,
                 dim: None,
@@ -2795,8 +2886,6 @@ impl Stack {
     /// after-capture upload that runs next to an after-capture Copy may
     /// leave the clipboard alone (the Clipboard setting).
     fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
-        // Before any sign-in or upgrade message, which would replace the
-        // card's pending timers.
         if !self.can_start(id) {
             return;
         }
@@ -2807,76 +2896,35 @@ impl Stack {
             return;
         };
         let bundle = card.bundle.clone();
-        let png = card.png.clone();
+        let shown = card.content().to_path_buf();
         let then = if self.prefs.close_after_upload {
             Then::Close
         } else {
             Then::Stay
         };
-        let existing = RecordingMeta::load_for_project(&bundle)
-            .ok()
-            .and_then(|meta| meta.sharing)
-            .map(|sharing| sharing.link);
-        if let Some(link) = existing {
-            if !self.begin(id, Job::Upload, cx) {
-                return;
-            }
-            if copy_link {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-            }
-            self.finish(id, Job::Upload, Ok(()), then, cx);
-            return;
-        }
-        let auth = crate::store::auth_snapshot();
-        if !auth.signed_in() {
-            self.set_state(
-                id,
-                CardState::Failed(Job::Upload, tr::screenshot_card::sign_in_to_upload().to_string()),
-                Then::Stay,
-                cx,
-            );
-            crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-            });
-            return;
-        }
-        if !auth.is_upgraded() {
-            cx.open_url(crate::auth::PRICING_URL);
-            self.set_state(
-                id,
-                CardState::Failed(Job::Upload, tr::editor::export::upgrade_message().to_string()),
-                Then::Stay,
-                cx,
-            );
-            return;
-        }
         if !self.begin(id, Job::Upload, cx) {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let result = crate::recordings_overlay::share_screenshot(png, bundle, cx).await;
-            let result = match result {
-                Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+            // Which image goes up and whether a saved link still shows it
+            // reads and hashes the edit, so it runs off the main thread.
+            let source = cx
+                .background_executor()
+                .spawn({
+                    let bundle = bundle.clone();
+                    async move { share_source(&bundle, &shown) }
+                })
+                .await;
+            let (result, then) = match share_link(source, bundle, cx).await {
+                Ok(link) => {
                     if copy_link {
                         cx.update(|cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
                         });
                     }
-                    Ok(())
+                    (Ok(()), then)
                 }
-                Ok(crate::recordings_overlay::ShareOutcome::SignIn) => {
-                    cx.update(|cx| {
-                        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-                        });
-                    });
-                    Err(tr::editor::export::sign_in_required().to_string())
-                }
-                Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
-                    cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
-                    Err(tr::editor::export::upgrade_message().to_string())
-                }
-                Err(error) => Err(error),
+                Err(error) => (Err(error), Then::Stay),
             };
             this.update(cx, |stack, cx| stack.finish(id, Job::Upload, result, then, cx))
                 .ok();
@@ -3025,7 +3073,7 @@ impl Stack {
 
     /// Pins the capture above other windows; the card stays.
     pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(png) = self.card(id).map(|card| card.png.clone()) {
+        if let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
     }
@@ -3310,16 +3358,25 @@ fn card_images(card: &Card) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The folder also holds the named copy a drag handed to another app, which
-/// may still be copying it after the card closes, so it goes a minute later.
-/// The decoded images go at once.
+/// How long a closed card's thumbnail folder stays: it also holds the named
+/// copy a drag handed to another app, which may still be copying it.
+const THUMBNAILS_LINGER: Duration = Duration::from_secs(60);
+
+/// The decoded images go at once; the folder goes [`THUMBNAILS_LINGER`]
+/// later.
 fn forget_thumbnails(card: &Card, cx: &mut App) {
     evict_images(card_images(card), cx);
-    let dir = card.thumbnail_dir();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(60));
-        let _ = std::fs::remove_dir_all(dir);
-    });
+    remove_later(card.thumbnail_dir(), cx.background_executor());
+}
+
+fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
+    let linger = executor.timer(THUMBNAILS_LINGER);
+    executor
+        .spawn(async move {
+            linger.await;
+            let _ = std::fs::remove_dir_all(dir);
+        })
+        .detach();
 }
 
 #[cfg(test)]
@@ -3346,6 +3403,24 @@ mod level_tests {
 #[cfg(test)]
 mod thumbnail_tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_closed_cards_thumbnails_go_after_the_delay(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("7");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Display 03.58.png"), b"drag copy").unwrap();
+
+        cx.update(|cx| remove_later(dir.clone(), cx.background_executor()));
+        cx.executor()
+            .advance_clock(THUMBNAILS_LINGER.saturating_sub(Duration::from_secs(1)));
+        cx.run_until_parked();
+        assert!(dir.exists(), "still there for a drag in progress");
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!dir.exists(), "gone once the delay is over");
+    }
 
     /// Thumbnails come at the size asked for (the card's, doubled), named by
     /// width so a bigger size never reuses a cached smaller one.
@@ -3529,6 +3604,106 @@ mod editor_done_tests {
         stack.read_with(cx, |stack, _| {
             assert_eq!(stack.cards[0].content(), original.as_path());
         });
+    }
+
+    /// A capture brought back after its edit was Done (Restore, Recent) is a
+    /// card for the edit from the start: its preview, Copy, drag and Get link
+    /// never see the pixels the edit hides.
+    #[gpui::test]
+    fn a_card_brought_back_after_an_edit_stands_for_the_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        image::RgbaImage::new(4, 4).save(&edited_png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].png, original);
+            assert_eq!(stack.cards[0].content(), edited_png.as_path());
+        });
+    }
+
+    fn save_link(bundle: &Path, content_hash: Option<String>) {
+        let meta = RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.to_path_buf(),
+            pretty_name: "Shot".into(),
+            sharing: Some(cap_project::SharingMeta {
+                id: "shot1".into(),
+                link: "https://cap.link/shot1".into(),
+                content_hash,
+            }),
+            inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                cap_project::StudioRecordingMeta::SingleSegment {
+                    segment: cap_project::SingleSegment {
+                        display: cap_project::VideoMeta {
+                            path: "original.png".into(),
+                            fps: 0,
+                            start_time: Some(0.0),
+                            device_id: None,
+                        },
+                        camera: None,
+                        audio: None,
+                        cursor: None,
+                    },
+                },
+            )),
+            upload: None,
+        };
+        meta.save_for_project().unwrap();
+    }
+
+    /// Get link uploads what the card shows, and hands out a saved link only
+    /// when it was made from that same edit: an edit Done after the link goes
+    /// into the same record, so the link never shows what the edit hides.
+    #[test]
+    fn get_link_uploads_the_edit_and_never_reuses_a_link_made_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let original = bundle.join("original.png");
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        cap_project::ProjectConfiguration::default().write(bundle).unwrap();
+
+        // No edit: the saved link, as before.
+        save_link(bundle, None);
+        let source = share_source(bundle, &original);
+        assert_eq!(source.image, original);
+        assert_eq!(source.link.as_deref(), Some("https://cap.link/shot1"));
+
+        // Edited after the link was made: the edit is uploaded into the same
+        // record, and the old link is not handed out.
+        let edited_png = crate::screenshot_canvas::output::edited_path(bundle);
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+            .save(&edited_png)
+            .unwrap();
+        let first = edit_fingerprint(&edited_png).unwrap();
+        let source = share_source(bundle, &original);
+        assert_eq!(source.image, edited_png);
+        assert_eq!(source.link, None);
+        assert_eq!(source.video_id.as_deref(), Some("shot1"));
+        assert_eq!(source.content_hash.as_deref(), Some(first.as_str()));
+
+        // A link made from this edit is the current one.
+        save_link(bundle, Some(first.clone()));
+        let source = share_source(bundle, &original);
+        assert_eq!(source.image, edited_png);
+        assert_eq!(source.link.as_deref(), Some("https://cap.link/shot1"));
+
+        // A later Done writes another image: the link made from the first edit
+        // is not handed out again, however the project config changed.
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]))
+            .save(&edited_png)
+            .unwrap();
+        cap_project::ProjectConfiguration::default().write(bundle).unwrap();
+        let source = share_source(bundle, &original);
+        assert_eq!(source.link, None);
+        assert_eq!(source.video_id.as_deref(), Some("shot1"));
+        assert_ne!(source.content_hash.as_deref(), Some(first.as_str()));
     }
 }
 

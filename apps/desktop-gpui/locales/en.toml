@@ -1222,6 +1222,9 @@ no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
 notes = { text = "Notes", max_px = 84, size = 12 }
+read_text = { text = "Text", max_px = 100, size = 12 }
+scrolling = { text = "Scrolling", max_px = 100, size = 12 }
+timer = { text = "Timer", max_px = 100, size = 12 }
 window = { text = "Window", max_px = 82, size = 12 }
 
 [recordings_overlay]
@@ -3430,6 +3433,21 @@ url = "URL"
 window_title_placeholder = "Window title"
 windows_description = "Title bar with window controls"
 
+[editor.window.frame_image]
+button = { text = "Still", context = "Toolbar button in the video editor that opens the menu for turning the current video frame into an image." }
+capture_name = { text = "{name} ({time})", context = "Name of a screenshot made from a video frame. {name} is the recording's name, {time} is where the frame is, such as 1:05." }
+copied = "Frame copied"
+copy = { text = "Copy Frame", context = "Menu item: copies the current video frame to the clipboard as an image." }
+copy_text = { text = "Copy Text in Frame", context = "Menu item: reads the text in the current video frame and copies it." }
+edit = { text = "Edit Frame", context = "Menu item: saves the current video frame as a screenshot and opens it in the image editor." }
+failed = { text = "Could not get this frame: {error}", context = "{error} is a technical message that stays in English." }
+link_copied = "Copied the link"
+no_text = "No text in this frame"
+pin = { text = "Pin Frame", context = "Menu item: pins the current video frame above other windows." }
+reading = "Reading text"
+tooltip = "Use this frame as an image"
+words_copied = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown after the text in a video frame was copied." }
+
 [editor.window.header]
 delete_recording = "Delete recording"
 export = "Export"
@@ -4668,7 +4686,7 @@ self_timer = "Screenshot with Timer"
 show_desktop_icons = "Show Desktop Icons"
 
 [shot_entry.label]
-all_in_one = "All-In-One"
+all_in_one = "Quick capture"
 area_annotate = "Capture area & annotate"
 area_copy = "Capture area & copy to clipboard"
 area_pin = "Capture area & pin to the screen"
@@ -4686,7 +4704,7 @@ scrolling = "Scrolling capture"
 self_timer = "Self-timer"
 
 [shot_entry.effect]
-all_in_one = { text = "choose an area, window or display and what to do with it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+all_in_one = { text = "pick an area, window or display, then screenshot or record it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
 area_annotate = "select an area and open it in the editor"
 area_copy = "select an area and copy it to your clipboard"
 area_pin = "select an area and pin it above your windows"
@@ -4704,7 +4722,7 @@ scrolling = "capture a page longer than your screen"
 self_timer = "capture your screen after a short countdown"
 
 [shot_entry.sentence]
-all_in_one = "Choose an area, window or display and what to do with it."
+all_in_one = "Pick an area, window or display, then screenshot or record it."
 area_annotate = "Select an area and open it in the editor."
 area_copy = "Select an area and copy it to your clipboard."
 area_pin = "Select an area and pin it above your windows."
@@ -4780,37 +4798,36 @@ label = "Allow other apps to control Cap"
 title = "Automation"
 
 [screenshot_output.output]
-background = "Background preset"
-background_description = "Apply a background preset to all screenshots. You can create presets in Annotate. Hold ⇧ Shift while capturing a screenshot to disable this option."
-border = "Add 1px border to all screenshots"
-format = "File format"
+background = "Background"
+background_description = "Adds a background to every screenshot. Hold ⇧ while you capture to skip it."
+border = "Add a 1 px border"
+format = "Format"
+more_options = "More options"
 none = "None"
 quality = "Quality"
 quality_value = "{value}%"
-scale = "Scale Retina screenshots to 1x"
-srgb = "Convert to sRGB profile"
-title = "Output"
+scale = "Save Retina screenshots at 1x"
+srgb = "Convert colors to sRGB"
+title = "Files"
 
 [screenshot_output.export]
 choose = "Choose…"
-description = "Set the default save location used when saving from the Quick access overlay, After capture, and other save actions across the app."
+description = "Where Save puts your screenshots."
 desktop = "Desktop"
-location = "Export location"
-title = "Export"
+location = "Save to"
 
 [screenshot_output.file_name]
-ask = "Ask for name after every capture"
+ask = "Name each screenshot as you take it"
 customize = "Customize…"
-format = "File name format"
-hint = "Type text and drag elements to create a custom format:"
+format = "File name"
+hint = "Type text and drag in the parts you want."
 preview_label = "Preview:"
-remove_illegal = "Remove illegal characters"
+remove_illegal = "Drop characters other apps can't read"
 restore = "Restore defaults"
-retina_suffix = "Add \"@2x\" suffix to Retina screenshots"
-retina_suffix_description = "This option improves compatibility with displaying Retina screenshots in third-party apps."
+retina_suffix = "Add @2x to Retina file names"
+retina_suffix_description = "Helps other apps show Retina screenshots at the right size."
 start_number = "Auto-increment starts at"
-title = "File Name"
-use_utc = "Use UTC time zone"
+use_utc = "Use UTC time"
 
 [screenshot_output.token]
 am_pm = "AM/PM"
@@ -4829,20 +4846,19 @@ with_colon = "{label}:"
 year = "Year"
 
 [screenshot_output.clipboard]
-description = "Adjust this option if you've encountered any issues with pasting from clipboard or clipboard managers."
+description = "Change this if pasting into some apps or clipboard managers goes wrong."
 file = "File only"
-file_and_image = "File & Image (default)"
+file_and_image = "Image and file (default)"
 image = "Image only"
-label = "Copy to clipboard"
-title = "Clipboard"
+label = "Copy as"
 
 [screenshot_output.sounds]
-classic = "Classic"
-eight_bit = "8-Bit"
+classic = "Shutter"
+eight_bit = "Retro"
 play = "Play sounds"
 pop = "Pop"
-shutter = "Shutter sound"
-subtle = "Subtle"
+shutter = "Capture sound"
+subtle = "Soft"
 system_default = "System default"
 title = "Sounds"
 
@@ -4853,37 +4869,48 @@ white = "White"
 
 [screenshot_output.name_prompt]
 discard = "Discard"
-label = "File name:"
+label = "Name"
 title = "Name screenshot"
 
+[screenshot_output.after_capture]
+copy = "copy it"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
+
 [capture_overlay.action]
-previous_area = "Capture Previous Area"
-self_timer = "Self-Timer"
+previous_area = "Same Area Again"
+self_timer = "Timer"
 
 [capture_overlay.crosshair]
-disabled = "Disabled"
-always = "Always enabled"
-hold_command = "When ⌘ Command is pressed"
-hold_windows = "When Win is pressed"
-hold_super = "When Super is pressed"
+disabled = "Off"
+always = "Always"
+hold_command = "While holding ⌘"
+hold_windows = "While holding Win"
+hold_super = "While holding Super"
 
 [capture_overlay.timer]
-hint_title = "Self-timer"
-hint_body = "Wait a few seconds after you select before the screenshot is taken."
+hint_title = "Timer"
+hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
 
 [capture_overlay.settings]
-capture_title = "Capture"
+capture_title = "Picker"
 crosshair_title = "Crosshair"
-timer_label = "Self-timer interval"
+timer_label = "Timer length"
 timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
-cursor_label = "Show cursor on screenshots"
-cursor_description = "This works in Fullscreen or Self-Timer modes only."
-freeze_label = "Freeze screen when taking a screenshot"
-freeze_description = "Useful for capturing hover states, menus, or dynamic content that changes or disappears while you select an area."
-coordinates_label = "Show coordinates"
-crosshair_label = "Crosshair mode"
-magnifier_label = "Show magnifier"
-magnifier_description = "To enable magnifier, you must enable crosshair mode first."
+cursor_label = "Include the pointer"
+cursor_description = "In display and timer screenshots."
+freeze_label = "Freeze the screen while you select"
+freeze_description = "Keeps menus and hover states still while you pick an area."
+coordinates_label = "Show position and size"
+crosshair_label = "Crosshair lines"
+magnifier_label = "Magnifier"
 
 [screenshot_card]
 annotate_tooltip = "Edit"
@@ -4989,7 +5016,6 @@ keys_swipe = { text = "swipe down to hide", context = "Last item in the row of k
 
 [capture_output]
 background = "Background"
-capture_title = "Capture"
 choose_image = "Choose…"
 color = "Plain color"
 desktop = "Your wallpaper"
@@ -5012,35 +5038,42 @@ window_title = "Window screenshots"
 with_wallpaper = "With wallpaper"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Text"
 
 [text_capture.link]
-copy = "Copy to Clipboard"
-never = "Never open links"
-open = "Open Link in Browser"
-title = "Do you want to open this link?"
+copy = "Copy"
+open = "Open"
+title = "Found a link"
 
 [text_capture.settings]
-automatic_language = "Automatically detect language"
+ask_before_opening_links = "Ask before opening links"
+ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
+automatic_language = "Detect language"
 description = "How Capture Text reads a selection. Recognition runs on this device."
 detect_links = "Detect links"
 detect_links_description = "When the text is a single link, copy it as a link."
 keep_line_breaks = "Keep line breaks"
 keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
 language = "Language"
-title = "Text recognition"
+title = "Text from screen"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capture text with line breaks"
+with_line_breaks = "Copy text, keep lines"
 with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
 with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
-without_line_breaks = "Capture text without line breaks"
+without_line_breaks = "Copy text as paragraphs"
 without_line_breaks_effect = "copy the text in an area as joined paragraphs"
 without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
-failed = "Couldn't read the text"
-initializing = "Initializing text recognition. This may take up to a minute…"
+copied_link = "Copied a link"
+copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
+failed = "No text found there"
+initializing = "Getting text recognition ready. This happens after an install or macOS update."
+keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
+unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
 
 [pinned_screenshots]
 drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
@@ -5049,15 +5082,14 @@ error_save = "Cap couldn't save this screenshot."
 error_title = "Couldn't pin the screenshot"
 error_unreadable = "Cap couldn't open this image."
 zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
-tooltip_lock = "Lock and hide screenshot on mouse over"
-tooltip_unlock = "Unlock"
+tooltip_lock = "Click-through"
 
 [pinned_screenshots.menu]
 close = "Close"
-copy = "Copy to Clipboard"
+copy = "Copy"
 extract_text = "Extract text"
-lock = "Lock"
-open_annotation_tool = "Open Annotation Tool..."
+lock = "Click-Through"
+open_annotation_tool = "Edit"
 save = "Save As..."
 border = "Border"
 opacity = "Opacity"
@@ -5070,7 +5102,7 @@ border = "Border"
 description = "How screenshots you pin to the screen look."
 rounded_corners = "Rounded corners"
 shadow = "Shadow"
-title = "Pinned screenshots"
+title = "Pins"
 
 [pinned_screenshots.shortcuts]
 close_all = "Close all pins"
@@ -5137,35 +5169,28 @@ other_title = "Other"
 reset_warnings = "Show every “Don't ask again” question again"
 
 [scrolling_capture]
-menu = "Scrolling Capture"
-scroll_slowly = "Slowly scroll down the content"
-move_cursor_here = "Move cursor here to start scrolling"
-slow_down = "Please slow down..."
-very_large = "Screenshot is very large"
+menu = "Scrolling Screenshot"
+move_cursor_here = "Move the pointer here, then scroll"
+slow_down = "Slow down a little"
+scroll_back = "Scroll back up a little"
+very_large = "Getting very long"
 full = "Maximum size reached. Click Done to save it."
-needs_permission = "Auto-Scroll needs accessibility permissions"
+needs_permission = "Auto-scroll needs Accessibility access"
 cancel = "Cancel"
 done = "Done"
+bar_hint = "Scroll slowly. Keep only the moving part inside."
 auto_scroll = "Auto-Scroll"
 auto_scroll_stop = "Stop Auto-Scroll"
-start_capture = "Start Capture"
-guide_select_title = "How to select an area?"
-guide_select_body = "Only scrollable content should be selected. Any non-moving parts or scroll bar should not be present in your selection."
-guide_direction_title = "Scroll Vertically or Horizontally"
-guide_direction_body = "You can capture content in both vertical and horizontal orientations, but you can't switch directions during capture."
-guide_preview_body = "You'll see a preview of your screenshot updated in real time. Scrolling too fast might result in breaking the capture process."
-guide_trouble_title = "Troubleshooting"
-guide_trouble_body = "Currently, the following conditions may break the scrolling capture:"
-guide_trouble_animation = "When selected area contains animations or videos."
-guide_trouble_straight = "When you are not scrolling entirely vertically or horizontally."
-guide_trouble_fast = "When you are scrolling too fast."
-next = "Next"
-start_capturing = "Start capturing"
+start_capture = "Start"
 grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
+
+[all_in_one]
+capture = "Capture"
+help = "Drag for an area · click a window · R records · Esc"
 
 [all_in_one.mode]
 area = "Area"
-fullscreen = "Fullscreen"
+fullscreen = "Display"
 record = "Record"
 scrolling = "Scrolling"
 text_capture = "Text"
@@ -5173,16 +5198,16 @@ timer = "Timer"
 window = "Window"
 
 [all_in_one.hint]
-area = "Capture Area"
-fullscreen = "Capture Fullscreen"
-toggle_fullscreen = "Toggle fullscreen"
-with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Capture Area (A) or Capture Window (Space/W)." }
+area = "Area"
+fullscreen = "Whole display"
+toggle_fullscreen = "Whole display"
+with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
-record = "Record Screen"
-scrolling = "Scrolling Capture"
-text_capture = "Capture Text"
-timer = "Self-Timer"
-window = "Capture Window"
+record = "Record"
+scrolling = "Scrolling screenshot"
+text_capture = "Copy text"
+timer = "Timer"
+window = "Window"
 
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
@@ -5191,9 +5216,9 @@ title = "Aspect ratio"
 
 [all_in_one.settings]
 description = "One shortcut opens an area selection with every capture mode next to it."
-remember = "Remember last selection"
+remember = "Start from the last area"
 remember_description = "Open with last time's area already selected."
-title = "All-In-One"
+title = "Quick Capture"
 
 [screenshot_tools.arrow]
 curved = "Curved"
@@ -5416,3 +5441,30 @@ message = "Windows opens the Snipping Tool when you press Print Screen. Cap can 
 open_settings = "Open Settings"
 title = "Use Print Screen for Cap screenshots?"
 use_print_screen = { text = "Use Print Screen for screenshots...", context = "Button: turns off the Windows Snipping Tool binding and binds Print Screen to Capture Area." }
+
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
+[capture_overlay.hints]
+keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
+
+[main.after_capture]
+change = "Change"
+copy = "copy it"
+freeze = "Freeze screen"
+keep = "keep it in Recent"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open = "Open"
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+recent = "Recent captures"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"

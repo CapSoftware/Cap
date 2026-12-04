@@ -1220,6 +1220,9 @@ no_matching_displays = "No hay pantallas que coincidan"
 no_matching_windows = "No hay ventanas que coincidan"
 no_windows = "No se encontraron ventanas"
 notes = "Notas"
+read_text = "Texto"
+scrolling = "Desplazar"
+timer = "Temporizador"
 window = "Ventana"
 
 [recordings_overlay]
@@ -3428,6 +3431,21 @@ url = "URL"
 window_title_placeholder = "Título de la ventana"
 windows_description = "Barra de título con controles de ventana"
 
+[editor.window.frame_image]
+button = "Imagen fija"
+capture_name = "{name} ({time})"
+copied = "Fotograma copiado"
+copy = "Copiar fotograma"
+copy_text = "Copiar texto del fotograma"
+edit = "Editar fotograma"
+failed = "No se pudo obtener este fotograma: {error}"
+link_copied = "Enlace copiado"
+no_text = "No hay texto en este fotograma"
+pin = "Fijar fotograma"
+reading = "Leyendo el texto"
+tooltip = "Usar este fotograma como imagen"
+words_copied = { one = "{count} palabra copiada", other = "{count} palabras copiadas" }
+
 [editor.window.header]
 delete_recording = "Eliminar grabación"
 export = "Exportar"
@@ -4666,7 +4684,7 @@ self_timer = "Captura con temporizador"
 show_desktop_icons = "Mostrar iconos del escritorio"
 
 [shot_entry.label]
-all_in_one = "Todo en uno"
+all_in_one = "Captura rápida"
 area_annotate = "Capturar área y anotar"
 area_copy = "Capturar área y copiar al portapapeles"
 area_pin = "Capturar área y fijar en la pantalla"
@@ -4684,7 +4702,7 @@ scrolling = "Captura con desplazamiento"
 self_timer = "Temporizador"
 
 [shot_entry.effect]
-all_in_one = "elegir un área, una ventana o una pantalla y qué hacer con ella"
+all_in_one = "elegir un área, una ventana o una pantalla y luego capturarla o grabarla"
 area_annotate = "seleccionar un área y abrirla en el editor"
 area_copy = "seleccionar un área y copiarla al portapapeles"
 area_pin = "seleccionar un área y fijarla sobre tus ventanas"
@@ -4702,7 +4720,7 @@ scrolling = "capturar una página más larga que tu pantalla"
 self_timer = "capturar tu pantalla tras una breve cuenta atrás"
 
 [shot_entry.sentence]
-all_in_one = "Elegir un área, una ventana o una pantalla y qué hacer con ella."
+all_in_one = "Elegir un área, una ventana o una pantalla y luego capturarla o grabarla."
 area_annotate = "Seleccionar un área y abrirla en el editor."
 area_copy = "Seleccionar un área y copiarla al portapapeles."
 area_pin = "Seleccionar un área y fijarla sobre tus ventanas."
@@ -4778,37 +4796,36 @@ label = "Permitir que otras apps controlen Cap"
 title = "Automatización"
 
 [screenshot_output.output]
-background = "Fondo predefinido"
-background_description = "Aplica un fondo predefinido a todas las capturas. Puedes crear fondos predefinidos en Anotar. Mantén ⇧ Mayús al hacer una captura para desactivar esta opción."
-border = "Añadir un borde de 1 px a todas las capturas"
-format = "Formato de archivo"
+background = "Fondo"
+background_description = "Añade un fondo a cada captura. Mantén ⇧ al capturar para omitirlo."
+border = "Añadir un borde de 1 px"
+format = "Formato"
+more_options = "Más opciones"
 none = "Ninguno"
 quality = "Calidad"
 quality_value = "{value} %"
-scale = "Escalar capturas Retina a 1x"
-srgb = "Convertir al perfil sRGB"
-title = "Salida"
+scale = "Guardar capturas Retina a 1x"
+srgb = "Convertir colores a sRGB"
+title = "Archivos"
 
 [screenshot_output.export]
 choose = "Elegir…"
-description = "Define la ubicación predeterminada que usan la superposición de acceso rápido, Después de capturar y las demás acciones de Guardar de la app."
+description = "Donde Guardar deja tus capturas."
 desktop = "Escritorio"
-location = "Ubicación de exportación"
-title = "Exportar"
+location = "Guardar en"
 
 [screenshot_output.file_name]
-ask = "Pedir un nombre tras cada captura"
+ask = "Poner nombre a cada captura al hacerla"
 customize = "Personalizar…"
-format = "Formato del nombre"
-hint = "Escribe texto y arrastra elementos para crear un formato propio:"
+format = "Nombre de archivo"
+hint = "Escribe texto y arrastra las partes que quieras."
 preview_label = "Vista previa:"
-remove_illegal = "Quitar caracteres no válidos"
+remove_illegal = "Quitar caracteres que otras apps no pueden leer"
 restore = "Restaurar valores"
-retina_suffix = "Añadir el sufijo @2x a las capturas Retina"
-retina_suffix_description = "Esta opción mejora la compatibilidad al mostrar capturas Retina en apps de terceros."
+retina_suffix = "Añadir @2x a los nombres de archivos Retina"
+retina_suffix_description = "Ayuda a otras apps a mostrar las capturas Retina al tamaño correcto."
 start_number = "El autoincremento empieza en"
-title = "Nombre de archivo"
-use_utc = "Usar la zona horaria UTC"
+use_utc = "Usar la hora UTC"
 
 [screenshot_output.token]
 am_pm = "AM/PM"
@@ -4827,20 +4844,19 @@ with_colon = "{label}:"
 year = "Año"
 
 [screenshot_output.clipboard]
-description = "Ajusta esta opción si has tenido problemas al pegar desde el portapapeles o con gestores de portapapeles."
+description = "Cambia esto si al pegar en algunas apps o gestores de portapapeles algo falla."
 file = "Solo archivo"
-file_and_image = "Archivo e imagen (predeterminado)"
+file_and_image = "Imagen y archivo (predeterminado)"
 image = "Solo imagen"
-label = "Copiar al portapapeles"
-title = "Portapapeles"
+label = "Copiar como"
 
 [screenshot_output.sounds]
-classic = "Clásico"
-eight_bit = "8 bits"
+classic = "Obturador"
+eight_bit = "Retro"
 play = "Reproducir sonidos"
 pop = "Pop"
-shutter = "Sonido del obturador"
-subtle = "Sutil"
+shutter = "Sonido de captura"
+subtle = "Suave"
 system_default = "Predeterminado del sistema"
 title = "Sonidos"
 
@@ -4851,37 +4867,48 @@ white = "Blanco"
 
 [screenshot_output.name_prompt]
 discard = "Descartar"
-label = "Nombre de archivo:"
+label = "Nombre"
 title = "Nombrar captura"
 
+[screenshot_output.after_capture]
+copy = "copiarla"
+list = "{a}, {b}"
+open_editor = "abrirla en el editor"
+pair = "{a} y {b}"
+pin = "fijarla"
+save = "guardarla"
+show_card = "mostrar una tarjeta"
+summary = "Después de una captura: {steps}"
+upload = "obtener un enlace"
+
 [capture_overlay.action]
-previous_area = "Capturar área anterior"
+previous_area = "Misma área otra vez"
 self_timer = "Temporizador"
 
 [capture_overlay.crosshair]
-disabled = "Desactivada"
-always = "Siempre activado"
-hold_command = "Al pulsar ⌘ Comando"
-hold_windows = "Al pulsar Win"
-hold_super = "Al pulsar Super"
+disabled = "Desactivado"
+always = "Siempre"
+hold_command = "Mientras mantienes ⌘"
+hold_windows = "Mientras mantienes Win"
+hold_super = "Mientras mantienes Super"
 
 [capture_overlay.timer]
 hint_title = "Temporizador"
-hint_body = "Espera unos segundos después de seleccionar antes de tomar la captura."
+hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
+keys = "Espacio captura ya · Esc cancela"
 
 [capture_overlay.settings]
-capture_title = "Captura"
+capture_title = "Selector"
 crosshair_title = "Cruz"
-timer_label = "Intervalo del temporizador"
+timer_label = "Duración del temporizador"
 timer_value = "{seconds} segundos"
-cursor_label = "Mostrar el cursor en las capturas"
-cursor_description = "Solo funciona en los modos Pantalla completa y Temporizador."
-freeze_label = "Congelar la pantalla al hacer una captura"
-freeze_description = "Útil para capturar estados al pasar el ratón, menús o contenido dinámico que cambia o desaparece mientras seleccionas un área."
-coordinates_label = "Mostrar coordenadas"
-crosshair_label = "Modo de cruz"
-magnifier_label = "Mostrar lupa"
-magnifier_description = "Para activar la lupa, primero debes activar el modo de cruz."
+cursor_label = "Incluir el puntero"
+cursor_description = "En capturas de pantalla completa y con temporizador."
+freeze_label = "Congelar la pantalla mientras seleccionas"
+freeze_description = "Mantiene quietos los menús y los estados al pasar el ratón mientras eliges un área."
+coordinates_label = "Mostrar posición y tamaño"
+crosshair_label = "Líneas de cruz"
+magnifier_label = "Lupa"
 
 [screenshot_card]
 annotate_tooltip = "Editar"
@@ -4987,7 +5014,6 @@ keys_swipe = "desliza hacia abajo para ocultar"
 
 [capture_output]
 background = "Fondo"
-capture_title = "Captura"
 choose_image = "Elegir…"
 color = "Color sólido"
 desktop = "Tu fondo de pantalla"
@@ -5010,35 +5036,42 @@ window_title = "Capturas de ventanas"
 with_wallpaper = "Con fondo de pantalla"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Texto"
 
 [text_capture.link]
-copy = "Copiar al portapapeles"
-never = "No abrir nunca los enlaces"
-open = "Abrir enlace en el navegador"
-title = "¿Quieres abrir este enlace?"
+copy = "Copiar"
+open = "Abrir"
+title = "Se encontró un enlace"
 
 [text_capture.settings]
-automatic_language = "Detectar el idioma automáticamente"
+ask_before_opening_links = "Preguntar antes de abrir enlaces"
+ask_before_opening_links_description = "Un enlace en un código QR ofrece Abrir y Copiar. Si está desactivado, el enlace se copia al instante."
+automatic_language = "Detectar idioma"
 description = "Cómo lee una selección «Capturar texto». El reconocimiento se hace en este dispositivo."
 detect_links = "Detectar enlaces"
 detect_links_description = "Si el texto es un único enlace, se copia como enlace."
 keep_line_breaks = "Mantener los saltos de línea"
 keep_line_breaks_description = "Copia cada línea tal como aparece. Si lo desactivas, las líneas se unen en párrafos."
 language = "Idioma"
-title = "Reconocimiento de texto"
+title = "Texto de la pantalla"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capturar texto con saltos de línea"
+with_line_breaks = "Copiar texto, mantener líneas"
 with_line_breaks_effect = "copiar el texto de un área con sus saltos de línea"
 with_line_breaks_sentence = "Copiar el texto de un área con sus saltos de línea."
-without_line_breaks = "Capturar texto sin saltos de línea"
+without_line_breaks = "Copiar texto como párrafos"
 without_line_breaks_effect = "copiar el texto de un área en párrafos unidos"
 without_line_breaks_sentence = "Copiar el texto de un área en párrafos unidos."
 
 [text_capture.toast]
-failed = "No se pudo leer el texto"
-initializing = "Preparando el reconocimiento de texto. Puede tardar hasta un minuto…"
+copied_link = "Enlace copiado"
+copied_words = { one = "{count} palabra copiada", many = "{count} de palabras copiadas", other = "{count} palabras copiadas" }
+failed = "No se encontró texto ahí"
+initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
+keep_lines = "Mantener líneas"
+paragraphs = "Párrafos"
+undo = "Deshacer"
+unreadable = "No se pudo leer esa zona"
 
 [pinned_screenshots]
 drag_me = "Arrástrame"
@@ -5047,15 +5080,14 @@ error_save = "Cap no pudo guardar esta captura."
 error_title = "No se pudo fijar la captura"
 error_unreadable = "Cap no pudo abrir esta imagen."
 zoom_badge = "{percent} %"
-tooltip_lock = "Bloquear y ocultar la captura al pasar el ratón"
-tooltip_unlock = "Desbloquear"
+tooltip_lock = "Clic a través"
 
 [pinned_screenshots.menu]
 close = "Cerrar"
-copy = "Copiar al portapapeles"
+copy = "Copiar"
 extract_text = "Extraer texto"
-lock = "Bloquear"
-open_annotation_tool = "Abrir herramienta de anotación..."
+lock = "Clic a través"
+open_annotation_tool = "Editar"
 save = "Guardar como..."
 border = "Borde"
 opacity = "Opacidad"
@@ -5135,31 +5167,24 @@ other_title = "Otros"
 reset_warnings = "Volver a mostrar las preguntas «No volver a preguntar»"
 
 [scrolling_capture]
-menu = "Captura con desplazamiento"
-scroll_slowly = "Desplázate despacio hacia abajo por el contenido"
-move_cursor_here = "Mueve el puntero aquí para empezar a desplazarte"
-slow_down = "Más despacio, por favor..."
-very_large = "La captura es muy grande"
+menu = "Captura de pantalla con desplazamiento"
+move_cursor_here = "Mueve el puntero aquí y luego desplázate"
+slow_down = "Un poco más despacio"
+scroll_back = "Vuelve a subir un poco"
+very_large = "Se está haciendo muy larga"
 full = "Se alcanzó el tamaño máximo. Haz clic en Listo para guardarla."
-needs_permission = "El desplazamiento automático necesita permisos de accesibilidad"
+needs_permission = "El desplazamiento automático necesita acceso de Accesibilidad"
 cancel = "Cancelar"
 done = "Listo"
+bar_hint = "Desplázate despacio. Deja dentro solo la parte que se mueve."
 auto_scroll = "Desplazamiento automático"
 auto_scroll_stop = "Detener desplazamiento"
-start_capture = "Iniciar captura"
-guide_select_title = "¿Cómo seleccionar un área?"
-guide_select_body = "Selecciona solo contenido que se desplace. Las partes fijas o la barra de desplazamiento no deben quedar dentro de la selección."
-guide_direction_title = "Desplázate en vertical u horizontal"
-guide_direction_body = "Puedes capturar contenido en vertical y en horizontal, pero no puedes cambiar de dirección durante la captura."
-guide_preview_body = "Verás una vista previa de la captura que se actualiza en tiempo real. Desplazarte demasiado rápido puede interrumpir la captura."
-guide_trouble_title = "Solución de problemas"
-guide_trouble_body = "Por ahora, estas situaciones pueden interrumpir la captura con desplazamiento:"
-guide_trouble_animation = "Cuando el área seleccionada tiene animaciones o vídeos."
-guide_trouble_straight = "Cuando no te desplazas totalmente en vertical u horizontal."
-guide_trouble_fast = "Cuando te desplazas demasiado rápido."
-next = "Siguiente"
-start_capturing = "Empezar a capturar"
+start_capture = "Empezar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
+
+[all_in_one]
+capture = "Capturar"
+help = "Arrastra para un área · haz clic en una ventana · R graba · Esc"
 
 [all_in_one.mode]
 area = "Área"
@@ -5171,16 +5196,16 @@ timer = "Temporizador"
 window = "Ventana"
 
 [all_in_one.hint]
-area = "Capturar área"
-fullscreen = "Capturar pantalla completa"
-toggle_fullscreen = "Alternar pantalla completa"
+area = "Área"
+fullscreen = "Pantalla completa"
+toggle_fullscreen = "Pantalla completa"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
-record = "Grabar pantalla"
+record = "Grabar"
 scrolling = "Captura con desplazamiento"
-text_capture = "Capturar texto"
+text_capture = "Copiar texto"
 timer = "Temporizador"
-window = "Capturar ventana"
+window = "Ventana"
 
 [all_in_one.ratio]
 freeform = "Libre"
@@ -5189,9 +5214,9 @@ title = "Relación de aspecto"
 
 [all_in_one.settings]
 description = "Un atajo abre una selección de área con todos los modos de captura al lado."
-remember = "Recordar la última selección"
+remember = "Empezar desde la última área"
 remember_description = "Abrir con el área de la última vez ya seleccionada."
-title = "All-In-One"
+title = "Captura rápida"
 
 [screenshot_tools.arrow]
 curved = "Curva"
@@ -5414,3 +5439,30 @@ message = "Windows abre la Herramienta Recortes al pulsar Impr Pant. Cap puede d
 open_settings = "Abrir Configuración"
 title = "¿Usar Impr Pant para las capturas de Cap?"
 use_print_screen = "Usar Impr Pant para capturas..."
+
+[capture_overlay.picker]
+idle = "Arrastra para un área · haz clic en una ventana"
+
+[capture_overlay.hints]
+keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
+keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copia"
+hex_copied = "{hex} copiado"
+
+[main.after_capture]
+change = "Cambiar"
+copy = "copiarla"
+freeze = "Congelar pantalla"
+keep = "dejarla en Recientes"
+list = "{a}, {b}"
+open = "Abrir"
+open_editor = "abrirla en el editor"
+pair = "{a} y {b}"
+pin = "fijarla"
+recent = "Capturas recientes"
+save = "guardarla"
+show_card = "mostrar una tarjeta"
+summary = "Después de una captura: {steps}"
+upload = "obtener un enlace"

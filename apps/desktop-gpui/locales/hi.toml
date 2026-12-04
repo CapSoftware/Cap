@@ -1220,6 +1220,9 @@ no_matching_displays = "कोई मिलता-जुलता डिस्�
 no_matching_windows = "कोई मिलती-जुलती विंडो नहीं"
 no_windows = "कोई विंडो नहीं मिली"
 notes = "नोट्स"
+read_text = "टेक्स्ट"
+scrolling = "स्क्रॉलिंग"
+timer = "टाइमर"
 window = "विंडो"
 
 [recordings_overlay]
@@ -3428,6 +3431,21 @@ url = "URL"
 window_title_placeholder = "विंडो टाइटल"
 windows_description = "विंडो कंट्रोल के साथ टाइटल बार"
 
+[editor.window.frame_image]
+button = "स्टिल"
+capture_name = "{name} ({time})"
+copied = "फ़्रेम कॉपी हो गया"
+copy = "फ़्रेम कॉपी करें"
+copy_text = "फ़्रेम का टेक्स्ट कॉपी करें"
+edit = "फ़्रेम एडिट करें"
+failed = "यह फ़्रेम नहीं मिल सका: {error}"
+link_copied = "लिंक कॉपी हो गया"
+no_text = "इस फ़्रेम में कोई टेक्स्ट नहीं है"
+pin = "फ़्रेम पिन करें"
+reading = "टेक्स्ट पढ़ा जा रहा है"
+tooltip = "इस फ़्रेम को इमेज की तरह इस्तेमाल करें"
+words_copied = { one = "{count} शब्द कॉपी हुआ", other = "{count} शब्द कॉपी हुए" }
+
 [editor.window.header]
 delete_recording = "रिकॉर्डिंग हटाएँ"
 export = "एक्सपोर्ट"
@@ -4666,7 +4684,7 @@ self_timer = "टाइमर के साथ स्क्रीनशॉट"
 show_desktop_icons = "डेस्कटॉप आइकन दिखाएँ"
 
 [shot_entry.label]
-all_in_one = "ऑल-इन-वन"
+all_in_one = "क्विक कैप्चर"
 area_annotate = "क्षेत्र कैप्चर करें और एनोटेट करें"
 area_copy = "क्षेत्र कैप्चर करें और क्लिपबोर्ड पर कॉपी करें"
 area_pin = "क्षेत्र कैप्चर करें और स्क्रीन पर पिन करें"
@@ -4684,7 +4702,7 @@ scrolling = "स्क्रॉलिंग कैप्चर"
 self_timer = "सेल्फ़-टाइमर"
 
 [shot_entry.effect]
-all_in_one = "क्षेत्र, विंडो या डिस्प्ले चुनें और तय करें कि उसके साथ क्या करना है"
+all_in_one = "कोई क्षेत्र, विंडो या डिस्प्ले चुनें, फिर उसका स्क्रीनशॉट लें या रिकॉर्ड करें"
 area_annotate = "एक क्षेत्र चुनें और उसे एडिटर में खोलें"
 area_copy = "एक क्षेत्र चुनें और उसे क्लिपबोर्ड पर कॉपी करें"
 area_pin = "एक क्षेत्र चुनें और उसे अपनी विंडो के ऊपर पिन करें"
@@ -4702,7 +4720,7 @@ scrolling = "अपनी स्क्रीन से लंबा पेज �
 self_timer = "छोटी उलटी गिनती के बाद अपनी स्क्रीन कैप्चर करें"
 
 [shot_entry.sentence]
-all_in_one = "क्षेत्र, विंडो या डिस्प्ले चुनें और तय करें कि उसके साथ क्या करना है।"
+all_in_one = "कोई क्षेत्र, विंडो या डिस्प्ले चुनें, फिर उसका स्क्रीनशॉट लें या रिकॉर्ड करें।"
 area_annotate = "एक क्षेत्र चुनें और उसे एडिटर में खोलें।"
 area_copy = "एक क्षेत्र चुनें और उसे क्लिपबोर्ड पर कॉपी करें।"
 area_pin = "एक क्षेत्र चुनें और उसे अपनी विंडो के ऊपर पिन करें।"
@@ -4778,37 +4796,36 @@ label = "दूसरे ऐप्स को Cap नियंत्रित क
 title = "ऑटोमेशन"
 
 [screenshot_output.output]
-background = "बैकग्राउंड प्रीसेट"
-background_description = "सभी स्क्रीनशॉट पर बैकग्राउंड प्रीसेट लागू करता है। प्रीसेट एनोटेट में बनाए जा सकते हैं। इस विकल्प को बंद करने के लिए स्क्रीनशॉट लेते समय ⇧ Shift दबाए रखें।"
-border = "सभी स्क्रीनशॉट में 1px बॉर्डर जोड़ें"
-format = "फ़ाइल फ़ॉर्मैट"
+background = "बैकग्राउंड"
+background_description = "हर स्क्रीनशॉट में बैकग्राउंड जोड़ता है। इसे छोड़ने के लिए कैप्चर करते समय ⇧ दबाए रखें।"
+border = "1 px बॉर्डर जोड़ें"
+format = "फ़ॉर्मैट"
+more_options = "और विकल्प"
 none = "कोई नहीं"
 quality = "क्वालिटी"
 quality_value = "{value}%"
-scale = "Retina स्क्रीनशॉट को 1x पर स्केल करें"
-srgb = "sRGB प्रोफ़ाइल में बदलें"
-title = "आउटपुट"
+scale = "Retina स्क्रीनशॉट 1x पर सेव करें"
+srgb = "रंगों को sRGB में बदलें"
+title = "फ़ाइलें"
 
 [screenshot_output.export]
 choose = "चुनें…"
-description = "क्विक ऐक्सेस ओवरले, कैप्चर के बाद और ऐप के दूसरे सेव ऐक्शन से सेव करते समय इस्तेमाल होने वाली डिफ़ॉल्ट जगह सेट करें।"
+description = "सेव करने पर आपके स्क्रीनशॉट यहाँ रखे जाते हैं।"
 desktop = "डेस्कटॉप"
-location = "एक्सपोर्ट लोकेशन"
-title = "एक्सपोर्ट"
+location = "यहाँ सेव करें"
 
 [screenshot_output.file_name]
-ask = "हर कैप्चर के बाद नाम पूछें"
+ask = "हर स्क्रीनशॉट लेते ही उसे नाम दें"
 customize = "कस्टमाइज़ करें…"
-format = "फ़ाइल नाम फ़ॉर्मैट"
-hint = "अपना फ़ॉर्मैट बनाने के लिए टेक्स्ट लिखें और एलिमेंट खींचें:"
+format = "फ़ाइल नाम"
+hint = "टेक्स्ट लिखें और जो हिस्से चाहिए उन्हें खींचकर लाएँ।"
 preview_label = "प्रीव्यू:"
-remove_illegal = "अमान्य कैरेक्टर हटाएँ"
+remove_illegal = "ऐसे कैरेक्टर हटाएँ जिन्हें दूसरे ऐप्स नहीं पढ़ पाते"
 restore = "डिफ़ॉल्ट वापस लाएँ"
-retina_suffix = "Retina स्क्रीनशॉट में @2x सफ़िक्स जोड़ें"
-retina_suffix_description = "यह विकल्प दूसरे ऐप्स में Retina स्क्रीनशॉट दिखाने की संगतता बेहतर करता है।"
+retina_suffix = "Retina फ़ाइल नामों में @2x जोड़ें"
+retina_suffix_description = "दूसरे ऐप्स को Retina स्क्रीनशॉट सही साइज़ में दिखाने में मदद करता है।"
 start_number = "ऑटो-इंक्रीमेंट यहाँ से शुरू होता है"
-title = "फ़ाइल नाम"
-use_utc = "UTC टाइम ज़ोन इस्तेमाल करें"
+use_utc = "UTC समय इस्तेमाल करें"
 
 [screenshot_output.token]
 am_pm = "AM/PM"
@@ -4827,19 +4844,18 @@ with_colon = "{label}:"
 year = "साल"
 
 [screenshot_output.clipboard]
-description = "अगर क्लिपबोर्ड से या क्लिपबोर्ड मैनेजर में पेस्ट करने में कोई दिक्कत आई हो, तो यह विकल्प बदलें।"
+description = "अगर कुछ ऐप्स या क्लिपबोर्ड मैनेजर में पेस्ट करने में दिक्कत हो, तो इसे बदलें।"
 file = "सिर्फ़ फ़ाइल"
-file_and_image = "फ़ाइल और इमेज (डिफ़ॉल्ट)"
+file_and_image = "इमेज और फ़ाइल (डिफ़ॉल्ट)"
 image = "सिर्फ़ इमेज"
-label = "क्लिपबोर्ड पर कॉपी करें"
-title = "क्लिपबोर्ड"
+label = "इस रूप में कॉपी करें"
 
 [screenshot_output.sounds]
-classic = "क्लासिक"
-eight_bit = "8-बिट"
+classic = "शटर"
+eight_bit = "रेट्रो"
 play = "आवाज़ें चलाएँ"
 pop = "पॉप"
-shutter = "शटर की आवाज़"
+shutter = "कैप्चर की आवाज़"
 subtle = "हल्की"
 system_default = "सिस्टम डिफ़ॉल्ट"
 title = "आवाज़ें"
@@ -4851,37 +4867,48 @@ white = "सफ़ेद"
 
 [screenshot_output.name_prompt]
 discard = "हटाएँ"
-label = "फ़ाइल नाम:"
+label = "नाम"
 title = "स्क्रीनशॉट का नाम दें"
 
+[screenshot_output.after_capture]
+copy = "कॉपी करें"
+list = "{a}, {b}"
+open_editor = "एडिटर में खोलें"
+pair = "{a} और {b}"
+pin = "पिन करें"
+save = "सेव करें"
+show_card = "कार्ड दिखाएँ"
+summary = "स्क्रीनशॉट के बाद: {steps}"
+upload = "लिंक पाएँ"
+
 [capture_overlay.action]
-previous_area = "पिछला क्षेत्र कैप्चर करें"
-self_timer = "सेल्फ़-टाइमर"
+previous_area = "वही क्षेत्र फिर से"
+self_timer = "टाइमर"
 
 [capture_overlay.crosshair]
 disabled = "बंद"
-always = "हमेशा चालू"
-hold_command = "⌘ Command दबाने पर"
-hold_windows = "Win दबाने पर"
-hold_super = "Super दबाने पर"
+always = "हमेशा"
+hold_command = "⌘ दबाए रखने पर"
+hold_windows = "Win दबाए रखने पर"
+hold_super = "Super दबाए रखने पर"
 
 [capture_overlay.timer]
-hint_title = "सेल्फ़-टाइमर"
-hint_body = "चुनने के बाद स्क्रीनशॉट से पहले कुछ सेकंड रुकें।"
+hint_title = "टाइमर"
+hint_body = "चुनें, और Cap कैप्चर करने से पहले कुछ सेकंड रुकता है।"
+keys = "Space अभी कैप्चर · Esc रद्द करें"
 
 [capture_overlay.settings]
-capture_title = "कैप्चर"
+capture_title = "पिकर"
 crosshair_title = "क्रॉसहेयर"
-timer_label = "सेल्फ़-टाइमर अंतराल"
+timer_label = "टाइमर की अवधि"
 timer_value = "{seconds} सेकंड"
-cursor_label = "स्क्रीनशॉट में कर्सर दिखाएँ"
-cursor_description = "यह केवल फ़ुलस्क्रीन या सेल्फ़-टाइमर मोड में काम करता है।"
-freeze_label = "स्क्रीनशॉट लेते समय स्क्रीन रोकें"
-freeze_description = "होवर स्थितियाँ, मेन्यू या ऐसी गतिशील सामग्री पकड़ने में उपयोगी, जो क्षेत्र चुनते समय बदल जाती है या गायब हो जाती है।"
-coordinates_label = "निर्देशांक दिखाएँ"
-crosshair_label = "क्रॉसहेयर मोड"
-magnifier_label = "मैग्निफ़ायर दिखाएँ"
-magnifier_description = "मैग्निफ़ायर चालू करने के लिए, आपको पहले क्रॉसहेयर मोड चालू करना होगा।"
+cursor_label = "पॉइंटर शामिल करें"
+cursor_description = "डिस्प्ले और टाइमर स्क्रीनशॉट में।"
+freeze_label = "चुनते समय स्क्रीन रोकें"
+freeze_description = "क्षेत्र चुनते समय मेन्यू और होवर स्थितियाँ स्थिर रखता है।"
+coordinates_label = "स्थिति और आकार दिखाएँ"
+crosshair_label = "क्रॉसहेयर रेखाएँ"
+magnifier_label = "मैग्निफ़ायर"
 
 [screenshot_card]
 annotate_tooltip = "एडिट करें"
@@ -4987,7 +5014,6 @@ keys_swipe = "छिपाने के लिए नीचे स्वाइ�
 
 [capture_output]
 background = "बैकग्राउंड"
-capture_title = "कैप्चर"
 choose_image = "चुनें…"
 color = "सादा रंग"
 desktop = "आपका वॉलपेपर"
@@ -5010,35 +5036,42 @@ window_title = "विंडो स्क्रीनशॉट"
 with_wallpaper = "वॉलपेपर के साथ"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "टेक्स्ट"
 
 [text_capture.link]
-copy = "क्लिपबोर्ड पर कॉपी करें"
-never = "लिंक कभी न खोलें"
-open = "ब्राउज़र में लिंक खोलें"
-title = "क्या आप यह लिंक खोलना चाहते हैं?"
+copy = "कॉपी करें"
+open = "खोलें"
+title = "एक लिंक मिला"
 
 [text_capture.settings]
-automatic_language = "भाषा अपने आप पहचानें"
+ask_before_opening_links = "लिंक खोलने से पहले पूछें"
+ask_before_opening_links_description = "QR कोड में मिले लिंक के लिए खोलें और कॉपी करें दिखते हैं। बंद होने पर लिंक तुरंत कॉपी हो जाता है।"
+automatic_language = "भाषा पहचानें"
 description = "टेक्स्ट कैप्चर करें किसी चुने हुए हिस्से को कैसे पढ़ता है। पहचान इसी डिवाइस पर होती है।"
 detect_links = "लिंक पहचानें"
 detect_links_description = "जब टेक्स्ट सिर्फ़ एक लिंक हो, तो उसे लिंक के रूप में कॉपी करें।"
 keep_line_breaks = "लाइन ब्रेक रखें"
 keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
 language = "भाषा"
-title = "टेक्स्ट पहचान"
+title = "स्क्रीन से टेक्स्ट"
 
 [text_capture.shortcuts]
-with_line_breaks = "लाइन ब्रेक के साथ टेक्स्ट कैप्चर करें"
+with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
 with_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें"
 with_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें।"
-without_line_breaks = "लाइन ब्रेक के बिना टेक्स्ट कैप्चर करें"
+without_line_breaks = "टेक्स्ट को अनुच्छेदों में कॉपी करें"
 without_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें"
 without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
 
 [text_capture.toast]
-failed = "टेक्स्ट पढ़ा नहीं जा सका"
-initializing = "टेक्स्ट पहचान तैयार हो रही है। इसमें एक मिनट तक लग सकता है…"
+copied_link = "लिंक कॉपी किया गया"
+copied_words = { one = "{count} शब्द कॉपी किया गया", other = "{count} शब्द कॉपी किए गए" }
+failed = "वहाँ कोई टेक्स्ट नहीं मिला"
+initializing = "टेक्स्ट पहचान तैयार हो रही है। यह इंस्टॉल या macOS अपडेट के बाद होता है।"
+keep_lines = "लाइनें रखें"
+paragraphs = "अनुच्छेद"
+undo = "पूर्ववत करें"
+unreadable = "वह हिस्सा पढ़ा नहीं जा सका"
 
 [pinned_screenshots]
 drag_me = "मुझे खींचें"
@@ -5047,15 +5080,14 @@ error_save = "Cap यह स्क्रीनशॉट सेव नहीं �
 error_title = "स्क्रीनशॉट पिन नहीं हो सका"
 error_unreadable = "Cap यह इमेज नहीं खोल सका।"
 zoom_badge = "{percent}%"
-tooltip_lock = "लॉक करें और माउस ऊपर आने पर स्क्रीनशॉट छिपाएँ"
-tooltip_unlock = "अनलॉक करें"
+tooltip_lock = "क्लिक आर-पार"
 
 [pinned_screenshots.menu]
 close = "बंद करें"
-copy = "क्लिपबोर्ड पर कॉपी करें"
+copy = "कॉपी करें"
 extract_text = "टेक्स्ट निकालें"
-lock = "लॉक करें"
-open_annotation_tool = "एनोटेशन टूल खोलें..."
+lock = "क्लिक आर-पार"
+open_annotation_tool = "संपादित करें"
 save = "इस रूप में सेव करें..."
 border = "बॉर्डर"
 opacity = "अपारदर्शिता"
@@ -5135,35 +5167,28 @@ other_title = "अन्य"
 reset_warnings = "“दोबारा न पूछें” वाले सभी सवाल फिर से दिखाएँ"
 
 [scrolling_capture]
-menu = "स्क्रॉलिंग कैप्चर"
-scroll_slowly = "सामग्री को धीरे-धीरे नीचे स्क्रॉल करें"
-move_cursor_here = "स्क्रॉल शुरू करने के लिए कर्सर यहाँ लाएँ"
-slow_down = "कृपया धीरे करें..."
-very_large = "स्क्रीनशॉट बहुत बड़ा है"
+menu = "स्क्रॉलिंग स्क्रीनशॉट"
+move_cursor_here = "पॉइंटर यहाँ लाएँ, फिर स्क्रॉल करें"
+slow_down = "थोड़ा धीरे करें"
+scroll_back = "थोड़ा वापस ऊपर स्क्रॉल करें"
+very_large = "बहुत लंबा हो रहा है"
 full = "अधिकतम आकार पहुँच गया। सेव करने के लिए \"हो गया\" पर क्लिक करें।"
-needs_permission = "ऑटो-स्क्रॉल के लिए एक्सेसिबिलिटी अनुमतियाँ चाहिए"
+needs_permission = "ऑटो-स्क्रॉल को एक्सेसिबिलिटी एक्सेस चाहिए"
 cancel = "रद्द करें"
 done = "हो गया"
+bar_hint = "धीरे स्क्रॉल करें। अंदर केवल हिलने वाला हिस्सा रखें।"
 auto_scroll = "ऑटो-स्क्रॉल"
 auto_scroll_stop = "ऑटो-स्क्रॉल रोकें"
-start_capture = "कैप्चर शुरू करें"
-guide_select_title = "हिस्सा कैसे चुनें?"
-guide_select_body = "सिर्फ़ स्क्रॉल होने वाली सामग्री चुनें। स्थिर हिस्से या स्क्रॉल बार आपके चुनाव में नहीं होने चाहिए।"
-guide_direction_title = "लंबवत या क्षैतिज स्क्रॉल करें"
-guide_direction_body = "आप लंबवत और क्षैतिज दोनों दिशाओं में कैप्चर कर सकते हैं, लेकिन कैप्चर के दौरान दिशा नहीं बदल सकते।"
-guide_preview_body = "आपको अपने स्क्रीनशॉट का प्रीव्यू रियल टाइम में अपडेट होता दिखेगा। बहुत तेज़ स्क्रॉल करने से कैप्चर टूट सकता है।"
-guide_trouble_title = "समस्या निवारण"
-guide_trouble_body = "फ़िलहाल ये स्थितियाँ स्क्रॉलिंग कैप्चर को तोड़ सकती हैं:"
-guide_trouble_animation = "जब चुने गए हिस्से में एनिमेशन या वीडियो हों।"
-guide_trouble_straight = "जब आप पूरी तरह लंबवत या क्षैतिज स्क्रॉल नहीं कर रहे हों।"
-guide_trouble_fast = "जब आप बहुत तेज़ स्क्रॉल कर रहे हों।"
-next = "आगे"
-start_capturing = "कैप्चर शुरू करें"
+start_capture = "शुरू करें"
 grab_failed = "Cap अभी इस हिस्से को कैप्चर नहीं कर पा रहा है। अब तक का कैप्चर रखने के लिए \"हो गया\" पर क्लिक करें।"
+
+[all_in_one]
+capture = "कैप्चर"
+help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · R रिकॉर्ड करता है · Esc"
 
 [all_in_one.mode]
 area = "क्षेत्र"
-fullscreen = "फ़ुलस्क्रीन"
+fullscreen = "डिस्प्ले"
 record = "रिकॉर्ड"
 scrolling = "स्क्रॉलिंग"
 text_capture = "टेक्स्ट"
@@ -5171,16 +5196,16 @@ timer = "टाइमर"
 window = "विंडो"
 
 [all_in_one.hint]
-area = "क्षेत्र कैप्चर करें"
-fullscreen = "फ़ुलस्क्रीन कैप्चर करें"
-toggle_fullscreen = "फ़ुलस्क्रीन टॉगल करें"
+area = "क्षेत्र"
+fullscreen = "पूरा डिस्प्ले"
+toggle_fullscreen = "पूरा डिस्प्ले"
 with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
-record = "स्क्रीन रिकॉर्ड करें"
-scrolling = "स्क्रॉलिंग कैप्चर"
-text_capture = "टेक्स्ट कैप्चर करें"
-timer = "सेल्फ़-टाइमर"
-window = "विंडो कैप्चर करें"
+record = "रिकॉर्ड"
+scrolling = "स्क्रॉलिंग स्क्रीनशॉट"
+text_capture = "टेक्स्ट कॉपी करें"
+timer = "टाइमर"
+window = "विंडो"
 
 [all_in_one.ratio]
 freeform = "फ़्री"
@@ -5189,9 +5214,9 @@ title = "आस्पेक्ट रेशियो"
 
 [all_in_one.settings]
 description = "एक शॉर्टकट से क्षेत्र चुनने का विकल्प खुलता है, साथ में हर कैप्चर मोड।"
-remember = "पिछला चयन याद रखें"
+remember = "पिछले क्षेत्र से शुरू करें"
 remember_description = "पिछली बार का क्षेत्र पहले से चुना हुआ खोलें।"
-title = "All-In-One"
+title = "क्विक कैप्चर"
 
 [screenshot_tools.arrow]
 curved = "घुमावदार"
@@ -5414,3 +5439,30 @@ message = "Print Screen दबाने पर Windows Snipping Tool खोल�
 open_settings = "Settings खोलें"
 title = "Cap स्क्रीनशॉट के लिए Print Screen इस्तेमाल करें?"
 use_print_screen = "स्क्रीनशॉट के लिए Print Screen इस्तेमाल करें..."
+
+[capture_overlay.picker]
+idle = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें"
+
+[capture_overlay.hints]
+keys_mac = "कॉपी के लिए ⌃ दबाए रखें · ⇧ बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+keys = "कॉपी के लिए Ctrl दबाए रखें · Shift बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C से कॉपी करें"
+hex_copied = "{hex} कॉपी हुआ"
+
+[main.after_capture]
+change = "बदलें"
+copy = "कॉपी करें"
+freeze = "स्क्रीन फ़्रीज़ करें"
+keep = "हाल के कैप्चर में रखें"
+list = "{a}, {b}"
+open = "खोलें"
+open_editor = "एडिटर में खोलें"
+pair = "{a} और {b}"
+pin = "पिन करें"
+recent = "हाल के कैप्चर"
+save = "सेव करें"
+show_card = "कार्ड दिखाएँ"
+summary = "स्क्रीनशॉट के बाद: {steps}"
+upload = "लिंक पाएँ"

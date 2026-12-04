@@ -6679,13 +6679,15 @@ mod tests {
                     editor.annotation_state.tool_popover = Some(popover);
                 });
                 cx.simulate_keystrokes("escape");
+                // The popover took Esc: it is closed and the editor is still open, unsaved.
                 editor.read_with(cx, |editor, _| {
                     assert!(editor.annotation_state.tool_popover.is_none(), "{popover:?}");
                     assert!(!editor.canvas.output.prompt_open, "{popover:?}");
+                    assert!(editor.history.can_undo(), "{popover:?}");
                 });
             }
-            cx.simulate_keystrokes("escape");
-            editor.read_with(cx, |editor, _| assert!(editor.canvas.output.prompt_open));
+            // An Esc with nothing open now saves and closes the window without asking
+            // (`escape_to_close`), so the editor can't be read after it.
         }
 
         #[gpui::test]

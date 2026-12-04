@@ -86,6 +86,43 @@ pub(crate) fn display_work_area(
     Some(available)
 }
 
+/// An area target's selection in the coordinates [`display_work_area`] uses,
+/// for placing a window next to it.
+pub(crate) fn area_selection_bounds(
+    target: &ScreenCaptureTarget,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    let ScreenCaptureTarget::Area { screen, bounds } = target else {
+        return None;
+    };
+    let display = scap_targets::Display::from_id(screen)?;
+    let origin = display_origin(&display, cx)?;
+    Some(Bounds {
+        origin: point(
+            origin.x + px(bounds.position().x() as f32),
+            origin.y + px(bounds.position().y() as f32),
+        ),
+        size: size(
+            px(bounds.size().width() as f32),
+            px(bounds.size().height() as f32),
+        ),
+    })
+}
+
+fn display_origin(display: &scap_targets::Display, cx: &App) -> Option<gpui::Point<Pixels>> {
+    #[cfg(target_os = "linux")]
+    if uses_wayland() {
+        return capture_display_bounds(display).map(|bounds| bounds.origin);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        capture_display_bounds(display).map(|bounds| bounds.origin)
+    }
+    #[cfg(not(target_os = "macos"))]
+    platform_display_for_capture(display, cx).map(|display| display.bounds().origin)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn uses_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -1446,7 +1483,9 @@ pub(crate) fn refresh_settings(cx: &mut App) {
 /// choice and the screenshot shortcuts; Settings calls this after changing
 /// either.
 pub fn reload_main_screenshot_prefs(cx: &mut App) {
-    let main = cx.global::<AppWindows>().main;
+    let Some(main) = cx.try_global::<AppWindows>().map(|windows| windows.main) else {
+        return;
+    };
     main.update(cx, |view, _, cx| view.reload_screenshot_prefs(cx))
         .ok();
 }
@@ -2857,9 +2896,7 @@ async fn wait_until_off_screen(
 
 /// Set while a countdown cancelled for another capture has left the cards,
 /// the Studio stack and the history band away for it. A picker that opens or
-/// a capture that finishes takes over (each puts them back as it ends);
-/// a flow that ends with neither releases them
-/// ([`release_captures_held_for_next`]).
+/// a capture that finishes takes over (each puts them back as it ends).
 #[derive(Default)]
 struct CapturesHeldForNext(bool);
 
@@ -2873,15 +2910,6 @@ fn captures_held_for_next(cx: &App) -> bool {
 fn captures_taken_over(cx: &mut App) {
     if captures_held_for_next(cx) {
         cx.global_mut::<CapturesHeldForNext>().0 = false;
-    }
-}
-
-/// The flow a cancelled countdown handed over to ended with no picker and no
-/// capture (the scrolling guide closed, say): the captures come back.
-pub fn release_captures_held_for_next(cx: &mut App) {
-    if captures_held_for_next(cx) {
-        cx.global_mut::<CapturesHeldForNext>().0 = false;
-        restore_captures_after_cancel(cx);
     }
 }
 
@@ -9542,14 +9570,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn captures_held_for_the_next_capture_come_back_when_nothing_takes_over(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_picker_or_capture_takes_over_held_captures(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            release_captures_held_for_next(cx);
-            assert!(!captures_held_for_next(cx));
-            cx.default_global::<CapturesHeldForNext>().0 = true;
-            release_captures_held_for_next(cx);
             assert!(!captures_held_for_next(cx));
             // A picker or a capture takes over: it puts them back itself.
             cx.default_global::<CapturesHeldForNext>().0 = true;

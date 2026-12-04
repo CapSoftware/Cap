@@ -55,6 +55,10 @@ pub struct CaptureInfo {
     /// The name typed in the ask-for-name prompt; it replaces the template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The pixels are sRGB already, such as a frame rendered from a video,
+    /// so the sRGB option has nothing to convert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub srgb: bool,
 }
 
 impl CaptureInfo {
@@ -104,6 +108,7 @@ pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
         window_title: window.as_ref().and_then(|window| window.name()),
         app_name: window.as_ref().and_then(|window| window.owner_name()),
         name: None,
+        srgb: false,
     }
 }
 
@@ -257,19 +262,42 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 }
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
-    let config = ProjectConfiguration::load(&bundle).ok();
-    if config.as_ref().is_none_or(is_unstyled) {
-        let path = crate::screenshot_editor::bundle_image_path(&bundle)
-            .ok_or_else(|| format!("No image in {}", bundle.display()))?;
+    // The last Done edit is the capture as the user left it: what it blurs or
+    // pixelates lives only in that image, so it is the source when it exists.
+    if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {
         return tokio::task::spawn_blocking(move || {
-            image::open(&path)
+            image::open(&edited)
                 .map(|image| image.to_rgba8())
                 .map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?;
     }
+    let config = ProjectConfiguration::load(&bundle).ok();
+    if config.as_ref().is_none_or(is_unstyled) {
+        let path = crate::screenshot_editor::bundle_image_path(&bundle)
+            .ok_or_else(|| format!("No image in {}", bundle.display()))?;
+        let inset = config.as_ref().map_or(0, |config| config.background.inset);
+        return tokio::task::spawn_blocking(move || unstyled_pixels(&bundle, &path, inset))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     render_bundle(bundle).await
+}
+
+// Crop, rotation, resize and combined images live in `canvas-edit.json`, not
+// in the project config, so a bundle whose config is unstyled can still have
+// been edited.
+fn canvas_untouched(bundle: &Path) -> bool {
+    crate::screenshot_canvas::model::CanvasEdit::load(bundle).is_identity()
+}
+
+fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
+    let image = image::open(path).map_err(|error| error.to_string())?;
+    if canvas_untouched(bundle) {
+        return Ok(image.to_rgba8());
+    }
+    crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
 }
 
 async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
@@ -320,7 +348,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
-    if settings.convert_to_srgb {
+    if settings.convert_to_srgb && !info.srgb {
         image = encode::convert_to_srgb(image, info.display_id.as_deref());
     }
     if settings.add_border {
@@ -331,7 +359,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
 
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
     !settings.add_border
-        && !settings.convert_to_srgb
+        && !(settings.convert_to_srgb && !info.srgb)
         && !(settings.scale_retina_to_1x && info.scale() > 1.0)
 }
 
@@ -518,10 +546,12 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
-    let plain = ProjectConfiguration::load(&bundle)
-        .ok()
-        .as_ref()
-        .is_none_or(is_unstyled);
+    let plain = crate::screenshot_canvas::output::edited_image(&bundle).is_none()
+        && ProjectConfiguration::load(&bundle)
+            .ok()
+            .as_ref()
+            .is_none_or(is_unstyled)
+        && canvas_untouched(&bundle);
     let untouched = plain && leaves_pixels_alone(&settings, &info);
     // Unchanged from before these settings: the source image as it is.
     if untouched
@@ -664,6 +694,70 @@ pub fn migrate_settings() {
 mod tests {
     use super::*;
 
+    /// Copy and Save read a capture through here: after Done, the edited
+    /// image is the source, so what it blurs or pixelates stays hidden.
+    #[tokio::test]
+    async fn an_edited_capture_copies_and_saves_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        let edited = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle).await.unwrap(), edited);
+    }
+
+    /// A capture turned on the canvas and then pixelated: the Done image,
+    /// which carries both, wins over re-applying the turn to the original.
+    #[tokio::test]
+    async fn a_rotated_redacted_capture_exports_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(&bundle)
+        .unwrap();
+        let edited = RgbaImage::from_pixel(20, 40, image::Rgba([90, 90, 90, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle.clone()).await.unwrap(), edited);
+
+        std::fs::remove_file(crate::screenshot_canvas::output::edited_path(&bundle)).unwrap();
+        let turned = bundle_pixels(bundle).await.unwrap();
+        assert_eq!(turned.dimensions(), (20, 40));
+        assert_ne!(turned, edited);
+    }
+
+    #[test]
+    fn srgb_pixels_are_not_converted_again() {
+        let srgb = CaptureInfo {
+            srgb: true,
+            ..info()
+        };
+        let settings = OutputSettings {
+            convert_to_srgb: true,
+            ..OutputSettings::default()
+        };
+        assert!(leaves_pixels_alone(&settings, &srgb));
+        assert!(!leaves_pixels_alone(&settings, &info()));
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([200, 10, 10, 255]));
+        assert_eq!(finish_pixels(image.clone(), &settings, &srgb), image);
+
+        let older: CaptureInfo = serde_json::from_str(r#"{"scale":2.0}"#).unwrap();
+        assert!(!older.srgb);
+        assert!(!serde_json::to_string(&info()).unwrap().contains("srgb"));
+        assert!(serde_json::to_string(&srgb).unwrap().contains("\"srgb\":true"));
+    }
+
     /// Save As goes through the output settings: format and extension,
     /// the 1 px border, Retina scaling.
     /// The copy fast path hands the capture's own PNG over as the file: it
@@ -751,6 +845,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unstyled_bundle_exports_its_canvas_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.png");
+        let mut source = RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]));
+        source.put_pixel(0, 0, image::Rgba([10, 200, 10, 255]));
+        source.save(&path).unwrap();
+
+        assert!(canvas_untouched(dir.path()));
+        let untouched = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(untouched, source);
+
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        assert!(!canvas_untouched(dir.path()));
+        let edited = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(edited.dimensions(), (20, 40));
+        assert_ne!(edited, untouched);
+    }
+
+    #[test]
     fn the_clipboard_image_is_rgb_when_opaque_and_keeps_its_pixels() {
         let mut opaque = RgbaImage::from_pixel(30, 20, image::Rgba([10, 200, 30, 255]));
         opaque.put_pixel(3, 4, image::Rgba([250, 1, 2, 255]));
@@ -810,6 +928,7 @@ mod tests {
             window_title: Some("Inbox: Mail".into()),
             app_name: Some("Mail".into()),
             name: None,
+            srgb: false,
         }
     }
 

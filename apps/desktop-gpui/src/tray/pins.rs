@@ -22,8 +22,8 @@ pub fn state(cx: &App) -> PinMenu {
     }
 }
 
-/// "Pin Last Screenshot" always ("Pin to the Screen..." is in the screenshot
-/// block); the rows that act on open pins only while there are some.
+/// "Pin Last Screenshot" always ("Pin an Image…" is in the screenshot block);
+/// the rows that act on open pins only while there are some.
 pub fn entries(menu: &PinMenu) -> Vec<Entry> {
     if !menu.supported {
         return Vec::new();
