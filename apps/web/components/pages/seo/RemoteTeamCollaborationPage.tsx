@@ -89,7 +89,7 @@ export const remoteTeamCollaborationContent: SeoPageContent = {
 		{
 			title: "Remote Onboarding & Training",
 			description:
-				"Create reusable screen recordings for common processes and tools, allowing new team members to learn at their own pace while reducing repetitive training sessions for managers.",
+				"Create reusable screen recordings for common processes and tools, allowing new team members to learn at their own pace while reducing repetitive training sessions for managers. When a training session happens live on a call, you can keep it too. Here is <a href='/blog/how-to-record-a-zoom-meeting'>how to record a Zoom meeting</a> with Cap.",
 		},
 		{
 			title: "Bug Reporting & Troubleshooting",
