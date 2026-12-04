@@ -35,6 +35,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import so.cap.kit.AspectRatio
+import so.cap.kit.EditRange
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -53,16 +55,18 @@ fun sampleStudioProject(): StudioProject =
                 camera = StudioTrack(720, 1280),
                 microphone = true,
             ),
+        clips = listOf(EditRange(0.0, 18.0), EditRange(18.0, 32.0), EditRange(32.0, 42.0)),
+        aspectRatio = AspectRatio.VERTICAL,
     )
 
 @Composable
-fun StudioEditorSample(tool: StudioEditorModel.Tool, prepare: (StudioEditorModel) -> Unit = {}) {
+fun StudioEditorSample(tool: StudioEditorModel.Tool?, prepare: (StudioEditorModel) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val model =
         remember(tool) {
             StudioEditorModel(sampleStudioProject(), scope) {}
                 .also {
-                    it.choose(tool)
+                    if (tool != null) it.choose(tool)
                     prepare(it)
                 }
         }
