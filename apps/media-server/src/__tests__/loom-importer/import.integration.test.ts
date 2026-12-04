@@ -679,7 +679,7 @@ describe("runLoomImport", () => {
 					path.startsWith("/media/hls-empty-video/") && path.includes("video-"),
 			),
 		).toBe(false);
-	}, 60_000);
+	});
 
 	test("still fails when no rendition has segments", async () => {
 		const job = await run(
