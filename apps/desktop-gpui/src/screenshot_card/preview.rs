@@ -80,7 +80,7 @@ impl PreviewView {
 }
 
 impl Render for PreviewView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.empty {
             return div().id("screenshot-card-preview").size_full();
         }
@@ -89,10 +89,7 @@ impl Render for PreviewView {
         } else {
             self.level(Instant::now())
         };
-        if moving {
-            window.request_animation_frame();
-        }
-        anim::tick_while(moving, &mut self.ticker, cx);
+        anim::redraw_while(moving, None, &mut self.ticker, cx);
         let arrow_top = (self.arrow_y - ARROW).clamp(RADIUS, HEIGHT - RADIUS - ARROW * 2.);
         let arrow = div()
             .absolute()
