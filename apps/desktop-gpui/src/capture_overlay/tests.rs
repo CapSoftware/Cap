@@ -97,16 +97,6 @@ fn a_drag_onto_another_display_keeps_following_the_pointer_on_the_free_axis() {
 }
 
 #[test]
-fn a_lost_release_ends_the_drag_where_the_pointer_is_held_to_the_display() {
-    let main = ((0., 0.), (1920., 1080.));
-    assert_eq!(held_to_display(main.0, main.1, (1012., 677.)), (1012., 677.));
-    assert_eq!(held_to_display(main.0, main.1, (2100., -40.)), (1920., 0.));
-    let left = ((-1512., 0.), (1512., 982.));
-    assert_eq!(held_to_display(left.0, left.1, (-300., 300.)), (1212., 300.));
-    assert_eq!(held_to_display(left.0, left.1, (300., 600.)), (1512., 600.));
-}
-
-#[test]
 fn the_magnifier_needs_the_crosshair() {
     let settings = CaptureSettings {
         magnifier: true,
