@@ -42,6 +42,8 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
+import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportModel
 
 fun sampleStudioProject(): StudioProject =
     StudioProject(
@@ -60,7 +62,11 @@ fun sampleStudioProject(): StudioProject =
     )
 
 @Composable
-fun StudioEditorSample(tool: StudioEditorModel.Tool?, prepare: (StudioEditorModel) -> Unit = {}) {
+fun StudioEditorSample(
+    tool: StudioEditorModel.Tool?,
+    prepare: (StudioEditorModel) -> Unit = {},
+    prepareExport: (StudioExportModel) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     val model =
         remember(tool) {
@@ -70,12 +76,25 @@ fun StudioEditorSample(tool: StudioEditorModel.Tool?, prepare: (StudioEditorMode
                     prepare(it)
                 }
         }
+    val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
     StudioEditorScreen(
         model = model,
         filmstrip = null,
         onClose = {},
         onSuggestZooms = {},
-        onExport = {},
+        onExport = exports::open,
+        export = exports,
+        exportContent = { modifier ->
+            StudioExportContent(
+                exports = exports,
+                duration = "0:42",
+                onExport = {},
+                onUpload = {},
+                onShare = {},
+                onSave = {},
+                modifier = modifier,
+            )
+        },
         camera = { SampleCamera(it) },
         screen = { SampleScreen(it) },
     )
