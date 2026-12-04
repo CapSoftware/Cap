@@ -22,7 +22,7 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 Run the checks from this directory. This is also what CI runs, apart from the debug build:
 
 ```sh
-./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
 - `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.

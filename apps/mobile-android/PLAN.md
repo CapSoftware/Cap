@@ -601,7 +601,7 @@ UI tests reuse apps/mobile-ios/Fixtures/server.py in place rather than copying i
       - uses: gradle/actions/setup-gradle@v6
       - name: Check, test and build
         working-directory: apps/mobile-android
-        run: ./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleRelease
+        run: ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
 
   This mirrors the iOS job (unit tests plus an unsigned release build), but on the Linux runner the rest of CI uses, so it costs less than the macOS job. Action versions are to be matched to what the repo already pins. Emulator tests stay out of CI, as the iOS UI tests do. How the merge-queue gate treats a new path-filtered job is UNCONFIRMED (scripts/ci/merge_queue.py was not read) and must be checked with the maintainers before an upstream PR.
@@ -655,7 +655,7 @@ Everything else is kept word for word, including accessibility labels, so one te
 Standing acceptance checks, run for every PR from apps/mobile-android unless the PR says otherwise:
 
 ```sh
-./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleDebug :app:assembleRelease
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 bun run biome ci . --linter-enabled=false        # from the repo root, when the PR adds or changes JSON
 ```
 
