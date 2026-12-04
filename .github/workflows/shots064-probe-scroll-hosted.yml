@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   actions: read
@@ -43,7 +43,6 @@ jobs:
               -c "Add :CFBundleName string Cap" -c "Add :CFBundleExecutable string cap-gpui" \
               -c "Add :CFBundlePackageType string APPL" -c "Add :NSHighResolutionCapable bool true" \
               $A/Contents/Info.plist
-            codesign --force --deep -s - --identifier so.cap.ci.seam.$v $A
           done
       - name: Tools and grants
         run: |
