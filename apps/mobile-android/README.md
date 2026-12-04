@@ -70,7 +70,7 @@ adb shell am start -S -n so.cap.mobile.debug/so.cap.mobile.MainActivity \
 - `capDebugSession` is `<API key>:<user id>` and saves that session before the first screen, only when the server is a local development host. Leave it out to reach the sign-in screen; on the fixture any email signs in with the code 123456.
 - Both are read by code in `app/src/debug` only. A release build ignores them.
 
-Debug builds also carry a component gallery. `section` is optional and takes one of `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
+Debug builds also carry a component gallery. `section` is optional and takes one of `foundations`, `controls`, `panels`, `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
 
 ```sh
 adb shell am start -n so.cap.mobile.debug/so.cap.mobile.GalleryActivity --es section thumbnails --es theme dark --ef fontScale 2.0
@@ -123,6 +123,7 @@ Read from each artefact's published POM on 30 November 2026, and AndroidX Browse
 | Shipped in the app | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with the ggml it includes, built from the release tarball pinned by SHA-256 in `speech/src/main/cpp/CMakeLists.txt` and linked into `libcapspeech.so` and, for arm64 CPUs without dot product, `libcapspeech_armv8.so` | MIT, from that repository's LICENSE file |
 | Shipped in the app | LLVM libc++ from NDK 30.0.16248370, linked statically into `libcapspeech.so` and `libcapspeech_armv8.so` | Apache 2.0 with LLVM exceptions |
 | Downloaded on demand | OpenAI's Whisper `base.en` model, or `tiny.en` on phones under 3 GB, in ggml format quantised to q5_1 (`ggml-base.en-q5_1.bin`, `ggml-tiny.en-q5_1.bin`), from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) on Hugging Face at a pinned revision and checked against a pinned SHA-256; not part of the APK | MIT, from that model card on 2 December 2026 and OpenAI's whisper repository |
+| Shipped in the app | Inter 4.1 Regular, Medium and SemiBold, copied unmodified from [rsms/inter](https://github.com/rsms/inter) into `app/src/main/res/font`; its licence is bundled in `app/src/main/assets/fonts/INTER_LICENSE.txt` | SIL Open Font License 1.1, from the release's LICENSE.txt |
 | `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
 | `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
 | `capkit` | kotlinx.coroutines core 1.11.0 and the JetBrains annotations 23.0.0 it brings in | Apache 2.0 |
