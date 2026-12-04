@@ -333,6 +333,10 @@ fn english_matches_the_literals_it_replaced() {
             tr::streaming_mode::rename_blocked(),
             "Turn off streaming mode to rename.".into(),
         ),
+        (
+            tr::all_in_one::help(),
+            "Drag for an area · click a window · R records · Esc".into(),
+        ),
         (tr::all_in_one::tray(), "Quick Capture".into()),
         (tr::all_in_one::mode::area(), "Area".into()),
         (tr::all_in_one::mode::fullscreen(), "Display".into()),

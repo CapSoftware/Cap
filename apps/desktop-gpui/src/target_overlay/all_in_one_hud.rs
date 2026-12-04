@@ -13,6 +13,8 @@ const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
 const SIZE_PILL_WIDTH: f32 = 218.;
 const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
+const HELP_HEIGHT: f32 = 30.;
+const HELP_BOTTOM: f32 = 24.;
 
 #[derive(Default)]
 pub(super) struct Hud {
@@ -22,6 +24,9 @@ pub(super) struct Hud {
     closing_menu: Option<(crate::ui::MenuState, Instant)>,
     handed_off: bool,
     area: Option<AreaRect>,
+    /// Where a press on the dim went down, while it is still a click.
+    press: Option<(f32, f32)>,
+    over_bar: bool,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -146,9 +151,119 @@ impl OverlayWindow {
         region.children(AreaHandle::ALL.into_iter().map(area_handle_zone))
     }
 
+    pub(super) fn hud_press(&mut self, point: Option<(f32, f32)>) {
+        self.hud.press = point;
+    }
+
+    /// A press on the dim draws nothing until it moves past the click slop.
+    pub(super) fn hud_holds_click(&mut self, point: (f32, f32)) -> bool {
+        match self.hud.press {
+            Some(anchor) if !all_in_one::beyond_click(anchor, point) => true,
+            Some(_) => {
+                self.hud.press = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the press that just ended was a click. A click on a window
+    /// takes it; on the desktop it does nothing.
+    pub(super) fn hud_click(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hud.press.take().is_none() {
+            return false;
+        }
+        // Looked up at the release, where the click landed, as the area
+        // picker's click-to-fit does.
+        let window = crate::devices::topmost_foreign_window_at_cursor()
+            .as_ref()
+            .and_then(HoveredWindow::from_window)
+            .filter(|window| window.display_id == self.display_id);
+        if let Some(window) = window {
+            self.hints.dismiss();
+            let target = ScreenCaptureTarget::Window {
+                id: window.id.clone(),
+            };
+            self.select
+                .update(cx, |select, cx| select.set_pinned(window, cx));
+            cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot(target, cx));
+        }
+        true
+    }
+
+    pub(super) fn hud_track(&mut self, point: (f32, f32), cx: &mut Context<Self>) {
+        let over = self.over_all_in_one_hud(point, cx);
+        if over != self.hud.over_bar {
+            self.hud.over_bar = over;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_all_in_one_window(&self, cx: &App) -> Option<gpui::AnyElement> {
+        if self.drag.is_some()
+            || self.area_hover.is_some()
+            || self.hud.over_bar
+            || self.hud.handed_off
+        {
+            return None;
+        }
+        let bounds = self
+            .select
+            .read(cx)
+            .hovered_window
+            .as_ref()
+            .filter(|window| window.display_id == self.display_id)?
+            .bounds
+            .scaled(1. / self.capture_scale)
+            .intersected(self.display_size)?;
+        Some(
+            div()
+                .absolute()
+                .left(px(bounds.x))
+                .top(px(bounds.y))
+                .w(px(bounds.width))
+                .h(px(bounds.height))
+                .rounded(px(8.))
+                .border_2()
+                .border_color(rgb(Theme::TARGET_HIGHLIGHT))
+                .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.12))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_all_in_one_help(&self, cx: &App) -> Option<gpui::AnyElement> {
+        if !all_in_one::help_shown(cx) || self.drag.is_some() || self.hud.handed_off {
+            return None;
+        }
+        let work = self.controls_work_area.clamped(self.display_size);
+        Some(
+            div()
+                .absolute()
+                .left(px(work.x))
+                .w(px(work.width))
+                .top(px(work.y + work.height - HELP_BOTTOM - HELP_HEIGHT))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .h(px(HELP_HEIGHT))
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(gpui::rgba(0x141416d9))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(gpui::rgb(0xe4e4e7))
+                        .whitespace_nowrap()
+                        .child(tr::all_in_one::help()),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Whether `point` is on the HUD as last drawn: the picker shows the arrow
     /// there instead of its crosshair.
-    #[allow(dead_code)]
     pub(super) fn over_all_in_one_hud(&self, point: (f32, f32), cx: &App) -> bool {
         self.all_in_one_shown(cx)
             && self.hud.area.is_some_and(|area| {
@@ -454,16 +569,12 @@ impl OverlayWindow {
         shown: Option<AreaRect>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // A fresh selection being drawn hides the HUD until release; moving or
-        // resizing the selection keeps it up, following the selection.
+        // The bar is up from the first frame and never moves. A fresh
+        // selection being drawn closes the size edit and ratio menu.
         let drawing = match &self.drag {
             Some(AreaDrag::Draw { previous, .. }) => self.crop != *previous,
             Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
-                if self.crop != Some(*start) {
-                    self.hud.edit = None;
-                    self.hud.ratio_menu = None;
-                }
-                false
+                self.crop != Some(*start)
             }
             None => false,
         };
@@ -472,18 +583,23 @@ impl OverlayWindow {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
             self.hud.closing_menu = None;
+        }
+        if self.hud.handed_off {
             return None;
         }
-        // With nothing selected the HUD shows nothing until a selection is drawn.
-        let shown = shown?;
+        let selected = shown.is_some();
         let work = self.controls_work_area.clamped(self.display_size);
         let stacked = all_in_one::hud_stacks(work.width, HUD_WIDTH);
-        let size = if stacked {
-            (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP)
+        let (x, y) = if stacked {
+            all_in_one::bar_origin(work, MODE_BAR_WIDTH, MODE_BAR_WIDTH)
         } else {
-            (HUD_WIDTH, PILL_HEIGHT)
+            all_in_one::bar_origin(work, MODE_BAR_WIDTH, HUD_WIDTH)
         };
-        let (x, y) = all_in_one::hud_position(shown, size, work, self.display_size);
+        let size = match (stacked, selected) {
+            (true, true) => (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP),
+            (false, true) => (HUD_WIDTH, PILL_HEIGHT),
+            (_, false) => (MODE_BAR_WIDTH, PILL_HEIGHT),
+        };
         self.hud.area = Some(AreaRect {
             x,
             y,
@@ -500,10 +616,12 @@ impl OverlayWindow {
                 .flex()
                 .when(stacked, |hud| hud.flex_col().items_center())
                 .gap(px(PILL_GAP))
-                .occlude()
+                // Not while a drag runs: the pointer passing over the bar must
+                // keep reaching the picker under it.
+                .when(self.drag.is_none(), |hud| hud.occlude())
                 .text_color(gpui::white())
                 .child(self.render_mode_bar(cx))
-                .child(self.render_size_pill(cx))
+                .when(selected, |hud| hud.child(self.render_size_pill(cx)))
                 .into_any_element(),
         )
     }

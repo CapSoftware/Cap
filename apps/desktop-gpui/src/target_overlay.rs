@@ -653,9 +653,10 @@ impl TargetSelect {
                 // Only the window variant needs the (much more expensive)
                 // window probe; the others just want to know which display the
                 // cursor is on.
-                let Ok((want_window, pinned)) = this.read_with(cx, |this, _| {
+                let Ok((want_window, pinned)) = this.read_with(cx, |this, cx| {
                     (
-                        this.mode == Some(TargetType::Window),
+                        this.mode == Some(TargetType::Window)
+                            || crate::all_in_one::wants_window_hover(this.mode, cx),
                         this.pinned_window.as_ref().map(|window| window.id.clone()),
                     )
                 }) else {
@@ -710,6 +711,7 @@ impl TargetSelect {
 
                         (
                             this.active_window()
+                                .filter(|_| this.mode == Some(TargetType::Window))
                                 .map(|window| window.id.clone())
                                 .filter(|id| !this.icons.contains_key(&id.to_string())),
                             this.active_window().cloned(),
@@ -3900,6 +3902,12 @@ impl OverlayWindow {
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                         this.area_hover_at(event.position, window, cx);
+                        if this.all_in_one_shown(cx) {
+                            this.hud_track(
+                                (f32::from(event.position.x), f32::from(event.position.y)),
+                                cx,
+                            );
+                        }
                         this.area_mouse_move(event.position, snap_off(&event.modifiers), cx);
                     }))
                     .on_mouse_up(
@@ -3992,7 +4000,10 @@ impl OverlayWindow {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
         }
         if self.all_in_one_shown(cx) {
-            return root.children(self.render_all_in_one(shown, cx));
+            return root
+                .children(self.render_all_in_one_window(cx))
+                .children(self.render_all_in_one(shown, cx))
+                .children(self.render_all_in_one_help(cx));
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
         if crop.is_some() {
@@ -5344,6 +5355,7 @@ impl OverlayWindow {
             ));
         }
         self.aspect_menu = None;
+        self.hud_press(None);
 
         self.drag = match self.area_zone_at(point) {
             Some(AreaZone::Handle(handle)) => Some(AreaDrag::Resize {
@@ -5362,9 +5374,10 @@ impl OverlayWindow {
             None => {
                 // A press outside the selection starts a fresh one, the way the
                 // Cropper's full-screen "Start selection" button does.
-                // Under the All-In-One HUD a click on the dim changes nothing,
-                // so the selection only goes once the pointer drags.
+                // Under the All-In-One HUD a click on the dim takes the window
+                // under it, so the selection only goes once the pointer drags.
                 let previous = if self.all_in_one_shown(cx) {
+                    self.hud_press(Some(point));
                     self.crop
                 } else {
                     self.crop.replace(AreaRect {
@@ -5413,6 +5426,11 @@ impl OverlayWindow {
 
     fn area_mouse_move(&mut self, position: Point<Pixels>, free: bool, cx: &mut Context<Self>) {
         if self.recording_area {
+            return;
+        }
+        if matches!(self.drag, Some(AreaDrag::Draw { .. }))
+            && self.hud_holds_click((f32::from(position.x), f32::from(position.y)))
+        {
             return;
         }
         let Some(drag) = &self.drag else { return };
@@ -5556,7 +5574,8 @@ impl OverlayWindow {
             }
             _ => false,
         };
-        if clicked && self.all_in_one_shown(cx) {
+        if matches!(drag, AreaDrag::Draw { .. }) && self.all_in_one_shown(cx) && self.hud_click(cx)
+        {
             if let AreaDrag::Draw { previous, .. } = &drag {
                 self.crop = *previous;
             }

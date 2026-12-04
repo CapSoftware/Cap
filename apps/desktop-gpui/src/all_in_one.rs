@@ -13,6 +13,11 @@ const STORE: &str = "gpui_all_in_one";
 const REMEMBER_KEY: &str = "rememberLastSelection";
 const SELECTION_KEY: &str = "lastSelection";
 const RATIO_KEY: &str = "aspectRatio";
+const HELP_KEY: &str = "helpShown";
+/// The help line shows on this many opens, then never again.
+const HELP_OPENS: u64 = 3;
+/// A press that moves no further than this is still a click.
+pub const CLICK_SLOP: f32 = 4.;
 
 pub const MIN_SIDE: f32 = 1.;
 const MAX_DIGITS: usize = 5;
@@ -316,33 +321,29 @@ pub fn handle_bars(rect: AreaRect) -> Vec<(f32, f32, f32, f32)> {
     bars
 }
 
-/// Measured: the pills' visible edge sits 36 pt below the selection (a HUD
-/// window 30 pt below, its pills inset 6 pt). Cap's glass rim draws 1 pt
-/// outside the pill, so the pill itself starts 1 pt lower.
-pub const SELECTION_GAP: f32 = 37.;
 pub const EDGE_MARGIN: f32 = 14.;
+/// Cap's area picker bar sits this far below the top of the display.
+pub const BAR_TOP: f32 = 48.;
 
-pub fn hud_position(
-    selection: AreaRect,
-    hud: (f32, f32),
-    work: AreaRect,
-    display: (f32, f32),
-) -> (f32, f32) {
+/// The bar's top-left: top centre of the work area, the same whatever is
+/// selected. `modes` is the bar before a selection and `full` the bar once
+/// the rest joins it on the right; the modes keep their place unless the
+/// full bar would then run off the work area, when the full bar is centred
+/// from the start instead.
+pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
     let left = work.x + EDGE_MARGIN;
-    let right = (work.x + work.width - hud.0 - EDGE_MARGIN).max(left);
-    let bottom = work.y + work.height;
-    let below = selection.y + selection.height + SELECTION_GAP;
-    let above = selection.y - SELECTION_GAP - hud.1;
-    if below + hud.1 <= bottom - EDGE_MARGIN || above >= work.y + EDGE_MARGIN {
-        let x = (selection.x + (selection.width - hud.0) / 2.).clamp(left, right);
-        let y = if below + hud.1 <= bottom - EDGE_MARGIN {
-            below
-        } else {
-            above
-        };
-        return (x, y);
-    }
-    ((display.0 - hud.0) / 2., (display.1 - hud.1) / 2.)
+    let right = work.x + work.width - EDGE_MARGIN;
+    let centre = work.x + work.width / 2.;
+    let x = if centre - modes / 2. + full <= right {
+        centre - modes / 2.
+    } else {
+        (centre - full / 2.).max(left)
+    };
+    (x.round(), (work.y + EDGE_MARGIN).max(BAR_TOP))
+}
+
+pub fn beyond_click(anchor: (f32, f32), point: (f32, f32)) -> bool {
+    (point.0 - anchor.0).abs() > CLICK_SLOP || (point.1 - anchor.1).abs() > CLICK_SLOP
 }
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
@@ -476,6 +477,15 @@ fn write_remember(section: &mut Map<String, Value>, enabled: bool) -> bool {
     true
 }
 
+fn count_help_open(section: &mut Map<String, Value>) -> bool {
+    let shown = section.get(HELP_KEY).and_then(Value::as_u64).unwrap_or(0);
+    if shown >= HELP_OPENS {
+        return false;
+    }
+    section.insert(HELP_KEY.into(), (shown + 1).into());
+    true
+}
+
 fn ratio_in(section: &Map<String, Value>) -> Option<(u32, u32)> {
     let [width, height] = section.get(RATIO_KEY)?.as_array()?.as_slice() else {
         return None;
@@ -572,6 +582,8 @@ struct Session {
     window_pending: Option<u64>,
     /// Until when that picker holds its tint back, and for which handoff.
     window_reveal_at: Option<(u64, Instant)>,
+    /// Whether this open shows the help line.
+    help: bool,
     _observer: Option<gpui::Subscription>,
 }
 
@@ -598,6 +610,17 @@ pub fn active(cx: &App) -> bool {
             Phase::Opening(at) => at.elapsed() <= OPENING_GRACE,
             Phase::Closed => false,
         })
+}
+
+pub fn help_shown(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| session.help)
+}
+
+/// The picker follows the window under the pointer while the bar is up, for
+/// the highlight and click-to-capture.
+pub fn wants_window_hover(mode: Option<TargetType>, cx: &App) -> bool {
+    mode == Some(TargetType::Area) && active(cx)
 }
 
 pub fn end(cx: &mut App) {
@@ -709,6 +732,7 @@ pub fn open(cx: &mut App) {
             phase: Phase::Closed,
             window_pending: None,
             window_reveal_at: None,
+            help: false,
             _observer: Some(observer),
         });
     }
@@ -721,6 +745,12 @@ pub fn open(cx: &mut App) {
     }
     cx.global_mut::<Session>().window_pending = None;
     cx.global_mut::<Session>().window_reveal_at = None;
+    let mut help = false;
+    crate::store::update_store_section(STORE, |section| {
+        help = count_help_open(section);
+        help
+    });
+    cx.global_mut::<Session>().help = help;
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
@@ -1090,24 +1120,44 @@ mod tests {
     }
 
     #[test]
-    fn the_hud_goes_below_then_above_then_to_the_display_centre() {
+    fn the_bar_sits_top_centre_and_the_modes_keep_their_place() {
         let work = rect(0., 25., 1440., 800.);
-        let hud = (800., 64.);
-        let (x, y) = hud_position(rect(320., 100., 800., 300.), hud, work, DISPLAY);
-        assert_eq!((x, y), (320., 437.));
-        let (_, y) = hud_position(rect(320., 500., 800., 300.), hud, work, DISPLAY);
-        assert_eq!(y, 500. - 37. - 64.);
-        let full = rect(0., 0., 1440., 900.);
-        assert_eq!(hud_position(full, hud, work, DISPLAY), (320., 418.));
+        assert_eq!(bar_origin(work, 458., 688.), (491., 48.));
+        let wide = rect(0., 0., 5120., 1415.);
+        assert_eq!(bar_origin(wide, 458., 688.), (2331., 48.));
+        let tall_bar = rect(0., 60., 1440., 800.);
+        assert_eq!(bar_origin(tall_bar, 458., 688.).1, 74.);
+        let offset = rect(-1512., 0., 1512., 982.);
+        assert_eq!(bar_origin(offset, 458., 688.).0, -985.);
     }
 
     #[test]
-    fn the_hud_stays_inside_the_work_area_horizontally() {
-        let work = rect(0., 0., 1440., 900.);
-        let (x, _) = hud_position(rect(0., 100., 40., 40.), (800., 64.), work, DISPLAY);
-        assert_eq!(x, EDGE_MARGIN);
-        let (x, _) = hud_position(rect(1400., 100., 40., 40.), (800., 64.), work, DISPLAY);
-        assert_eq!(x, 1440. - 800. - EDGE_MARGIN);
+    fn a_bar_that_would_run_off_is_centred_whole_from_the_start() {
+        let narrow = rect(0., 0., 900., 700.);
+        let (x, _) = bar_origin(narrow, 458., 688.);
+        assert_eq!(x, 106.);
+        assert!(x + 688. <= 900. - EDGE_MARGIN);
+        let tiny = rect(0., 0., 600., 700.);
+        assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn a_few_points_of_jitter_is_still_a_click() {
+        assert!(!beyond_click((100., 100.), (100., 100.)));
+        assert!(!beyond_click((100., 100.), (104., 96.)));
+        assert!(beyond_click((100., 100.), (104.5, 100.)));
+        assert!(beyond_click((100., 100.), (100., 90.)));
+    }
+
+    #[test]
+    fn the_help_line_shows_on_the_first_three_opens() {
+        let mut section = Map::new();
+        assert!(count_help_open(&mut section));
+        assert!(count_help_open(&mut section));
+        assert!(count_help_open(&mut section));
+        assert!(!count_help_open(&mut section));
+        assert!(!count_help_open(&mut section));
+        assert_eq!(section.get(HELP_KEY).and_then(Value::as_u64), Some(3));
     }
 
     #[test]

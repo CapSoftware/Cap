@@ -4666,6 +4666,7 @@ set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
 [all_in_one]
+help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
 tray = "Quick Capture"
 
 [all_in_one.mode]

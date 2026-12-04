@@ -4666,6 +4666,7 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [all_in_one]
+help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · R रिकॉर्ड करता है · Esc"
 tray = "Quick Capture"
 
 [all_in_one.mode]
