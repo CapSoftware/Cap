@@ -546,52 +546,29 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
         tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
         return;
     };
-    cx.spawn(async move |cx| {
-        let source = cx
-            .background_executor()
-            .spawn({
-                let bundle = bundle.clone();
-                async move { share_source(&bundle, &png) }
-            })
-            .await;
-        match share_link(source, bundle, cx).await {
-            Ok(link) => {
-                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
-            }
-            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+    cx.spawn(async move |cx| match share_link(bundle, png, cx).await {
+        Ok(Some(link)) => {
+            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
         }
+        Ok(None) => {}
+        Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
     })
     .detach();
 }
 
-/// The link for `source`: the saved one when it still shows the image,
-/// otherwise sign-in or the upgrade page when needed, then the upload.
+/// The link for the capture at `bundle`, which shows `shown` unless it has
+/// an edit: see [`share_turn`]. `None` when a newer request for the same
+/// capture took over; that one hands out the link.
 async fn share_link(
-    source: ShareSource,
     bundle: PathBuf,
+    shown: PathBuf,
     cx: &mut gpui::AsyncApp,
-) -> Result<String, String> {
-    if let Some(link) = source.link {
-        return Ok(link);
-    }
-    let auth = crate::store::auth_snapshot();
-    let outcome = if !auth.signed_in() {
-        crate::recordings_overlay::ShareOutcome::SignIn
-    } else if !auth.is_upgraded() {
-        crate::recordings_overlay::ShareOutcome::Upgrade
-    } else {
-        crate::recordings_overlay::share_screenshot(
-            source.image,
-            bundle,
-            source.video_id,
-            source.content_hash,
-            cx,
-        )
-        .await?
-    };
-    match outcome {
-        crate::recordings_overlay::ShareOutcome::Link(link) => Ok(link),
-        crate::recordings_overlay::ShareOutcome::SignIn => {
+) -> Result<Option<String>, String> {
+    let slot = upload_slot(&bundle);
+    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone())).await? {
+        Shared::Link(link) => Ok(Some(link)),
+        Shared::Superseded => Ok(None),
+        Shared::SignIn => {
             cx.update(|cx| {
                 crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
                     sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
@@ -599,11 +576,152 @@ async fn share_link(
             });
             Err(tr::editor::export::sign_in_required().to_string())
         }
-        crate::recordings_overlay::ShareOutcome::Upgrade => {
+        Shared::Upgrade => {
             cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
             Err(tr::editor::export::upgrade_message().to_string())
         }
     }
+}
+
+/// What a Get link request for a capture ended with.
+#[derive(Debug, PartialEq, Eq)]
+enum Shared {
+    Link(String),
+    /// A newer request for the same capture took over.
+    Superseded,
+    SignIn,
+    Upgrade,
+}
+
+/// Get link requests for one capture take turns, and the newest one wins:
+/// requests share a slot per bundle, numbered as they come.
+struct UploadSlot {
+    latest: std::sync::atomic::AtomicU64,
+    turn: futures_util::lock::Mutex<()>,
+}
+
+impl UploadSlot {
+    fn new() -> Self {
+        Self {
+            latest: std::sync::atomic::AtomicU64::new(0),
+            turn: futures_util::lock::Mutex::new(()),
+        }
+    }
+
+    fn overtaken(&self, ticket: u64) -> bool {
+        self.latest.load(std::sync::atomic::Ordering::SeqCst) != ticket
+    }
+}
+
+fn upload_slot(bundle: &Path) -> std::sync::Arc<UploadSlot> {
+    static SLOTS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<UploadSlot>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    SLOTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(bundle.to_path_buf())
+        .or_insert_with(|| std::sync::Arc::new(UploadSlot::new()))
+        .clone()
+}
+
+/// The capture's state and the network, for a turn.
+trait ShareOps {
+    async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource;
+    /// The fingerprint of the edit the capture has now, if any.
+    async fn current(&self, bundle: &Path) -> Option<String>;
+    async fn upload(
+        &self,
+        image: PathBuf,
+        video_id: Option<String>,
+    ) -> Result<crate::recordings_overlay::ScreenshotUpload, String>;
+    fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
+}
+
+struct AppShare(gpui::AsyncApp);
+
+impl ShareOps for AppShare {
+    async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
+        let (bundle, shown) = (bundle.to_path_buf(), shown.to_path_buf());
+        self.0
+            .background_executor()
+            .spawn(async move { share_source(&bundle, &shown) })
+            .await
+    }
+
+    async fn current(&self, bundle: &Path) -> Option<String> {
+        let bundle = bundle.to_path_buf();
+        self.0
+            .background_executor()
+            .spawn(async move { current_edit_fingerprint(&bundle) })
+            .await
+    }
+
+    async fn upload(
+        &self,
+        image: PathBuf,
+        video_id: Option<String>,
+    ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
+        let mut cx = self.0.clone();
+        crate::recordings_overlay::upload_screenshot_file(image, video_id, &mut cx).await
+    }
+
+    fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
+        crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+    }
+}
+
+fn current_edit_fingerprint(bundle: &Path) -> Option<String> {
+    crate::screenshot_canvas::output::edited_image(bundle).and_then(|edited| edit_fingerprint(&edited))
+}
+
+/// How many times a turn uploads again because the capture's edit changed
+/// while its upload ran.
+const SHARE_ATTEMPTS: usize = 3;
+
+/// One Get link request for the capture at `bundle`. Requests for a capture
+/// take turns, so uploads into one saved record never overlap and the
+/// newest request's upload lands last. A request overtaken by a newer one,
+/// before its turn or by the end of its upload, steps aside without handing
+/// out a link. An upload whose image is no longer what the capture shows when
+/// it ends is never saved: the edit is uploaded again into the same record
+/// first. So no link, saved or handed out, ever ends up showing what an edit
+/// hides.
+async fn share_turn(
+    slot: &UploadSlot,
+    bundle: &Path,
+    shown: &Path,
+    ops: &impl ShareOps,
+) -> Result<Shared, String> {
+    use crate::recordings_overlay::ScreenshotUpload;
+    let ticket = slot.latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let _turn = slot.turn.lock().await;
+    let mut record = None;
+    for _ in 0..SHARE_ATTEMPTS {
+        if slot.overtaken(ticket) {
+            return Ok(Shared::Superseded);
+        }
+        let source = ops.source(bundle, shown).await;
+        if let Some(link) = source.link {
+            return Ok(Shared::Link(link));
+        }
+        let video_id = source.video_id.or(record.take());
+        let (id, link) = match ops.upload(source.image, video_id).await? {
+            ScreenshotUpload::Uploaded { id, link } => (id, link),
+            ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
+            ScreenshotUpload::Upgrade => return Ok(Shared::Upgrade),
+        };
+        if ops.current(bundle).await != source.content_hash {
+            record = Some(id);
+            continue;
+        }
+        ops.save(bundle, id, link.clone(), source.content_hash);
+        if slot.overtaken(ticket) {
+            return Ok(Shared::Superseded);
+        }
+        return Ok(Shared::Link(link));
+    }
+    Err("The screenshot kept changing while it uploaded.".to_string())
 }
 
 /// The three Quick Access Overlay shortcut slots, for the shortcut list to
@@ -2906,23 +3024,26 @@ impl Stack {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            // Which image goes up and whether a saved link still shows it
-            // reads and hashes the edit, so it runs off the main thread.
-            let source = cx
-                .background_executor()
-                .spawn({
-                    let bundle = bundle.clone();
-                    async move { share_source(&bundle, &shown) }
-                })
-                .await;
-            let (result, then) = match share_link(source, bundle, cx).await {
-                Ok(link) => {
+            let (result, then) = match share_link(bundle, shown, cx).await {
+                Ok(Some(link)) => {
                     if copy_link {
                         cx.update(|cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
                         });
                     }
                     (Ok(()), then)
+                }
+                // A newer Get link for this capture (a pin's, say) hands out
+                // the link; this card goes back to rest.
+                Ok(None) => {
+                    this.update(cx, |stack, cx| {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.job = None;
+                        }
+                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    })
+                    .ok();
+                    return;
                 }
                 Err(error) => (Err(error), Then::Stay),
             };
@@ -3710,5 +3831,184 @@ mod picker_capture_tests {
             assert!(!stack.hidden(), "the stack is back");
             assert_eq!(stack.visible_cards().count(), 1);
         });
+    }
+}
+
+
+#[cfg(test)]
+mod share_turn_tests {
+    use super::*;
+    use crate::recordings_overlay::ScreenshotUpload;
+    use std::sync::Mutex;
+
+    fn sha(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Uploads go nowhere: each is recorded with the bytes it carried and the
+    /// record it went into, and the first waits for `release`.
+    struct FakeShare {
+        uploads: Mutex<Vec<(String, Option<String>)>>,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl FakeShare {
+        fn new() -> Self {
+            Self {
+                uploads: Mutex::new(Vec::new()),
+                started: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            }
+        }
+    }
+
+    impl ShareOps for FakeShare {
+        async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
+            share_source(bundle, shown)
+        }
+
+        async fn current(&self, bundle: &Path) -> Option<String> {
+            current_edit_fingerprint(bundle)
+        }
+
+        async fn upload(
+            &self,
+            image: PathBuf,
+            video_id: Option<String>,
+        ) -> Result<ScreenshotUpload, String> {
+            let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
+            let number = {
+                let mut uploads = self.uploads.lock().unwrap();
+                uploads.push((sha(&bytes), video_id.clone()));
+                uploads.len()
+            };
+            if number == 1 {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            let id = video_id.unwrap_or_else(|| format!("shot{number}"));
+            Ok(ScreenshotUpload::Uploaded {
+                link: format!("https://cap.link/{id}"),
+                id,
+            })
+        }
+
+        fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
+            crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+        }
+    }
+
+    fn capture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        let original = bundle.join("original.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.clone(),
+            pretty_name: "Shot".into(),
+            sharing: None,
+            inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                cap_project::StudioRecordingMeta::SingleSegment {
+                    segment: cap_project::SingleSegment {
+                        display: cap_project::VideoMeta {
+                            path: "original.png".into(),
+                            fps: 0,
+                            start_time: Some(0.0),
+                            device_id: None,
+                        },
+                        camera: None,
+                        audio: None,
+                        cursor: None,
+                    },
+                },
+            )),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        (dir, original)
+    }
+
+    fn edit(bundle: &Path, shade: u8) -> PathBuf {
+        let edited = crate::screenshot_canvas::output::edited_path(bundle);
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, shade, 255]))
+            .save(&edited)
+            .unwrap();
+        edited
+    }
+
+    fn saved(bundle: &Path) -> cap_project::SharingMeta {
+        RecordingMeta::load_for_project(bundle).unwrap().sharing.unwrap()
+    }
+
+    /// A pin's upload of the capture starts, the capture is redacted and
+    /// Done, then the card's Get link comes while the pin's upload is still
+    /// running and finishes last. The pin steps aside, the card uploads the
+    /// edit after it, and the saved record and the link handed out show the
+    /// edit.
+    #[tokio::test]
+    async fn a_stale_upload_finishing_last_never_ends_up_behind_the_link() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let pin = share_turn(&slot, bundle, &original, &ops);
+        let card = async {
+            ops.started.notified().await;
+            let edited = edit(bundle, 200);
+            share_turn(&slot, bundle, &edited, &ops).await
+        };
+        let release = async {
+            while slot.latest.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+            ops.release.notify_one();
+        };
+        let (pin, card, ()) = tokio::join!(pin, card, release);
+
+        assert_eq!(pin, Ok(Shared::Superseded));
+        let edited = crate::screenshot_canvas::output::edited_path(bundle);
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 2, "{uploads:?}");
+        assert_eq!(uploads[0].0, sha(&std::fs::read(&original).unwrap()));
+        assert_eq!(uploads[1].0, sha(&std::fs::read(&edited).unwrap()), "the edit lands last");
+        let record = saved(bundle);
+        assert_eq!(card, Ok(Shared::Link(record.link.clone())));
+        assert_eq!(record.content_hash, edit_fingerprint(&edited));
+    }
+
+    /// The capture is edited again while its upload runs: nothing is saved
+    /// or handed out until the new edit is uploaded into the same record.
+    #[tokio::test]
+    async fn an_edit_during_the_upload_is_uploaded_before_the_link_is_handed_out() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let first = edit(bundle, 100);
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let request = share_turn(&slot, bundle, &first, &ops);
+        let redo = async {
+            ops.started.notified().await;
+            edit(bundle, 220);
+            ops.release.notify_one();
+        };
+        let (result, ()) = tokio::join!(request, redo);
+
+        let edited = crate::screenshot_canvas::output::edited_path(bundle);
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 2, "{uploads:?}");
+        assert_eq!(uploads[1].0, sha(&std::fs::read(&edited).unwrap()));
+        assert_eq!(uploads[1].1.as_deref(), Some("shot1"), "into the same record");
+        let record = saved(bundle);
+        assert_eq!(record.id, "shot1");
+        assert_eq!(record.content_hash, edit_fingerprint(&edited));
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
     }
 }
