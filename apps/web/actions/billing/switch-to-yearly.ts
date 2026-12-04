@@ -18,13 +18,25 @@ export type YearlySwitchPreview =
 			yearlyAmount: number;
 			renewsOn: number;
 			currency: string;
+			prorationDate: number;
 	  }
 	| { ok: false; message: string };
+
+export type YearlySwitchQuote = {
+	quantity: number;
+	dueToday: number;
+	prorationDate: number;
+};
 
 export type YearlySwitchResult = { ok: true } | { ok: false; message: string };
 
 const errorMessage = (error: unknown, fallback: string) =>
 	error instanceof Error && error.message ? error.message : fallback;
+
+const QUOTE_MAX_AGE_SECONDS = 60 * 60;
+
+const QUOTE_CHANGED =
+	"Your yearly price changed since it was shown. Refresh the page to see the new amount.";
 
 const CANT_SWITCH_HERE =
 	"This plan can't switch to yearly here. Email hello@cap.so and we'll do it for you.";
@@ -96,36 +108,46 @@ async function switchableSubscription() {
 	};
 }
 
+type Switchable = Awaited<ReturnType<typeof switchableSubscription>>;
+
+// Changing the interval moves the billing anchor to the proration date, so
+// Stripe's upcoming invoice is the one charged on switching: a year at the new
+// price less credit for the unused part of the current month. Pinning the
+// proration date makes the switch charge exactly what was quoted.
+async function quoteSwitch(
+	{ customerId, subscription, item, yearlyPriceId, quantity }: Switchable,
+	prorationDate: number,
+) {
+	const preview = await stripe().invoices.retrieveUpcoming({
+		customer: customerId,
+		subscription: subscription.id,
+		subscription_items: [{ id: item.id, price: yearlyPriceId, quantity }],
+		subscription_proration_behavior: "always_invoice",
+		subscription_proration_date: prorationDate,
+	});
+	const yearlyLines = preview.lines.data.filter((line) => !line.proration);
+	const yearlyAmount = yearlyLines.reduce(
+		(total, line) => total + line.amount,
+		0,
+	);
+	const renewsOn = yearlyLines[0]?.period.end;
+	if (!renewsOn) throw new Error("Couldn't price the yearly plan.");
+
+	return {
+		quantity,
+		dueToday: Math.max(0, preview.amount_due),
+		yearlyAmount,
+		renewsOn,
+		currency: preview.currency,
+		prorationDate,
+	};
+}
+
 export async function previewYearlySwitch(): Promise<YearlySwitchPreview> {
 	try {
-		const { customerId, subscription, item, yearlyPriceId, quantity } =
-			await switchableSubscription();
-
-		// Changing the interval moves the billing anchor to today, so Stripe's
-		// upcoming invoice is the one charged on switching: a year at the new
-		// price less credit for the unused part of the current month.
-		const preview = await stripe().invoices.retrieveUpcoming({
-			customer: customerId,
-			subscription: subscription.id,
-			subscription_items: [{ id: item.id, price: yearlyPriceId, quantity }],
-			subscription_proration_behavior: "always_invoice",
-		});
-		const yearlyLines = preview.lines.data.filter((line) => !line.proration);
-		const yearlyAmount = yearlyLines.reduce(
-			(total, line) => total + line.amount,
-			0,
-		);
-		const renewsOn = yearlyLines[0]?.period.end;
-		if (!renewsOn) throw new Error("Couldn't price the yearly plan.");
-
-		return {
-			ok: true,
-			quantity,
-			dueToday: Math.max(0, preview.amount_due),
-			yearlyAmount,
-			renewsOn,
-			currency: preview.currency,
-		};
+		const switchable = await switchableSubscription();
+		const quote = await quoteSwitch(switchable, Math.floor(Date.now() / 1000));
+		return { ok: true, ...quote };
 	} catch (error) {
 		return {
 			ok: false,
@@ -135,8 +157,15 @@ export async function previewYearlySwitch(): Promise<YearlySwitchPreview> {
 }
 
 export async function switchToYearly(
-	quotedQuantity: number,
+	quoted: YearlySwitchQuote,
 ): Promise<YearlySwitchResult> {
+	if (
+		!Number.isInteger(quoted?.quantity) ||
+		!Number.isInteger(quoted?.dueToday) ||
+		!Number.isInteger(quoted?.prorationDate)
+	) {
+		return { ok: false, message: QUOTE_CHANGED };
+	}
 	const user = await getCurrentUser();
 	if (
 		user &&
@@ -150,18 +179,31 @@ export async function switchToYearly(
 		};
 	}
 	try {
-		const { subscription, item, yearlyPriceId, quantity } =
-			await switchableSubscription();
+		const switchable = await switchableSubscription();
+		const { subscription, item, yearlyPriceId, quantity } = switchable;
 		// Stripe resets an item's quantity to 1 when its price changes without
 		// one, and has no compare-and-set, so the switch must send a quantity.
 		// Requiring the quoted one means seats added in another tab since the
 		// quote are never written back over, and the charge matches the quote.
-		if (quantity !== quotedQuantity) {
+		if (quantity !== quoted.quantity) {
 			return {
 				ok: false,
 				message:
 					"Your seat count changed since this price was shown. Refresh the page to see the new yearly price.",
 			};
+		}
+
+		const now = Math.floor(Date.now() / 1000);
+		if (
+			quoted.prorationDate > now ||
+			now - quoted.prorationDate > QUOTE_MAX_AGE_SECONDS ||
+			quoted.prorationDate < subscription.current_period_start
+		) {
+			return { ok: false, message: QUOTE_CHANGED };
+		}
+		const quote = await quoteSwitch(switchable, quoted.prorationDate);
+		if (quote.dueToday !== quoted.dueToday) {
+			return { ok: false, message: QUOTE_CHANGED };
 		}
 
 		// pending_if_incomplete leaves the monthly plan untouched when the
@@ -170,6 +212,7 @@ export async function switchToYearly(
 		const updated = await stripe().subscriptions.update(subscription.id, {
 			items: [{ id: item.id, price: yearlyPriceId, quantity }],
 			proration_behavior: "always_invoice",
+			proration_date: quoted.prorationDate,
 			payment_behavior: "pending_if_incomplete",
 		});
 		if (updated.pending_update) {

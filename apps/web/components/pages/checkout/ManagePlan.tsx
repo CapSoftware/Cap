@@ -687,7 +687,11 @@ function SwitchToYearly({
 	const submit = async () => {
 		if (submitting || !preview?.ok) return;
 		setSubmitting(true);
-		const next = await switchToYearly(preview.quantity).catch(
+		const next = await switchToYearly({
+			quantity: preview.quantity,
+			dueToday: preview.dueToday,
+			prorationDate: preview.prorationDate,
+		}).catch(
 			(): YearlySwitchResult => ({
 				ok: false,
 				message: "Couldn't switch your plan to yearly.",

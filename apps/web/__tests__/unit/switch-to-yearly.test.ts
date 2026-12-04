@@ -46,6 +46,26 @@ const mockGetCurrentUser = getCurrentUser as ReturnType<typeof vi.fn>;
 const YEARLY = "price_1S2al7FJxA1XpeSsJCI5Z2UD";
 const MONTHLY = "price_1S2akxFJxA1XpeSsfoAUUbpJ";
 const PRODUCT = "prod_pro";
+const NOW = Math.floor(Date.now() / 1000);
+
+const UPCOMING = {
+	amount_due: 28200,
+	currency: "usd",
+	period_end: 1794429164,
+	lines: {
+		data: [
+			{ proration: true, amount: -1200, period: { end: 1794429164 } },
+			{ proration: false, amount: 29400, period: { end: 1825965166 } },
+		],
+	},
+};
+
+const quote = (overrides: Record<string, unknown> = {}) => ({
+	quantity: 3,
+	dueToday: 28200,
+	prorationDate: NOW,
+	...overrides,
+});
 
 function subscription(overrides: Record<string, unknown> = {}) {
 	return {
@@ -53,6 +73,7 @@ function subscription(overrides: Record<string, unknown> = {}) {
 		customer: "cus_1",
 		status: "active",
 		cancel_at_period_end: false,
+		current_period_start: NOW - 86400,
 		metadata: {},
 		items: {
 			data: [
@@ -80,6 +101,7 @@ function setup(sub = subscription()) {
 		{ stripeSubscriptionId: "sub_1", stripeCustomerId: "cus_1" },
 	]);
 	mockStripe.subscriptions.retrieve.mockResolvedValue(sub);
+	mockStripe.invoices.retrieveUpcoming.mockResolvedValue(UPCOMING);
 	isRateLimitedMock.mockResolvedValue(false);
 }
 
@@ -90,17 +112,6 @@ describe("switch to yearly", () => {
 
 	it("previews a year at the yearly price less the unused month", async () => {
 		setup();
-		mockStripe.invoices.retrieveUpcoming.mockResolvedValue({
-			amount_due: 28200,
-			currency: "usd",
-			period_end: 1794429164,
-			lines: {
-				data: [
-					{ proration: true, amount: -1200, period: { end: 1794429164 } },
-					{ proration: false, amount: 29400, period: { end: 1825965166 } },
-				],
-			},
-		});
 		const { previewYearlySwitch } = await import(
 			"@/actions/billing/switch-to-yearly"
 		);
@@ -114,12 +125,14 @@ describe("switch to yearly", () => {
 			yearlyAmount: 29400,
 			renewsOn: 1825965166,
 			currency: "usd",
+			prorationDate: expect.any(Number),
 		});
 		expect(mockStripe.invoices.retrieveUpcoming).toHaveBeenCalledWith({
 			customer: "cus_1",
 			subscription: "sub_1",
 			subscription_items: [{ id: "si_1", price: YEARLY, quantity: 3 }],
 			subscription_proration_behavior: "always_invoice",
+			subscription_proration_date: expect.any(Number),
 		});
 	});
 
@@ -130,10 +143,14 @@ describe("switch to yearly", () => {
 			"@/actions/billing/switch-to-yearly"
 		);
 
-		await expect(switchToYearly(3)).resolves.toEqual({ ok: true });
+		await expect(switchToYearly(quote())).resolves.toEqual({ ok: true });
+		expect(mockStripe.invoices.retrieveUpcoming).toHaveBeenCalledWith(
+			expect.objectContaining({ subscription_proration_date: NOW }),
+		);
 		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
 			items: [{ id: "si_1", price: YEARLY, quantity: 3 }],
 			proration_behavior: "always_invoice",
+			proration_date: NOW,
 			payment_behavior: "pending_if_incomplete",
 		});
 		expect(revalidatePathMock).toHaveBeenCalled();
@@ -148,10 +165,32 @@ describe("switch to yearly", () => {
 			"@/actions/billing/switch-to-yearly"
 		);
 
-		const result = await switchToYearly(3);
+		const result = await switchToYearly(quote());
 
 		expect(result.ok).toBe(false);
 		expect(revalidatePathMock).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["an hour old", { prorationDate: NOW - 3601 }, subscription()],
+		["from the future", { prorationDate: NOW + 600 }, subscription()],
+		[
+			"from before a renewal",
+			{ prorationDate: NOW - 60 },
+			subscription({ current_period_start: NOW - 10 }),
+		],
+		["for a different amount", { dueToday: 1000 }, subscription()],
+		["malformed", { prorationDate: "soon" }, subscription()],
+	])("refuses a quote that is %s", async (_label, overrides, sub) => {
+		setup(sub);
+		const { switchToYearly } = await import(
+			"@/actions/billing/switch-to-yearly"
+		);
+
+		const result = await switchToYearly(quote(overrides) as never);
+
+		expect(result.ok).toBe(false);
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -246,7 +285,7 @@ describe("switch to yearly", () => {
 		);
 
 		expect((await previewYearlySwitch()).ok).toBe(false);
-		expect((await switchToYearly(1)).ok).toBe(false);
+		expect((await switchToYearly(quote({ quantity: 1 }))).ok).toBe(false);
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 		expect(mockStripe.invoices.retrieveUpcoming).not.toHaveBeenCalled();
 	});
@@ -257,7 +296,7 @@ describe("switch to yearly", () => {
 			"@/actions/billing/switch-to-yearly"
 		);
 
-		const result = await switchToYearly(2);
+		const result = await switchToYearly(quote({ quantity: 2 }));
 
 		expect(result.ok).toBe(false);
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
@@ -270,7 +309,7 @@ describe("switch to yearly", () => {
 			"@/actions/billing/switch-to-yearly"
 		);
 
-		expect((await switchToYearly(3)).ok).toBe(false);
+		expect((await switchToYearly(quote())).ok).toBe(false);
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 	});
 
@@ -280,7 +319,7 @@ describe("switch to yearly", () => {
 			"@/actions/billing/switch-to-yearly"
 		);
 
-		expect((await switchToYearly(1)).ok).toBe(false);
+		expect((await switchToYearly(quote())).ok).toBe(false);
 		expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
 	});
 });
