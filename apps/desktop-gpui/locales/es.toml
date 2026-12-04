@@ -5010,35 +5010,42 @@ window_title = "Capturas de ventanas"
 with_wallpaper = "Con fondo de pantalla"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Texto"
 
 [text_capture.link]
-copy = "Copiar al portapapeles"
-never = "No abrir nunca los enlaces"
-open = "Abrir enlace en el navegador"
-title = "¿Quieres abrir este enlace?"
+copy = "Copiar"
+open = "Abrir"
+title = "Se encontró un enlace"
 
 [text_capture.settings]
-automatic_language = "Detectar el idioma automáticamente"
+ask_before_opening_links = "Preguntar antes de abrir enlaces"
+ask_before_opening_links_description = "Un enlace en un código QR ofrece Abrir y Copiar. Si está desactivado, el enlace se copia al instante."
+automatic_language = "Detectar idioma"
 description = "Cómo lee una selección «Capturar texto». El reconocimiento se hace en este dispositivo."
 detect_links = "Detectar enlaces"
 detect_links_description = "Si el texto es un único enlace, se copia como enlace."
 keep_line_breaks = "Mantener los saltos de línea"
 keep_line_breaks_description = "Copia cada línea tal como aparece. Si lo desactivas, las líneas se unen en párrafos."
 language = "Idioma"
-title = "Reconocimiento de texto"
+title = "Texto de la pantalla"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capturar texto con saltos de línea"
+with_line_breaks = "Copiar texto, mantener líneas"
 with_line_breaks_effect = "copiar el texto de un área con sus saltos de línea"
 with_line_breaks_sentence = "Copiar el texto de un área con sus saltos de línea."
-without_line_breaks = "Capturar texto sin saltos de línea"
+without_line_breaks = "Copiar texto como párrafos"
 without_line_breaks_effect = "copiar el texto de un área en párrafos unidos"
 without_line_breaks_sentence = "Copiar el texto de un área en párrafos unidos."
 
 [text_capture.toast]
-failed = "No se pudo leer el texto"
-initializing = "Preparando el reconocimiento de texto. Puede tardar hasta un minuto…"
+copied_link = "Enlace copiado"
+copied_words = { one = "{count} palabra copiada", many = "{count} de palabras copiadas", other = "{count} palabras copiadas" }
+failed = "No se encontró texto ahí"
+initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
+keep_lines = "Mantener líneas"
+paragraphs = "Párrafos"
+undo = "Deshacer"
+unreadable = "No se pudo leer esa zona"
 
 [pinned_screenshots]
 drag_me = "Arrástrame"

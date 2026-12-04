@@ -5010,35 +5010,42 @@ window_title = "Fenster-Screenshots"
 with_wallpaper = "Mit Hintergrundbild"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Text"
 
 [text_capture.link]
-copy = "In die Zwischenablage kopieren"
-never = "Links nie öffnen"
-open = "Link im Browser öffnen"
-title = "Möchten Sie diesen Link öffnen?"
+copy = "Kopieren"
+open = "Öffnen"
+title = "Link gefunden"
 
 [text_capture.settings]
-automatic_language = "Sprache automatisch erkennen"
+ask_before_opening_links = "Vor dem Öffnen von Links fragen"
+ask_before_opening_links_description = "Bei einem Link in einem QR-Code gibt es Öffnen und Kopieren. Wenn aus, wird der Link sofort kopiert."
+automatic_language = "Sprache erkennen"
 description = "Wie „Text erfassen“ eine Auswahl liest. Die Erkennung läuft auf diesem Gerät."
 detect_links = "Links erkennen"
 detect_links_description = "Ist der Text ein einzelner Link, wird er als Link kopiert."
 keep_line_breaks = "Zeilenumbrüche beibehalten"
 keep_line_breaks_description = "Jede Zeile so kopieren, wie sie erscheint. Ausgeschaltet werden die Zeilen zu Absätzen verbunden."
 language = "Sprache"
-title = "Texterkennung"
+title = "Text vom Bildschirm"
 
 [text_capture.shortcuts]
-with_line_breaks = "Text mit Zeilenumbrüchen erfassen"
+with_line_breaks = "Text kopieren, Zeilen behalten"
 with_line_breaks_effect = "den Text in einem Bereich mit seinen Zeilenumbrüchen zu kopieren"
 with_line_breaks_sentence = "Den Text in einem Bereich mit seinen Zeilenumbrüchen kopieren."
-without_line_breaks = "Text ohne Zeilenumbrüche erfassen"
+without_line_breaks = "Text als Absätze kopieren"
 without_line_breaks_effect = "den Text in einem Bereich als zusammenhängende Absätze zu kopieren"
 without_line_breaks_sentence = "Den Text in einem Bereich als zusammenhängende Absätze kopieren."
 
 [text_capture.toast]
-failed = "Der Text konnte nicht gelesen werden"
-initializing = "Texterkennung wird vorbereitet. Das kann bis zu einer Minute dauern…"
+copied_link = "Link kopiert"
+copied_words = { one = "{count} Wort kopiert", other = "{count} Wörter kopiert" }
+failed = "Dort wurde kein Text gefunden"
+initializing = "Texterkennung wird vorbereitet. Das passiert nach einer Installation oder einem macOS-Update."
+keep_lines = "Zeilen behalten"
+paragraphs = "Absätze"
+undo = "Rückgängig"
+unreadable = "Dieser Bereich konnte nicht gelesen werden"
 
 [pinned_screenshots]
 drag_me = "Zieh mich"
