@@ -60,18 +60,14 @@ pub(super) fn scale_exact_box(
     dst: (u32, u32),
     scratch: &mut Vec<u16>,
 ) -> Option<Vec<u8>> {
+    if exact_box(src_w, src_h, dst.0, dst.1) != Some(kind) {
+        return None;
+    }
     let (dst_w, dst_h) = dst;
     let src_w = usize::try_from(src_w).ok()?;
     let src_h = usize::try_from(src_h).ok()?;
     let dst_w = usize::try_from(dst_w).ok()?;
     let dst_h = usize::try_from(dst_h).ok()?;
-    let (expect_w, expect_h) = match kind {
-        ExactBox::Box2x => (src_w / 2, src_h / 2),
-        ExactBox::Area4to3 => (src_w / 4 * 3, src_h / 4 * 3),
-    };
-    if expect_w != dst_w || expect_h != dst_h || dst_w == 0 || dst_h == 0 {
-        return None;
-    }
     let src_row = src_w.checked_mul(4)?;
     let dst_row = dst_w.checked_mul(4)?;
     let total = dst_row.checked_mul(dst_h)?;
@@ -124,7 +120,21 @@ pub(super) fn box2x(
     if dw == 0 || dh == 0 {
         return;
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let Some(src_row) = dw.checked_mul(8) else {
+        return;
+    };
+    let Some(dst_row) = dw.checked_mul(4) else {
+        return;
+    };
+    let Some(src_rows) = dh.checked_mul(2) else {
+        return;
+    };
+    if !covers(src_stride, src_row, src_rows, src.len())
+        || !covers(dst_stride, dst_row, dh, dst.len())
+    {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         unsafe { box2x_avx2(src, src_stride, dst, dst_stride, dw, dh) }
         return;
@@ -162,7 +172,7 @@ fn box2x_pixels(row0: &[u8], row1: &[u8], dst: &mut [u8], x0: usize, dw: usize) 
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn box2x_avx2(
     src: &[u8],
@@ -211,7 +221,7 @@ unsafe fn box2x_avx2(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn pair_sum(
     pixels: std::arch::x86_64::__m256i,
@@ -226,7 +236,7 @@ unsafe fn pair_sum(
     _mm256_add_epi16(even, odd)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn store4(out: *mut u8, avg: std::arch::x86_64::__m256i) {
     use std::arch::x86_64::*;
@@ -252,7 +262,22 @@ pub(super) fn area_4to3(
     if dw == 0 || dh == 0 {
         return;
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let Some(src_row) = src_w.checked_mul(4) else {
+        return;
+    };
+    let Some(dst_row) = dw.checked_mul(4) else {
+        return;
+    };
+    let Some(scratch_elems) = dw.checked_mul(16) else {
+        return;
+    };
+    if !covers(src_stride, src_row, src_h, src.len())
+        || !covers(dst_stride, dst_row, dh, dst.len())
+        || scratch.len() < scratch_elems
+    {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
         unsafe { area_4to3_avx2(src, src_stride, dst, dst_stride, src_w, src_h, scratch) }
         return;
@@ -292,7 +317,7 @@ fn area_4to3_scalar(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn area_4to3_avx2(
     src: &[u8],
@@ -364,7 +389,7 @@ fn vertical_scalar(a: &[u16], b: &[u16], dst: &mut [u8], w0: u16, w1: u16) {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn horizontal_avx2(src: &[u8], src_w: usize, dst: &mut [u16]) {
     use std::arch::x86_64::*;
@@ -391,7 +416,7 @@ unsafe fn horizontal_avx2(src: &[u8], src_w: usize, dst: &mut [u16]) {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn vertical_avx2(a: &[u16], b: &[u16], dst: &mut [u8], w0: u16, w1: u16) {
     use std::arch::x86_64::*;
@@ -706,6 +731,44 @@ mod tests {
         assert!(
             scale_exact_box(ExactBox::Box2x, &tight, 32, 8, 8, (6, 6), &mut Vec::new(),).is_none()
         );
+        let remainder_2x = vec![0u8; 9 * 8 * 4];
+        assert!(
+            scale_exact_box(
+                ExactBox::Box2x,
+                &remainder_2x,
+                9 * 4,
+                9,
+                8,
+                (4, 4),
+                &mut Vec::new(),
+            )
+            .is_none(),
+            "9x8 -> 4x4 is not an exact 2x"
+        );
+        let remainder_43 = vec![0u8; 10 * 8 * 4];
+        assert!(
+            scale_exact_box(
+                ExactBox::Area4to3,
+                &remainder_43,
+                10 * 4,
+                10,
+                8,
+                (6, 6),
+                &mut Vec::new(),
+            )
+            .is_none(),
+            "10x8 -> 6x6 is not an exact 4:3"
+        );
+    }
+
+    #[test]
+    fn box_entry_points_leave_a_short_buffer_untouched() {
+        let src = vec![1u8; 16];
+        let mut dst = vec![7u8; 16];
+        box2x(&src, 16, &mut dst, 8, 4, 2);
+        assert_eq!(dst, vec![7u8; 16]);
+        area_4to3(&src, 16, &mut dst, 8, 8, 8, &mut [0u16; 4]);
+        assert_eq!(dst, vec![7u8; 16]);
     }
 
     #[test]
@@ -880,9 +943,9 @@ mod tests {
         ffmpeg::init().expect("FFmpeg initializes");
         let runs = 31;
         let warmup = 5;
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         let avx2 = is_x86_feature_detected!("avx2");
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         let avx2 = false;
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
