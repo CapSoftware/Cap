@@ -53,6 +53,19 @@ class LauncherIconTest {
         )
     }
 
+    @Test
+    fun notificationIconIsTheDesignedWhiteRingOnTransparency() {
+        val path = resourcePaths("drawable/ic_notification.xml").single()
+
+        assertEquals("#00000000", path.androidAttribute("fillColor"))
+        assertEquals("#FFFFFF", path.androidAttribute("strokeColor"))
+        assertEquals("3", path.androidAttribute("strokeWidth"))
+        assertEquals(
+            "M3.5,12a8.5,8.5 0 1,0 17,0a8.5,8.5 0 1,0 -17,0z",
+            path.androidAttribute("pathData"),
+        )
+    }
+
     private fun resourcePaths(path: String): List<Element> {
         val nodes = resource(path).getElementsByTagName("path")
         return List(nodes.length) { nodes.item(it) as Element }
