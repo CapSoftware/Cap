@@ -1,8 +1,11 @@
 import type { Connection, RowDataPacket } from "mysql2/promise";
+import { isWorkEmail } from "../public-email-domains";
 import {
 	activationQuery,
 	batchActivationQuery,
 	batchLegacyActivationQuery,
+	batchTeamQuery,
+	latestVideoId,
 	legacyActivationQuery,
 } from "./activation";
 import { activationSignalsAfter, inFreeExperiment } from "./experiment";
@@ -74,6 +77,9 @@ type Activation = {
 	hasSharedVideo: number | boolean | null;
 	hasPendingUpload?: number | null;
 	lastActivationNotificationAt?: string | null;
+	firstVideoAt?: string | null;
+	latestVideoKey?: string | null;
+	hasOutsideView?: number | null;
 };
 
 const noActivation: Activation = {
@@ -83,11 +89,21 @@ const noActivation: Activation = {
 	lastActivationNotificationAt: null,
 };
 
+const needsTeamRead = (
+	record: Pick<RuntimeUser, "email" | "created_at">,
+	activation: Activation | undefined,
+	behaviourAfter: Date | undefined,
+) =>
+	Boolean(activation?.hasVideo) &&
+	inFreeExperiment(isoDate(record.created_at), behaviourAfter) &&
+	isWorkEmail(record.email);
+
 function profileSource(
 	record: RuntimeUser & UserSignals,
 	memberships: Membership[],
 	activation: Activation | undefined,
 	licenses: License[],
+	hasTeammate: boolean | null,
 	now: Date,
 ): LoopsProfileSource {
 	const { hasAccount, hasWorkosAccount, hasInvite, hasPendingInvite, ...user } =
@@ -104,6 +120,10 @@ function profileSource(
 			hasSharedVideo: Boolean(activation?.hasSharedVideo),
 			lastActivationNotificationAt: activation?.lastActivationNotificationAt,
 			hasPendingUpload: Boolean(activation?.hasPendingUpload),
+			firstVideoAt: activation?.firstVideoAt ?? null,
+			latestVideoId: latestVideoId(activation?.latestVideoKey),
+			hasOutsideView: Boolean(activation?.hasOutsideView),
+			hasTeammate,
 			now,
 		},
 		signedUp: Boolean(user.emailVerified || hasAccount),
@@ -116,6 +136,7 @@ export async function readLoopsProfile(
 	cap: Connection,
 	licenses: Connection,
 	userId: string,
+	behaviourAfter?: Date,
 ): Promise<LoopsProfileSource | null> {
 	const [record] = await rows<RuntimeUser & UserSignals>(
 		cap,
@@ -139,11 +160,16 @@ export async function readLoopsProfile(
 		"SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'desktop' AS kind FROM commercialLicenses l JOIN user u ON u.id=l.userId WHERE u.email=? UNION ALL SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'selfhosted' AS kind FROM selfHostedLicenses l JOIN user u ON u.id=l.userId WHERE u.email=?",
 		[record.email, record.email],
 	);
+	const hasTeammate = needsTeamRead(record, activation, behaviourAfter)
+		? (await rows<{ userId: string }>(cap, batchTeamQuery(1), [record.id]))
+				.length > 0
+		: null;
 	return profileSource(
 		record,
 		memberships,
 		activation,
 		entitlement,
+		hasTeammate,
 		new Date(),
 	);
 }
@@ -166,6 +192,7 @@ export async function readLoopsProfiles(
 	cap: Connection,
 	licenses: Connection,
 	userIds: string[],
+	behaviourAfter?: Date,
 ): Promise<Map<string, LoopsProfileSource>> {
 	const profiles = new Map<string, LoopsProfileSource>();
 	if (!userIds.length) return profiles;
@@ -221,6 +248,27 @@ export async function readLoopsProfiles(
 		entitlements,
 		(row) => emails[row.requestIndex - 1] ?? "",
 	);
+	const teamCandidates = records
+		.filter((record) =>
+			needsTeamRead(
+				record,
+				activationByUser.get(idKey(record.id)),
+				behaviourAfter,
+			),
+		)
+		.map((record) => record.id);
+	const withTeammates = new Set(
+		teamCandidates.length
+			? (
+					await rows<{ userId: string }>(
+						cap,
+						batchTeamQuery(teamCandidates.length),
+						teamCandidates,
+					)
+				).map((row) => idKey(row.userId))
+			: [],
+	);
+	const teamRead = new Set(teamCandidates.map(idKey));
 	const recordsById = new Map(
 		records.map((record) => [idKey(record.id), record]),
 	);
@@ -237,6 +285,9 @@ export async function readLoopsProfiles(
 				(licensesByEmail.get(record.email) ?? []).map(
 					({ requestIndex: _, ...license }) => license,
 				),
+				teamRead.has(idKey(record.id))
+					? withTeammates.has(idKey(record.id))
+					: null,
 				now,
 			),
 		);

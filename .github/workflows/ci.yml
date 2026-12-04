@@ -109,7 +109,7 @@ jobs:
 
       - name: Test Loops profile sync
         run: |
-          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts
+          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts scripts/loops/behaviour.test.ts
           bun run tsc --noEmit --strict --jsx react-jsx --allowImportingTsExtensions --target ESNext --module ESNext --moduleResolution bundler --resolveJsonModule --types bun --skipLibCheck scripts/loops/*.ts
 
       - name: Test Chrome extension

@@ -23,7 +23,10 @@ import {
 } from "./jobs";
 import {
 	activationFollowUps,
+	behaviourEnrollmentOpen,
+	behaviourSignals,
 	enrollmentWindow,
+	inBehaviourWindow,
 	type LifecycleContact,
 	type LoopsRuntimeConfig,
 	lifecycleUpdate,
@@ -163,6 +166,18 @@ function syncFingerprint(
 								),
 						}
 					: {}),
+				...(inBehaviourWindow(localProfile.capSignupAt, config)
+					? {
+							behaviour: behaviourSignals(
+								source.input,
+								localProfile.capSignupAt,
+							),
+							behaviourEnrollment: behaviourEnrollmentOpen(
+								localProfile.capSignupAt,
+								config,
+							),
+						}
+					: {}),
 			}),
 		)
 		.digest("hex");
@@ -219,6 +234,24 @@ export function loopsRuntimeConfig(env: NodeJS.ProcessEnv): LoopsRuntimeConfig {
 		throw new Error("Experiment date predates activation signal rollout");
 	if (env.LOOPS_FREE_EXPERIMENT_ENABLED === "true" && !freeExperimentAfter)
 		throw new Error("Enabled free experiment requires a start date");
+	const behaviourExperimentAfter = env.LOOPS_BEHAVIOUR_EXPERIMENT_AFTER
+		? new Date(env.LOOPS_BEHAVIOUR_EXPERIMENT_AFTER)
+		: undefined;
+	if (
+		behaviourExperimentAfter &&
+		!Number.isFinite(behaviourExperimentAfter.getTime())
+	)
+		throw new Error("Invalid behaviour experiment date");
+	if (
+		behaviourExperimentAfter &&
+		behaviourExperimentAfter < activationSignalsAfter
+	)
+		throw new Error("Experiment date predates activation signal rollout");
+	if (
+		env.LOOPS_BEHAVIOUR_EXPERIMENT_ENABLED === "true" &&
+		!behaviourExperimentAfter
+	)
+		throw new Error("Enabled behaviour experiment requires a start date");
 	return {
 		listId,
 		enrollmentAfter,
@@ -227,6 +260,9 @@ export function loopsRuntimeConfig(env: NodeJS.ProcessEnv): LoopsRuntimeConfig {
 		freeExperimentAfter,
 		freeExperimentEnrollmentEnabled:
 			env.LOOPS_FREE_EXPERIMENT_ENABLED === "true",
+		behaviourExperimentAfter,
+		behaviourExperimentEnrollmentEnabled:
+			env.LOOPS_BEHAVIOUR_EXPERIMENT_ENABLED === "true",
 	};
 }
 
@@ -269,7 +305,12 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 			}
 			const syncJob = async (job: Job, token: string) => {
 				try {
-					let source = await readLoopsProfile(cap, license, job.userId);
+					let source = await readLoopsProfile(
+						cap,
+						license,
+						job.userId,
+						config.behaviourExperimentAfter,
+					);
 					if (identityChanged(job, source)) {
 						await holdRemovedIdentity(api, job.syncedEmail, job.userId);
 						throw new Error("identity_change_held");
@@ -283,7 +324,12 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 							.limit(1);
 						if (!user) throw new Error("user_removed");
 						await provisionStripeCustomer(db(), user);
-						source = await readLoopsProfile(cap, license, job.userId);
+						source = await readLoopsProfile(
+							cap,
+							license,
+							job.userId,
+							config.behaviourExperimentAfter,
+						);
 						if (!source) throw new Error("user_removed");
 					}
 					const { localProfile, jobConfig, hash } = syncFingerprint(
@@ -362,6 +408,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 						cap,
 						license,
 						jobs.map((job) => job.userId),
+						config.behaviourExperimentAfter,
 					).catch((error) => {
 						console.error("Loops batch profile read failed", { error });
 						return null;
