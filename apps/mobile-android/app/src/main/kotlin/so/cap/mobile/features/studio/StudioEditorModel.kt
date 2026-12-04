@@ -149,6 +149,12 @@ class StudioEditorModel(
         change(project.replacingZoom(index, zoom.copy(x = x, y = y)))
     }
 
+    fun adjustZoom(x: Double, y: Double) {
+        val index = selectedZoom ?: return
+        val zoom = project.zoomSegments.getOrNull(index) ?: return
+        adjust(project.replacingZoom(index, zoom.copy(x = x, y = y)))
+    }
+
     override fun previewFailed() {
         isPlaying = false
         previewUnavailable = true
