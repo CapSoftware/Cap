@@ -15,6 +15,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
 	notifyStartupInDesktopEntries,
+	withKwinScreenshotAccess,
 	withStartupNotify,
 } from "./finalize-linux-appimage.mjs";
 import {
@@ -701,6 +702,16 @@ Type=Application
 		),
 		shipped.replace("Exec=Cap\n", "Exec=Cap\nStartupNotify=true\n"),
 	);
+
+	const allowed = withKwinScreenshotAccess(shipped, "/usr/bin/Cap");
+	assert.match(
+		allowed,
+		/^\[Desktop Entry\]\nX-KDE-DBUS-Restricted-Interfaces=org\.kde\.KWin\.ScreenShot2\n/,
+	);
+	assert.match(allowed, /^Exec=\/usr\/bin\/Cap$/m);
+	assert.equal(withKwinScreenshotAccess(allowed, "/usr/bin/Cap"), allowed);
+	// An AppImage keeps its own Exec; only the interface line is added.
+	assert.match(withKwinScreenshotAccess(shipped), /^Exec=Cap$/m);
 
 	const root = await mkdtemp(path.join(tmpdir(), "cap-desktop-entry-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
