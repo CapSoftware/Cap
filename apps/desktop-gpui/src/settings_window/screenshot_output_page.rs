@@ -785,6 +785,7 @@ impl SettingsWindow {
                     this.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
                 }
             })
+            .tab_stops()
             .into_any_element();
         let mut rows = vec![self.setting_row(
             tr::screenshot_output::output::format(),
