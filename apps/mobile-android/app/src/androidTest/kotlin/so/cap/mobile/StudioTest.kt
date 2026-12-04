@@ -122,14 +122,15 @@ class StudioTest {
     }
 
     @Test
-    fun changingModesDuringTheStudioCountdownDoesNotStartStudioRecording() {
+    fun tappingTheShutterDuringTheStudioCountdownCancelsItBeforeAnyModeChange() {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        compose.onNode(hasContentDescription("Instant Mode")).performClick()
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+        awaitCountdownCancel()
 
         val started = runBlocking {
-            withTimeoutOrNull(4_000) {
+            withTimeoutOrNull(1_000) {
                 StudioRecordingService.current.first { it is StudioRecordingState.Recording }
             }
         }

@@ -56,10 +56,10 @@
     <string name="screenshot_ready">Your screenshot is ready</string>
     <string name="screenshot_ready_detail">Tap to mark it up and share it.</string>
     <string name="screenshot_failed">Cap couldn\'t take a screenshot. Try again.</string>
-    <string name="screenshot_import_failed">Cap couldn\'t open that image.</string>
     <string name="screenshot_export_failed">Cap couldn\'t render your screenshot.</string>
     <string name="screenshot_copied">Screenshot copied</string>
     <string name="screenshot_saved">Saved to Pictures/Cap</string>
     <string name="screenshot_save_failed">Cap couldn\'t save the screenshot to your phone.</string>
     <string name="screenshot_uploading">Uploading your screenshot</string>
+    <string name="screenshot_import_failed">Cap couldn\'t open that image.</string>
 </resources>
