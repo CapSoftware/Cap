@@ -87,6 +87,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var emptyFirstPage = false
 
+    @Volatile var emptySpaceId: String? = null
+
     @Volatile var refusesLaterPages = false
 
     @Volatile var storageStatus: Int? = null
@@ -335,6 +337,16 @@ class FixtureRelay(private val fixture: String) : Closeable {
         val all = (0 until caps.length()).map(caps::getJSONObject)
         capTitles = all.map { it.getString("title") }
         val page = pageOf(target)
+        val emptySpace = emptySpaceId
+        if (emptySpace != null && "spaceId=$emptySpace" in target) {
+            json.put("folders", JSONArray())
+            json.put("caps", JSONArray())
+            json.put("page", page)
+            json.put("total", 0)
+            json.put("collectionTotal", 0)
+            json.put("hasMore", false)
+            return json.toString()
+        }
         if (emptyFirstPage && page == 1) {
             json.put("caps", JSONArray())
             json.put("hasMore", true)
