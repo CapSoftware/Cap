@@ -178,7 +178,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ inputs.soak_secs != '' && 180 || 45 }}
     env:
-      RUST_LOG: cap_recording=info,scap_screencapturekit=info
+      RUST_LOG: cap_recording=info,cap_recording::sources::screen_capture=debug
       CAP_VERIFY_CAPTURE: display
       CAP_VERIFY_REQUIRE_CAPTURE: "1"
       CAP_VERIFY_TIER: ${{ needs.scope.outputs.tier }}
