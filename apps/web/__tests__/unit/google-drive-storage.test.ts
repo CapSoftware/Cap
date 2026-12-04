@@ -2557,6 +2557,30 @@ describe("Google Drive storage quota", () => {
 	const driveCalls = (part: string) =>
 		vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(part))
 			.length;
+	const onReads = (
+		harness: RepoHarness,
+		key: string,
+		onRead: (count: number) => void = () => undefined,
+	) => {
+		const read = harness.repo.getObjectByKey;
+		let count = 0;
+		Object.assign(harness.repo, {
+			getObjectByKey: ((id, objectKey) =>
+				Effect.suspend(() => {
+					if (objectKey === key) onRead(++count);
+					return read(id, objectKey);
+				})) as typeof read,
+		});
+		return () => count;
+	};
+	const pendingFolder = (harness: RepoHarness) => {
+		const folder = harness.objects.get(
+			objectMapKey(integrationId, segmentsFolderKey),
+		);
+		if (!folder) throw new Error("missing folder");
+		folder.uploadStatus = "pending";
+		return folder;
+	};
 
 	it("does not wait for a notice file another request is writing", async () => {
 		const harness = folderHarness();
@@ -2566,28 +2590,24 @@ describe("Google Drive storage quota", () => {
 				contentType: "text/plain",
 			}),
 		);
+		const reads = onReads(harness, warningKey);
 		vi.stubGlobal("fetch", driveWithRoom());
 
-		const started = performance.now();
 		const exit = await upload(harness);
 
-		expect(performance.now() - started).toBeLessThan(2_000);
 		expect(Exit.isSuccess(exit) && exit.value).toBe(
 			"https://upload.test/segment",
 		);
+		expect(reads()).toBe(1);
 		expect(driveCalls("uploadType=multipart")).toBe(0);
 	});
 
 	it("still waits for a folder another request completes", async () => {
 		const harness = folderHarness();
-		const pending = harness.objects.get(
-			objectMapKey(integrationId, segmentsFolderKey),
-		);
-		if (!pending) throw new Error("missing folder");
-		pending.uploadStatus = "pending";
-		setTimeout(() => {
-			pending.uploadStatus = "complete";
-		}, 150);
+		const folder = pendingFolder(harness);
+		const reads = onReads(harness, segmentsFolderKey, (count) => {
+			if (count === 2) folder.uploadStatus = "complete";
+		});
 		vi.stubGlobal("fetch", driveWithRoom());
 
 		const exit = await upload(harness);
@@ -2595,6 +2615,7 @@ describe("Google Drive storage quota", () => {
 		expect(Exit.isSuccess(exit) && exit.value).toBe(
 			"https://upload.test/segment",
 		);
+		expect(reads()).toBe(2);
 		expect(
 			vi
 				.mocked(fetch)
@@ -2608,19 +2629,18 @@ describe("Google Drive storage quota", () => {
 	it("takes over a folder reservation its creator dropped instead of polling it", async () => {
 		const harness = folderHarness();
 		const folderMapKey = objectMapKey(integrationId, segmentsFolderKey);
-		const pending = harness.objects.get(folderMapKey);
-		if (!pending) throw new Error("missing folder");
-		pending.uploadStatus = "pending";
-		setTimeout(() => harness.objects.delete(folderMapKey), 30);
+		pendingFolder(harness);
+		const reads = onReads(harness, segmentsFolderKey, (count) => {
+			if (count === 2) harness.objects.delete(folderMapKey);
+		});
 		vi.stubGlobal("fetch", driveWithRoom());
 
-		const started = performance.now();
 		const exit = await upload(harness);
 
-		expect(performance.now() - started).toBeLessThan(2_000);
 		expect(Exit.isSuccess(exit) && exit.value).toBe(
 			"https://upload.test/segment",
 		);
+		expect(reads()).toBe(3);
 		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
 	});
 });

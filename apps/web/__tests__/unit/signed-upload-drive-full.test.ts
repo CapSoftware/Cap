@@ -37,8 +37,15 @@ vi.mock("@cap/database", () => ({
 	updateIfDefined: (value: unknown, column: unknown) => value ?? column,
 }));
 
-vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => ({ id: "user-1" }),
+vi.mock("@/app/api/utils", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/app/api/utils")>()),
+	withAuth: async (
+		c: { set: (key: string, value: unknown) => void },
+		next: () => Promise<void>,
+	) => {
+		c.set("user", { id: "user-1" });
+		await next();
+	},
 }));
 
 vi.mock("@cap/env", () => ({
@@ -182,15 +189,12 @@ const quotaExceeded = () =>
 
 let generatedIds = 0;
 
-// Drive that is out of space: ids and folders work, anything that stores bytes is refused.
-const fullDrive = (delayMs = 40) =>
-	vi.fn(async (input: string | URL | Request) => {
-		const url = String(input);
-		await new Promise((resolve) => setTimeout(resolve, delayMs));
-		if (url.includes("/files/generateIds"))
-			return Response.json({ ids: [`generated-${++generatedIds}`] });
-		return quotaExceeded();
-	});
+const fullDrive = () =>
+	vi.fn(async (input: string | URL | Request) =>
+		String(input).includes("/files/generateIds")
+			? Response.json({ ids: [`generated-${++generatedIds}`] })
+			: quotaExceeded(),
+	);
 
 const seedFolders = () => {
 	for (const key of [".cap-folders/video-1", ".cap-folders/video-1/segments"])
@@ -245,7 +249,7 @@ describe("signed uploads to a full Google Drive", () => {
 	});
 
 	it("answers a single signed upload with a stable storage-full error", async () => {
-		vi.stubGlobal("fetch", fullDrive(0));
+		vi.stubGlobal("fetch", fullDrive());
 
 		const response = await signed("segments/video/init.mp4");
 
@@ -255,7 +259,7 @@ describe("signed uploads to a full Google Drive", () => {
 	});
 
 	it("answers a batch with the same error", async () => {
-		vi.stubGlobal("fetch", fullDrive(0));
+		vi.stubGlobal("fetch", fullDrive());
 
 		const response = await batch([
 			"segments/video/init.mp4",
@@ -269,30 +273,39 @@ describe("signed uploads to a full Google Drive", () => {
 		expect(await response.json()).toEqual(storageFullBody);
 	});
 
-	it("does not leave concurrent requests polling a reservation the creator dropped", async () => {
-		vi.stubGlobal("fetch", fullDrive());
-
-		const started = performance.now();
-		const responses = await Promise.all(
-			[
-				"segments/video/init.mp4",
-				"segments/audio/init.mp4",
-				"segments/video/segment_001.m4s",
-				"segments/audio/segment_001.m4s",
-			].map((subpath, index) =>
-				// Staggered by a few ms so the mocked session import settles; the
-				// requests still overlap on the 40 ms Drive calls.
-				new Promise((resolve) => setTimeout(resolve, index * 5)).then(() =>
-					signed(subpath),
-				),
-			),
+	it("answers concurrent requests while another request writes the notice file", async () => {
+		const others = [
+			"segments/audio/init.mp4",
+			"segments/video/segment_001.m4s",
+			"segments/audio/segment_001.m4s",
+		];
+		const writing = Promise.withResolvers<void>();
+		const othersAnswered = Promise.withResolvers<void>();
+		let refused = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: string | URL | Request) => {
+				const url = String(input);
+				if (url.includes("/files/generateIds"))
+					return Response.json({ ids: [`generated-${++generatedIds}`] });
+				if (url.includes("uploadType=multipart")) {
+					writing.resolve();
+					await othersAnswered.promise;
+				} else if (++refused === others.length) {
+					othersAnswered.resolve();
+				}
+				return quotaExceeded();
+			}),
 		);
-		const elapsedMs = performance.now() - started;
 
-		expect(responses.map((response) => response.status)).toEqual([
+		const creator = signed("segments/video/init.mp4");
+		await writing.promise;
+		const answered = await Promise.all(others.map(signed));
+		const created = await creator;
+
+		expect([created, ...answered].map((response) => response.status)).toEqual([
 			403, 403, 403, 403,
 		]);
-		expect(elapsedMs).toBeLessThan(3_000);
 		expect(objects.has(warningKey)).toBe(false);
 	});
 
