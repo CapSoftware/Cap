@@ -382,6 +382,7 @@ fn capture_startup(cx: &mut gpui::App) {
     }
     // The store's global shortcuts, after the registry they dispatch into.
     hotkeys::init(cx);
+    crate::deeplink::screenshot_entries_ready();
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis() as u64,
         "capture startup done"

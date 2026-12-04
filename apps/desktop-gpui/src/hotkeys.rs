@@ -1208,10 +1208,23 @@ fn actions_for(bindings: &[(HotKey, HotkeyAction)], id: u32) -> Vec<HotkeyAction
 fn dispatch(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
     tracing::info!(?action, "global hotkey");
     // Another capture asked for during a self-timer countdown: the countdown
-    // stops with nothing taken, and the new capture opens as it would.
-    if starts_a_capture(action) && crate::capture_overlay::cancel_countdown(cx) {
+    // stops with nothing taken, and the new capture starts as it would once
+    // the countdown's overlays and dim are off screen.
+    if starts_a_capture(action)
+        && let Some(leaving) = crate::capture_overlay::cancel_countdown(cx)
+    {
         tracing::info!(?action, "self-timer countdown cancelled for a new capture");
+        cx.spawn(async move |cx| {
+            app_windows::overlays_gone(leaving, cx.background_executor().clone()).await;
+            cx.update(|cx| dispatch_capture(action, pressed_at, cx));
+        })
+        .detach();
+        return;
     }
+    dispatch_capture(action, pressed_at, cx);
+}
+
+fn dispatch_capture(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
     match mode_plan(action, selected_mode(action, cx)) {
         ModePlan::Start(mode) => start_from_hotkey(mode, cx),
         ModePlan::Picker(kind, mode) => app_windows::arm_picker(kind, mode, cx),

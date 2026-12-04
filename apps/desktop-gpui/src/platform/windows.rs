@@ -20,7 +20,10 @@ mod capture_exclusion;
 pub mod file_drag;
 mod hidden_frame;
 mod session_end;
+mod url_prompt;
 mod url_scheme;
+
+pub use url_prompt::url_scheme_prompt;
 
 #[derive(Clone, Copy)]
 pub struct NativeWindow(isize);

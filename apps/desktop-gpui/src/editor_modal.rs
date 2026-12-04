@@ -13,6 +13,10 @@ use crate::{i18n::tr, theme::Theme, ui};
 enum MessageKind {
     Retained,
     Confirmation,
+    /// A confirmation whose cancel button is the filled one, matching the
+    /// keyboard default (Return already answers cancel).
+    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+    CancelFilledConfirmation,
 }
 
 pub(crate) fn retained_alert(
@@ -66,8 +70,50 @@ pub(crate) fn confirm_action(
     window: &mut Window,
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
-    let response = request(
+    confirm(
         MessageKind::Confirmation,
+        title,
+        message,
+        accept,
+        cancel,
+        window,
+        cx,
+    )
+}
+
+/// [`confirm_action`] with the cancel button filled, for prompts where
+/// declining is the answer Cap recommends. Only Linux's own dialog uses it.
+#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+pub(crate) fn confirm_action_cancel_filled(
+    title: &str,
+    message: &str,
+    accept: &str,
+    cancel: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    confirm(
+        MessageKind::CancelFilledConfirmation,
+        title,
+        message,
+        accept,
+        cancel,
+        window,
+        cx,
+    )
+}
+
+fn confirm(
+    kind: MessageKind,
+    title: &str,
+    message: &str,
+    accept: &str,
+    cancel: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    let response = request(
+        kind,
         title,
         message,
         vec![
@@ -105,6 +151,7 @@ fn request(
                 let interaction = Interaction::new(kind);
                 let scroll = ScrollHandle::new();
                 EditorModal {
+                    cancel_filled: matches!(kind, MessageKind::CancelFilledConfirmation),
                     message: message.to_string(),
                     detail: detail.unwrap_or_default().to_string(),
                     actions: actions.to_vec(),
@@ -143,7 +190,10 @@ struct Interaction {
 
 impl Interaction {
     fn new(kind: MessageKind) -> Self {
-        let cancel = usize::from(matches!(kind, MessageKind::Confirmation));
+        let cancel = usize::from(matches!(
+            kind,
+            MessageKind::Confirmation | MessageKind::CancelFilledConfirmation
+        ));
         Self {
             selected: cancel,
             cancel,
@@ -181,6 +231,7 @@ impl Interaction {
 }
 
 struct EditorModal {
+    cancel_filled: bool,
     message: String,
     detail: String,
     actions: Vec<PromptButton>,
@@ -313,7 +364,7 @@ impl Render for EditorModal {
                                         ui::Button::editor(
                                             &theme,
                                             ("editor-modal-button", index),
-                                            if action.is_cancel() {
+                                            if action.is_cancel() != self.cancel_filled {
                                                 ui::ButtonVariant::Gray
                                             } else {
                                                 ui::ButtonVariant::Primary
@@ -344,5 +395,21 @@ impl EventEmitter<PromptResponse> for EditorModal {}
 impl Focusable for EditorModal {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Interaction, MessageKind};
+
+    #[test]
+    fn filling_the_cancel_button_keeps_return_and_escape_on_cancel() {
+        for kind in [
+            MessageKind::Confirmation,
+            MessageKind::CancelFilledConfirmation,
+        ] {
+            assert_eq!(Interaction::new(kind).key("enter", false), Some(1));
+            assert_eq!(Interaction::new(kind).key("escape", false), Some(1));
+        }
     }
 }

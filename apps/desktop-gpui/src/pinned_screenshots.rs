@@ -453,6 +453,8 @@ struct PinEntry {
 struct Pins {
     entries: Vec<PinEntry>,
     hidden: bool,
+    /// macOS: the task that hands AppKit's pointer enter/exit events to pins.
+    hover_events: bool,
     next_id: u64,
     last_screenshot: Option<PathBuf>,
     settings: Option<PinSettings>,
@@ -754,7 +756,35 @@ fn forget(id: u64, cx: &mut App) {
     crate::tray::refresh_menu(cx);
 }
 
+/// macOS: one task hands AppKit's enter/exit events to the pin they belong
+/// to. It waits on a channel, so it costs nothing while the pointer is still.
+#[cfg(target_os = "macos")]
+fn start_hover_events(cx: &mut App) {
+    if std::mem::replace(&mut pins(cx).hover_events, true) {
+        return;
+    }
+    let events = mac::hover_events();
+    cx.spawn(async move |cx| {
+        while let Ok((number, entered)) = events.recv_async().await {
+            cx.update(|cx| {
+                let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+                let Some(handle) = handles.into_iter().find(|handle| {
+                    handle.read(cx).is_ok_and(|view| view.window_number == number)
+                }) else {
+                    return;
+                };
+                handle
+                    .update(cx, |view, _, cx| view.pointer_crossed(entered, cx))
+                    .ok();
+            });
+        }
+    })
+    .detach();
+}
+
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    start_hover_events(cx);
     let display = scap_targets::Display::get_containing_cursor()
         .or_else(|| Some(scap_targets::Display::primary()));
     let Some(area) = crate::app_windows::display_work_area(display.as_ref(), cx) else {
@@ -844,6 +874,13 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 view.shadow_window = ShadowWindow::attach(window);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                view.hover_area = mac::HoverArea::attach(window);
+                view.window_number = platform::ns_window(window)
+                    .map(|native| mac::window_number(&native))
+                    .unwrap_or(0);
             }
             let _ = cx;
             platform::native_window(window)
@@ -1273,6 +1310,12 @@ pub struct PinView {
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
     hover_poll: Option<Task<()>>,
+    /// macOS: reports the pointer entering and leaving even when the pin is
+    /// not the key window, so an idle pin needs no timer.
+    #[cfg(target_os = "macos")]
+    hover_area: Option<mac::HoverArea>,
+    #[cfg(target_os = "macos")]
+    window_number: isize,
     hover_polling: bool,
     /// Hover controls, 0 hidden to 1 shown.
     chrome: crate::motion::Tween,
@@ -1356,6 +1399,10 @@ impl PinView {
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
+            #[cfg(target_os = "macos")]
+            hover_area: None,
+            #[cfg(target_os = "macos")]
+            window_number: 0,
             chrome: crate::motion::Tween::at(0.),
             locked_dim: crate::motion::Tween::at(1.),
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
@@ -1781,7 +1828,25 @@ impl PinView {
         cx.notify();
     }
 
+    /// macOS: the pointer crossed this pin's edge (from its tracking area).
+    #[cfg(target_os = "macos")]
+    fn pointer_crossed(&mut self, entered: bool, cx: &mut Context<Self>) {
+        if self.locked || self.closing {
+            return;
+        }
+        let hovered = entered && !pins(cx).hidden;
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+    }
+
     fn follow_pointer_while_inactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // macOS has the tracking area: no polling while the pin sits idle.
+        if cfg!(target_os = "macos") && self.hover_area_attached() {
+            return;
+        }
         if self.hover_polling || self.locked || self.closing || window.is_window_active() {
             return;
         }
@@ -1797,6 +1862,17 @@ impl PinView {
                 }
             }
         }));
+    }
+
+    fn hover_area_attached(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_area.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

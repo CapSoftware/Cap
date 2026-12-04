@@ -350,6 +350,40 @@ mod mac {
         unsafe { image_bgra(image) }
     }
 
+    /// Whether any window numbered in `numbers` is in the window server's
+    /// on-screen list.
+    pub fn any_on_screen(numbers: &[u32]) -> bool {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::CFType;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+            static kCGWindowNumber: CFStringRef;
+        }
+        const ON_SCREEN_ONLY: u32 = 1 << 0;
+        const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+
+        let list = unsafe {
+            let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0);
+            if raw.is_null() {
+                return false;
+            }
+            CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+        };
+        let number_key = unsafe { CFString::wrap_under_get_rule(kCGWindowNumber) };
+        list.iter().any(|window| {
+            window
+                .find(&number_key)
+                .and_then(|number| number.downcast::<CFNumber>())
+                .and_then(|number| number.to_i64())
+                .is_some_and(|number| numbers.contains(&(number as u32)))
+        })
+    }
+
     /// A 32-bit CGImage as BGRA rows, opaque; the image is released.
     unsafe fn image_bgra(image: CGImageRef) -> Option<image::RgbaImage> {
         if image.is_null() {
@@ -378,6 +412,20 @@ mod mac {
             image::RgbaImage::from_raw(width as u32, height as u32, pixels)
         };
         pixels
+    }
+}
+
+/// Whether any window numbered in `numbers` is on screen, as the window
+/// server lists them. False where it cannot be asked.
+pub fn any_on_screen(numbers: &[u32]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::any_on_screen(numbers)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = numbers;
+        false
     }
 }
 

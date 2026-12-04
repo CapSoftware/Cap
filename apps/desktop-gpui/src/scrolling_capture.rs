@@ -2745,7 +2745,14 @@ fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
     platform::register_escape_hotkey();
 }
 
+/// The guide closed without going on: whatever a cancelled countdown left
+/// away for this capture comes back.
 fn close_guide(cx: &mut App) {
+    close_guide_window(cx);
+    app_windows::release_captures_held_for_next(cx);
+}
+
+fn close_guide_window(cx: &mut App) {
     let Some(handle) = cx.try_global::<GuideWindow>().map(|guide| guide.0) else {
         return;
     };
@@ -2760,7 +2767,7 @@ fn close_guide(cx: &mut App) {
 }
 
 fn finish_guide(then: GuideThen, cx: &mut App) {
-    close_guide(cx);
+    close_guide_window(cx);
     match then {
         GuideThen::ChooseArea => choose_area(cx),
         GuideThen::StartCapture => with_session(cx, |session, cx| session.start_capture(cx)),
