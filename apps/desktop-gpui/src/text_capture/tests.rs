@@ -564,6 +564,74 @@ fn words_are_counted_the_way_a_reader_counts_them() {
     assert_eq!(word_count("한국어 문장"), 2);
 }
 
+fn found(lines: Vec<TextLine>, keep_line_breaks: bool) -> super::Found {
+    super::Found {
+        recognized: Recognized {
+            lines,
+            codes: Vec::new(),
+        },
+        keep_line_breaks,
+        detect_links: true,
+    }
+}
+
+fn clipboard_text(cx: &mut gpui::TestAppContext) -> Option<String> {
+    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[test]
+fn the_layout_switch_shows_only_when_the_layouts_differ() {
+    use super::toast::Copied;
+    let wrapped = Copied {
+        found: found(
+            vec![line("first line", 0., 0.), line("second line", 0., 1.)],
+            false,
+        ),
+        before: None,
+    };
+    assert!(wrapped.can_switch());
+    let single = Copied {
+        found: found(vec![line("one line only", 0., 0.)], false),
+        before: None,
+    };
+    assert!(!single.can_switch());
+}
+
+#[gpui::test]
+fn the_switch_recopies_the_text_and_undo_puts_back_the_clipboard(cx: &mut gpui::TestAppContext) {
+    use super::toast::{Copied, put_back, switch_layout};
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into())));
+    let before = cx.update(|cx| cx.read_from_clipboard());
+    let mut copied = Copied {
+        found: found(
+            vec![line("first line", 0., 0.), line("second line", 0., 1.)],
+            false,
+        ),
+        before,
+    };
+    cx.update(|cx| super::write_clip(&copied.found.clip().unwrap(), cx).unwrap());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line second line")
+    );
+
+    cx.update(|cx| switch_layout(&mut copied, true, cx));
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line\nsecond line")
+    );
+    cx.update(|cx| switch_layout(&mut copied, false, cx));
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line second line")
+    );
+
+    cx.update(|cx| put_back(copied.before.clone(), cx));
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    cx.update(|cx| put_back(None, cx));
+    assert_eq!(clipboard_text(cx).unwrap_or_default(), "");
+}
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
     gpui::Bounds {
         origin: gpui::point(gpui::px(x), gpui::px(y)),
@@ -603,6 +671,9 @@ fn english_strings_read_as_written() {
         (t::link::never(), "Never open links"),
         (t::toast::failed(), "No text found there"),
         (t::toast::copied_link(), "Copied a link"),
+        (t::toast::paragraphs(), "Paragraphs"),
+        (t::toast::keep_lines(), "Keep lines"),
+        (t::toast::undo(), "Undo"),
         (
             t::toast::initializing(),
             "Getting text recognition ready. This happens after an install or macOS update.",

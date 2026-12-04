@@ -1,17 +1,21 @@
 //! The bubble Copy Text from Screen answers with, next to the selection it
-//! read: what went on the clipboard, that nothing was found there, or that
-//! recognition is getting ready.
+//! read: what went on the clipboard (with a switch between paragraphs and
+//! kept lines, and Undo), that nothing was found there, or that recognition
+//! is getting ready.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Global, Hsla, IntoElement, ParentElement as _, Pixels,
-    Point, Render, Size, Styled as _, Task, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, px, size, svg,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Size, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    px, size, svg,
 };
 
+use super::Found;
 use crate::theme::{LocaleFont as _, Theme, UI_FONT};
 use crate::{app_windows, i18n::tr, platform};
 
@@ -20,13 +24,20 @@ const PILL_HEIGHT: f32 = 40.;
 const MARGIN: f32 = 8.;
 const PAD_X: f32 = 14.;
 const ICON: f32 = 16.;
-const ICON_GAP: f32 = 8.;
+const GAP: f32 = 8.;
 const FONT_SIZE: f32 = 14.;
+const CONTROL_FONT_SIZE: f32 = 13.;
+const CONTROL_HEIGHT: f32 = 26.;
+const CONTROL_PAD_X: f32 = 8.;
+/// Inset of the switch's two options inside its track.
+const TRACK_PAD: f32 = 2.;
 const MAX_TEXT_WIDTH: f32 = 520.;
 /// Between the selection and the pill.
-const GAP: f32 = 10.;
+const SELECTION_GAP: f32 = 10.;
 /// From the bottom of the work area, when there is no selection to sit by.
 const BOTTOM_OFFSET: f32 = 96.;
+/// How often a hovered bubble checks whether the pointer has left.
+const HOVER_POLL: Duration = Duration::from_millis(400);
 
 struct ToastWindow {
     handle: WindowHandle<Toast>,
@@ -36,7 +47,7 @@ impl Global for ToastWindow {}
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Kind {
     /// A capture made before Vision's model is compiled for this macOS build.
     Initializing,
@@ -44,10 +55,39 @@ pub enum Kind {
     NothingFound,
     /// The clipboard would not take the result.
     ClipboardFailed,
-    Copied {
-        words: usize,
+    Copied(Copied),
+    CopiedLink {
+        before: Option<ClipboardItem>,
     },
-    CopiedLink,
+}
+
+/// Text that went on the clipboard: what was read and how it is laid out, and
+/// what the clipboard held before, for the switch and Undo.
+#[derive(Clone, Debug)]
+pub struct Copied {
+    pub found: Found,
+    pub before: Option<ClipboardItem>,
+}
+
+impl Copied {
+    fn words(&self) -> usize {
+        self.found
+            .clip()
+            .map_or(0, |clip| super::format::word_count(clip.text()))
+    }
+
+    /// Whether the two layouts copy different text, so the switch means
+    /// something: one line reads the same either way.
+    pub(super) fn can_switch(&self) -> bool {
+        let layout = |keep_line_breaks| {
+            Found {
+                keep_line_breaks,
+                ..self.found.clone()
+            }
+            .clip()
+        };
+        layout(true) != layout(false)
+    }
 }
 
 impl Kind {
@@ -55,7 +95,8 @@ impl Kind {
         match self {
             Self::Initializing => Duration::from_secs(3),
             Self::NothingFound | Self::ClipboardFailed => Duration::from_millis(1800),
-            Self::Copied { .. } | Self::CopiedLink => Duration::from_millis(2400),
+            Self::Copied(_) => Duration::from_secs(4),
+            Self::CopiedLink { .. } => Duration::from_secs(3),
         }
     }
 
@@ -64,8 +105,8 @@ impl Kind {
             Self::Initializing => tr::text_capture::toast::initializing().to_string(),
             Self::NothingFound => tr::text_capture::toast::failed().to_string(),
             Self::ClipboardFailed => tr::dialog::clipboard::unavailable().to_string(),
-            Self::Copied { words } => tr::text_capture::toast::copied_words(*words),
-            Self::CopiedLink => tr::text_capture::toast::copied_link().to_string(),
+            Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
+            Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
         }
     }
 
@@ -75,10 +116,44 @@ impl Kind {
                 ("icons/scan-text.svg", theme.gray_11.into())
             }
             Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
-            Self::Copied { .. } => ("icons/check.svg", theme.blue_9.into()),
-            Self::CopiedLink => ("icons/link.svg", theme.blue_9.into()),
+            Self::Copied(_) => ("icons/check.svg", theme.blue_9.into()),
+            Self::CopiedLink { .. } => ("icons/link.svg", theme.blue_9.into()),
         }
     }
+
+    fn interactive(&self) -> bool {
+        matches!(self, Self::Copied(_) | Self::CopiedLink { .. })
+    }
+
+    fn before(&self) -> Option<Option<ClipboardItem>> {
+        match self {
+            Self::Copied(copied) => Some(copied.before.clone()),
+            Self::CopiedLink { before } => Some(before.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Lays the copied text out again with or without its line breaks and puts
+/// that on the clipboard.
+pub(super) fn switch_layout(copied: &mut Copied, keep_line_breaks: bool, cx: &mut App) {
+    if copied.found.keep_line_breaks == keep_line_breaks {
+        return;
+    }
+    copied.found.keep_line_breaks = keep_line_breaks;
+    if let Some(clip) = copied.found.clip()
+        && let Err(error) = super::write_clip(&clip, cx)
+    {
+        tracing::warn!("re-copying the recognised text failed: {error}");
+    }
+    tracing::info!(keep_line_breaks, "text capture layout switched");
+}
+
+/// Puts back what the clipboard held before the capture (nothing, if it was
+/// empty).
+pub(super) fn put_back(before: Option<ClipboardItem>, cx: &mut App) {
+    cx.write_to_clipboard(before.unwrap_or_else(|| ClipboardItem::new_string(String::new())));
+    tracing::info!("text capture undone");
 }
 
 /// Where the selection was, so the bubble shows up where the user looked.
@@ -114,14 +189,14 @@ pub(super) fn place(
     let (width, height) = (f32::from(pill.width), f32::from(pill.height));
     let (top, bottom) = (f32::from(work_area.top()), f32::from(work_area.bottom()));
     let (left, right) = (f32::from(work_area.left()), f32::from(work_area.right()));
-    let below = f32::from(selection.bottom()) + GAP;
-    let above = f32::from(selection.top()) - GAP - height;
+    let below = f32::from(selection.bottom()) + SELECTION_GAP;
+    let above = f32::from(selection.top()) - SELECTION_GAP - height;
     let y = if below + height <= bottom {
         below
     } else if above >= top {
         above
     } else {
-        f32::from(selection.bottom()) - GAP - height
+        f32::from(selection.bottom()) - SELECTION_GAP - height
     };
     let y = y.min(bottom - height).max(top);
     let x = f32::from(selection.center().x) - width / 2.;
@@ -129,69 +204,176 @@ pub(super) fn place(
     point(px(x), px(y))
 }
 
-fn text_width(text: &str, cx: &App) -> f32 {
+fn text_width(text: &str, font_size: f32, cx: &App) -> f32 {
     let system = cx.text_system();
     let font = system.resolve_font(&gpui::font(UI_FONT));
     text.chars()
         .map(|c| {
             system
-                .advance(font, px(FONT_SIZE), c)
+                .advance(font, px(font_size), c)
                 .map(|advance| f32::from(advance.width))
-                .unwrap_or(FONT_SIZE)
+                .unwrap_or(font_size)
         })
-        .sum()
+        .sum::<f32>()
+        .ceil()
 }
 
-fn pill_size(message: &str, cx: &App) -> Size<Pixels> {
-    let text = text_width(message, cx).ceil().min(MAX_TEXT_WIDTH);
-    size(
-        px(PAD_X * 2. + ICON + ICON_GAP + text + 2.),
-        px(PILL_HEIGHT),
-    )
+fn control_width(label: &str, cx: &App) -> f32 {
+    text_width(label, CONTROL_FONT_SIZE, cx) + CONTROL_PAD_X * 2.
+}
+
+fn pill_size(kind: &Kind, cx: &App) -> Size<Pixels> {
+    let mut width = PAD_X * 2.
+        + ICON
+        + GAP
+        + text_width(&kind.message(), FONT_SIZE, cx).min(MAX_TEXT_WIDTH)
+        + 2.;
+    if let Kind::Copied(copied) = kind
+        && copied.can_switch()
+    {
+        width += GAP
+            + TRACK_PAD * 2.
+            + control_width(tr::text_capture::toast::paragraphs(), cx)
+            + control_width(tr::text_capture::toast::keep_lines(), cx);
+    }
+    if kind.interactive() {
+        width += GAP + control_width(tr::text_capture::toast::undo(), cx);
+    }
+    size(px(width), px(PILL_HEIGHT))
 }
 
 struct Toast {
     kind: Kind,
-    message: String,
+    generation: u64,
     theme: Theme,
-    _dismiss: Task<()>,
+    hovered: bool,
+    dismiss: Task<()>,
 }
 
 impl Toast {
-    fn new(
-        kind: Kind,
-        message: String,
-        generation: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(kind: Kind, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
-        let shown_for = kind.shown_for();
-        // A newer bubble replaces this one and runs its own timer.
-        let dismiss = cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(shown_for).await;
-            cx.update(|cx| {
-                if cx
-                    .try_global::<ToastWindow>()
-                    .is_some_and(|toast| toast.generation == generation)
-                {
-                    close(cx);
-                }
-            });
-        });
-        Self {
+        let mut toast = Self {
             kind,
-            message,
+            generation,
             theme: Theme::for_window(window, cx, false),
-            _dismiss: dismiss,
+            hovered: false,
+            dismiss: Task::ready(()),
+        };
+        toast.schedule_dismiss(cx);
+        toast
+    }
+
+    /// Closes the bubble after its time, or once the pointer leaves it if it
+    /// is over it then. A newer bubble replaces this one and runs its own.
+    fn schedule_dismiss(&mut self, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let shown_for = self.kind.shown_for();
+        self.dismiss = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(shown_for).await;
+            while this.update(cx, |toast, _| toast.hovered).unwrap_or(false) {
+                cx.background_executor().timer(HOVER_POLL).await;
+            }
+            cx.update(|cx| close_generation(generation, cx));
+        });
+    }
+
+    fn set_layout(&mut self, keep_line_breaks: bool, cx: &mut Context<Self>) {
+        if let Kind::Copied(copied) = &mut self.kind {
+            switch_layout(copied, keep_line_breaks, cx);
+            self.schedule_dismiss(cx);
+            cx.notify();
         }
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(before) = self.kind.before() {
+            put_back(before, cx);
+        }
+        let generation = self.generation;
+        cx.defer(move |cx| close_generation(generation, cx));
+    }
+
+    fn control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .h(px(CONTROL_HEIGHT - TRACK_PAD * 2.))
+            .px(px(CONTROL_PAD_X))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(CONTROL_FONT_SIZE))
+            .text_color(if active { theme.gray_12 } else { theme.gray_11 })
+            .when(active, |control| control.bg(theme.gray_1))
+            .when(!active, |control| {
+                control.hover(|style| style.text_color(theme.gray_12))
+            })
+            .child(label)
+    }
+
+    fn layout_switch(&self, keep: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(CONTROL_HEIGHT))
+            .p(px(TRACK_PAD))
+            .rounded(px(8.))
+            .bg(self.theme.gray_4)
+            .child(
+                self.control(
+                    "text-capture-paragraphs",
+                    tr::text_capture::toast::paragraphs(),
+                    !keep,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_layout(false, cx))),
+            )
+            .child(
+                self.control(
+                    "text-capture-keep-lines",
+                    tr::text_capture::toast::keep_lines(),
+                    keep,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_layout(true, cx))),
+            )
+    }
+
+    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id("text-capture-undo")
+            .flex_shrink_0()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_PAD_X))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(CONTROL_FONT_SIZE))
+            .text_color(theme.blue_9)
+            .hover(|style| style.bg(theme.gray_3))
+            .child(tr::text_capture::toast::undo())
+            .on_click(cx.listener(|this, _, _, cx| this.undo(cx)))
     }
 }
 
 impl Render for Toast {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let (icon, color) = self.kind.icon(&theme);
+        let switch = match &self.kind {
+            Kind::Copied(copied) if copied.can_switch() => Some(copied.found.keep_line_breaks),
+            _ => None,
+        };
+        let interactive = self.kind.interactive();
         div()
             .size_full()
             .p(px(MARGIN))
@@ -199,11 +381,12 @@ impl Render for Toast {
             .locale_font()
             .child(
                 div()
+                    .id("text-capture-toast")
                     .size_full()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(ICON_GAP))
+                    .gap(px(GAP))
                     .px(px(PAD_X))
                     .rounded(px(12.))
                     .border_1()
@@ -218,6 +401,7 @@ impl Render for Toast {
                     }])
                     .text_size(px(FONT_SIZE))
                     .text_color(theme.gray_12)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, _| this.hovered = *hovered))
                     .child(
                         svg()
                             .path(icon)
@@ -227,21 +411,29 @@ impl Render for Toast {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(self.message.clone()),
-                    ),
+                            .child(self.kind.message()),
+                    )
+                    .when_some(switch, |pill, keep| {
+                        pill.child(self.layout_switch(keep, cx))
+                    })
+                    .when(interactive, |pill| pill.child(self.undo_button(cx))),
             )
     }
 }
 
 pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
-    tracing::info!(?kind, anchored = anchor.is_some(), "text capture notice");
+    tracing::info!(
+        kind = kind_name(&kind),
+        anchored = anchor.is_some(),
+        "text capture notice"
+    );
     close(cx);
-    let message = kind.message();
-    let pill = pill_size(&message, cx);
+    let pill = pill_size(&kind, cx);
     let (origin, display_id) = match anchor {
         Some(anchor) => (
             Some(place(anchor.selection, anchor.work_area, pill)),
@@ -266,6 +458,7 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         },
         None => Bounds::centered(display_id, window_size, cx),
     };
+    let interactive = kind.interactive();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let opened = cx.open_window(
         WindowOptions {
@@ -281,7 +474,7 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Toast::new(kind, message, generation, window, cx)),
+        move |window, cx| cx.new(|cx| Toast::new(kind, generation, window, cx)),
     );
     let handle = match opened {
         Ok(handle) => handle,
@@ -292,8 +485,28 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
     };
     cx.set_global(ToastWindow { handle, generation });
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
-        platform::set_window_click_through(&native, true);
+        platform::set_window_click_through(&native, !interactive);
         platform::set_window_capture_hidden(&native, true);
+    }
+}
+
+/// For the log: which bubble, without the text it carries.
+fn kind_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Initializing => "initializing",
+        Kind::NothingFound => "nothing found",
+        Kind::ClipboardFailed => "clipboard failed",
+        Kind::Copied(_) => "copied",
+        Kind::CopiedLink { .. } => "copied link",
+    }
+}
+
+fn close_generation(generation: u64, cx: &mut App) {
+    if cx
+        .try_global::<ToastWindow>()
+        .is_some_and(|toast| toast.generation == generation)
+    {
+        close(cx);
     }
 }
 

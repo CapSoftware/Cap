@@ -399,6 +399,7 @@ fn deliver(
         toast::show(toast::Kind::NothingFound, anchor, cx);
         return None;
     };
+    let before = cx.read_from_clipboard();
     if let Err(error) = write_clip(&clip, cx) {
         tracing::error!("copying the recognised text failed: {error}");
         toast::show(toast::Kind::ClipboardFailed, anchor, cx);
@@ -407,11 +408,9 @@ fn deliver(
     sound::play();
     match clip {
         Clip::CodeLink(link) => return Some(link),
-        Clip::Link(_) => toast::show(toast::Kind::CopiedLink, anchor, cx),
-        Clip::Text(text) => toast::show(
-            toast::Kind::Copied {
-                words: format::word_count(&text),
-            },
+        Clip::Link(_) => toast::show(toast::Kind::CopiedLink { before }, anchor, cx),
+        Clip::Text(_) => toast::show(
+            toast::Kind::Copied(toast::Copied { found, before }),
             anchor,
             cx,
         ),

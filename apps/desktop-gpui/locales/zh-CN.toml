@@ -4701,3 +4701,6 @@ copied_link = "已复制链接"
 copied_words = { other = "已复制 {count} 个词" }
 failed = "那里没有找到文字"
 initializing = "正在准备文字识别。这会在安装或 macOS 更新后进行。"
+keep_lines = "保留换行"
+paragraphs = "段落"
+undo = "撤销"

@@ -4703,3 +4703,6 @@ copied_link = "Copied a link"
 copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
 failed = "No text found there"
 initializing = "Getting text recognition ready. This happens after an install or macOS update."
+keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }

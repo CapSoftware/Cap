@@ -4701,3 +4701,6 @@ copied_link = "Enlace copiado"
 copied_words = { one = "{count} palabra copiada", many = "{count} de palabras copiadas", other = "{count} palabras copiadas" }
 failed = "No se encontró texto ahí"
 initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
+keep_lines = "Mantener líneas"
+paragraphs = "Párrafos"
+undo = "Deshacer"
