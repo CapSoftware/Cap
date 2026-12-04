@@ -4677,6 +4677,7 @@ copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
 disabled = "Recent Captures is off. Turn it on in Settings."
 dont_ask = { text = "Don't ask again", max_px = 202, size = 12 }
+get_link = "Get Link"
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
 keep_history = "Keep For"

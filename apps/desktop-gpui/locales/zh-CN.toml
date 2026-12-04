@@ -4675,6 +4675,7 @@ copy = "拷贝"
 days_ago = { other = "{count} 天前" }
 disabled = "最近截取已关闭。可在设置中打开。"
 dont_ask = "不再询问"
+get_link = "获取链接"
 hours_ago = { other = "{count} 小时前" }
 just_now = "刚刚"
 keep_history = "保留时长"

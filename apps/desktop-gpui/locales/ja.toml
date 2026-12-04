@@ -4675,6 +4675,7 @@ copy = "コピー"
 days_ago = { other = "{count}日前" }
 disabled = "最近のキャプチャはオフです。設定でオンにできます。"
 dont_ask = "今後確認しない"
+get_link = "リンクを取得"
 hours_ago = { other = "{count}時間前" }
 just_now = "たった今"
 keep_history = "保持期間"

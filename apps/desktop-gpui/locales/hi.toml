@@ -4675,6 +4675,7 @@ copy = "कॉपी करें"
 days_ago = { one = "{count} दिन पहले", other = "{count} दिन पहले" }
 disabled = "हाल के कैप्चर बंद है। सेटिंग्स में चालू करें।"
 dont_ask = "दोबारा न पूछें"
+get_link = "लिंक पाएँ"
 hours_ago = { one = "{count} घंटा पहले", other = "{count} घंटे पहले" }
 just_now = "अभी-अभी"
 keep_history = "कितने समय रखें"

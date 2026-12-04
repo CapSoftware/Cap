@@ -4675,6 +4675,7 @@ copy = "Copiar"
 days_ago = { one = "hace {count} día", many = "hace {count} de días", other = "hace {count} días" }
 disabled = "Capturas recientes está desactivado. Actívalo en Ajustes."
 dont_ask = "No volver a preguntar"
+get_link = "Obtener enlace"
 hours_ago = { one = "hace {count} hora", many = "hace {count} de horas", other = "hace {count} horas" }
 just_now = "Ahora mismo"
 keep_history = "Conservar"

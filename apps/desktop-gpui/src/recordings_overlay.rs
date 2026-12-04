@@ -280,7 +280,35 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
 /// A screenshot brought back from capture history.
 pub fn show_screenshot(png: PathBuf, cx: &mut App) {
     let model = model(cx);
-    model.update(cx, |overlay, cx| overlay.add(png, MediaKind::Screenshot, cx));
+    model.update(cx, |overlay, cx| {
+        overlay.add(png, MediaKind::Screenshot, cx)
+    });
+}
+
+/// Recent Captures' L for a screenshot: shows its card and gets its link,
+/// with the card's progress, sign-in and upgrade handling.
+pub fn share_screenshot_from(png: PathBuf, cx: &mut App) {
+    show_and_share(png, MediaKind::Screenshot, cx);
+}
+
+/// Recent Captures' L for a Studio recording, as [`share_screenshot_from`].
+pub fn share_recording_from(project_dir: PathBuf, cx: &mut App) {
+    show_and_share(project_dir, MediaKind::Recording, cx);
+}
+
+fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(path.clone(), kind, cx);
+        if let Some(id) = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.id)
+        {
+            overlay.share(id, cx);
+        }
+    });
 }
 
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
