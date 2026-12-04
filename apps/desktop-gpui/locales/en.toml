@@ -4763,11 +4763,6 @@ close_all_sentence = "Close every screenshot card."
 [screenshot_card.tips]
 first_title = "Your first screenshot"
 first_body = "Drag it into any app, or hover for more."
-quick_tip = "Quick Tip ⚡"
-swipe_down = "If the overlays are blocking your screen, you can **swipe down ↓** to temporarily hide them."
-right_click = "Do more with your screen captures! **Right-click** on the overlay to open the context menu."
-space = "Press **Space** to preview taken screenshot."
-double_click = "**Double-click** on the overlay to open the Annotate tool."
-pin = "Press the **Pin icon** to keep it on the screen."
-history = "Select **Capture History...** from the Cap menu to restore closed files."
 got_it = "Got it"
+keys_preview = { text = "preview", context = "After the Space key chip in the row of keys beside a hovered screenshot card: what Space does." }
+keys_swipe = { text = "swipe down to hide", context = "Last item in the row of keys beside a hovered screenshot card (macOS trackpad)." }
