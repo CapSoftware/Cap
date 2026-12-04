@@ -1,5 +1,5 @@
 import { db } from "@cap/database";
-import { videos } from "@cap/database/schema";
+import { videos, videoUploads } from "@cap/database/schema";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import { resolveRecordingObjectKey } from "@cap/web-backend/src/Storage/recording-output";
 import { Video } from "@cap/web-domain";
@@ -40,6 +40,10 @@ const SHARE_HLS_TIMEOUT_MS = 3 * 60 * 60 * 1_000;
 const SHARE_HLS_UNREACHABLE_LIMIT = 40;
 // A ladder whose source was replaced while it encoded is encoded once more.
 const SHARE_HLS_MAX_RUNS = 2;
+// An edit or upload in progress fences the video's source; the ladder waits
+// for it to finish before it is recorded.
+const SHARE_HLS_BUSY_RETRY_MS = 60_000;
+const SHARE_HLS_BUSY_CHECKS = 60;
 // The media server spends at most 120 s publishing loudness-levelled audio
 // after a recording completes; wait it out so the ladder carries that audio.
 const AUDIO_LEVEL_SETTLE_CHECKS = 10;
@@ -185,10 +189,21 @@ export async function shareHlsLadderWorkflow(
 		const job = await waitForShareHlsLadder(videoId, started.jobId);
 		if (job !== "complete") return { status: "failed" };
 
-		const persisted = await persistShareHlsLadder(videoId, target);
+		let persisted = await persistShareHlsLadder(videoId, target);
+		let waitedForUpload = false;
+		for (
+			let check = 0;
+			persisted === "busy" && check < SHARE_HLS_BUSY_CHECKS;
+			check++
+		) {
+			waitedForUpload = true;
+			await sleep(SHARE_HLS_BUSY_RETRY_MS);
+			persisted = await persistShareHlsLadder(videoId, target);
+		}
 		if (persisted === "published")
 			return { status: "published", hlsMasterKey: target.masterKey };
-		if (persisted !== "stale") return { status: "skipped" };
+		// An edit or upload that replaced the MP4 queues its own ladder.
+		if (persisted !== "stale" || waitedForUpload) return { status: "skipped" };
 	}
 	return { status: "skipped" };
 }
@@ -301,11 +316,9 @@ async function startShareHlsLadder(
 	});
 	if (started.status === "started")
 		return { status: "started", jobId: started.jobId };
-	if (
-		started.status === "busy" ||
-		started.status === "unreachable" ||
-		started.status === "unconfirmed"
-	)
+	// Only a start the server certainly refused is sent again. An unconfirmed
+	// start may be running, and a second job would write the same files.
+	if (started.status === "busy" || started.status === "unreachable")
 		return { status: "retry" };
 	console.warn("[share-hls] Media server did not accept the ladder", {
 		videoId,
@@ -331,7 +344,7 @@ async function readShareHlsLadderJob(
 async function persistShareHlsLadder(
 	videoId: string,
 	target: ShareHlsLadderTarget,
-): Promise<"published" | "stale" | "gone"> {
+): Promise<"published" | "stale" | "busy" | "gone"> {
 	"use step";
 
 	return await db().transaction(async (tx) => {
@@ -343,6 +356,13 @@ async function persistShareHlsLadder(
 		if (!video) return "gone";
 		if (video.source.type !== "desktopMP4" && video.source.type !== "webMP4")
 			return "gone";
+		// An edit checks that the source it started from is unchanged, so the
+		// source is left alone while an edit or upload holds the video.
+		const [upload] = await tx
+			.select({ videoId: videoUploads.videoId })
+			.from(videoUploads)
+			.where(eq(videoUploads.videoId, Video.VideoId.make(videoId)));
+		if (upload) return "busy";
 		// The MP4 was replaced or levelled while the ladder encoded: publishing
 		// it would play different pictures or audio than the MP4 does.
 		if (

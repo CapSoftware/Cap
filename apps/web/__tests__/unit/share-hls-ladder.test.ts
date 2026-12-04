@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	configured: vi.fn(),
 	provider: "s3",
 	beforeRead: vi.fn(),
+	uploadRows: vi.fn((): unknown[] => []),
 }));
 
 function currentRows() {
@@ -23,10 +24,12 @@ function currentRows() {
 }
 
 vi.mock("@cap/database", () => {
-	const select = () => ({
+	const select = (fields?: unknown) => ({
 		from: () => ({
 			where: () => {
-				const rows = Promise.resolve(currentRows());
+				const rows = Promise.resolve(
+					fields ? mocks.uploadRows() : currentRows(),
+				);
 				return Object.assign(rows, { for: () => rows });
 			},
 		}),
@@ -47,7 +50,10 @@ vi.mock("@cap/database", () => {
 		}),
 	};
 });
-vi.mock("@cap/database/schema", () => ({ videos: { id: "id" } }));
+vi.mock("@cap/database/schema", () => ({
+	videos: { id: "id" },
+	videoUploads: { videoId: "videoId" },
+}));
 vi.mock("drizzle-orm", () => ({ eq: vi.fn() }));
 vi.mock("@cap/web-domain", () => ({
 	Video: {
@@ -137,6 +143,7 @@ beforeEach(() => {
 	mocks.start.mockReset().mockResolvedValue({ runId: "run" });
 	mocks.configured.mockReset().mockReturnValue(true);
 	mocks.beforeRead.mockReset();
+	mocks.uploadRows.mockReset().mockReturnValue([]);
 	mocks.startJob
 		.mockReset()
 		.mockResolvedValue({ status: "started", jobId: "ladder-job" });
@@ -246,6 +253,41 @@ describe("share HLS ladder workflow", () => {
 			status: "skipped",
 		});
 		expect(mocks.startJob).toHaveBeenCalledTimes(40);
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("does not resend a start the media server may have accepted", async () => {
+		mocks.startJob.mockResolvedValue({ status: "unconfirmed" });
+
+		await expect(shareHlsLadderWorkflow(payload)).resolves.toEqual({
+			status: "skipped",
+		});
+		expect(mocks.startJob).toHaveBeenCalledOnce();
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("waits for an edit holding the video before recording the ladder", async () => {
+		mocks.uploadRows
+			.mockReturnValueOnce([{ videoId: "video" }])
+			.mockReturnValueOnce([{ videoId: "video" }]);
+
+		await expect(shareHlsLadderWorkflow(payload)).resolves.toMatchObject({
+			status: "published",
+		});
+		expect(mocks.sleep).toHaveBeenCalledWith(60_000);
+		expect(mocks.set).toHaveBeenCalledOnce();
+	});
+
+	it("leaves a ladder to the edit that replaced the MP4 while it waited", async () => {
+		mocks.uploadRows.mockImplementationOnce(() => {
+			mocks.etag = '"edited"';
+			return [{ videoId: "video" }];
+		});
+
+		await expect(shareHlsLadderWorkflow(payload)).resolves.toEqual({
+			status: "skipped",
+		});
+		expect(mocks.startJob).toHaveBeenCalledOnce();
 		expect(mocks.set).not.toHaveBeenCalled();
 	});
 
