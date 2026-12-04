@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +46,11 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
     val frameRateLimit = sustainedFrameRate?.takeIf { it < defaults.framesPerSecond }
     val frameRateDetail =
         if (frameRateLimit != null) {
-            stringResource(R.string.recording_defaults_frame_rate_limit, frameRateLimit)
+            pluralStringResource(
+                R.plurals.recording_defaults_frame_rate_limit,
+                frameRateLimit,
+                frameRateLimit,
+            )
         } else {
             null
         }
