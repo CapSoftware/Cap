@@ -56,13 +56,15 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    RestoreLastCapture,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
+pub const RESTORE_LAST_CAPTURE_HOTKEY: &str = "restoreLastCapture";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 20] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,6 +96,10 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (
+        RESTORE_LAST_CAPTURE_HOTKEY,
+        HotkeyAction::RestoreLastCapture,
+    ),
 ];
 
 impl HotkeyAction {
@@ -164,7 +170,8 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
     }
 }
 
@@ -190,6 +197,11 @@ struct Hotkeys {
     /// The [`HotkeyAction::recording_scoped`] bindings the live recording
     /// has registered.
     recording_scopes: RecordingScopes,
+    /// Combos another feature holds for a moment, such as the screenshot
+    /// card's keys while the pointer is over it (see [`hold`]). They share
+    /// this manager: a second one cannot register on macOS while this one is
+    /// alive.
+    held: Vec<HotKey>,
     #[cfg(target_os = "linux")]
     capture_stop: Option<HotKey>,
 }
@@ -211,7 +223,7 @@ impl Hotkeys {
         if self.capture_stop.is_some() {
             return false;
         }
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.held.is_empty()
     }
 
     fn release_idle_manager(&mut self) {
@@ -232,6 +244,7 @@ pub fn init(cx: &mut App) {
         unavailable: Vec::new(),
         paused: false,
         recording_scopes: RecordingScopes::default(),
+        held: Vec::new(),
         #[cfg(target_os = "linux")]
         capture_stop: None,
     });
@@ -262,6 +275,12 @@ pub fn init(cx: &mut App) {
             }) {
                 continue;
             }
+            // The screenshot card's keys, held only while the pointer is
+            // over a card.
+            let pressed = event.state == HotKeyState::Pressed;
+            if cx.update(|cx| crate::screenshot_card::hotkey_event(event.id(), pressed, cx)) {
+                continue;
+            }
             // Pressed only, like the Tauri handler (`hotkeys.rs:183-185`).
             if event.state == HotKeyState::Pressed {
                 cx.update(|cx| dispatch_id(event.id(), pressed_at, cx));
@@ -285,6 +304,65 @@ pub fn set_recording_scopes(scopes: RecordingScopes, cx: &mut App) {
     unregister_scoped(cx);
     register_scoped_from_store(cx);
     crate::tray::refresh_menu(cx);
+}
+
+/// Registers `keys` for as long as another feature needs them, through the
+/// one manager the store's shortcuts use. A combo one of those shortcuts
+/// already owns, or one the OS refuses, is left out. Returns the combos now
+/// held; nothing while the Shortcuts page is recording a combo.
+pub fn hold(keys: &[HotKey], cx: &mut App) -> Vec<HotKey> {
+    if !cx.has_global::<Hotkeys>() || cx.global::<Hotkeys>().paused {
+        return Vec::new();
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mut held = Vec::new();
+    for key in keys {
+        let taken = hotkeys
+            .bindings
+            .iter()
+            .any(|(existing, _)| existing.id() == key.id())
+            || hotkeys.held.iter().any(|existing| existing.id() == key.id());
+        if taken {
+            continue;
+        }
+        match hotkeys
+            .manager()
+            .and_then(|manager| manager.register(*key).map_err(|error| error.to_string()))
+        {
+            Ok(()) => {
+                hotkeys.held.push(*key);
+                held.push(*key);
+            }
+            Err(error) => tracing::debug!(id = key.id(), "held hotkey not registered: {error}"),
+        }
+    }
+    hotkeys.release_idle_manager();
+    held
+}
+
+/// Lets go of combos [`hold`] registered.
+pub fn release(keys: &[HotKey], cx: &mut App) {
+    if !cx.has_global::<Hotkeys>() {
+        return;
+    }
+    let hotkeys = cx.global_mut::<Hotkeys>();
+    let mine: Vec<HotKey> = keys
+        .iter()
+        .filter(|key| hotkeys.held.iter().any(|held| held.id() == key.id()))
+        .copied()
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    if let Some(manager) = &hotkeys.manager
+        && let Err(error) = manager.unregister_all(&mine)
+    {
+        tracing::warn!("releasing held hotkeys failed: {error}");
+    }
+    hotkeys
+        .held
+        .retain(|held| !mine.iter().any(|key| key.id() == held.id()));
+    hotkeys.release_idle_manager();
 }
 
 /// Re-read the store and swap every OS registration -- the settings page's
@@ -1152,6 +1230,7 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::RestoreLastCapture => crate::screenshot_card::restore_last(cx),
     }
 }
 
@@ -1353,6 +1432,7 @@ mod tests {
             unavailable: Vec::new(),
             paused: false,
             recording_scopes: super::RecordingScopes::default(),
+            held: Vec::new(),
             #[cfg(target_os = "linux")]
             capture_stop: None,
         };
@@ -1560,7 +1640,8 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::RestoreLastCapture => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

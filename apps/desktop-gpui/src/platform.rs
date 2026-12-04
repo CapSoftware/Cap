@@ -2148,6 +2148,14 @@ mod mac {
         native.0.ignoresMouseEvents() == click_through
     }
 
+    /// No AppKit fade when the window is shown or closed: the window draws
+    /// its own.
+    pub fn set_window_unanimated(native: &NativeWindow) {
+        native
+            .0
+            .setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    }
+
     thread_local! {
         static DRAW_CURSOR: std::cell::OnceCell<Option<Retained<AnyObject>>> =
             const { std::cell::OnceCell::new() };
@@ -3611,6 +3619,8 @@ mod stub {
     pub fn set_window_click_through(_native: &NativeWindow, _click_through: bool) -> bool {
         false
     }
+
+    pub fn set_window_unanimated(_native: &NativeWindow) {}
     pub fn set_draw_cursor() {}
     pub fn reset_cursor() {}
     pub fn native_window(_window: &Window) -> Option<NativeWindow> {

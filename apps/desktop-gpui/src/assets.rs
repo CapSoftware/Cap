@@ -230,6 +230,8 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "save.svg",
     "grip-vertical.svg",
     "chevron-up.svg",
+    "popover-arrow-left.svg",
+    "popover-arrow-right.svg",
     "arrow-left.svg",
     "arrow-left-to-line.svg",
     "arrow-right-to-line.svg",
@@ -382,6 +384,9 @@ mod tests {
         // The export page's destination cards and share-status glyphs.
         include_str!("editor_export.rs"),
         include_str!("editor_audio_only.rs"),
+        // The screenshot card and the preview beside it.
+        include_str!("screenshot_card/view.rs"),
+        include_str!("screenshot_card/preview.rs"),
         // The screenshot editor's toolbar, popovers and zoom HUD; the
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),
