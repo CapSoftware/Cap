@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -186,20 +187,19 @@ class SettingsTest {
         launch()
         tab("Settings").performClick()
 
-        compose.onNode(hasText("Plan") and hasText("Cap Pro")).assertIsDisplayed()
-        compose.onNode(hasText("Recordings up to 5 minutes")).assertDoesNotExist()
+        compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Cap Pro")).assertIsDisplayed()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
     @Test
-    fun aFreeAccountShowsFreeWithoutAnUpgradeLink() {
+    fun aFreeAccountShowsFreeAndKeepsUpgradeReachable() {
         launch(session = empty)
         tab("Settings").performClick()
 
-        compose
-            .onNode(hasText("Plan") and hasText("Free") and hasText("Recordings up to 5 minutes"))
-            .assertIsDisplayed()
-        compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
+        compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Free")).assertIsDisplayed()
+        compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
     }
 
     @Test
@@ -256,5 +256,74 @@ class SettingsTest {
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
         field.assertIsNotFocused()
         assertFalse(relay.requests.any { "account-deletion" in it })
+    }
+
+    @Test
+    fun recordingDefaultsCanBeChangedAndStayAfterARelaunch() {
+        launch()
+        tab("Settings").performClick()
+        row("Quality").scrollToAndClick()
+
+        compose.onNode(hasText("1440") and isSelectable()).performClick()
+        compose.onNode(hasText("30") and isSelectable()).performClick()
+        compose.onNode(hasText("10") and isSelectable()).performClick()
+        compose.onNode(hasContentDescription("Start with the camera on")).performClick()
+        compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
+        await {
+            kotlinx.coroutines.runBlocking {
+                val defaults = app.services.settings.recordingDefaults()
+                defaults.quality == 1440 &&
+                    defaults.framesPerSecond == 30 &&
+                    defaults.countdownSeconds == 10 &&
+                    !defaults.cameraOn &&
+                    !defaults.microphoneOn
+            }
+        }
+
+        relaunch()
+        tab("Settings").performClick()
+        compose.onNode(hasText("1440p")).assertIsDisplayed()
+        compose.onNode(hasText("30")).assertIsDisplayed()
+        compose.onNode(hasText("10 s")).assertIsDisplayed()
+
+        row("Quality").scrollToAndClick()
+        compose.onNode(hasText("1440") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
+        compose.onNode(hasContentDescription("Start with the camera on")).assertIsOff()
+        compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
+    }
+
+    @Test
+    fun organisationsUseRadioRowsAndSwitchTheActiveWorkspace() {
+        launch()
+        tab("Settings").performClick()
+        row("Organisation").scrollToAndClick()
+
+        compose.onNode(hasText("Cap") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("Acme Studio") and isSelectable()).performClick()
+        await { session?.organizationId == "org_acme" }
+        compose.onNode(hasText("Acme Studio") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("Create or join an organisation at cap.so.")).assertIsDisplayed()
+    }
+
+    @Test
+    fun theDesignOmittedFeaturesStayReachableAtTheEnd() {
+        launch()
+        tab("Settings").performClick()
+
+        listOf(
+                "Plan",
+                "Folders",
+                "Import from Loom",
+                "View the Cap dashboard",
+                "Help & Support",
+                "Privacy Policy",
+                "Terms of Service",
+                "Delete account",
+            )
+            .forEach { label ->
+                compose.onNode(hasText(label)).performScrollTo().assertIsDisplayed()
+            }
     }
 }
