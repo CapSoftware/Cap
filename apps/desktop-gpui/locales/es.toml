@@ -3416,6 +3416,21 @@ url = "URL"
 window_title_placeholder = "Título de la ventana"
 windows_description = "Barra de título con controles de ventana"
 
+[editor.window.frame_image]
+button = "Imagen fija"
+capture_name = "{name} ({time})"
+copied = "Fotograma copiado"
+copy = "Copiar fotograma"
+copy_text = "Copiar texto del fotograma"
+edit = "Editar fotograma"
+failed = "No se pudo obtener este fotograma: {error}"
+link_copied = "Enlace copiado"
+no_text = "No hay texto en este fotograma"
+pin = "Fijar fotograma"
+reading = "Leyendo el texto"
+tooltip = "Usar este fotograma como imagen"
+words_copied = { one = "{count} palabra copiada", other = "{count} palabras copiadas" }
+
 [editor.window.header]
 delete_recording = "Eliminar grabación"
 export = "Exportar"

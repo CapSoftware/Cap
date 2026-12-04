@@ -3416,6 +3416,21 @@ url = "URL"
 window_title_placeholder = "विंडो टाइटल"
 windows_description = "विंडो कंट्रोल के साथ टाइटल बार"
 
+[editor.window.frame_image]
+button = "स्टिल"
+capture_name = "{name} ({time})"
+copied = "फ़्रेम कॉपी हो गया"
+copy = "फ़्रेम कॉपी करें"
+copy_text = "फ़्रेम का टेक्स्ट कॉपी करें"
+edit = "फ़्रेम एडिट करें"
+failed = "यह फ़्रेम नहीं मिल सका: {error}"
+link_copied = "लिंक कॉपी हो गया"
+no_text = "इस फ़्रेम में कोई टेक्स्ट नहीं है"
+pin = "फ़्रेम पिन करें"
+reading = "टेक्स्ट पढ़ा जा रहा है"
+tooltip = "इस फ़्रेम को इमेज की तरह इस्तेमाल करें"
+words_copied = { one = "{count} शब्द कॉपी हुआ", other = "{count} शब्द कॉपी हुए" }
+
 [editor.window.header]
 delete_recording = "रिकॉर्डिंग हटाएँ"
 export = "एक्सपोर्ट"

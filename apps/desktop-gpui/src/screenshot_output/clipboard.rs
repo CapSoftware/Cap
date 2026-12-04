@@ -73,6 +73,13 @@ pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(
     }
 }
 
+/// An image alone, as PNG and TIFF, for pixels that have no file of their
+/// own, such as a frame rendered from a video.
+#[cfg(target_os = "macos")]
+pub fn write_png_and_tiff(png: &[u8]) -> Result<(), String> {
+    mac::write_png_and_tiff(png)
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::path::Path;
@@ -109,6 +116,41 @@ mod mac {
             let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
 
             // Plenty of apps only read TIFF images off the clipboard.
+            let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            let image: *mut AnyObject = msg_send![image, initWithData: &*data];
+            if let Some(image) = Retained::<AnyObject>::from_raw(image) {
+                let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
+                if !tiff.is_null() {
+                    let tiff_type = NSString::from_str("public.tiff");
+                    let _: Bool = msg_send![&*item, setData: tiff, forType: &*tiff_type];
+                }
+            }
+
+            let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: isize = msg_send![pasteboard, clearContents];
+            let ok: Bool = msg_send![pasteboard, writeObjects: objects];
+            if ok.as_bool() {
+                Ok(())
+            } else {
+                Err(crate::i18n::tr::dialog::clipboard::copy_image_failed().into())
+            }
+        })
+    }
+
+    pub fn write_png_and_tiff(png: &[u8]) -> Result<(), String> {
+        autoreleasepool(|_| unsafe {
+            let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return Err(crate::i18n::tr::dialog::clipboard::unavailable().into());
+            }
+            let item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+            let item: Retained<AnyObject> =
+                Retained::from_raw(item).ok_or("Failed to create a clipboard item")?;
+
+            let data = NSData::with_bytes(png);
+            let png_type = NSString::from_str("public.png");
+            let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
+
             let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
             let image: *mut AnyObject = msg_send![image, initWithData: &*data];
             if let Some(image) = Retained::<AnyObject>::from_raw(image) {

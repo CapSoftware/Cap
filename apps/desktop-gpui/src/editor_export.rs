@@ -1119,6 +1119,27 @@ impl EditorWindow {
         normalize_export_options(ui, has_transparent_background(&self.project));
     }
 
+    /// What a video export started now would render with: the project, the
+    /// frame rate, the size and the decoder choice. Frame to image renders
+    /// its one frame with these, so it matches that export's frame.
+    pub(crate) fn still_export_settings(&self) -> crate::frame_image::StillSettings {
+        let mut ui = ExportUi::load();
+        ui.enhance_quality = self.preview_enhance;
+        ui.source = self.export_source();
+        ui.format = ExportFormatKind::Mp4;
+        ui.cursor_only = false;
+        self.normalize_export_options(&mut ui);
+        let (width, height) = ui.resolution.size();
+        let mut project = self.project.clone();
+        project.screen_enhancement = screen_enhancement(ui.enhance_quality);
+        crate::frame_image::StillSettings {
+            project,
+            fps: ui.fps,
+            resolution_base: XY::new(width, height),
+            force_ffmpeg_decoder: ui.force_ffmpeg,
+        }
+    }
+
     fn export_source(&self) -> ExportSource {
         let Some(summary) = self.summary() else {
             return ExportSource::default();

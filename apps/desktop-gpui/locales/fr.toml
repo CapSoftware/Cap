@@ -3416,6 +3416,21 @@ url = "URL"
 window_title_placeholder = "Titre de la fenêtre"
 windows_description = "Barre de titre avec boutons de fenêtre"
 
+[editor.window.frame_image]
+button = "Image fixe"
+capture_name = "{name} ({time})"
+copied = "Image copiée"
+copy = "Copier l’image"
+copy_text = "Copier le texte de l’image"
+edit = "Modifier l’image"
+failed = "Impossible d’obtenir cette image : {error}"
+link_copied = "Lien copié"
+no_text = "Aucun texte dans cette image"
+pin = "Épingler l’image"
+reading = "Lecture du texte"
+tooltip = "Utiliser cette image de la vidéo"
+words_copied = { one = "{count} mot copié", other = "{count} mots copiés" }
+
 [editor.window.header]
 delete_recording = "Supprimer l'enregistrement"
 export = "Exporter"

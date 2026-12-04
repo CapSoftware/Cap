@@ -3416,6 +3416,21 @@ url = "URL"
 window_title_placeholder = "Fenstertitel"
 windows_description = "Titelleiste mit Fenstersteuerung"
 
+[editor.window.frame_image]
+button = "Standbild"
+capture_name = "{name} ({time})"
+copied = "Einzelbild kopiert"
+copy = "Einzelbild kopieren"
+copy_text = "Text im Einzelbild kopieren"
+edit = "Einzelbild bearbeiten"
+failed = "Einzelbild konnte nicht erstellt werden: {error}"
+link_copied = "Link kopiert"
+no_text = "Kein Text in diesem Einzelbild"
+pin = "Einzelbild anheften"
+reading = "Text wird gelesen"
+tooltip = "Dieses Einzelbild als Bild verwenden"
+words_copied = { one = "{count} Wort kopiert", other = "{count} Wörter kopiert" }
+
 [editor.window.header]
 delete_recording = "Aufnahme löschen"
 export = "Exportieren"

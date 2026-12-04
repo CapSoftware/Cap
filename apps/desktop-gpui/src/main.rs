@@ -61,6 +61,7 @@ mod encoder_recovery;
 mod feeds;
 mod focus_border;
 mod foreign_window;
+mod frame_image;
 #[cfg(debug_assertions)]
 mod glass_probe;
 mod hotkeys;

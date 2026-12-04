@@ -3416,6 +3416,21 @@ url = "URL"
 window_title_placeholder = "窗口标题"
 windows_description = "带窗口控制按钮的标题栏"
 
+[editor.window.frame_image]
+button = "静帧"
+capture_name = "{name} ({time})"
+copied = "已复制此帧"
+copy = "复制此帧"
+copy_text = "复制此帧中的文字"
+edit = "编辑此帧"
+failed = "无法获取此帧：{error}"
+link_copied = "已复制链接"
+no_text = "此帧中没有文字"
+pin = "固定此帧"
+reading = "正在识别文字"
+tooltip = "将此帧用作图片"
+words_copied = { other = "已复制 {count} 个词" }
+
 [editor.window.header]
 delete_recording = "删除录制"
 export = "导出"

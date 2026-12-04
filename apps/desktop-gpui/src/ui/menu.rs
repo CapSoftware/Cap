@@ -33,6 +33,8 @@ pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App)
 pub struct MenuItem {
     pub label: SharedString,
     pub checked: bool,
+    /// A shortcut shown at the row's trailing edge.
+    pub keys: Option<SharedString>,
 }
 
 impl MenuItem {
@@ -40,7 +42,13 @@ impl MenuItem {
         Self {
             label: label.into(),
             checked,
+            keys: None,
         }
+    }
+
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
     }
 }
 
@@ -470,6 +478,9 @@ impl RenderOnce for Menu {
                     ),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(item.label))
+                .when_some(item.keys, |this, keys| {
+                    this.child(div().flex_none().pl(px(12.)).opacity(0.55).child(keys))
+                })
                 .when_some(handler, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
