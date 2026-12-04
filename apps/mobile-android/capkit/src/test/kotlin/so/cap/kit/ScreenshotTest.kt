@@ -97,6 +97,14 @@ class ScreenshotTest {
     }
 
     @Test
+    fun startsWithTheSharedSkyWallpaperAndDesignedGeometry() {
+        assertEquals(Studio.SKY_WALLPAPER, project.background.source)
+        assertEquals(10.0, project.background.padding, 0.0)
+        assertEquals(10.0, project.background.rounding, 0.0)
+        assertEquals(60.0, project.background.shadow, 0.0)
+    }
+
+    @Test
     fun roundTripsThroughJsonWithDesktopNames() {
         val marked =
             project

@@ -139,7 +139,7 @@ fun BackgroundPanel(
         }
         val sources: List<BackgroundSource> =
             when (kind) {
-                SourceKind.Wallpaper -> Wallpaper.entries.map { BackgroundSource.Wallpaper(it.id) }
+                SourceKind.Wallpaper -> Studio.WALLPAPER_PRESETS
                 SourceKind.Gradient -> Studio.GRADIENT_PRESETS
                 SourceKind.Color -> Studio.COLORS.map { BackgroundSource.Color(it) }
             }
@@ -150,10 +150,14 @@ fun BackgroundPanel(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             sources.forEachIndexed { index, source ->
+                val wallpaper =
+                    (source as? BackgroundSource.Wallpaper)?.let { DesignWallpaper.of(it.id) }
                 Swatch(
                     source = source,
                     selected = source == background.source,
-                    label = stringResource(R.string.background_swatch, index + 1, sources.size),
+                    label =
+                        wallpaper?.let { stringResource(it.label) }
+                            ?: stringResource(R.string.background_swatch, index + 1, sources.size),
                 ) {
                     onChange(background.copy(source = source))
                 }
@@ -208,6 +212,17 @@ fun BackgroundPanel(
     }
 }
 
+private val DesignWallpaper.label: Int
+    get() =
+        when (this) {
+            DesignWallpaper.Sky -> R.string.background_sky
+            DesignWallpaper.Dusk -> R.string.background_dusk
+            DesignWallpaper.Paper -> R.string.background_paper
+            DesignWallpaper.Ink -> R.string.background_ink
+            DesignWallpaper.Mint -> R.string.background_mint
+            DesignWallpaper.Sand -> R.string.background_sand
+        }
+
 private val AspectRatio.label: Int
     get() =
         when (this) {
@@ -246,15 +261,21 @@ private fun Swatch(
             }
     ) {
         when (source) {
-            is BackgroundSource.Wallpaper ->
-                Wallpaper.of(source.id)?.let {
-                    Image(
-                        painterResource(it.thumbnail),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+            is BackgroundSource.Wallpaper -> {
+                val design = DesignWallpaper.of(source.id)
+                if (design != null) {
+                    Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(design) }
+                } else {
+                    Wallpaper.of(source.id)?.let {
+                        Image(
+                            painterResource(it.thumbnail),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
+            }
             is BackgroundSource.Gradient ->
                 Canvas(Modifier.fillMaxSize()) { drawRect(gradientBrush(source, size)) }
             is BackgroundSource.Color ->
