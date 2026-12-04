@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -508,6 +509,41 @@ class ScreenshotTest {
     }
 
     @Test
+    fun closingTheEditorStillCopiesTheUploadedLink() {
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
+        val hold = FixtureRelay.Hold()
+        relay.uploadHold = hold
+        try {
+            compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+            compose.waitUntil(WAIT_MILLIS) { hold.arrived }
+
+            closeEditor()
+
+            hold.release()
+            compose.waitUntil(UPLOAD_MILLIS) {
+                clipboard.primaryClip?.getItemAt(0)?.text?.startsWith("https://cap.so/s/cap_up") ==
+                    true
+            }
+        } finally {
+            hold.release()
+            relay.uploadHold = null
+        }
+    }
+
+    @Test
     fun theReadyNotificationReopensTheScreenshotAfterTheEditorWasClosed() {
         captureAndCloseTheEditor()
 
@@ -537,6 +573,11 @@ class ScreenshotTest {
         awaitCapture()
         returnToCap()
         awaitEditor()
+        closeEditor()
+        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+    }
+
+    private fun closeEditor() {
         compose
             .onNode(
                 hasContentDescription("Close") and hasAnyAncestor(hasTestTag("screenshot-editor"))
@@ -545,7 +586,6 @@ class ScreenshotTest {
         compose.waitUntil(WAIT_MILLIS) {
             compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isEmpty()
         }
-        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
     }
 
     private fun tapTheReadyNotification() {
