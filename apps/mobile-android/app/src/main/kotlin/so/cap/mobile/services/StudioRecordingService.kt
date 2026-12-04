@@ -463,7 +463,11 @@ class StudioRecordingService : Service() {
         val duration =
             (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf { it >= MIN_DURATION }
                 ?: return null
-        val hasCamera = camera?.isSuccess == true
+        val cameraDuration =
+            camera
+                ?.let { result -> result.getOrNull() ?: result.unfinishedKept() }
+                ?.takeIf { it > 0.0 }
+        val hasCamera = cameraDuration != null
         val screenOrigin = current.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
         return StudioProject(
@@ -482,6 +486,7 @@ class StudioRecordingService : Service() {
                         } else {
                             0.0
                         },
+                    cameraDuration = cameraDuration,
                 ),
         )
     }
