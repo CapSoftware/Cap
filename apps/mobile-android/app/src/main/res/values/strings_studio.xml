@@ -44,7 +44,6 @@
     <string name="camera_hide_scope">Applies to the whole recording.</string>
     <string name="background_gradient_name">Gradient %1$d</string>
     <string name="background_colour_name">Colour %1$d</string>
-    <string name="zoom_count_manual">zooms in your edit</string>
     <string name="zoom_manual_label">Manual zoom</string>
     <string name="zoom_add_at">Add one at %1$s</string>
     <string name="zoom_keep_switch">Keep the zoom at %1$s</string>
