@@ -573,6 +573,11 @@ impl MockCap {
         state.useful_offset = state.useful_bytes();
     }
 
+    /// Stop every scripted fault, as when the outage behind them is fixed.
+    pub(super) fn clear_faults(&self) {
+        self.lock().rules.clear();
+    }
+
     pub(super) fn stats(&self) -> Stats {
         let state = self.lock();
         let is_media = |path: &str| {

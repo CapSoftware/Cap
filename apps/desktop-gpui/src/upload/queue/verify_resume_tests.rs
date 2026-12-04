@@ -484,7 +484,7 @@ fn live_authentication_failure_survives_stop_and_retries_the_same_video() {
 
 /// A full Google Drive refuses every upload URL. The live upload stops at the
 /// first refusal, and the queue keeps the recording on this computer without
-/// asking again on its own; the user retries once Drive has room.
+/// asking again on its own; once Drive has room, the user's retry verifies.
 #[test]
 fn full_google_drive_stops_the_upload_until_the_user_retries() {
     const DRIVE_FULL: &str = r#"{"error":"Your Google Drive is full. Free up space in Google Drive, then try the upload again.","code":"google_drive_storage_full"}"#;
@@ -500,7 +500,7 @@ fn full_google_drive_stops_the_upload_until_the_user_retries() {
         ])
         .await;
         scratch.sign_in(&mock.url);
-        let (project, video, _audio) = saved_instant_project(&scratch.0, &mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
         let mut state = read_state(&project).unwrap().unwrap();
         state.phase = UploadPhase::Recording;
         write_state(&project, &state).unwrap();
@@ -550,6 +550,20 @@ fn full_google_drive_stops_the_upload_until_the_user_retries() {
             std::fs::read(project.join("content/output.mp4")).unwrap(),
             SAMPLE_MP4
         );
+
+        mock.clear_faults();
+        mock.new_session();
+        crate::auth::reset_shared_api_client();
+        let mut state = state;
+        state.phase = UploadPhase::Pending;
+        state.attempt_count = 0;
+        state.last_error = None;
+        write_state(&project, &state).unwrap();
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
+        assert_eq!(mock.count("GET", "/api/desktop/video/create"), 0);
     });
 }
 
