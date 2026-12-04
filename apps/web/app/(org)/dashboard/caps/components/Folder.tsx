@@ -13,6 +13,7 @@ import {
 	moveVideoToFolder,
 } from "@/actions/folders/moveVideoToFolder";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { capCountLabel } from "@/lib/cap-kind";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {
 	CAP_DRAG_TYPE,
@@ -555,7 +556,9 @@ const FolderCard = ({
 								"text-sm truncate text-gray-10 w-fit",
 								isList && "tabular-nums",
 							)}
-						>{`${videoCount} ${videoCount === 1 ? "video" : "videos"}`}</p>
+						>
+							{capCountLabel(videoCount)}
+						</p>
 						{publicEnabled && !isList && (
 							<span className="inline-flex gap-1 items-center text-[11px] font-medium text-blue-9">
 								<FontAwesomeIcon icon={faGlobe} className="size-2.5" />
