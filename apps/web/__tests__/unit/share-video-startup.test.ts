@@ -6,6 +6,10 @@ import { ShareVideo } from "@/app/s/[videoId]/_components/ShareVideo";
 const playerCalls = vi.hoisted(() => ({
 	cap: [] as Array<string | undefined>,
 	hls: [] as Array<string | undefined>,
+	captionHandlers: [] as Array<{
+		onCaptionsShown?: () => void;
+		onCaptionLanguageChange?: (language: string) => void;
+	}>,
 }));
 const transcriptCalls = vi.hoisted(
 	() =>
@@ -74,12 +78,25 @@ vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 		isTranslating: false,
 		captionFetchesReady: captionState.captionFetchesReady,
 		markCaptionFetchesReady: captionState.markCaptionFetchesReady,
+		setSelectedLanguage: vi.fn(),
 	}),
 }));
 
 vi.mock("@/app/s/[videoId]/_components/CapVideoPlayer", () => ({
-	CapVideoPlayer: ({ videoSrc }: { videoSrc?: string }) => {
+	CapVideoPlayer: ({
+		videoSrc,
+		onCaptionsShown,
+		onCaptionLanguageChange,
+	}: {
+		videoSrc?: string;
+		onCaptionsShown?: () => void;
+		onCaptionLanguageChange?: (language: string) => void;
+	}) => {
 		playerCalls.cap.push(videoSrc);
+		playerCalls.captionHandlers.push({
+			onCaptionsShown,
+			onCaptionLanguageChange,
+		});
 		return createElement("video", { "data-player": "mp4" });
 	},
 }));
@@ -125,8 +142,10 @@ async function render(props: ShareVideoProps) {
 beforeEach(() => {
 	playerCalls.cap.length = 0;
 	playerCalls.hls.length = 0;
+	playerCalls.captionHandlers.length = 0;
 	transcriptCalls.length = 0;
 	captionState.captionFetchesReady = false;
+	captionState.markCaptionFetchesReady.mockClear();
 });
 
 describe("share video player dispatch", () => {
@@ -190,5 +209,23 @@ describe("share video caption startup", () => {
 		});
 
 		expect(transcriptCalls).toEqual([{ status: "COMPLETE", enabled: false }]);
+	});
+
+	it("opens caption fetches as soon as the viewer turns captions on", async () => {
+		await render({
+			...props({ transcriptionStatus: "COMPLETE" }),
+			captionsInitiallyOff: true,
+		});
+		const handlers = playerCalls.captionHandlers[0];
+		expect(captionState.markCaptionFetchesReady).not.toHaveBeenCalled();
+
+		handlers?.onCaptionsShown?.();
+		expect(captionState.markCaptionFetchesReady).toHaveBeenCalledTimes(1);
+
+		handlers?.onCaptionLanguageChange?.("off");
+		expect(captionState.markCaptionFetchesReady).toHaveBeenCalledTimes(1);
+
+		handlers?.onCaptionLanguageChange?.("es");
+		expect(captionState.markCaptionFetchesReady).toHaveBeenCalledTimes(2);
 	});
 });

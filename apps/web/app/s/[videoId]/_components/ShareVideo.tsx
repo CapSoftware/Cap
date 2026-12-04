@@ -197,6 +197,7 @@ export const ShareVideo = forwardRef<
 		}, [playback, captionContext.markCaptionFetchesReady]);
 
 		const handleCaptionLanguageChange = (language: string) => {
+			if (language !== "off") captionContext.markCaptionFetchesReady();
 			captionContext.setSelectedLanguage(language as CaptionLanguage);
 		};
 
@@ -649,6 +650,7 @@ export const ShareVideo = forwardRef<
 							onSeek={handleSeek}
 							captionLanguage={captionContext.selectedLanguage}
 							onCaptionLanguageChange={handleCaptionLanguageChange}
+							onCaptionsShown={captionContext.markCaptionFetchesReady}
 							availableCaptions={captionContext.availableTranslations}
 							isCaptionLoading={captionContext.isTranslating}
 							hasCaptions={
@@ -687,6 +689,7 @@ export const ShareVideo = forwardRef<
 							}
 							captionLanguage={captionContext.selectedLanguage}
 							onCaptionLanguageChange={handleCaptionLanguageChange}
+							onCaptionsShown={captionContext.markCaptionFetchesReady}
 							availableCaptions={captionContext.availableTranslations}
 							isCaptionLoading={captionContext.isTranslating}
 							hasCaptions={
