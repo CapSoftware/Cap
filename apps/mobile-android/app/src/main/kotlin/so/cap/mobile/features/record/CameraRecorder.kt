@@ -29,6 +29,8 @@ class CameraRecorder(
     private var rotation = 0
     private var writer: SegmentWriter? = null
     private var microphone: MicrophoneCapture? = null
+    private var microphoneOn = true
+    private var paused = false
     private var pending = 0
     private var released = false
 
@@ -44,6 +46,8 @@ class CameraRecorder(
             }
             is RecorderCommand.Start -> start(command.job)
             RecorderCommand.Stop -> stop()
+            is RecorderCommand.SetPaused -> setPaused(command.paused)
+            is RecorderCommand.SetMicrophone -> setMicrophone(command.enabled)
             RecorderCommand.Cancel -> cancel()
         }
     }
@@ -136,7 +140,28 @@ class CameraRecorder(
         renderer.startEncoding(writer.inputSurface, job.format.width, job.format.height) {
             main.post { model.recordingFailed(SegmentWriterException.Reason.CANT_ENCODE.message) }
         }
-        if (job.hasAudio) microphone = MicrophoneCapture(writer::appendAudio).takeIf { it.start() }
+        microphoneOn = job.hasAudio
+        paused = false
+        if (job.hasAudio) {
+            microphone =
+                MicrophoneCapture { pcm, timeUs ->
+                    if (!microphoneOn) pcm.fill(0)
+                    writer.appendAudio(pcm, timeUs)
+                }
+                    .takeIf { it.start() }
+        }
+    }
+
+    private fun setPaused(paused: Boolean) {
+        if (this.paused == paused) return
+        val writer = writer ?: return
+        val nowUs = CaptureClock.nowUs()
+        if (paused) writer.pause(nowUs) else writer.resume(nowUs)
+        this.paused = paused
+    }
+
+    private fun setMicrophone(enabled: Boolean) {
+        microphoneOn = enabled
     }
 
     private fun stop() {

@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -68,7 +70,6 @@ class RecorderTest {
 
     @After
     fun signOut() {
-        app.services.capture.setMode("INSTANT")
         scenario.close()
         app.services.vault.clear()
     }
@@ -90,7 +91,12 @@ class RecorderTest {
     @Test
     fun theRecorderOffersInstantModeAndTheCamera() {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
-        compose.onNode(hasText("Camera")).assertIsDisplayed()
+        compose.onNode(hasText("Studio")).assertIsDisplayed()
+        compose.onNode(hasText("Screenshot")).assertIsDisplayed()
+        compose
+            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
+            .assertIsDisplayed()
+        compose.onNode(hasText("Camera")).assertIsSelected()
         compose.onNode(hasText("Screen")).assertIsNotSelected()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
@@ -126,51 +132,55 @@ class RecorderTest {
     }
 
     @Test
-    fun screenModeExplainsHowToRecordTheScreen() {
+    fun screenModeUsesTheSameInstantRecorder() {
         compose.onNode(hasText("Screen")).performClick()
 
         compose.onNode(hasText("Screen")).assertIsSelected()
-        compose.onNode(hasText("Record your screen")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
         compose
-            .onNode(hasText("Tap record, then allow Cap to record your screen."))
+            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
             .assertIsDisplayed()
-        compose.onNode(hasText("Microphone on")).assertIsDisplayed()
         assertFalse(cameraFlipVisible())
+
         compose.onNode(hasText("Camera")).performClick()
         awaitCamera()
         assertTrue(cameraFlipVisible())
     }
 
     @Test
-    fun theScreenInstructionsEndAboveTheModePicker() {
-        compose.onNode(hasText("Screen")).performClick()
-
-        val lastStep =
-            compose
-                .onNode(hasText("Stop from the notification. Your link is ready straight away."))
-                .getBoundsInRoot()
-        val picker = compose.onNode(hasText("Camera")).getBoundsInRoot()
-        assertTrue("$lastStep overlaps $picker", lastStep.bottom <= picker.top)
-    }
-
-    @Test
-    fun choosingStudioShowsItsOwnControlsAndIsRememberedNextTime() {
+    fun studioModeIsPartOfTheDial() {
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
         compose.onNode(hasContentDescription("Studio Mode")).assertIsSelected()
-        compose.onNode(hasText("Camera on")).assertIsDisplayed()
-        compose.onNode(hasText("Camera")).assertDoesNotExist()
+        compose
+            .onNode(
+                hasText(
+                    "Screen, camera and voice on separate tracks. Edit before anything uploads."
+                )
+            )
+            .assertIsDisplayed()
+        compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
 
-        compose.onNode(hasContentDescription("Close")).performClick()
-        compose.onNode(hasText("Record") and isSelectable()).performClick()
-
-        compose.onNode(hasContentDescription("Studio Mode")).assertIsSelected()
+        compose.onNode(hasContentDescription("Instant Mode")).performClick()
+        compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
     }
 
     @Test
-    fun theRecorderShowsLightStatusBarIconsAndRestoresThemOnClose() {
+    fun screenshotModeStaysUnavailableInTheStudioLayer() {
+        compose
+            .onNode(hasContentDescription("Screenshot Mode"))
+            .assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
+            )
+            .performClick()
+
+        compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
+    }
+
+    @Test
+    fun theRecorderMatchesItsStatusBarIconsToTheThemeAndRestoresThemOnClose() {
         compose.waitForIdle()
-        assertFalse(lightStatusBarIcons())
+        assertEquals(!darkTheme(), lightStatusBarIcons())
 
         compose.onNode(hasContentDescription("Close")).performClick()
         compose.waitForIdle()

@@ -227,6 +227,43 @@ class RecordModelTest {
     }
 
     @Test
+    fun pausingACameraRecordingFreezesItsClockAndResumesTheWriter() {
+        val world = world()
+        world.record()
+
+        time += 2.seconds
+        world.model.toggleRecordingPause()
+        var recording = world.model.phase as RecordPhase.Recording
+        assertTrue(recording.paused)
+        assertEquals(RecorderCommand.SetPaused(true), commands.last())
+        assertEquals(2.seconds, recording.elapsedNow())
+
+        time += 3.seconds
+        assertEquals(2.seconds, recording.elapsedNow())
+        world.model.toggleRecordingPause()
+        recording = world.model.phase as RecordPhase.Recording
+        assertFalse(recording.paused)
+        assertEquals(RecorderCommand.SetPaused(false), commands.last())
+
+        time += 1.seconds
+        assertEquals(3.seconds, recording.elapsedNow())
+    }
+
+    @Test
+    fun theMicrophoneCanBeMutedAndRestoredDuringACameraRecording() {
+        val world = world()
+        world.record()
+
+        world.model.toggleScreenMicrophone()
+        assertFalse(world.model.screenMicrophone)
+        assertEquals(RecorderCommand.SetMicrophone(false), commands.last())
+
+        world.model.toggleScreenMicrophone()
+        assertTrue(world.model.screenMicrophone)
+        assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
+    }
+
+    @Test
     fun recordingUsesTheSavedCameraQualityAndFrameRate() {
         val world =
             world(
