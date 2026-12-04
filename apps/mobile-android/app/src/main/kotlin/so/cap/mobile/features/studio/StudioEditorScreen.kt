@@ -68,14 +68,20 @@ fun StudioEditorScreen(
     onClose: () -> Unit,
     onSuggestZooms: () -> Unit,
     onExport: () -> Unit,
+    export: StudioExportModel,
+    exportContent: @Composable (Modifier) -> Unit,
     camera: (@Composable (Modifier) -> Unit)?,
     screen: @Composable (Modifier) -> Unit,
 ) {
-    val panelOpen = model.tool != null
+    val exportOpen = export.isOpen
+    val exporting = export.stage == StudioExportModel.Stage.EXPORTING
+    val panelOpen = model.tool != null || exportOpen
     val clipSelected = model.selectedClip != null
     BackHandler {
         when {
-            panelOpen -> model.closePanel()
+            exportOpen && exporting -> export.cancel()
+            exportOpen -> export.dismiss()
+            model.tool != null -> model.closePanel()
             clipSelected -> model.clearSelection()
             else -> onClose()
         }
@@ -94,10 +100,23 @@ fun StudioEditorScreen(
                     animationSpec = CapMotion.panel(),
                     label = "studio preview panel scale",
                 )
-            StudioTopBar(model, onClose, onExport, Modifier.align(Alignment.TopCenter))
+            val previewOpacity by
+                animateFloatAsState(
+                    targetValue = if (exporting) 0.45f else 1f,
+                    animationSpec = CapMotion.colour(),
+                    label = "studio preview export opacity",
+                )
+            StudioTopBar(
+                model,
+                onClose,
+                onExport,
+                editingVisible = !export.outputOpen,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
             PreviewFrame(
                 model = model,
                 scale = previewScale,
+                opacity = previewOpacity,
                 width = (194f * designScale).dp,
                 height = (344f * designScale).dp,
                 camera = camera,
@@ -131,19 +150,35 @@ fun StudioEditorScreen(
                     animationSpec = CapMotion.panel(),
                     label = "studio timeline height",
                 )
-            StudioTimeline(
-                model = model,
-                filmstrip = filmstrip,
-                aspect = projectAspect(model),
-                big = !panelOpen,
-                modifier =
+            if (!exportOpen) {
+                StudioTimeline(
+                    model = model,
+                    filmstrip = filmstrip,
+                    aspect = projectAspect(model),
+                    big = !panelOpen,
+                    modifier =
+                        Modifier.align(Alignment.TopStart)
+                            .padding(horizontal = 24.dp)
+                            .offset {
+                                androidx.compose.ui.unit.IntOffset(0, timelineTop.roundToPx())
+                            }
+                            .fillMaxWidth()
+                            .height(timelineHeight),
+                )
+            }
+            if (exportOpen) {
+                Box(
                     Modifier.align(Alignment.TopStart)
-                        .padding(horizontal = 24.dp)
-                        .offset { androidx.compose.ui.unit.IntOffset(0, timelineTop.roundToPx()) }
+                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
                         .fillMaxWidth()
-                        .height(timelineHeight),
-            )
-            if (panelOpen) {
+                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .testTag("studio-export-panel")
+                ) {
+                    exportContent(Modifier.fillMaxWidth())
+                }
+            } else if (panelOpen) {
                 Box(
                     Modifier.align(Alignment.TopStart)
                         .offset(y = maxHeight * PANEL_TOP_FRACTION)
@@ -185,6 +220,7 @@ private fun StudioTopBar(
     model: StudioEditorModel,
     onClose: () -> Unit,
     onExport: () -> Unit,
+    editingVisible: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -200,15 +236,17 @@ private fun StudioTopBar(
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BarIcon(R.drawable.ic_cap_undo, R.string.studio_undo, model.canUndo, model::undo)
-            BarIcon(R.drawable.ic_cap_redo, R.string.studio_redo, model.canRedo, model::redo)
-            CapPrimaryButton(
-                onClick = onExport,
-                modifier = Modifier.padding(start = 8.dp).testTag("studio-export"),
-                height = 44.dp,
-            ) {
-                Text(stringResource(R.string.studio_export), style = CapType.bodyStrong)
+        if (editingVisible) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BarIcon(R.drawable.ic_cap_undo, R.string.studio_undo, model.canUndo, model::undo)
+                BarIcon(R.drawable.ic_cap_redo, R.string.studio_redo, model.canRedo, model::redo)
+                CapPrimaryButton(
+                    onClick = onExport,
+                    modifier = Modifier.padding(start = 8.dp).testTag("studio-export"),
+                    height = 44.dp,
+                ) {
+                    Text(stringResource(R.string.studio_export), style = CapType.bodyStrong)
+                }
             }
         }
     }
@@ -236,6 +274,7 @@ private fun BarIcon(
 private fun PreviewFrame(
     model: StudioEditorModel,
     scale: Float,
+    opacity: Float,
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
     camera: (@Composable (Modifier) -> Unit)?,
@@ -250,6 +289,7 @@ private fun PreviewFrame(
             Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = opacity
                 transformOrigin = TransformOrigin(0.5f, 0f)
             }
         ) {
