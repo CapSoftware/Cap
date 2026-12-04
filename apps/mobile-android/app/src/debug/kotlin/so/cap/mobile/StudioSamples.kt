@@ -37,6 +37,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import so.cap.kit.AspectRatio
 import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
@@ -78,6 +79,8 @@ fun sampleStudioProject(): StudioProject =
                 microphone = true,
                 insets = listOf(InsetSpan(0.0, SampleInsets, SampleBarColor)),
             ),
+        clips = listOf(EditRange(0.0, 18.0), EditRange(18.0, 32.0), EditRange(32.0, 42.0)),
+        aspectRatio = AspectRatio.VERTICAL,
     )
 
 val SampleInsets = ScreenInsets(1080, 2340, 110, listOf(InsetRect(510, 25, 570, 85)))
