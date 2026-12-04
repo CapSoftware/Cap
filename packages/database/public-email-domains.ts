@@ -210,10 +210,12 @@ export function isInstitutionDomain(domain: string) {
 }
 
 export function storedEmailDomain(email: string) {
-	return email
-		.slice(email.lastIndexOf("@") + 1)
-		.replace(/^ +| +$/g, "")
-		.toLowerCase();
+	const domain = email.slice(email.lastIndexOf("@") + 1);
+	let start = 0;
+	let end = domain.length;
+	while (start < end && domain[start] === " ") start++;
+	while (end > start && domain[end - 1] === " ") end--;
+	return domain.slice(start, end).toLowerCase();
 }
 
 export function workEmailDomain(domain: string) {
