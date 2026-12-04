@@ -303,6 +303,7 @@ impl DisplayLayer {
             src_h,
             uniforms.crop_bounds,
             uniforms.target_size,
+            [uniforms.target_bounds[0], uniforms.target_bounds[1]],
             self.preview_scale_blocked(uniforms),
         );
         self.yuv_converter
@@ -342,6 +343,7 @@ impl DisplayLayer {
             uniforms.crop_bounds[2] * scale_x,
             uniforms.crop_bounds[3] * scale_y,
         ];
+        uniforms.source_size = [src_w as f32, src_h as f32];
         uniforms.frame_size = [width as f32, height as f32];
         uniforms
     }

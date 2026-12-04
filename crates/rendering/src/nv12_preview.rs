@@ -22,6 +22,7 @@ pub(crate) fn preview_nv12_output_size(
     src_h: u32,
     crop_bounds: [f32; 4],
     target_size: [f32; 2],
+    target_origin: [f32; 2],
     blocked: bool,
 ) -> (u32, u32) {
     if blocked || src_w < 2 || src_h < 2 {
@@ -63,6 +64,18 @@ pub(crate) fn preview_nv12_output_size(
     if u64::from(out_w) * u64::from(out_h) >= u64::from(src_w) * u64::from(src_h) {
         return (src_w, src_h);
     }
+    let aligned = |axis: usize, src: u32, out: u32| {
+        let origin = f64::from(crop_bounds[axis]) * f64::from(out);
+        let span =
+            (f64::from(crop_bounds[axis + 2]) - f64::from(crop_bounds[axis])) * f64::from(out);
+        target_origin[axis].fract() == 0.0
+            && target_size[axis].fract() == 0.0
+            && origin % f64::from(src) == 0.0
+            && span == f64::from(target_size[axis]) * f64::from(src)
+    };
+    if !aligned(0, src_w, out_w) || !aligned(1, src_h, out_h) {
+        return (src_w, src_h);
+    }
     (out_w, out_h)
 }
 
@@ -90,6 +103,18 @@ pub(crate) fn nv12_to_rgba_scaled(
         "preview rgba buffer is {len}, need {needed}",
         len = output.len()
     );
+    if y_stride < src_w
+        || u64::from(uv_stride) < 2 * u64::from(src_w.div_ceil(2))
+        || u64::from(y_stride) * u64::from(src_h) > y_data.len() as u64
+        || u64::from(uv_stride) * u64::from(src_h.div_ceil(2)) > uv_data.len() as u64
+    {
+        let mut full = vec![0; src_w as usize * src_h as usize * 4];
+        crate::cpu_yuv::nv12_to_rgba_with_matrix(
+            y_data, uv_data, src_w, src_h, y_stride, uv_stride, &mut full, matrix,
+        );
+        filter_rgba_like_composite(&full, src_w, src_h, dst_w, dst_h, output);
+        return;
+    }
     let scale_x = src_w as f32 / dst_w as f32;
     let scale_y = src_h as f32 / dst_h as f32;
     for row in 0..dst_h {
@@ -110,8 +135,7 @@ pub(crate) fn nv12_to_rgba_scaled(
 
 /// The current path's filter, sampling an already converted RGBA frame the
 /// way the composite's bilinear sampler does.
-#[cfg(test)]
-pub(crate) fn filter_rgba_like_composite(
+fn filter_rgba_like_composite(
     rgba: &[u8],
     src_w: u32,
     src_h: u32,
@@ -273,12 +297,8 @@ fn convert_at(
 ) -> [f32; 3] {
     let x = px[0].clamp(0, src_w as i32 - 1) as u32;
     let y = px[1].clamp(0, src_h as i32 - 1) as u32;
-    let y_raw = f32::from(y_data[(y * y_stride + x) as usize]) / 255.0;
-    let uv_x = x / 2;
-    let uv_y = y / 2;
-    let uv_max_x = (src_w / 2).saturating_sub(1);
-    let uv_max_y = (src_h / 2).saturating_sub(1);
-    let uv_index = (uv_y.min(uv_max_y) * uv_stride + uv_x.min(uv_max_x) * 2) as usize;
+    let y_raw = f32::from(y_data[y as usize * y_stride as usize + x as usize]) / 255.0;
+    let uv_index = (y / 2) as usize * uv_stride as usize + (x / 2) as usize * 2;
     let u = f32::from(uv_data[uv_index]) / 255.0 - 128.0 / 255.0;
     let v = f32::from(uv_data[uv_index + 1]) / 255.0 - 128.0 / 255.0;
     let y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
@@ -290,7 +310,6 @@ fn convert_at(
     ]
 }
 
-#[cfg(test)]
 fn bilinear_rgba(rgba: &[u8], src_w: u32, src_h: u32, px: [f32; 2]) -> [f32; 3] {
     let max_x = (src_w as f32 - 1.5).max(0.5);
     let max_y = (src_h as f32 - 1.5).max(0.5);
@@ -454,6 +473,8 @@ fn ssim_luma(reference: &[u8], candidate: &[u8], width: u32, height: u32) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composite_frame::CompositeVideoFramePipeline;
+    use wgpu::util::DeviceExt;
 
     fn full_crop(width: u32, height: u32) -> [f32; 4] {
         [0.0, 0.0, width as f32, height as f32]
@@ -463,11 +484,11 @@ mod tests {
     fn half_preview_keeps_1080p_and_scales_4k() {
         let target = [HALF_PREVIEW.0 as f32, HALF_PREVIEW.1 as f32];
         assert_eq!(
-            preview_nv12_output_size(1920, 1080, full_crop(1920, 1080), target, false),
+            preview_nv12_output_size(1920, 1080, full_crop(1920, 1080), target, [0.0; 2], false),
             (1920, 1080)
         );
         assert_eq!(
-            preview_nv12_output_size(3840, 2160, full_crop(3840, 2160), target, false),
+            preview_nv12_output_size(3840, 2160, full_crop(3840, 2160), target, [0.0; 2], false),
             HALF_PREVIEW
         );
         let full_groups = (3840u32.div_ceil(8)) * (2160u32.div_ceil(8));
@@ -479,22 +500,71 @@ mod tests {
     }
 
     #[test]
+    fn preview_requires_pixel_aligned_crop_and_target() {
+        let size = |left, width, x| {
+            preview_nv12_output_size(
+                384,
+                192,
+                [left, 0.0, left + width, 192.0],
+                [64.0, 48.0],
+                [x, 0.0],
+                false,
+            )
+        };
+        assert_eq!(size(4.0, 256.0, -2.0), (96, 48));
+        assert_eq!(size(1.0, 256.0, -2.0), (384, 192));
+        assert_eq!(size(4.0, 256.0, -2.5), (384, 192));
+        assert_eq!(size(0.0, 255.0, 0.0), (384, 192));
+    }
+
+    #[test]
     fn full_res_zoom_blur_and_near_one_to_one_stay_full_size() {
         let target = [HALF_PREVIEW.0 as f32, HALF_PREVIEW.1 as f32];
         assert_eq!(
-            preview_nv12_output_size(1920, 1080, full_crop(1920, 1080), [1920.0, 1080.0], false),
+            preview_nv12_output_size(
+                1920,
+                1080,
+                full_crop(1920, 1080),
+                [1920.0, 1080.0],
+                [0.0; 2],
+                false
+            ),
             (1920, 1080)
         );
         // A 1:1 zoom of a 1248-wide crop drawn at the Half preview.
         let crop = [0.0, 0.0, target[0], target[1]];
         assert_eq!(
-            preview_nv12_output_size(3840, 2160, crop, target, false),
+            preview_nv12_output_size(3840, 2160, crop, target, [0.0; 2], false),
             (3840, 2160)
         );
         assert_eq!(
-            preview_nv12_output_size(3840, 2160, full_crop(3840, 2160), target, true),
+            preview_nv12_output_size(3840, 2160, full_crop(3840, 2160), target, [0.0; 2], true),
             (3840, 2160)
         );
+    }
+
+    #[test]
+    fn truncated_planes_use_full_cpu_conversion() {
+        let y = [160; 25];
+        let uv = [192; 18];
+        for (y, uv) in [(&y[..24], &uv[..]), (&y[..], &uv[..17])] {
+            let mut full = [0; 100];
+            crate::cpu_yuv::nv12_to_rgba_with_matrix(
+                y,
+                uv,
+                5,
+                5,
+                5,
+                6,
+                &mut full,
+                YuvMatrix::Bt709,
+            );
+            let mut expected = [0; 16];
+            filter_rgba_like_composite(&full, 5, 5, 2, 2, &mut expected);
+            let mut preview = [0; 16];
+            nv12_to_rgba_scaled(y, uv, 5, 5, 5, 6, 2, 2, &mut preview, YuvMatrix::Bt709);
+            assert_eq!(preview, expected);
+        }
     }
 
     #[test]
@@ -541,7 +611,7 @@ mod tests {
             eprintln!("no wgpu adapter, skipping NV12 preview image comparison");
             return;
         };
-        eprintln!("NV12 preview comparison adapter: {}", gpu.name);
+        eprintln!("NV12 preview comparison adapter: {}", gpu.info.name);
         let pipeline = crate::composite_frame::CompositeVideoFramePipeline::new(&gpu.device);
         let mut converter = crate::yuv_converter::YuvToRgbaConverter::new(&gpu.device);
         converter.set_matrix(YuvMatrix::Bt709);
@@ -552,44 +622,36 @@ mod tests {
             converter
                 .convert_nv12(&gpu.device, &gpu.queue, &y, &uv, src_w, src_h, src_w, src_w)
                 .expect("full convert");
-            let full_tex = copy_region(
-                &gpu,
-                converter.output_texture().expect("output"),
-                src_w,
-                src_h,
-            );
-            let current = composite(
-                &gpu,
-                &pipeline,
-                &full_tex,
-                dst_w,
-                dst_h,
-                [0.0, 0.0, src_w as f32, src_h as f32],
-                [src_w as f32, src_h as f32],
-            );
+            let output = composite_target(&gpu, dst_w, dst_h);
+            let draw = |converter: &crate::yuv_converter::YuvToRgbaConverter, w, h| {
+                let frame = CompositeVideoFramePipeline::create_frame_texture(&gpu.device, w, h);
+                copy_region(&gpu, converter.output_texture().unwrap(), &frame);
+                composite(
+                    &gpu,
+                    &pipeline,
+                    &frame,
+                    &output,
+                    [src_w as f32, src_h as f32],
+                );
+                read_region(&gpu, &output, dst_w, dst_h)
+            };
+            let current = draw(&converter, src_w, src_h);
             converter.set_preview_dst(Some((dst_w, dst_h)));
             converter
                 .convert_nv12(&gpu.device, &gpu.queue, &y, &uv, src_w, src_h, src_w, src_w)
                 .expect("preview convert");
-            let preview_tex = copy_region(
-                &gpu,
-                converter.output_texture().expect("output"),
-                dst_w,
-                dst_h,
-            );
-            let preview = composite(
-                &gpu,
-                &pipeline,
-                &preview_tex,
-                dst_w,
-                dst_h,
-                [0.0, 0.0, dst_w as f32, dst_h as f32],
-                [dst_w as f32, dst_h as f32],
-            );
+            let preview = draw(&converter, dst_w, dst_h);
             let (current_in, w, h) = interior(&current, dst_w, dst_h, 4);
             let (preview_in, _, _) = interior(&preview, dst_w, dst_h, 4);
             let delta = compare_rgba(&current_in, &preview_in, w, h);
             let full = compare_rgba(&current, &preview, dst_w, dst_h);
+            if src_w == 3840 {
+                assert!(
+                    full.max_abs <= 3,
+                    "4k including edges: max {}",
+                    full.max_abs
+                );
+            }
             eprintln!(
                 "{label} gpu preview vs full composite: interior psnr={:.2} ssim={:.4} max={} full psnr={:.2} max={}",
                 delta.psnr, delta.ssim, delta.max_abs, full.psnr, full.max_abs
@@ -602,6 +664,86 @@ mod tests {
                 delta.max_abs
             );
         }
+    }
+
+    fn parent_full_conversion(gpu: &Gpu, width: u32, height: u32, y: &[u8], uv: &[u8]) -> Vec<u8> {
+        let descriptor = |width, height, format, usage| wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        };
+        let plane = |width, height, format, bytes: &[u8]| {
+            gpu.device
+                .create_texture_with_data(
+                    &gpu.queue,
+                    &descriptor(width, height, format, wgpu::TextureUsages::TEXTURE_BINDING),
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    bytes,
+                )
+                .create_view(&Default::default())
+        };
+        let y = plane(width, height, wgpu::TextureFormat::R8Unorm, y);
+        let uv = plane(
+            width.div_ceil(2),
+            height.div_ceil(2),
+            wgpu::TextureFormat::Rg8Unorm,
+            uv,
+        );
+        let output = gpu.device.create_texture(&descriptor(
+            width,
+            height,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        ));
+        let view = output.create_view(&Default::default());
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::include_wgsl!("tests/nv12_full_reference.wgsl"));
+        let pipeline = gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[
+                        ("RV", 1.792741),
+                        ("GU", 0.213249),
+                        ("GV", 0.532909),
+                        ("BU", 2.112402),
+                    ],
+                    ..Default::default()
+                },
+                cache: None,
+            });
+        let entries = [(0, &y), (1, &uv), (2, &view)].map(|(binding, view)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        let bindings = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        read_region(gpu, &output, width, height)
     }
 
     #[test]
@@ -635,7 +777,8 @@ mod tests {
                 width,
             )
             .unwrap();
-        let baseline = read(&converter, &gpu);
+        let baseline = parent_full_conversion(&gpu, width, height, &y, &uv);
+        assert_eq!(read(&converter, &gpu), baseline);
         converter.set_preview_dst(Some((width, height)));
         converter
             .convert_nv12(
@@ -680,7 +823,7 @@ mod tests {
     }
 
     /// Warmup 5, n=31, median. Ignored so a normal test run stays a correctness
-    /// check. `cargo test -p cap-rendering --release nv12_preview_convert_bench -- --ignored --exact`
+    /// check. `cargo test -p cap-rendering --release nv12_preview::tests::nv12_preview_convert_bench -- --ignored --exact`
     #[test]
     #[ignore]
     fn nv12_preview_convert_bench() {
@@ -688,10 +831,10 @@ mod tests {
             eprintln!("no wgpu adapter, no NV12 preview timing");
             return;
         };
-        eprintln!("NV12 preview bench adapter: {}", gpu.name);
+        eprintln!("NV12 preview bench adapter: {}", gpu.info.name);
         let mut converter = crate::yuv_converter::YuvToRgbaConverter::new(&gpu.device);
         converter.set_matrix(YuvMatrix::Bt709);
-        let pipeline = crate::composite_frame::CompositeVideoFramePipeline::new(&gpu.device);
+        let pipeline = CompositeVideoFramePipeline::new_for_editor(&gpu.device, &gpu.info);
         bench_source(&gpu, &mut converter, &pipeline, 1920, 1080, "1080p");
         bench_source(&gpu, &mut converter, &pipeline, 3840, 2160, "4k");
     }
@@ -706,22 +849,59 @@ mod tests {
     ) {
         let (y, uv) = patterned_nv12(src_w, src_h);
         let (dst_w, dst_h) = HALF_PREVIEW;
-        let full_groups = src_w.div_ceil(8) * src_h.div_ceil(8);
-        let preview_groups = dst_w.div_ceil(8) * dst_h.div_ceil(8);
-        eprintln!(
-            "{label} workgroups {full_groups} vs Half preview {preview_groups} ({:.2}x fewer)",
-            full_groups as f64 / preview_groups as f64
+        let selected = preview_nv12_output_size(
+            src_w,
+            src_h,
+            full_crop(src_w, src_h),
+            [dst_w as f32, dst_h as f32],
+            [0.0; 2],
+            crate::composite_frame::editor_plain_pipeline_enabled(&gpu.info),
         );
-        let mut samples = |preview: Option<(u32, u32)>| -> f64 {
+        let preview = (selected != (src_w, src_h)).then_some(selected);
+        let cpu = crate::is_software_wgpu_adapter(&gpu.info);
+        let backend = if cpu { "CPU" } else { "GPU" };
+        eprintln!(
+            "{label} editor selected {backend} conversion at {}x{}",
+            selected.0, selected.1
+        );
+        let output = composite_target(gpu, dst_w, dst_h);
+        let mut samples = |preview: Option<(u32, u32)>, draw: bool| -> f64 {
             converter.set_preview_dst(preview);
+            let (w, h) = converter.output_extent(src_w, src_h);
+            let frame = CompositeVideoFramePipeline::create_frame_texture(&gpu.device, w, h);
             let mut once = || {
                 let start = std::time::Instant::now();
-                converter
-                    .convert_nv12(&gpu.device, &gpu.queue, &y, &uv, src_w, src_h, src_w, src_w)
-                    .unwrap();
+                if cpu {
+                    converter.convert_nv12_cpu(
+                        &gpu.device,
+                        &gpu.queue,
+                        &y,
+                        &uv,
+                        src_w,
+                        src_h,
+                        src_w,
+                        src_w,
+                    )
+                } else {
+                    converter.convert_nv12(
+                        &gpu.device,
+                        &gpu.queue,
+                        &y,
+                        &uv,
+                        src_w,
+                        src_h,
+                        src_w,
+                        src_w,
+                    )
+                }
+                .unwrap();
+                if draw {
+                    copy_region(gpu, converter.output_texture().unwrap(), &frame);
+                    composite(gpu, pipeline, &frame, &output, [src_w as f32, src_h as f32]);
+                }
                 gpu.device
                     .poll(wgpu::PollType::Wait)
-                    .expect("wait for convert");
+                    .expect("wait for frame");
                 start.elapsed()
             };
             for _ in 0..5 {
@@ -734,56 +914,17 @@ mod tests {
             times.sort();
             times[15].as_secs_f64() * 1_000.0
         };
-        let full_ms = samples(None);
-        let preview_ms = samples(Some((dst_w, dst_h)));
+        let full_ms = samples(None, false);
+        let preview_ms = samples(preview, false);
         eprintln!(
             "{label} convert median n=31 warmup=5: full {full_ms:.3} ms, preview {preview_ms:.3} ms, speedup {:.2}x",
             full_ms / preview_ms
         );
 
-        let mut frame = |preview_size: bool| -> f64 {
-            converter.set_preview_dst(preview_size.then_some((dst_w, dst_h)));
-            let mut once = || {
-                let start = std::time::Instant::now();
-                converter
-                    .convert_nv12(&gpu.device, &gpu.queue, &y, &uv, src_w, src_h, src_w, src_w)
-                    .unwrap();
-                let (frame_w, frame_h, crop, frame_size) = if preview_size {
-                    (
-                        dst_w,
-                        dst_h,
-                        [0.0, 0.0, dst_w as f32, dst_h as f32],
-                        [dst_w as f32, dst_h as f32],
-                    )
-                } else {
-                    (
-                        src_w,
-                        src_h,
-                        [0.0, 0.0, src_w as f32, src_h as f32],
-                        [src_w as f32, src_h as f32],
-                    )
-                };
-                let texture = copy_region(
-                    gpu,
-                    converter.output_texture().expect("output"),
-                    frame_w,
-                    frame_h,
-                );
-                let _pixels = composite(gpu, pipeline, &texture, dst_w, dst_h, crop, frame_size);
-                start.elapsed()
-            };
-            for _ in 0..5 {
-                let _elapsed = once();
-            }
-            let mut times = Vec::with_capacity(31);
-            for _ in 0..31 {
-                times.push(once());
-            }
-            times.sort();
-            times[15].as_secs_f64() * 1_000.0
-        };
-        let full_frame_ms = frame(false);
-        let preview_frame_ms = frame(true);
+        let full_frame_ms = samples(None, true);
+        let preview_frame_ms = samples(preview, true);
+        let pixels = read_region(gpu, &output, dst_w, dst_h);
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 0 && p[3] == 255));
         eprintln!(
             "{label} convert+composite median n=31 warmup=5: full {full_frame_ms:.3} ms, preview {preview_frame_ms:.3} ms, speedup {:.2}x",
             full_frame_ms / preview_frame_ms
@@ -793,7 +934,7 @@ mod tests {
     struct Gpu {
         device: wgpu::Device,
         queue: wgpu::Queue,
-        name: String,
+        info: wgpu::AdapterInfo,
     }
 
     fn gpu_device(force_fallback: bool) -> Option<Gpu> {
@@ -810,77 +951,44 @@ mod tests {
         Some(Gpu {
             device,
             queue,
-            name: format!("{:?} {} ({:?})", info.backend, info.name, info.device_type),
+            info,
         })
     }
 
-    fn copy_region(gpu: &Gpu, source: &wgpu::Texture, width: u32, height: u32) -> wgpu::Texture {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("NV12 preview comparison frame"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+    fn copy_region(gpu: &Gpu, source: &wgpu::Texture, texture: &wgpu::Texture) {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(
             source.as_image_copy(),
             texture.as_image_copy(),
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            texture.size(),
         );
         gpu.queue.submit([encoder.finish()]);
-        texture
     }
 
     fn composite(
         gpu: &Gpu,
         pipeline: &crate::composite_frame::CompositeVideoFramePipeline,
         frame: &wgpu::Texture,
-        out_w: u32,
-        out_h: u32,
-        crop: [f32; 4],
-        frame_size: [f32; 2],
-    ) -> Vec<u8> {
+        output: &wgpu::Texture,
+        source_size: [f32; 2],
+    ) {
         use crate::composite_frame::CompositeVideoFrameUniforms;
+        let (out_w, out_h) = (output.width(), output.height());
         let uniforms = CompositeVideoFrameUniforms {
             output_size: [out_w as f32, out_h as f32],
-            frame_size,
-            crop_bounds: crop,
+            frame_size: [frame.width() as f32, frame.height() as f32],
+            source_size,
+            crop_bounds: full_crop(frame.width(), frame.height()),
             target_bounds: [0.0, 0.0, out_w as f32, out_h as f32],
             target_size: [out_w as f32, out_h as f32],
             rounding_px: 0.0,
             corner_radii: [0.0; 4],
             opacity: 1.0,
             ..Default::default()
-        }
-        .to_buffer(&gpu.device);
+        };
+        let buffer = uniforms.to_buffer(&gpu.device);
         let frame_view = frame.create_view(&Default::default());
-        let bind_group = pipeline.bind_group(&gpu.device, &uniforms, &frame_view);
-        let output = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: out_w,
-                height: out_h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let bind_group = pipeline.bind_group(&gpu.device, &buffer, &frame_view);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let view = output.create_view(&Default::default());
@@ -898,12 +1006,28 @@ mod tests {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(pipeline.render_pipeline());
+            pass.set_pipeline(pipeline.pipeline_for(&uniforms));
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([encoder.finish()]);
-        read_region(gpu, &output, out_w, out_h)
+    }
+
+    fn composite_target(gpu: &Gpu, out_w: u32, out_h: u32) -> wgpu::Texture {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: out_w,
+                height: out_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
     }
 
     fn read_region(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
