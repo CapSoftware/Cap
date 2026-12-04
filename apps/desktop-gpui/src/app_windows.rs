@@ -2198,30 +2198,51 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    crate::capture_overlay::entry_begin(request.recording_mode, cx);
+    crate::capture_overlay::prefetch_window_stacks(request.mode, request.recording_mode, cx);
+    let reopen = request.clone();
+    if crate::capture_overlay::freeze_first(
+        request.mode,
+        request.recording_mode,
+        hide_main_for_picker,
+        move |cx| open_target_overlays(reopen, cx),
+        cx,
+    ) {
+        return;
+    }
+    crate::capture_overlay::entry_mark("overlays opening", cx);
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
     }
+    crate::capture_overlay::entry_mark("overlays opened", cx);
+    hide_main_for_picker(cx);
+}
 
-    // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
-    // (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
-    // window would otherwise float above the overlays at level 100.
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
-        let main = cx.global::<AppWindows>().main;
-        // No visibility probe on Linux; keep revealing there as before.
-        let visible = cfg!(target_os = "linux")
-            || main
-                .update(cx, |_, window, _| platform::window_is_visible(window))
-                .unwrap_or(true);
-        let windows = cx.global_mut::<AppWindows>();
-        windows.main_visible_before_picker = picker_start_visibility(
-            windows.main_hidden_for_picker,
-            windows.main_visible_before_picker,
-            visible,
-        );
-        windows.main_hidden_for_picker = true;
-        hide_main_window(cx);
+/// `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
+/// (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
+/// window would otherwise float above the overlays at level 100. True when
+/// it was on screen.
+fn hide_main_for_picker(cx: &mut App) -> bool {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        return false;
     }
+    let main = cx.global::<AppWindows>().main;
+    // No visibility probe on Linux; keep revealing there as before.
+    let visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(true);
+    let windows = cx.global_mut::<AppWindows>();
+    let already_hidden = windows.main_hidden_for_picker;
+    windows.main_visible_before_picker = picker_start_visibility(
+        windows.main_hidden_for_picker,
+        windows.main_visible_before_picker,
+        visible,
+    );
+    windows.main_hidden_for_picker = true;
+    hide_main_window(cx);
+    visible && !already_hidden
 }
 
 /// The editor's record modal opening the same picker
@@ -2460,8 +2481,9 @@ pub fn dismiss_target_overlays(cx: &mut App) {
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
     let keep_hidden = crate::store::GeneralSettings::load().keep_main_hidden_on_cancel;
-    tracing::info!(hidden, was_visible, idle, keep_hidden, "picker dismissed");
-    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden) {
+    let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
+    tracing::info!(hidden, was_visible, idle, keep_hidden, screenshot, "picker dismissed");
+    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden, screenshot) {
         show_main_window(cx);
     }
 }
@@ -2480,13 +2502,27 @@ fn picker_start_visibility(
     }
 }
 
+/// A screenshot picker puts the main window back as it found it: a closed
+/// one stays closed, whatever `keepMainHiddenOnCancel` says.
 fn reveal_main_after_picker_cancel(
     hidden_for_picker: bool,
     was_visible: bool,
     idle: bool,
     keep_hidden: bool,
+    screenshot: bool,
 ) -> bool {
-    hidden_for_picker && idle && (was_visible || !keep_hidden)
+    hidden_for_picker && idle && (was_visible || !(keep_hidden || screenshot))
+}
+
+/// The level the open picker's overlays take: screenshot pickers shield the
+/// screen ([`platform::screenshot_picker_level`]); recording pickers keep
+/// theirs, above the menu bar only.
+pub(crate) fn picker_level(cx: &App) -> isize {
+    if TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot {
+        platform::screenshot_picker_level()
+    } else {
+        platform::target_overlay_level()
+    }
 }
 
 /// Drop the picker overlays under macOS's own prompts while one is asking
@@ -2499,11 +2535,7 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
         .iter()
         .map(|(_, handle)| *handle)
         .collect();
-    let level = if lowered {
-        0
-    } else {
-        platform::target_overlay_level()
-    };
+    let level = if lowered { 0 } else { picker_level(cx) };
     for handle in overlays {
         let native = handle
             .update(cx, |_, window, _| platform::native_window(window))
@@ -2520,6 +2552,7 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
 pub fn close_target_overlays(cx: &mut App) {
     close_overlay_windows(cx);
     disarm_target_selection(cx);
+    crate::capture_overlay::picker_closed(cx);
 }
 
 fn disarm_target_selection(cx: &mut App) {
@@ -3034,6 +3067,7 @@ fn open_overlay(
                 .ok()
                 .flatten();
             let (x, y) = (bounds.position().x(), bounds.position().y());
+            let level = picker_level(cx);
             cx.spawn(async move |cx| {
                 if !cx.update(|cx| {
                     cx.global::<AppWindows>()
@@ -3050,7 +3084,7 @@ fn open_overlay(
                         y,
                         width,
                         height,
-                        platform::target_overlay_level(),
+                        level,
                     );
                 }
                 handle
@@ -4926,7 +4960,7 @@ fn camera_level(cx: &App) -> isize {
     let picking = TargetSelect::global(cx).read(cx).mode.is_some()
         && !cx.global::<AppWindows>().overlays.is_empty();
     if picking {
-        platform::target_overlay_level() + 1
+        picker_level(cx) + 1
     } else {
         platform::recording_controls_level()
     }
@@ -8092,8 +8126,14 @@ pub fn screenshot_finished(
     captured: Option<PathBuf>,
     editor_choice: Option<bool>,
     rule_deletes: bool,
+    options: crate::capture_overlay::CaptureOptions,
     cx: &mut App,
 ) {
+    tracing::info!(
+        copy_to_clipboard = options.copy_to_clipboard,
+        skip_preset = options.skip_preset,
+        "screenshot finished"
+    );
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8115,7 +8155,9 @@ pub fn screenshot_finished(
         .ok();
 
     let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
-    if behaviour.copies() {
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    if behaviour.copies() || options.copy_to_clipboard {
         let copied = platform::copy_image_to_clipboard(png.clone(), cx);
         cx.spawn(async move |_| {
             if let Err(error) = copied.await {
@@ -9815,12 +9857,22 @@ mod tests {
 
     #[test]
     fn cancelling_a_picker_keeps_main_hidden_only_when_asked() {
-        assert!(reveal_main_after_picker_cancel(true, false, true, false));
-        assert!(reveal_main_after_picker_cancel(true, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, false, true, true));
-        assert!(reveal_main_after_picker_cancel(true, true, true, true));
-        assert!(!reveal_main_after_picker_cancel(false, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, false, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, false));
+        assert!(!reveal_main_after_picker_cancel(false, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, true, false, false, false));
+    }
+
+    #[test]
+    fn cancelling_a_screenshot_picker_leaves_main_as_it_was() {
+        // Closed before the picker: stays closed, with or without the setting.
+        assert!(!reveal_main_after_picker_cancel(true, false, true, false, true));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, true));
+        // Open before: comes back.
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, true));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, true));
     }
 
     #[test]

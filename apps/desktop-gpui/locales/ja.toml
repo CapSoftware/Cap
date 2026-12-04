@@ -4664,3 +4664,49 @@ editor = "エディタで開く"
 heading = "スクリーンショットの後"
 set_up = "設定"
 shortcuts = "キーボードショートカット"
+
+[capture_overlay.action]
+previous_area = "同じ範囲をもう一度"
+self_timer = "タイマー"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "前回の範囲をもう一度キャプチャ"
+previous_area_sentence = "ピッカーを開かずに前回の範囲をもう一度キャプチャします。"
+self_timer_phrase = "範囲を選んでタイマー後にキャプチャ"
+self_timer_sentence = "範囲を選ぶと、タイマー終了時にキャプチャされます。"
+
+[capture_overlay.crosshair]
+disabled = "オフ"
+always = "常に"
+hold_command = "⌘を押している間"
+hold_windows = "Winを押している間"
+hold_super = "Superを押している間"
+
+[capture_overlay.timer]
+hint_title = "タイマー"
+hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
+keys = "スペースで今すぐキャプチャ · Escでキャンセル"
+
+[capture_overlay.picker]
+idle = "ドラッグで範囲 · クリックでウインドウ"
+
+[capture_overlay.hints]
+keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
+keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · Cでコピー"
+hex_copied = "{hex}をコピーしました"
+
+[capture_overlay.settings]
+capture_title = "ピッカー"
+crosshair_title = "十字線"
+timer_label = "タイマーの長さ"
+timer_value = "{seconds}秒"
+cursor_label = "ポインタを含める"
+cursor_description = "ディスプレイとタイマーのスクリーンショットで。"
+freeze_label = "選択中は画面を固定"
+freeze_description = "範囲を選ぶ間、メニューやホバー状態をそのまま保ちます。"
+coordinates_label = "位置とサイズを表示"
+crosshair_label = "十字線"
+magnifier_label = "拡大鏡"

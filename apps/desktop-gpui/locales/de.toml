@@ -4664,3 +4664,49 @@ editor = "Im Editor öffnen"
 heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
+
+[capture_overlay.action]
+previous_area = "Gleicher Bereich erneut"
+self_timer = "Timer"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "den letzten Bereich erneut aufzunehmen"
+previous_area_sentence = "Nimmt den letzten Bereich erneut auf, ohne Auswahl."
+self_timer_phrase = "einen Bereich zu wählen und nach dem Timer aufzunehmen"
+self_timer_sentence = "Wählen Sie einen Bereich, er wird nach Ablauf des Timers aufgenommen."
+
+[capture_overlay.crosshair]
+disabled = "Aus"
+always = "Immer"
+hold_command = "Bei gedrückter ⌘-Taste"
+hold_windows = "Bei gedrückter Win-Taste"
+hold_super = "Bei gedrückter Super-Taste"
+
+[capture_overlay.timer]
+hint_title = "Timer"
+hint_body = "Nach der Auswahl wartet Cap einige Sekunden, bevor es aufnimmt."
+keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
+
+[capture_overlay.picker]
+idle = "Ziehen für einen Bereich · Fenster anklicken"
+
+[capture_overlay.hints]
+keys_mac = "⌃ halten zum Kopieren · ⇧ ohne Hintergrund · Pfeiltasten verschieben um 1 pt"
+keys = "Strg halten zum Kopieren · Umschalt ohne Hintergrund · Pfeiltasten verschieben um 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C kopiert"
+hex_copied = "{hex} kopiert"
+
+[capture_overlay.settings]
+capture_title = "Auswahl"
+crosshair_title = "Fadenkreuz"
+timer_label = "Timer-Dauer"
+timer_value = "{seconds} Sekunden"
+cursor_label = "Mauszeiger einbeziehen"
+cursor_description = "Bei Bildschirm- und Timer-Screenshots."
+freeze_label = "Bildschirm beim Auswählen einfrieren"
+freeze_description = "Hält Menüs und Hover-Zustände fest, während Sie einen Bereich wählen."
+coordinates_label = "Position und Größe zeigen"
+crosshair_label = "Fadenkreuzlinien"
+magnifier_label = "Lupe"

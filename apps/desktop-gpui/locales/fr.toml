@@ -4664,3 +4664,49 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+[capture_overlay.action]
+previous_area = "Même zone"
+self_timer = "Minuteur"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capturer à nouveau la dernière zone"
+previous_area_sentence = "Capture à nouveau la dernière zone, sans sélecteur."
+self_timer_phrase = "sélectionner une zone et la capturer à la fin du minuteur"
+self_timer_sentence = "Sélectionnez une zone, elle est capturée à la fin du minuteur."
+
+[capture_overlay.crosshair]
+disabled = "Désactivé"
+always = "Toujours"
+hold_command = "En maintenant ⌘"
+hold_windows = "En maintenant Win"
+hold_super = "En maintenant Super"
+
+[capture_overlay.timer]
+hint_title = "Minuteur"
+hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
+keys = "Espace capture maintenant · Échap annule"
+
+[capture_overlay.picker]
+idle = "Faites glisser pour une zone · cliquez sur une fenêtre"
+
+[capture_overlay.hints]
+keys_mac = "Maintenez ⌃ pour copier · ⇧ sans arrière-plan · les flèches décalent de 1 pt"
+keys = "Maintenez Ctrl pour copier · Maj sans arrière-plan · les flèches décalent de 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copie"
+hex_copied = "{hex} copié"
+
+[capture_overlay.settings]
+capture_title = "Sélecteur"
+crosshair_title = "Réticule"
+timer_label = "Durée du minuteur"
+timer_value = "{seconds} secondes"
+cursor_label = "Inclure le pointeur"
+cursor_description = "Dans les captures d’écran entier et avec minuteur."
+freeze_label = "Figer l’écran pendant la sélection"
+freeze_description = "Garde les menus et les survols immobiles pendant que vous choisissez une zone."
+coordinates_label = "Afficher la position et la taille"
+crosshair_label = "Lignes du réticule"
+magnifier_label = "Loupe"

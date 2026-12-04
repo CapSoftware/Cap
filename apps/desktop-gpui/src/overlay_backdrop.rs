@@ -134,6 +134,30 @@ pub async fn capture(
     }
 }
 
+/// `display` as it is now, in gpui's BGRA order, for a picker that has not
+/// opened yet (the frozen screen). `None` where there is no such capture.
+/// The desktop of `display` alone, as `capture_display_bgra` lays it out:
+/// the wallpaper and the desktop icons, no app windows.
+#[cfg(target_os = "macos")]
+pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+    mac::desktop_bgra(display)
+}
+
+pub async fn capture_display_bgra(
+    display: DisplayId,
+    cx: &mut AsyncApp,
+) -> Option<image::RgbaImage> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        capture_bgra(display, cx).await
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (display, cx);
+        None
+    }
+}
+
 /// The display's pixels in gpui's BGRA order. macOS hands them over in
 /// that order already; elsewhere the shared screenshot path is RGB.
 #[cfg(target_os = "macos")]
@@ -217,6 +241,98 @@ mod mac {
     pub fn display_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
         let display = scap_targets::Display::from_id(display)?;
         let image = unsafe { CGDisplayCreateImage(display.raw_handle().inner().id) };
+        unsafe { image_bgra(image) }
+    }
+
+    /// The display's desktop alone: every on-screen window below the normal
+    /// level (the wallpaper, the desktop icons, anything covering them), no
+    /// app windows and no menu bar, at the display's full size.
+    pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::CFType;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGRect {
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+            fn CGWindowListCreateImageFromArray(
+                bounds: CGRect,
+                windows: CFArrayRef,
+                options: u32,
+            ) -> CGImageRef;
+            fn CGDisplayBounds(display: u32) -> CGRect;
+            static kCGWindowNumber: CFStringRef;
+            static kCGWindowLayer: CFStringRef;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFArrayCreate(
+                allocator: *const c_void,
+                values: *const *const c_void,
+                count: isize,
+                callbacks: *const c_void,
+            ) -> CFArrayRef;
+        }
+        const ON_SCREEN_ONLY: u32 = 1 << 0;
+        const BEST_RESOLUTION: u32 = 1 << 3;
+
+        let display = scap_targets::Display::from_id(display)?;
+        let bounds = unsafe { CGDisplayBounds(display.raw_handle().inner().id) };
+        let list = unsafe {
+            let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
+            if raw.is_null() {
+                return None;
+            }
+            CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+        };
+        let (number_key, layer_key) = unsafe {
+            (
+                CFString::wrap_under_get_rule(kCGWindowNumber),
+                CFString::wrap_under_get_rule(kCGWindowLayer),
+            )
+        };
+        // Front to back, as listed; the image draws them in that order.
+        let ids: Vec<*const c_void> = list
+            .iter()
+            .filter_map(|window| {
+                let field = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i64();
+                crate::capture_overlay::is_desktop_layer(field(&layer_key)?)
+                    .then(|| field(&number_key))
+                    .flatten()
+                    .map(|number| number as usize as *const c_void)
+            })
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let image = unsafe {
+            let array = CFArrayCreate(
+                std::ptr::null(),
+                ids.as_ptr(),
+                ids.len() as isize,
+                std::ptr::null(),
+            );
+            if array.is_null() {
+                return None;
+            }
+            let array = CFArray::<CFType>::wrap_under_create_rule(array);
+            CGWindowListCreateImageFromArray(bounds, array.as_concrete_TypeRef(), BEST_RESOLUTION)
+        };
+        unsafe { image_bgra(image) }
+    }
+
+    /// A 32-bit CGImage as BGRA rows, opaque; the image is released.
+    unsafe fn image_bgra(image: CGImageRef) -> Option<image::RgbaImage> {
         if image.is_null() {
             return None;
         }

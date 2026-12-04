@@ -4664,3 +4664,49 @@ editor = "在编辑器中打开"
 heading = "截图之后"
 set_up = "设置"
 shortcuts = "键盘快捷键"
+
+[capture_overlay.action]
+previous_area = "再次截取同一区域"
+self_timer = "定时"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "再次截取上次的区域"
+previous_area_sentence = "不打开选择器，直接再次截取上次的区域。"
+self_timer_phrase = "选择区域并在定时结束后截取"
+self_timer_sentence = "选择一个区域，定时结束时截取。"
+
+[capture_overlay.crosshair]
+disabled = "关闭"
+always = "始终"
+hold_command = "按住 ⌘ 时"
+hold_windows = "按住 Win 时"
+hold_super = "按住 Super 时"
+
+[capture_overlay.timer]
+hint_title = "定时"
+hint_body = "选择后，Cap 会等待几秒再截取。"
+keys = "空格键立即截取 · Esc 取消"
+
+[capture_overlay.picker]
+idle = "拖动选择区域 · 点击选择窗口"
+
+[capture_overlay.hints]
+keys_mac = "按住 ⌃ 复制 · ⇧ 不加背景 · 方向键微移 1 pt"
+keys = "按住 Ctrl 复制 · Shift 不加背景 · 方向键微移 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · 按 C 复制"
+hex_copied = "已复制 {hex}"
+
+[capture_overlay.settings]
+capture_title = "选择器"
+crosshair_title = "十字线"
+timer_label = "定时时长"
+timer_value = "{seconds} 秒"
+cursor_label = "包含指针"
+cursor_description = "用于显示器截图和定时截图。"
+freeze_label = "选择时冻结屏幕"
+freeze_description = "在你选择区域时，让菜单和悬停状态保持不动。"
+coordinates_label = "显示位置和大小"
+crosshair_label = "十字线"
+magnifier_label = "放大镜"

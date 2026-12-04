@@ -200,6 +200,10 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Countdown,
+    /// Settings › Screenshots: the self-timer interval and crosshair mode,
+    /// popups as the reference shows them.
+    ScreenshotTimer,
+    CrosshairMode,
     MainWindowStart,
     WindowCapture,
     PostDeletion,
@@ -1782,6 +1786,8 @@ impl SettingsWindow {
                     .map(|(value, label)| ui::MenuItem::new(label(), *value == current))
                     .collect()
             }
+            MenuKind::ScreenshotTimer => capture_section::timer_menu_items(),
+            MenuKind::CrosshairMode => capture_section::crosshair_menu_items(),
             MenuKind::MaxFps => {
                 let current =
                     shown_frame_rate(self.settings.studio_frame_rate(), frame_rate_ceiling());
@@ -1825,6 +1831,8 @@ impl SettingsWindow {
                     self.write_u32("recordingCountdown", *value, cx);
                 }
             }
+            MenuKind::ScreenshotTimer => capture_section::choose_timer(index, cx),
+            MenuKind::CrosshairMode => capture_section::choose_crosshair(index, cx),
             MenuKind::MaxFps => {
                 if let Some((rate, _)) = frame_rate_options(frame_rate_ceiling()).nth(index) {
                     self.select_studio_frame_rate(*rate, cx);
@@ -2724,7 +2732,8 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_settings(cx);
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2741,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5619,6 +5629,8 @@ fn format_project_name(template: &str) -> String {
 
 #[cfg(test)]
 mod server_change_tests;
+
+mod capture_section;
 
 const BITRATE_SLIDER_MIN: f32 = store::MIN_STUDIO_VIDEO_BITRATE_MBPS as f32;
 const BITRATE_SLIDER_MAX: f32 = store::MAX_STUDIO_VIDEO_BITRATE_MBPS as f32;

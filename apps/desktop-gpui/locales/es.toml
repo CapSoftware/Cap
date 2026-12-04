@@ -4664,3 +4664,49 @@ editor = "Abrir en el editor"
 heading = "Después de una captura"
 set_up = "Configurar"
 shortcuts = "Atajos de teclado"
+
+[capture_overlay.action]
+previous_area = "Misma área otra vez"
+self_timer = "Temporizador"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capturar de nuevo la última área"
+previous_area_sentence = "Captura de nuevo la última área, sin selector."
+self_timer_phrase = "seleccionar un área y capturarla al terminar el temporizador"
+self_timer_sentence = "Selecciona un área y se captura cuando termina el temporizador."
+
+[capture_overlay.crosshair]
+disabled = "Desactivado"
+always = "Siempre"
+hold_command = "Mientras mantienes ⌘"
+hold_windows = "Mientras mantienes Win"
+hold_super = "Mientras mantienes Super"
+
+[capture_overlay.timer]
+hint_title = "Temporizador"
+hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
+keys = "Espacio captura ya · Esc cancela"
+
+[capture_overlay.picker]
+idle = "Arrastra para un área · haz clic en una ventana"
+
+[capture_overlay.hints]
+keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
+keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copia"
+hex_copied = "{hex} copiado"
+
+[capture_overlay.settings]
+capture_title = "Selector"
+crosshair_title = "Cruz"
+timer_label = "Duración del temporizador"
+timer_value = "{seconds} segundos"
+cursor_label = "Incluir el puntero"
+cursor_description = "En capturas de pantalla completa y con temporizador."
+freeze_label = "Congelar la pantalla mientras seleccionas"
+freeze_description = "Mantiene quietos los menús y los estados al pasar el ratón mientras eliges un área."
+coordinates_label = "Mostrar posición y tamaño"
+crosshair_label = "Líneas de cruz"
+magnifier_label = "Lupa"

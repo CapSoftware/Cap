@@ -4666,3 +4666,49 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+[capture_overlay.action]
+previous_area = "Same Area Again"
+self_timer = "Timer"
+
+[capture_overlay.shortcut]
+previous_area_phrase = "capture the last area again"
+previous_area_sentence = "Captures the last area again, with no picker."
+self_timer_phrase = "select an area and capture it after the timer"
+self_timer_sentence = "Select an area, and it is captured when the timer ends."
+
+[capture_overlay.crosshair]
+disabled = "Off"
+always = "Always"
+hold_command = "While holding ⌘"
+hold_windows = "While holding Win"
+hold_super = "While holding Super"
+
+[capture_overlay.timer]
+hint_title = "Timer"
+hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
+
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
+[capture_overlay.hints]
+keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
+
+[capture_overlay.settings]
+capture_title = "Picker"
+crosshair_title = "Crosshair"
+timer_label = "Timer length"
+timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
+cursor_label = "Include the pointer"
+cursor_description = "In display and timer screenshots."
+freeze_label = "Freeze the screen while you select"
+freeze_description = "Keeps menus and hover states still while you pick an area."
+coordinates_label = "Show position and size"
+crosshair_label = "Crosshair lines"
+magnifier_label = "Magnifier"
