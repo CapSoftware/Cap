@@ -100,7 +100,7 @@ class EditorTest {
             detail = models.model(Route.Cap(id.rawValue), checkNotNull(sessions.session))
         }
         await { detail.content is CapDetailModel.Content.Loaded }
-        compose.onNode(hasContentDescription("More") and hasClickAction()).performClick()
+        compose.onNode(hasText("Share") and hasClickAction()).performClick()
         compose.onNode(hasText("Edit") and hasClickAction()).performClick()
         await { models.editorPreview(id) != null }
         lateinit var editor: EditorModel
