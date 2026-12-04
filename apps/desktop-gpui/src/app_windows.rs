@@ -8395,10 +8395,12 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
                     frame.3,
                 );
                 platform::show_native(native);
-                // Opaque only once it is really past every display; if AppKit
-                // kept it on one, it stays transparent until the reveal.
+                // Opaque and drawing only once it is really past every
+                // display; if AppKit kept it on one, it stays transparent
+                // until the reveal.
                 if platform::window_frame(native).0 >= right_edge + OFF_SCREEN_GAP / 2. {
                     platform::set_native_alpha(native, 1.);
+                    platform::set_drawn_off_screen(native, true);
                 }
                 handle
                     .update(cx, |view, _, _| view.canvas.reveal_frame = Some(frame))

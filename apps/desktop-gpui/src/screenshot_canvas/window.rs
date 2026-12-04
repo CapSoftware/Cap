@@ -131,6 +131,7 @@ impl ScreenshotEditorWindow {
             handle.update(cx, |_, window, _| window.refresh()).ok();
             crate::platform::set_window_frame(&native, frame.0, frame.1, frame.2, frame.3);
             crate::platform::set_native_alpha(&native, 1.);
+            crate::platform::set_drawn_off_screen(&native, false);
         });
     }
 
@@ -159,6 +160,11 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reveal_frame.take().is_some()
+            && let Some(native) = crate::platform::native_window(window)
+        {
+            crate::platform::forget_drawn_off_screen(&native);
+        }
         let bundle = self.bundle.clone();
         let handle = window.window_handle();
         cx.defer(move |cx| {
