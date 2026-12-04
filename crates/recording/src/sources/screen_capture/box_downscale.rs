@@ -766,9 +766,27 @@ mod tests {
         let src = vec![1u8; 16];
         let mut dst = vec![7u8; 16];
         box2x(&src, 16, &mut dst, 8, 4, 2);
-        assert_eq!(dst, vec![7u8; 16]);
+        assert_eq!(dst, vec![7u8; 16], "short 2x source");
         area_4to3(&src, 16, &mut dst, 8, 8, 8, &mut [0u16; 4]);
-        assert_eq!(dst, vec![7u8; 16]);
+        assert_eq!(dst, vec![7u8; 16], "short 4:3 source");
+
+        let src = vec![1u8; 32];
+        let mut dst = vec![7u8; 4];
+        box2x(&src, 16, &mut dst, 8, 2, 1);
+        assert_eq!(dst, vec![7u8; 4], "short 2x destination");
+
+        let src = vec![1u8; 64];
+        let mut dst = vec![7u8; 8];
+        let mut scratch = vec![9u16; 48];
+        area_4to3(&src, 16, &mut dst, 12, 4, 4, &mut scratch);
+        assert_eq!(dst, vec![7u8; 8], "short 4:3 destination");
+        assert_eq!(scratch, vec![9u16; 48], "short 4:3 destination scratch");
+
+        let mut dst = vec![7u8; 36];
+        let mut scratch = vec![9u16; 4];
+        area_4to3(&src, 16, &mut dst, 12, 4, 4, &mut scratch);
+        assert_eq!(dst, vec![7u8; 36], "short 4:3 scratch");
+        assert_eq!(scratch, vec![9u16; 4], "short 4:3 scratch bytes");
     }
 
     #[test]

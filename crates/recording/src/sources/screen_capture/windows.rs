@@ -180,6 +180,15 @@ struct FrameScalerState {
 
 unsafe impl Send for FrameScalerState {}
 
+fn scaled_upload_pitch(pixel_len: usize, width: u32, height: u32) -> Option<u32> {
+    let row = usize::try_from(width).ok()?.checked_mul(4)?;
+    let need = row.checked_mul(usize::try_from(height).ok()?)?;
+    if pixel_len < need {
+        return None;
+    }
+    u32::try_from(row).ok()
+}
+
 struct WindowsFrameScaler {
     target_width: u32,
     target_height: u32,
@@ -340,7 +349,8 @@ impl WindowsFrameScaler {
     }
 
     fn finish_scaled(&self, pixel_data: Vec<u8>) -> Option<ScreenFrame> {
-        let dst_row_length = (self.target_width * 4) as usize;
+        let dst_row_length =
+            scaled_upload_pitch(pixel_data.len(), self.target_width, self.target_height)?;
         let dxgi_format = match self.pixel_format {
             scap_direct3d::PixelFormat::R8G8B8A8Unorm => {
                 ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM
@@ -368,7 +378,7 @@ impl WindowsFrameScaler {
 
         let subresource_data = D3D11_SUBRESOURCE_DATA {
             pSysMem: pixel_data.as_ptr() as *const _,
-            SysMemPitch: dst_row_length as u32,
+            SysMemPitch: dst_row_length,
             SysMemSlicePitch: 0,
         };
 
@@ -2769,5 +2779,15 @@ mod frame_scaler_tests {
                 .scale_buffer(&short_len, (src_w as usize) * 4, src_w, src_h)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn scaled_upload_pitch_rejects_a_short_buffer() {
+        assert_eq!(scaled_upload_pitch(32, 4, 2), Some(16));
+        assert!(scaled_upload_pitch(31, 4, 2).is_none());
+        assert_eq!(scaled_upload_pitch(1920 * 1080 * 4, 1920, 1080), Some(7680));
+        assert!(scaled_upload_pitch(1920 * 1080 * 4 - 1, 1920, 1080).is_none());
+        assert!(scaled_upload_pitch(8, u32::MAX, 2).is_none());
+        assert!(scaled_upload_pitch(usize::MAX, u32::MAX / 2, u32::MAX).is_none());
     }
 }
