@@ -2147,6 +2147,9 @@ impl Stack {
             .map(|stem| stem.to_string_lossy().into_owned())
             .filter(|stem| !stem.trim().is_empty())
             .unwrap_or_else(|| "Screenshot".into());
+        // A capture brought back after an edit (Restore, Recent) stands for
+        // the edited image from its first frame.
+        let edited = crate::screenshot_canvas::output::edited_image(&bundle);
         self.closed.forget(&png);
         self.cards.insert(
             0,
@@ -2173,9 +2176,7 @@ impl Stack {
                 exit: anim::Exit::Close,
                 slot_bottom: None,
                 drop: None,
-                // A capture brought back after an edit (Restore, Recent)
-                // stands for the edited image from its first frame.
-                edited: crate::screenshot_canvas::output::edited_image(&bundle),
+                edited,
                 edits: 0,
                 check: None,
                 dim: None,
