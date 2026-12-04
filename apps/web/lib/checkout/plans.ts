@@ -52,21 +52,29 @@ export const promotionForPlan = (
 		? parsePromotionCode(value)
 		: null;
 
+export type CheckoutSource = "team_path";
+
+export const parseCheckoutSource = (value: unknown): CheckoutSource | null =>
+	value === "team_path" ? value : null;
+
 export const checkoutPath = ({
 	plan,
 	seats,
 	onboarding,
 	promo,
+	source,
 }: {
 	plan: CheckoutPlan;
 	seats: number;
 	onboarding?: boolean;
 	promo?: string | null;
+	source?: CheckoutSource | null;
 }): string => {
 	const params = new URLSearchParams({ plan, seats: String(seats) });
 	if (onboarding) params.set("onboarding", "1");
 	const code = parsePromotionCode(promo);
 	if (code) params.set("promo", code);
+	if (source) params.set("source", source);
 	return `/checkout?${params.toString()}`;
 };
 

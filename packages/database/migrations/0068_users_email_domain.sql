@@ -1,0 +1,2 @@
+ALTER TABLE `users` ADD `emailDomain` varchar(255) GENERATED ALWAYS AS (LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))) STORED;--> statement-breakpoint
+CREATE INDEX `email_domain_verified_idx` ON `users` (`emailDomain`,`emailVerified`);

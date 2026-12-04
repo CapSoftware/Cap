@@ -12,7 +12,7 @@ import {
 	createProCheckout,
 } from "@/actions/billing/checkout";
 import { BTN_PRIMARY, BTN_SECONDARY } from "@/components/pages/HomeTwo/theme";
-import type { CheckoutPlan } from "@/lib/checkout/plans";
+import type { CheckoutPlan, CheckoutSource } from "@/lib/checkout/plans";
 import { CHECKOUT_FONTS, checkoutAppearance } from "./appearance";
 import { CheckoutForm } from "./CheckoutForm";
 import {
@@ -32,6 +32,7 @@ export type CheckoutViewProps = {
 	plan: CheckoutPlan;
 	seats: number;
 	onboarding: boolean;
+	source?: CheckoutSource | null;
 	promo?: string | null;
 	priceIds: Record<CheckoutPlan, string>;
 };
@@ -47,7 +48,7 @@ export function CheckoutView({
 	session: initial,
 	...props
 }: CheckoutViewProps) {
-	const { plan, seats, onboarding } = props;
+	const { plan, seats, onboarding, source } = props;
 	// A retry replaces the session the page streamed in; a new page render
 	// (different plan or seats in the URL) brings a fresh one and wins.
 	const [retry, setRetry] = useState<{
@@ -61,7 +62,7 @@ export function CheckoutView({
 	const onRetry = () =>
 		setRetry({
 			replaces: initial,
-			session: createProCheckout({ plan, seats, onboarding }).catch(
+			session: createProCheckout({ plan, seats, onboarding, source }).catch(
 				unavailable,
 			),
 			attempt: (current?.attempt ?? 0) + 1,
@@ -226,6 +227,7 @@ function HostedFallback({
 	plan,
 	seats,
 	onboarding,
+	source,
 	promo,
 	priceIds,
 	onRetry,
@@ -250,6 +252,7 @@ function HostedFallback({
 						isOnBoarding: onboarding,
 						hosted: true,
 						promo,
+						...(source ? { source } : {}),
 					}),
 				},
 			);

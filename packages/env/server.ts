@@ -126,6 +126,15 @@ function createServerEnv() {
 			CAP_VIDEOS_DEFAULT_PUBLIC: boolString(true).describe(
 				"Should videos be public or private by default",
 			),
+			CAP_TEAM_PATH_CARD: boolString(false).describe(
+				"Show the shared workspace card to people whose work domain already has other Cap users",
+			),
+			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
+				.string()
+				.optional()
+				.describe(
+					"Comma-separated email domains that never get team suggestions or workspace discovery",
+				),
 			CAP_CHROME_EXTENSION_ID: z
 				.string()
 				.optional()

@@ -338,6 +338,25 @@ describe("behaviour signals", () => {
 		expect(isWorkEmail("not-an-email")).toBe(false);
 	});
 
+	test("work email detection skips relay, alias and regional providers", () => {
+		for (const domain of [
+			"passmail.net",
+			"passmail.com",
+			"passinbox.com",
+			"simplelogin.com",
+			"aleeas.com",
+			"mozmail.com",
+			"yopmail.com",
+			"mailshan.com",
+			"foxmail.com",
+			"yahoo.co.id",
+			"comcast.net",
+		]) {
+			expect(isWorkEmail(`someone@${domain}`)).toBe(false);
+		}
+		expect(isWorkEmail("someone@harvard.edu")).toBe(true);
+	});
+
 	test("the latest video key keeps the id after its sortable timestamp", () => {
 		expect(latestVideoId("20261210110000abc123")).toBe("abc123");
 		expect(latestVideoId(null)).toBeNull();
