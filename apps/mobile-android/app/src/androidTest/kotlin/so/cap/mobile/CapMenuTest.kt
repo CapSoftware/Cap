@@ -128,7 +128,7 @@ class CapMenuTest {
     private fun shareSheetIsOpen(): Boolean =
         compose.onAllNodes(hasText("Done")).fetchSemanticsNodes().isNotEmpty()
 
-    private fun labelled(text: String) = hasText(text) or hasAnyDescendant(hasText(text))
+    private fun labelled(text: String) = hasText(text)
 
     private fun openShareSheet() {
         compose.onNode(labelled("Share") and hasClickAction()).performClick()
