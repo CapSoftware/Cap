@@ -24,6 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -45,6 +48,7 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
@@ -146,6 +150,7 @@ class MainActivity : ComponentActivity() {
                             capModels,
                             services.uploadCenter,
                             services.version,
+                            services.firstRun,
                             ::signInWith,
                         )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
@@ -215,6 +220,7 @@ private fun Root(
     capModels: CapDetailModels,
     uploads: UploadCenter,
     version: AppVersion,
+    firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
 ) {
     val phase by model.phase.collectAsState()
@@ -228,25 +234,38 @@ private fun Root(
     ) { current ->
         when (current) {
             is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
-            is Phase.SignedIn ->
-                sessions.session
-                    ?.takeIf { it.credentials == current.credentials }
-                    ?.let { session ->
-                        MainShell(
-                            session = session,
-                            capModels = capModels,
-                            uploads = uploads,
-                            shareLink = model.pendingShareLink,
-                            onShareLinkOpened = { model.pendingShareLink = null },
-                            settings = {
-                                SettingsScreen(
-                                    version,
-                                    model.isSigningOut,
-                                    onSignOut = { model.signOut() },
-                                )
-                            },
-                        )
+            is Phase.SignedIn -> {
+                var firstRunComplete by
+                    remember(current.credentials) {
+                        mutableStateOf(firstRun.completed())
                     }
+                if (firstRunComplete) {
+                    sessions.session
+                        ?.takeIf { it.credentials == current.credentials }
+                        ?.let { session ->
+                            MainShell(
+                                session = session,
+                                capModels = capModels,
+                                uploads = uploads,
+                                shareLink = model.pendingShareLink,
+                                onShareLinkOpened = { model.pendingShareLink = null },
+                                settings = {
+                                    SettingsScreen(
+                                        version,
+                                        model.isSigningOut,
+                                        onSignOut = { model.signOut() },
+                                    )
+                                },
+                            )
+                        }
+                } else {
+                    FirstRunScreen(firstRun) {
+                        firstRun.setCompleted(true)
+                        firstRunComplete = true
+                    }
+                }
+            }
+
         }
     }
 }
