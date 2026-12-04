@@ -98,7 +98,14 @@ fn take_key(cx: &mut App) -> bool {
     let mut bindings = before.clone();
     crate::screenshot_shortcuts::assign(&mut bindings, ShotAction::Area, &hotkey());
     crate::screenshot_shortcuts::save(&bindings, cx);
-    let registered = crate::hotkeys::registered_actions(cx).contains(&ShotAction::Area.store_key());
+    // Saving only logs a failed write, so the store is read back: Capture
+    // Area must hold Print Screen there and be registered with it.
+    let stored = crate::store::hotkeys_raw()
+        .get(ShotAction::Area.store_key())
+        .and_then(|value| serde_json::from_value::<Hotkey>(value.clone()).ok())
+        == Some(hotkey());
+    let registered =
+        stored && crate::hotkeys::registered_actions(cx).contains(&ShotAction::Area.store_key());
     if !registered {
         crate::screenshot_shortcuts::save(&before, cx);
     }
@@ -186,7 +193,10 @@ mod imp {
         if status != ERROR_SUCCESS {
             return None;
         }
-        let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+        let end = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
         String::from_utf16_lossy(&buffer[..end]).trim().parse().ok()
     }
 
@@ -214,7 +224,8 @@ mod imp {
         let (key, name) = (wide(KEYBOARD), wide(VALUE));
         let Some(value) = value else {
             // SAFETY: deletes one value under the current user's keyboard key.
-            let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            let status =
+                unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
             broadcast();
             return (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND)
                 .then_some(())

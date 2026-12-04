@@ -40,10 +40,10 @@ use crate::store;
 pub use format::{Clip, Recognized, clip_for};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
-/// Whether recognition reads QR and other codes too. Windows' recogniser
-/// reads text only.
+/// Whether recognition reads QR and other codes too: Vision on macOS, the
+/// shared QR decoder beside Windows' text recogniser.
 // TODO(#4825): add Linux here once its QR reader lands on this branch.
-pub const READS_CODES: bool = cfg!(target_os = "macos");
+pub const READS_CODES: bool = cfg!(any(target_os = "macos", windows));
 
 pub const STORE_SECTION: &str = "text_recognition";
 pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
