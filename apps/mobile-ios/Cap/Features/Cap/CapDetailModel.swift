@@ -87,6 +87,7 @@ final class CapDetailModel {
     /// Captured when composing starts so it doesn't drift.
     var composerTimestamp: Double?
     var highlightedCommentID: String?
+    var sectionRevealRequests = 0
     var commentOrder: CommentOrder = .oldest
     var captionsEnabled: Bool {
         didSet { UserDefaults.standard.set(captionsEnabled, forKey: Self.captionsKey) }
@@ -202,8 +203,10 @@ final class CapDetailModel {
     }
 
     private func apply(_ detail: CapDetail, session: SessionModel) {
+        let owned = detail.cap.isOwned(by: session.credentials.userId)
+        if case .loaded = content {} else { Usage.screen("cap", ["owner": .bool(owned)]) }
         content = .loaded(detail)
-        if detail.cap.isOwned(by: session.credentials.userId) {
+        if owned {
             session.capChanged(detail.cap)
         }
         if let durationSeconds = detail.cap.durationSeconds, durationSeconds > 0, duration == nil {
@@ -627,6 +630,7 @@ final class CapDetailModel {
         composerTimestamp = nil
         do {
             let created = try await session.api.createComment(id, content: text, timestamp: timestamp, parentCommentId: parent?.id)
+            Usage.track("comment_created", ["reply": .bool(parent != nil)])
             replaceLocal(placeholder.id, with: created)
             highlightedCommentID = created.parentCommentId ?? created.id
         } catch {
@@ -647,6 +651,7 @@ final class CapDetailModel {
         pendingCommentIDs.insert(placeholder.id)
         do {
             let created = try await session.api.createReaction(id, emoji: emoji, timestamp: placeholder.timestamp)
+            Usage.track("reaction_created")
             replaceLocal(placeholder.id, with: created)
         } catch {
             removeLocal(placeholder.id)
@@ -793,9 +798,8 @@ final class CapDetailModel {
             }
             let file = try await Self.downloadVideo(from: url, suggestedName: link.fileName)
             defer { try? FileManager.default.removeItem(at: file) }
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.creationRequestForAssetFromVideo(atFileURL: file)
-            }
+            try await PhotoLibrary.addVideo(at: file)
+            Usage.track("cap_saved_to_photos")
             session.toasts.show("Saved to Photos", systemImage: "checkmark.circle.fill")
         } catch {
             session.toasts.show("The video couldn't be saved. Try again.", systemImage: "exclamationmark.triangle.fill", style: .error)
