@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +39,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -424,10 +422,7 @@ internal fun <T> PanelTextChoices(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .heightIn(min = 48.dp),
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -515,7 +510,11 @@ internal fun PanelTickSlider(
                         ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
                     stateDescription = format(value)
                     setProgress { target ->
-                        currentOnAdjust(target.toDouble().coerceIn(range.start.toDouble(), range.endInclusive.toDouble()))
+                        currentOnAdjust(
+                            target
+                                .toDouble()
+                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                        )
                         currentOnFinished()
                         true
                     }
@@ -602,7 +601,8 @@ fun ZoomPanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
                     selected = index == selectedIndex,
                     onSelect = { model.selectZoom(if (index == selectedIndex) null else index) },
                     onKeep = { keep ->
-                        if (keep) model.selectZoom(index) else {
+                        if (keep) model.selectZoom(index)
+                        else {
                             model.selectZoom(index)
                             model.deleteZoom()
                         }
@@ -707,7 +707,11 @@ internal fun ZoomRow(
         CapSwitch(
             checked = true,
             onCheckedChange = onKeep,
-            contentDescription = stringResource(R.string.zoom_keep_switch, so.cap.kit.CapFormat.timestamp(zoom.start)),
+            contentDescription =
+                stringResource(
+                    R.string.zoom_keep_switch,
+                    so.cap.kit.CapFormat.timestamp(zoom.start),
+                ),
         )
     }
 }
