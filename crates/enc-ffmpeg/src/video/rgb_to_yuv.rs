@@ -552,13 +552,19 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
         && dst_h_px > 0
         && src_w_px == dst_w_px.saturating_mul(2)
         && src_h_px == dst_h_px.saturating_mul(2);
-    // 3 source pixels to 2 output pixels (2880×1620 → 1920×1080, 2880×1800 → 1920×1200).
-    let exact_3_2 = dst_w_px > 0
+    // 3:2 and 5:4 are YUV420P only. NV12 stays on bicubic: hardware encoders
+    // pick NV12 (h264.rs) and must keep that output. Same-size and exact 2x
+    // still convert NV12.
+    // 3:2 is 2880x1620 to 1920x1080 and 2880x1800 to 1920x1200.
+    // 5:4 is 2400x1350 to 1920x1080.
+    let yuv420p = dst.format() == Pixel::YUV420P;
+    let exact_3_2 = yuv420p
+        && dst_w_px > 0
         && dst_h_px > 0
         && u64::from(src_w_px) * 2 == u64::from(dst_w_px) * 3
         && u64::from(src_h_px) * 2 == u64::from(dst_h_px) * 3;
-    // 5 source pixels to 4 output pixels (2400×1350 → 1920×1080).
-    let exact_5_4 = dst_w_px > 0
+    let exact_5_4 = yuv420p
+        && dst_w_px > 0
         && dst_h_px > 0
         && u64::from(src_w_px) * 4 == u64::from(dst_w_px) * 5
         && u64::from(src_h_px) * 4 == u64::from(dst_h_px) * 5;
@@ -3207,9 +3213,9 @@ mod tests {
         ];
         let formats = [
             (Pixel::BGRZ, Pixel::YUV420P),
-            (Pixel::BGRA, Pixel::NV12),
+            (Pixel::BGRA, Pixel::YUV420P),
             (Pixel::RGBA, Pixel::YUV420P),
-            (Pixel::RGBZ, Pixel::NV12),
+            (Pixel::RGBZ, Pixel::YUV420P),
         ];
         let rgb = |x: usize, y: usize| {
             (
@@ -3231,7 +3237,56 @@ mod tests {
             }
         }
         assert_frame_area(Pixel::BGRZ, Pixel::YUV420P, 288, 162, 192, 108, rgb);
-        assert_frame_area(Pixel::BGRA, Pixel::NV12, 240, 135, 192, 108, rgb);
+        assert_frame_area(Pixel::BGRA, Pixel::YUV420P, 240, 135, 192, 108, rgb);
+    }
+
+    #[test]
+    fn exact_3_2_and_5_4_nv12_stays_off_the_box() {
+        ffmpeg::init().unwrap();
+        for (sw, sh, dw, dh, label) in [
+            (96u32, 54, 64, 36, "3:2"),
+            (2880, 1620, 1920, 1080, "3:2"),
+            (2880, 1800, 1920, 1200, "3:2"),
+            (80, 40, 64, 32, "5:4"),
+            (2400, 1350, 1920, 1080, "5:4"),
+        ] {
+            let src = frame::Video::new(Pixel::BGRA, sw, sh);
+            let mut nv = frame::Video::new(Pixel::NV12, dw, dh);
+            assert!(
+                !try_convert(&src, &mut nv),
+                "{label} {sw}x{sh}->{dw}x{dh} NV12"
+            );
+        }
+        if avx2_ready() {
+            let src = frame::Video::new(Pixel::BGRA, 96, 54);
+            let mut yuv = frame::Video::new(Pixel::YUV420P, 64, 36);
+            assert!(try_convert(&src, &mut yuv), "3:2 YUV420P");
+            let src = frame::Video::new(Pixel::BGRA, 80, 40);
+            let mut yuv = frame::Video::new(Pixel::YUV420P, 64, 32);
+            assert!(try_convert(&src, &mut yuv), "5:4 YUV420P");
+        }
+        for (sw, sh, dw, dh, label) in [(96u32, 54, 64, 36, "3:2"), (80, 40, 64, 32, "5:4")] {
+            let mut src = frame::Video::new(Pixel::BGRA, sw, sh);
+            fill_smooth(&mut src);
+            let mut via = frame::Video::new(Pixel::NV12, dw, dh);
+            let mut direct = frame::Video::new(Pixel::NV12, dw, dh);
+            let mut scaler = ffmpeg::software::scaling::Context::get(
+                Pixel::BGRA,
+                sw,
+                sh,
+                Pixel::NV12,
+                dw,
+                dh,
+                ffmpeg::software::scaling::flag::Flags::BICUBIC,
+            )
+            .unwrap();
+            super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRA, Pixel::NV12)
+                .unwrap();
+            assert!(!try_convert(&src, &mut via), "{label} NV12 box");
+            convert_or_scale(&src, &mut via, &mut scaler).unwrap();
+            scaler.run(&src, &mut direct).unwrap();
+            assert_max_diff(&via, &direct, 0);
+        }
     }
 
     fn assert_frame_area(
@@ -3317,7 +3372,43 @@ mod tests {
             dst_width,
             dst_height,
         };
+        assert_area_geometry(src.width(), src.height(), dst.width(), dst.height(), ratio);
         dispatch_area(Kernel::Scalar, ratio, &job);
+    }
+
+    fn assert_area_geometry(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32, ratio: BoxRatio) {
+        match ratio {
+            BoxRatio::ThreeToTwo => {
+                assert!(
+                    u64::from(src_w) * 2 == u64::from(dst_w) * 3
+                        && u64::from(src_h) * 2 == u64::from(dst_h) * 3,
+                    "3:2 requires src*2 == dst*3, got {src_w}x{src_h} to {dst_w}x{dst_h}"
+                );
+                assert!(
+                    dst_w.is_multiple_of(2) && dst_h.is_multiple_of(2),
+                    "3:2 tiles need an even destination, got {dst_w}x{dst_h}"
+                );
+            }
+            BoxRatio::FiveToFour => {
+                assert!(
+                    u64::from(src_w) * 4 == u64::from(dst_w) * 5
+                        && u64::from(src_h) * 4 == u64::from(dst_h) * 5,
+                    "5:4 requires src*4 == dst*5, got {src_w}x{src_h} to {dst_w}x{dst_h}"
+                );
+                assert!(
+                    dst_w.is_multiple_of(4) && dst_h.is_multiple_of(4),
+                    "5:4 tiles need a destination multiple of 4, got {dst_w}x{dst_h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "5:4 requires src*4 == dst*5")]
+    fn scalar_area_frame_rejects_mislabeled_5_4() {
+        let src = frame::Video::new(Pixel::BGRZ, 10, 9);
+        let mut dst = frame::Video::new(Pixel::YUV420P, 8, 8);
+        scalar_area_frame(&src, &mut dst, BoxRatio::FiveToFour);
     }
 
     #[test]
@@ -3362,6 +3453,139 @@ mod tests {
         }
     }
 
+    // Plane max on a frame of 1px strokes is the edge gap versus bicubic.
+    // 3:2, 96x54 to 64x36: luma 27, chroma 16.
+    // 5:4, 80x40 to 64x32: luma 25, chroma 22.
+    const STROKE_32_LUMA_MAX: u8 = 27;
+    const STROKE_32_CHROMA_MAX: u8 = 16;
+    const STROKE_54_LUMA_MAX: u8 = 25;
+    const STROKE_54_CHROMA_MAX: u8 = 22;
+
+    #[test]
+    fn box_ratios_thin_strokes_stay_within_stated_bicubic_gap() {
+        ffmpeg::init().unwrap();
+        if !avx2_ready() {
+            return;
+        }
+        for (sw, sh, dw, dh, period, luma_cap, chroma_cap) in [
+            (
+                96u32,
+                54,
+                64,
+                36,
+                3usize,
+                STROKE_32_LUMA_MAX,
+                STROKE_32_CHROMA_MAX,
+            ),
+            (80, 40, 64, 32, 5, STROKE_54_LUMA_MAX, STROKE_54_CHROMA_MAX),
+        ] {
+            let mut ratio_luma = 0u8;
+            let mut ratio_chroma = 0u8;
+            for axes in stroke_phases(period) {
+                let (luma, cb, cr) = stroke_gap(sw, sh, dw, dh, axes);
+                ratio_luma = ratio_luma.max(luma);
+                ratio_chroma = ratio_chroma.max(cb).max(cr);
+                assert!(
+                    luma <= luma_cap && cb <= chroma_cap && cr <= chroma_cap,
+                    "{sw}x{sh}->{dw}x{dh} stroke luma {luma} (cap {luma_cap}) cb {cb} cr {cr} (cap {chroma_cap})"
+                );
+            }
+            assert!(
+                ratio_luma > 1 && ratio_chroma > 1,
+                "{sw}x{sh}->{dw}x{dh} stroke fixture did not separate box from bicubic (luma {ratio_luma} chroma {ratio_chroma})"
+            );
+        }
+    }
+
+    struct StrokeAxes {
+        vertical: Option<(usize, usize)>,
+        horizontal: Option<(usize, usize)>,
+    }
+
+    fn stroke_phases(period: usize) -> Vec<StrokeAxes> {
+        let mut cases = Vec::new();
+        for phase in 0..period {
+            cases.push(StrokeAxes {
+                vertical: Some((period, phase)),
+                horizontal: None,
+            });
+            cases.push(StrokeAxes {
+                vertical: None,
+                horizontal: Some((period, phase)),
+            });
+            for phase_y in 0..period {
+                cases.push(StrokeAxes {
+                    vertical: Some((period, phase)),
+                    horizontal: Some((period, phase_y)),
+                });
+            }
+        }
+        for phase in 0..2 {
+            cases.push(StrokeAxes {
+                vertical: Some((2, phase)),
+                horizontal: None,
+            });
+            cases.push(StrokeAxes {
+                vertical: None,
+                horizontal: Some((2, phase)),
+            });
+            cases.push(StrokeAxes {
+                vertical: Some((2, phase)),
+                horizontal: Some((2, phase)),
+            });
+            cases.push(StrokeAxes {
+                vertical: Some((2, phase)),
+                horizontal: Some((2, (phase + 1) % 2)),
+            });
+        }
+        cases
+    }
+
+    fn fill_strokes(frame: &mut frame::Video, axes: StrokeAxes) {
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let stride = frame.stride(0);
+        let data = frame.data_mut(0);
+        let paper = [250u8, 250, 250, 255];
+        let ink = [20u8, 30, 210, 255];
+        for y in 0..height {
+            for x in 0..width {
+                let on_x = axes.vertical.is_some_and(|(step, phase)| x % step == phase);
+                let on_y = axes
+                    .horizontal
+                    .is_some_and(|(step, phase)| y % step == phase);
+                let pixel = if on_x || on_y { ink } else { paper };
+                let offset = y * stride + x * 4;
+                data[offset..offset + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+
+    fn stroke_gap(sw: u32, sh: u32, dw: u32, dh: u32, axes: StrokeAxes) -> (u8, u8, u8) {
+        let mut src = frame::Video::new(Pixel::BGRZ, sw, sh);
+        fill_strokes(&mut src, axes);
+        let mut kernel = frame::Video::new(Pixel::YUV420P, dw, dh);
+        let mut sws = frame::Video::new(Pixel::YUV420P, dw, dh);
+        assert!(try_convert(&src, &mut kernel));
+        let mut bicubic = ffmpeg::software::scaling::Context::get(
+            Pixel::BGRZ,
+            sw,
+            sh,
+            Pixel::YUV420P,
+            dw,
+            dh,
+            ffmpeg::software::scaling::flag::Flags::BICUBIC,
+        )
+        .unwrap();
+        super::super::colour::use_bt709_for_rgb_input(&mut bicubic, Pixel::BGRZ, Pixel::YUV420P)
+            .unwrap();
+        bicubic.run(&src, &mut sws).unwrap();
+        let luma = plane_delta(&kernel, &sws, 0, dw as usize, dh as usize);
+        let cb = plane_delta(&kernel, &sws, 1, (dw / 2) as usize, (dh / 2) as usize);
+        let cr = plane_delta(&kernel, &sws, 2, (dw / 2) as usize, (dh / 2) as usize);
+        (luma.max_diff, cb.max_diff, cr.max_diff)
+    }
+
     #[test]
     #[ignore = "release timing bench, run with --ignored --nocapture"]
     fn bench_bgrz_box_3to2_5to4() {
@@ -3385,6 +3609,9 @@ mod tests {
         println!("debug_assertions: {}", cfg!(debug_assertions));
         println!("warmup excluded from n; median is the middle sorted sample");
         println!("formula: 3:2 luma n=9 chroma n=9; 5:4 luma n=25 chroma n=100; BT.709 limited");
+        println!(
+            "labels: 2880x1620->1920x1080 is 3:2; 2880x1800->1920x1200 is 3:2; 2400x1350->1920x1080 is 5:4"
+        );
         for (sw, sh, dw, dh, ratio, label) in [
             (2880u32, 1620, 1920, 1080, BoxRatio::ThreeToTwo, "3:2"),
             (2880, 1800, 1920, 1200, BoxRatio::ThreeToTwo, "3:2"),
@@ -3428,23 +3655,23 @@ mod tests {
         });
         let ms = |ns: u128| ns as f64 / 1_000_000.0;
         println!(
-            "{sw}x{sh}->{dw}x{dh} swscale_bicubic_bt709 median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
+            "{sw}x{sh}->{dw}x{dh} is {label} swscale_bicubic_bt709 median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
             ms(sws_ns.0),
             ms(sws_ns.1),
             ms(sws_ns.2)
         );
         println!(
-            "{sw}x{sh}->{dw}x{dh} exact_{label}_bt709_box median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
+            "{sw}x{sh}->{dw}x{dh} is {label} exact_bt709_box median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
             ms(kernel_ns.0),
             ms(kernel_ns.1),
             ms(kernel_ns.2)
         );
         println!(
-            "{sw}x{sh}->{dw}x{dh} exact_{label}_bt709_box speedup {:.2}x vs bicubic",
+            "{sw}x{sh}->{dw}x{dh} is {label} exact_bt709_box speedup {:.2}x vs bicubic",
             sws_ns.0 as f64 / kernel_ns.0 as f64
         );
         println!(
-            "{sw}x{sh}->{dw}x{dh} scalar_{label}_bt709_box median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
+            "{sw}x{sh}->{dw}x{dh} is {label} scalar_bt709_box median {:.3} ms min {:.3} max {:.3} n=31 warmup=5",
             ms(scalar_ns.0),
             ms(scalar_ns.1),
             ms(scalar_ns.2)
@@ -3454,7 +3681,7 @@ mod tests {
         let u_stats = plane_delta(&kernel, &sws, 1, (dw / 2) as usize, (dh / 2) as usize);
         let v_stats = plane_delta(&kernel, &sws, 2, (dw / 2) as usize, (dh / 2) as usize);
         println!(
-            "{sw}x{sh}->{dw}x{dh} gradient vs bicubic luma max {} mean {:.3} cb max {} mean {:.3} cr max {} mean {:.3}",
+            "{sw}x{sh}->{dw}x{dh} is {label} gradient vs bicubic luma max {} mean {:.3} cb max {} mean {:.3} cr max {} mean {:.3}",
             y_stats.max_diff,
             y_stats.mean,
             u_stats.max_diff,
