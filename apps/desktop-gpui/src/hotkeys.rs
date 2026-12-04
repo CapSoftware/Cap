@@ -440,6 +440,11 @@ pub fn pause(cx: &mut App) -> bool {
     true
 }
 
+#[cfg(debug_assertions)]
+pub fn is_initialized(cx: &App) -> bool {
+    cx.has_global::<Hotkeys>()
+}
+
 pub fn is_paused(cx: &App) -> bool {
     cx.try_global::<Hotkeys>()
         .is_some_and(|hotkeys| hotkeys.paused)
@@ -477,6 +482,20 @@ pub(crate) fn accelerator(action: HotkeyAction, cx: &App) -> Option<HotKey> {
         .iter()
         .find(|(_, bound)| *bound == action)
         .map(|(hotkey, _)| *hotkey)
+}
+
+/// Actions the OS registration currently carries, by store key. Empty before
+/// `init` and while the Shortcuts page has the bindings paused.
+pub fn registered_actions(cx: &App) -> Vec<&'static str> {
+    cx.try_global::<Hotkeys>()
+        .map(|hotkeys| {
+            hotkeys
+                .bindings
+                .iter()
+                .map(|(_, action)| action.store_key())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn unavailable_actions(cx: &App) -> Vec<&'static str> {

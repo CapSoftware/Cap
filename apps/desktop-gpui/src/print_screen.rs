@@ -98,7 +98,7 @@ fn take_key(cx: &mut App) -> bool {
     let mut bindings = before.clone();
     crate::screenshot_shortcuts::assign(&mut bindings, ShotAction::Area, &hotkey());
     crate::screenshot_shortcuts::save(&bindings, cx);
-    let registered = !crate::hotkeys::unavailable_actions(cx).contains(&ShotAction::Area.store_key());
+    let registered = crate::hotkeys::registered_actions(cx).contains(&ShotAction::Area.store_key());
     if !registered {
         crate::screenshot_shortcuts::save(&before, cx);
     }
@@ -108,8 +108,20 @@ fn take_key(cx: &mut App) -> bool {
 #[cfg(debug_assertions)]
 pub fn demo_from_env(cx: &mut App) {
     if SUPPORTED && std::env::var_os("CAP_GPUI_AUTO_PRINT_SCREEN").is_some() {
-        tracing::info!(owned_before = imp::system_owns_key_now(), "print screen takeover from env");
-        run(cx).detach();
+        // Waits for the global shortcuts, which start later in launch.
+        cx.spawn(async move |cx| {
+            while !cx.update(|cx| crate::hotkeys::is_initialized(cx)) {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+            tracing::info!(
+                owned_before = imp::system_owns_key_now(),
+                "print screen takeover from env"
+            );
+            cx.update(run).await;
+        })
+        .detach();
     }
 }
 
