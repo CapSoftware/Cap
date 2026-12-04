@@ -1,0 +1,30 @@
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index c52fd34..8a864ba 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -1694,7 +1694,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+ 
+                 this.handle_keyboard_layout_change();
+             }
+-            wl_keyboard::Event::Enter { surface, .. } => {
++            wl_keyboard::Event::Enter {
++                serial, surface, ..
++            } => {
++                // The serial a clipboard write from this window carries: a
++                // compositor drops a selection older than the current one.
++                state.serial_tracker.update(SerialKind::KeyboardEnter, serial);
+                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.enter_token = Some(());
+ 
+diff --git a/crates/gpui_linux/src/linux/wayland/serial.rs b/crates/gpui_linux/src/linux/wayland/serial.rs
+index ffb4057..1893b15 100644
+--- a/crates/gpui_linux/src/linux/wayland/serial.rs
++++ b/crates/gpui_linux/src/linux/wayland/serial.rs
+@@ -7,6 +7,7 @@ pub(crate) enum SerialKind {
+     MouseEnter,
+     MousePress,
+     KeyPress,
++    KeyboardEnter,
+ }
+ 
+ #[derive(Debug)]
