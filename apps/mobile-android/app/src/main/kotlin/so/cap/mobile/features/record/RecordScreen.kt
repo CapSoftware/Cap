@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,6 +84,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -92,9 +94,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
 import so.cap.media.CameraCapture.Facing
+import so.cap.media.VideoFormatProbe
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
@@ -108,14 +113,31 @@ fun RecordScreen(
     session: SessionModel,
     coordinator: RecordingCoordinator,
     folderId: String?,
+    settings: SettingsPreferences,
     onClose: () -> Unit,
     onOpenCap: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val model = remember {
-        RecordModel(session, coordinator.recordings, coordinator, folderId, scope)
-    }
+    val loadedDefaults by
+        produceState<RecordingDefaults?>(null) {
+            value = settings.recordingDefaults()
+        }
+    val defaults = loadedDefaults ?: return
+    val countdown = remember(scope) { RecordingCountdown(scope) }
+    DisposableEffect(countdown) { onDispose { countdown.cancel() } }
+    val model =
+        remember(defaults) {
+            RecordModel(
+                session,
+                coordinator.recordings,
+                coordinator,
+                folderId,
+                scope,
+                defaults = defaults,
+                supportsVideoFormat = VideoFormatProbe::supports,
+            )
+        }
     val recorder = remember {
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
@@ -123,7 +145,15 @@ fun RecordScreen(
     val consent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
-                ScreenRecordingService.start(context, granted, model.screenMicrophone)
+                countdown.start(defaults.countdownSeconds) {
+                    ScreenRecordingService.start(
+                        context,
+                        granted,
+                        model.screenMicrophone,
+                        quality = defaults.quality,
+                        framesPerSecond = defaults.framesPerSecond,
+                    )
+                }
             }
         }
     LaunchedEffect(model) {
@@ -208,7 +238,9 @@ fun RecordScreen(
     }
     var confirmingDiscard by remember { mutableStateOf(false) }
     val close: () -> Unit = {
-        if (model.isRecording) {
+        if (countdown.remaining != null) {
+            countdown.cancel()
+        } else if (model.isRecording) {
             confirmingDiscard = true
         } else if (model.phase != RecordPhase.Finishing) {
             onClose()
@@ -282,7 +314,18 @@ fun RecordScreen(
                 coordinator,
                 onOpenCap,
                 close,
+                countdown,
+                defaults.countdownSeconds,
             )
+            countdown.remaining?.let { remaining ->
+                Text(
+                    text = remaining.toString(),
+                    modifier = Modifier.semantics { contentDescription = remaining.toString() },
+                    color = Color.White,
+                    fontSize = 96.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }
@@ -293,6 +336,8 @@ private fun Controls(
     coordinator: RecordingCoordinator,
     onOpenCap: (String) -> Unit,
     onClose: () -> Unit,
+    countdown: RecordingCountdown,
+    countdownSeconds: Int,
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -407,8 +452,10 @@ private fun Controls(
                 val capturing = model.screen is ScreenRecordingState.Recording
                 RecordButton(
                     isRecording = capturing,
-                    isBusy = model.screen == ScreenRecordingState.Saving,
-                    enabled = model.screen != ScreenRecordingState.Saving,
+                    isBusy =
+                        model.screen == ScreenRecordingState.Saving || countdown.remaining != null,
+                    enabled =
+                        countdown.remaining == null && model.screen != ScreenRecordingState.Saving,
                 ) {
                     if (capturing) {
                         haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
@@ -423,15 +470,17 @@ private fun Controls(
             }
             RecordButton(
                 isRecording = model.isRecording,
-                isBusy = finishing,
-                enabled = phase == RecordPhase.Ready || model.isRecording,
+                isBusy = finishing || countdown.remaining != null,
+                enabled =
+                    countdown.remaining == null &&
+                        (phase == RecordPhase.Ready || model.isRecording),
             ) {
                 if (model.isRecording) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
                     model.stop()
                 } else {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                    model.record()
+                    countdown.start(countdownSeconds) { model.record() }
                 }
             }
             val turn by
