@@ -1,0 +1,280 @@
+//! Copy in the format the Clipboard setting picks: the image, a file, or both
+//! on one clipboard item so a paste gets whichever the target app takes.
+
+use std::path::{Path, PathBuf};
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+
+/// Copies kept on disk, so a paste of a recent copy still finds its file.
+const KEEP_COPIES: u64 = 4;
+
+/// Starts a copy. Copies finish in completion order, not click order, so a
+/// copy may only reach the clipboard while it is still the newest.
+pub fn begin_copy() -> u64 {
+    LATEST_COPY.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn is_latest(copy: u64) -> bool {
+    LATEST_COPY.load(Ordering::SeqCst) == copy
+}
+
+pub fn clipboard_dir() -> PathBuf {
+    std::env::temp_dir().join("Cap Clipboard")
+}
+
+pub fn write_clipboard_file(copy: u64, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let root = clipboard_dir();
+    let dir = root.join(format!("{}-{copy}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    remove_old_copies(&root, copy);
+    Ok(path)
+}
+
+/// [`write_clipboard_file`] for a file already on disk: a copy (a clone on
+/// APFS) instead of writing its bytes again.
+pub fn clone_clipboard_file(copy: u64, name: &str, source: &Path) -> Result<PathBuf, String> {
+    let root = clipboard_dir();
+    let dir = root.join(format!("{}-{copy}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(name);
+    std::fs::copy(source, &path).map_err(|error| error.to_string())?;
+    remove_old_copies(&root, copy);
+    Ok(path)
+}
+
+fn remove_old_copies(root: &Path, copy: u64) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let pid = std::process::id().to_string();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = match name.split_once('-') {
+            Some((owner, number)) if owner == pid => number
+                .parse::<u64>()
+                .is_ok_and(|number| number + KEEP_COPIES <= copy),
+            // Left by an earlier run of the app.
+            _ => true,
+        };
+        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        mac::write_file_and_image(path, png)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = cx;
+        windows::write_file_and_image(path, png)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        let image = crate::platform::prepare_clipboard_image(png.to_vec())?;
+        crate::platform::write_clipboard_image(image, cx)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{DefinedClass, class, define_class, msg_send};
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType,
+    };
+    use objc2_foundation::{NSArray, NSData, NSObject, NSObjectProtocol, NSString};
+
+    struct TiffIvars {
+        png: Retained<NSData>,
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements; the ivar is an
+        // immutable NSData.
+        #[unsafe(super(NSObject))]
+        #[name = "CapClipboardTiffProvider"]
+        #[ivars = TiffIvars]
+        struct TiffProvider;
+
+        unsafe impl NSObjectProtocol for TiffProvider {}
+
+        // AppKit only takes a provider that declares this protocol.
+        unsafe impl NSPasteboardItemDataProvider for TiffProvider {
+            /// A paste asked for TIFF, or Cap is quitting and AppKit collects
+            /// what it promised: draw it from the copy's PNG now.
+            #[unsafe(method(pasteboard:item:provideDataForType:))]
+            fn provide(
+                &self,
+                _pasteboard: Option<&NSPasteboard>,
+                item: &NSPasteboardItem,
+                kind: &NSPasteboardType,
+            ) {
+                autoreleasepool(|_| unsafe { set_tiff(&self.ivars().png, item, kind) });
+            }
+        }
+    );
+
+    /// Sets `kind` on `item` to the TIFF drawn from `png`.
+    unsafe fn set_tiff(png: &NSData, item: &AnyObject, kind: &NSString) {
+        unsafe {
+            let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            let image: *mut AnyObject = msg_send![image, initWithData: png];
+            if let Some(image) = Retained::<AnyObject>::from_raw(image) {
+                let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
+                if !tiff.is_null() {
+                    let _: Bool = msg_send![item, setData: tiff, forType: kind];
+                }
+            }
+        }
+    }
+
+    impl TiffProvider {
+        fn new(png: Retained<NSData>) -> Retained<Self> {
+            let this = <Self as objc2::AnyThread>::alloc().set_ivars(TiffIvars { png });
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    thread_local! {
+        /// The provider behind the clipboard's TIFF, alive until the next copy.
+        static TIFF_PROVIDER: RefCell<Option<Retained<TiffProvider>>> =
+            const { RefCell::new(None) };
+    }
+
+    pub fn write_file_and_image(path: &Path, png: &[u8]) -> Result<(), String> {
+        let path = path
+            .to_str()
+            .ok_or("The clipboard file path is not valid Unicode")?;
+        autoreleasepool(|_| unsafe {
+            let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return Err(crate::i18n::tr::dialog::clipboard::unavailable().into());
+            }
+            let item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+            let item: Retained<AnyObject> =
+                Retained::from_raw(item).ok_or("Failed to create a clipboard item")?;
+
+            let ns_path = NSString::from_str(path);
+            let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+            if url.is_null() {
+                return Err("Failed to build file URL".into());
+            }
+            let url_string: *mut AnyObject = msg_send![url, absoluteString];
+            let file_type = NSString::from_str("public.file-url");
+            let _: Bool = msg_send![&*item, setString: url_string, forType: &*file_type];
+
+            let data = NSData::with_bytes(png);
+            let png_type = NSString::from_str("public.png");
+            let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
+
+            // Plenty of apps only read TIFF images off the clipboard. It is
+            // promised, and drawn from the PNG only when a paste asks for it
+            // or when Cap quits, so a copy never decodes the image on the main
+            // thread. Should AppKit refuse the promise, it is drawn now.
+            let provider = TiffProvider::new(data.clone());
+            let tiff_type = NSString::from_str("public.tiff");
+            let types = NSArray::from_slice(&[&*tiff_type]);
+            let promised: Bool = msg_send![&*item, setDataProvider: &*provider, forTypes: &*types];
+            if promised.as_bool() {
+                TIFF_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
+            } else {
+                set_tiff(&data, &item, &tiff_type);
+            }
+
+            let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: isize = msg_send![pasteboard, clearContents];
+            let ok: Bool = msg_send![pasteboard, writeObjects: objects];
+            if ok.as_bool() {
+                Ok(())
+            } else {
+                Err(crate::i18n::tr::dialog::clipboard::copy_image_failed().into())
+            }
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// AppKit only keeps a provider that declares the data provider
+        /// protocol; without it the TIFF would quietly be missing.
+        #[test]
+        fn appkit_takes_the_tiff_promise() {
+            autoreleasepool(|_| unsafe {
+                let item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+                let item: Retained<AnyObject> = Retained::from_raw(item).unwrap();
+                let provider = TiffProvider::new(NSData::with_bytes(b"png"));
+                let tiff_type = NSString::from_str("public.tiff");
+                let types = NSArray::from_slice(&[&*tiff_type]);
+                let promised: Bool =
+                    msg_send![&*item, setDataProvider: &*provider, forTypes: &*types];
+                assert!(promised.as_bool());
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::path::Path;
+
+    pub fn write_file_and_image(path: &Path, png: &[u8]) -> Result<(), String> {
+        use clipboard_rs::common::RustImage;
+        use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, RustImageData};
+
+        let path = path
+            .to_str()
+            .ok_or("The clipboard file path is not valid Unicode")?;
+        let image = RustImageData::from_bytes(png)
+            .map_err(|error| format!("Could not load the clipboard image: {error}"))?;
+        ClipboardContext::new()
+            .map_err(crate::i18n::tr::dialog::clipboard::unavailable_error)?
+            .set(vec![
+                ClipboardContent::Files(vec![path.to_owned()]),
+                ClipboardContent::Image(image),
+            ])
+            .map_err(crate::i18n::tr::dialog::clipboard::copy_image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_copy_gets_its_own_file_and_old_ones_are_cleared() {
+        let base = 1_000_000;
+        let first = write_clipboard_file(base, "same.png", b"one").unwrap();
+        let second = write_clipboard_file(base + 1, "same.png", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        let later = write_clipboard_file(base + KEEP_COPIES + 1, "same.png", b"three").unwrap();
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert!(later.exists());
+        let _ = std::fs::remove_dir_all(later.parent().unwrap());
+    }
+
+    #[test]
+    fn only_the_newest_copy_may_write() {
+        let older = begin_copy();
+        let newer = begin_copy();
+        assert!(!is_latest(older));
+        assert!(is_latest(newer));
+    }
+}

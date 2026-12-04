@@ -102,7 +102,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_display(), "Screenshot Display".into()),
         (tr::tray::screenshot_window(), "Screenshot Window".into()),
         (tr::tray::select_mode(), "Select Mode".into()),
-        (tr::tray::settings(), "Settings".into()),
+        (tr::tray::settings(), "Settings...".into()),
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
         (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
@@ -128,6 +128,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::quality(), "Recording quality".into()),
         (tr::settings::nav::recordings(), "Recordings".into()),
         (tr::settings::nav::screenshots(), "Screenshots".into()),
+        (tr::settings::nav::annotate(), "Image editor".into()),
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),
         (tr::settings::nav::transcription(), "Dictionary".into()),
         (
@@ -338,7 +339,6 @@ fn english_matches_the_literals_it_replaced() {
             "Drag for an area · click a window · R records · Esc".into(),
         ),
         (tr::all_in_one::capture(), "Capture".into()),
-        (tr::all_in_one::tray(), "Quick Capture".into()),
         (tr::all_in_one::mode::area(), "Area".into()),
         (tr::all_in_one::mode::fullscreen(), "Display".into()),
         (tr::all_in_one::mode::record(), "Record".into()),
@@ -362,20 +362,11 @@ fn english_matches_the_literals_it_replaced() {
             tr::all_in_one::settings::description(),
             "One shortcut opens an area selection with every capture mode next to it.".into(),
         ),
-        (
-            tr::all_in_one::settings::effect(),
-            "pick an area, window or display, then screenshot or record it".into(),
-        ),
         (tr::all_in_one::settings::remember(), "Start from the last area".into()),
         (
             tr::all_in_one::settings::remember_description(),
             "Open with last time's area already selected.".into(),
         ),
-        (
-            tr::all_in_one::settings::sentence(),
-            "Pick an area, window or display, then screenshot or record it.".into(),
-        ),
-        (tr::all_in_one::settings::shortcut(), "Quick capture".into()),
         (tr::all_in_one::settings::title(), "Quick Capture".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
@@ -556,6 +547,43 @@ fn english_matches_the_literals_it_replaced() {
             tr::settings::general::privacy::telemetry::label(),
             "Share anonymous telemetry".into(),
         ),
+        (tr::capture_output::background(), "Background".into()),
+        (tr::capture_output::capture_title(), "Capture".into()),
+        (tr::capture_output::choose_image(), "Choose…".into()),
+        (tr::capture_output::color(), "Plain color".into()),
+        (tr::capture_output::desktop(), "Your wallpaper".into()),
+        (tr::capture_output::follow_spaces(), "Match the wallpaper on each Space".into()),
+        (tr::capture_output::hide_while_capturing(), "Hide desktop icons in screenshots".into()),
+        (
+            tr::capture_output::hide_while_capturing_description(),
+            "Uses the wallpaper below to cover them.".into(),
+        ),
+        (tr::capture_output::image(), "An image".into()),
+        (
+            tr::capture_output::no_image(),
+            "No image chosen yet, so the desktop wallpaper is used.".into(),
+        ),
+        (tr::capture_output::padding(), "Padding".into()),
+        (tr::capture_output::reset(), "Reset".into()),
+        (tr::capture_output::shadow(), "Window shadow".into()),
+        (tr::capture_output::transparent(), "Transparent".into()),
+        (tr::capture_output::wallpaper(), "Wallpaper".into()),
+        (
+            tr::capture_output::wallpaper_description(),
+            "Covers desktop icons and sits behind window screenshots.".into(),
+        ),
+        (tr::capture_output::wallpaper_link(), "wallpaper".into()),
+        (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
+        (
+            tr::capture_output::window_description(),
+            "Hold Shift for a transparent background.".into(),
+        ),
+        (
+            tr::capture_output::window_description_mac(),
+            "Hold ⇧ for a transparent background.".into(),
+        ),
+        (tr::capture_output::window_title(), "Window screenshots".into()),
+        (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
     ];
     for (translated, literal) in pairs {
         assert_eq!(*translated, literal.as_str());
@@ -577,6 +605,20 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("cap_ai.")
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
+                && !key.starts_with("shot_entry.")
+                && !key.starts_with("tray.row.")
+                && !key.starts_with("tray.section.")
+                && !key.starts_with("screenshot_output.")
+                && !key.starts_with("capture_overlay.")
+                && !key.starts_with("screenshot_card.")
+                && !key.starts_with("text_capture.")
+                && !key.starts_with("pinned_screenshots.")
+                && !key.starts_with("capture_history.")
+                && !key.starts_with("settings.capture_history.")
+                && !key.starts_with("scrolling_capture.")
+                && !key.starts_with("screenshot_tools.")
+                && !key.starts_with("screenshot_canvas.")
+                && !key.starts_with("url_api.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
@@ -972,6 +1014,10 @@ fn english_messages_format_like_the_literals_they_replaced() {
     assert_eq!(
         tr::all_in_one::hint::with_key("Window", "Space/W"),
         "Window (Space/W)"
+    );
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
     );
 }
 

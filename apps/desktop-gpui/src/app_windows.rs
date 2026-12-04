@@ -252,6 +252,42 @@ fn opening_window_placement(
     (bounds, display_id)
 }
 
+/// The screenshot editor opens centred across and a little above centre: its
+/// top sits 44% of the way down the free height, as the reference places it
+/// (399 of 907 pt free on its display).
+fn screenshot_editor_placement(
+    preferred: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = gpui_display_id(target.as_ref(), cx);
+    let bounds = match display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let free = (available.size.height - preferred.height).max(px(0.));
+            // Whole points: AppKit rounds each edge of a fractional frame on
+            // its own, which can add a point to the height.
+            let origin = point(
+                px(
+                    f32::from(available.origin.x + (available.size.width - preferred.width) / 2.)
+                        .round(),
+                ),
+                px(f32::from(available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE).round()),
+            );
+            fit_window_bounds(
+                Bounds {
+                    origin,
+                    size: preferred,
+                },
+                inset_work_area(available),
+            )
+        }
+        None => Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
+const SCREENSHOT_EDITOR_TOP_SHARE: f32 = 0.44;
+
 fn fitted_window_min_size(preferred: Size<Pixels>, bounds: Bounds<Pixels>) -> Size<Pixels> {
     size(
         preferred.width.min(bounds.size.width),
@@ -602,7 +638,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
     cx.spawn(async move |cx| {
         while escape.recv_async().await.is_ok() {
             cx.update(|cx| {
-                if crate::live_draw::escape(cx) {
+                if crate::live_draw::escape(cx) || crate::scrolling_capture::escape(cx) {
                     return;
                 }
                 if crate::all_in_one::escape(cx) {
@@ -651,6 +687,14 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         }
         if phase != Phase::Idle && last_phase == Phase::Idle {
             crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Recording, cx);
+            // Screenshot UI stays up but out of the recording where windows
+            // can be excluded; elsewhere the cards step aside as before.
+            if SCREENSHOT_UI_EXCLUDABLE {
+                crate::screenshot_card::set_capture_excluded(true, cx);
+                set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), true, cx);
+            } else {
+                crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Recording, cx);
+            }
         }
         if phase == Phase::Idle && last_phase != Phase::Idle {
             #[cfg(target_os = "linux")]
@@ -791,10 +835,15 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // net effect too, where `restart_recording` clears it and the
             // immediately-following `start_recording` puts it straight back.)
             restore_content_protection(cx);
+            if SCREENSHOT_UI_EXCLUDABLE {
+                crate::screenshot_card::set_capture_excluded(false, cx);
+                set_screenshot_ui_capture_hidden(screenshot_ui_windows(cx), false, cx);
+            }
             crate::recordings_overlay::show_after(
                 crate::recordings_overlay::Capture::Recording,
                 cx,
             );
+            crate::screenshot_card::show_after(crate::screenshot_card::Capture::Recording, cx);
         }
         last_phase = phase;
     })
@@ -1113,6 +1162,11 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
+    hide_main_window_then(cx, || {});
+}
+
+/// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
+pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1137,6 +1191,7 @@ pub fn hide_main_window(cx: &mut App) {
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
+        then();
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
@@ -2182,6 +2237,13 @@ fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode:
     armed != Some(mode) || (mode == TargetType::Area && recording_mode == Mode::Screenshot)
 }
 
+/// Overlays kept across a re-arm keep the level they opened at; switching
+/// between a screenshot picker and a recording picker (All-In-One's Record)
+/// changes that level.
+fn rearm_changes_level(armed: Mode, requested: Mode) -> bool {
+    (armed == Mode::Screenshot) != (requested == Mode::Screenshot)
+}
+
 pub(crate) fn reject_unavailable_window(cx: &mut App) {
     dismiss_target_overlays(cx);
     RecordingSession::global(cx).update(cx, |session, cx| {
@@ -2201,30 +2263,221 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
-    if !open_overlays_core(request, cx) {
+    crate::capture_overlay::entry_begin(request.recording_mode, cx);
+    crate::capture_overlay::prefetch_window_stacks(request.mode, request.recording_mode, cx);
+    let reopen = request.clone();
+    let screenshot = request.recording_mode == Mode::Screenshot;
+    let prepared = if screenshot {
+        prepare_screen_for_picker(cx)
+    } else {
+        PreparedScreen::default()
+    };
+    if crate::capture_overlay::freeze_first(
+        request.mode,
+        request.recording_mode,
+        move |cx| {
+            (
+                hide_main_for_picker(cx) | prepared.cleared,
+                prepared.icons_painted,
+            )
+        },
+        move |cx| open_target_overlays(reopen, cx),
+        cx,
+    ) {
+        return;
+    }
+    crate::capture_overlay::entry_mark("overlays opening", cx);
+    let opened = open_overlays_core(request, cx);
+    if screenshot {
+        if opened {
+            crate::desktop_icons::picker_opened(cx);
+            // Cap's own windows go as the picker shows, in the same turn.
+            #[cfg(target_os = "macos")]
+            clear_captures_for_picker(cx);
+        }
+        picker_screen_ready(cx);
+    }
+    if !opened {
         reject_unavailable_window(cx);
         return;
     }
-
-    // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
-    // (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
-    // window would otherwise float above the overlays at level 100.
-    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
-        let main = cx.global::<AppWindows>().main;
-        // No visibility probe on Linux; keep revealing there as before.
-        let visible = cfg!(target_os = "linux")
-            || main
-                .update(cx, |_, window, _| platform::window_is_visible(window))
-                .unwrap_or(true);
-        let windows = cx.global_mut::<AppWindows>();
-        windows.main_visible_before_picker = picker_start_visibility(
-            windows.main_hidden_for_picker,
-            windows.main_visible_before_picker,
-            visible,
-        );
-        windows.main_hidden_for_picker = true;
-        hide_main_window(cx);
+    crate::capture_overlay::entry_mark("overlays opened", cx);
+    if screenshot {
+        crate::screenshot_output::prime_shutter();
     }
+    hide_main_for_picker(cx);
+}
+
+/// What [`prepare_screen_for_picker`] did, for the freeze grab.
+#[derive(Default)]
+struct PreparedScreen {
+    /// Something was on screen and went away: let the compositor catch up.
+    cleared: bool,
+    /// Resolves once the desktop icons are covered.
+    icons_painted: Option<flume::Receiver<()>>,
+}
+
+/// The one ordered step before any screenshot picker shows or freezes the
+/// screen: screenshot cards, the Studio stack and the history band go away,
+/// and the desktop icons hide when "while capturing" is on. The icons are
+/// held as a capture until the overlays are up ([`picker_screen_ready`]),
+/// so they stay hidden through the freeze grab. Pins stay. A picker that
+/// re-enters after its freeze finds this already done.
+fn prepare_screen_for_picker(cx: &mut App) -> PreparedScreen {
+    captures_taken_over(cx);
+    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+        return PreparedScreen::default();
+    }
+    // macOS leaves Cap's own windows out of the freeze grab and puts them
+    // away as the picker shows; elsewhere they leave before the grab.
+    #[cfg(target_os = "macos")]
+    let cleared = {
+        exclude_captures_from_grab(cx);
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let cleared = clear_captures_for_picker(cx);
+    let hides_icons = crate::desktop_icons::hide_while_capturing();
+    let icons_painted = if hides_icons {
+        cx.default_global::<PickerIconsHeld>().0 = true;
+        crate::desktop_icons::begin_capture(cx)
+    } else {
+        None
+    };
+    PreparedScreen {
+        cleared: cleared || icons_painted.is_some(),
+        icons_painted,
+    }
+}
+
+/// The screenshot cards, History and the Studio stack on screen now.
+fn capture_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    crate::screenshot_card::windows_on_screen(cx)
+        .into_iter()
+        .chain(crate::capture_history::windows_on_screen(cx))
+        .chain(crate::recordings_overlay::windows_on_screen(cx))
+        .collect()
+}
+
+/// The freeze grab (and the area picker's glass) leave Cap's own windows
+/// out until the picker is up; [`picker_screen_ready`] ends it.
+#[cfg(target_os = "macos")]
+fn exclude_captures_from_grab(cx: &mut App) {
+    let numbers: Vec<u32> = capture_ui_windows(cx)
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::window_number(window))
+                .ok()
+                .flatten()
+        })
+        .filter_map(|number| u32::try_from(number).ok())
+        .collect();
+    crate::overlay_backdrop::exclude_from_grabs(numbers);
+}
+
+/// The picker is up (or could not open): it now keeps the icons hidden on
+/// its own, so the hold [`prepare_screen_for_picker`] took is let go.
+fn picker_screen_ready(cx: &mut App) {
+    crate::overlay_backdrop::exclude_from_grabs(Vec::new());
+    if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
+        cx.global_mut::<PickerIconsHeld>().0 = false;
+        crate::desktop_icons::end_capture(cx);
+    }
+}
+
+/// Whether [`prepare_screen_for_picker`] is holding the desktop icons hidden
+/// for a picker that has not opened yet.
+#[derive(Default)]
+struct PickerIconsHeld(bool);
+
+impl Global for PickerIconsHeld {}
+
+/// Whether the screenshot picker took the capture history band down, so a
+/// cancel can bring it back.
+#[derive(Default)]
+struct PickerClearedHistory(bool);
+
+impl Global for PickerClearedHistory {}
+
+/// Hides the screenshot cards, the Studio stack and the capture history band
+/// for a screenshot picker. True when something was on screen.
+fn clear_captures_for_picker(cx: &mut App) -> bool {
+    // Ordered out at once, with no gpui borrow held, so they leave in the
+    // same turn as the picker shows rather than when their windows close.
+    let natives: Vec<platform::NativeWindow> = capture_ui_windows(cx)
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten()
+        })
+        .collect();
+    let studio =
+        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+    let cards = crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx);
+    let history = crate::capture_history::close_now(cx);
+    if history {
+        cx.default_global::<PickerClearedHistory>().0 = true;
+    }
+    if cfg!(target_os = "macos") && !natives.is_empty() {
+        cx.spawn(async move |_| {
+            for native in &natives {
+                platform::hide_native(native);
+            }
+        })
+        .detach();
+    }
+    studio || cards || history
+}
+
+/// A picker capture that another feature finishes itself (Capture Text) puts
+/// back what the picker cleared, as `screenshot_finished` does.
+pub fn restore_captures_after_capture(cx: &mut App) {
+    crate::recordings_overlay::screenshot_captured(None, cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    take_picker_cleared_history(cx);
+}
+
+/// A cancelled screenshot picker puts back what it cleared.
+fn restore_captures_after_cancel(cx: &mut App) {
+    crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    if take_picker_cleared_history(cx) {
+        crate::capture_history::open(cx);
+    }
+}
+
+fn take_picker_cleared_history(cx: &mut App) -> bool {
+    cx.try_global::<PickerClearedHistory>().is_some_and(|cleared| cleared.0)
+        && std::mem::take(&mut cx.global_mut::<PickerClearedHistory>().0)
+}
+
+/// `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
+/// (`new-main/index.tsx:2024-2028`): the picker owns the screen; the main
+/// window would otherwise float above the overlays at level 100. True when
+/// it was on screen.
+fn hide_main_for_picker(cx: &mut App) -> bool {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        return false;
+    }
+    let main = cx.global::<AppWindows>().main;
+    // No visibility probe on Linux; keep revealing there as before.
+    let visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(true);
+    let windows = cx.global_mut::<AppWindows>();
+    let already_hidden = windows.main_hidden_for_picker;
+    windows.main_visible_before_picker = picker_start_visibility(
+        windows.main_hidden_for_picker,
+        windows.main_visible_before_picker,
+        visible,
+    );
+    windows.main_hidden_for_picker = true;
+    hide_main_window(cx);
+    visible && !already_hidden
 }
 
 /// The editor's record modal opening the same picker
@@ -2302,7 +2555,10 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
     }
 
     let select = TargetSelect::global(cx);
-    if reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode) {
+    let reopen = reopens_overlays(select.read(cx).mode, request.mode, request.recording_mode);
+    let relevel =
+        !reopen && rearm_changes_level(select.read(cx).recording_mode, request.recording_mode);
+    if reopen {
         close_overlay_windows(cx);
     }
 
@@ -2315,6 +2571,9 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
         select.arm(Some(request.mode), request.recording_mode, pinned, cx)
     });
     sync_camera_presentation(cx);
+    if relevel {
+        cx.defer(|cx| lower_target_overlays(false, cx));
+    }
 
     if request.mode == TargetType::Window
         || (request.mode == TargetType::Area && request.recording_mode != Mode::Screenshot)
@@ -2379,6 +2638,9 @@ fn open_overlays_core(request: OverlayRequest, cx: &mut App) -> bool {
         return false;
     }
     platform::register_escape_hotkey();
+    // Screenshot cards sit above pop-up menus; under a picker they step down
+    // so it gets every click.
+    crate::screenshot_card::set_picker_open(true, cx);
     true
 }
 
@@ -2414,6 +2676,15 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    dismiss_overlays(true, cx);
+}
+
+/// [`dismiss_target_overlays`]; `restore_captures` puts back the cards, the
+/// Studio stack and the history band the picker cleared.
+fn dismiss_overlays(restore_captures: bool, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
+    crate::screenshot_canvas::combine::cancel_pending_capture(cx);
+    crate::screenshot_output::release_shutter();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -2425,6 +2696,10 @@ pub fn dismiss_target_overlays(cx: &mut App) {
         return;
     }
     close_target_overlays(cx);
+    picker_screen_ready(cx);
+    if restore_captures {
+        restore_captures_after_cancel(cx);
+    }
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         view.cancel_deep_link_start();
@@ -2463,9 +2738,150 @@ pub fn dismiss_target_overlays(cx: &mut App) {
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
     let keep_hidden = crate::store::GeneralSettings::load().keep_main_hidden_on_cancel;
-    tracing::info!(hidden, was_visible, idle, keep_hidden, "picker dismissed");
-    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden) {
+    let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
+    tracing::info!(hidden, was_visible, idle, keep_hidden, screenshot, "picker dismissed");
+    if reveal_main_after_picker_cancel(hidden, was_visible, idle, keep_hidden, screenshot) {
         show_main_window(cx);
+    }
+}
+
+/// The picker goes as on Esc, but the main window it hid stays hidden for the
+/// capture asked for next: a picker that opens keeps the visibility saved
+/// when this one opened, rather than the main window showing in between.
+///
+/// What the picker cleared (the cards, the Studio stack, the history band)
+/// stays away too: the next capture puts it back, as after any capture.
+///
+/// Returns the overlays' window numbers (macOS), ordered out now: the next
+/// capture waits for them to leave the screen ([`overlays_gone`]).
+pub fn dismiss_target_overlays_for_next_picker(cx: &mut App) -> Vec<u32> {
+    #[cfg(target_os = "macos")]
+    let leaving: Vec<(u32, platform::NativeWindow)> = {
+        let overlays: Vec<_> = cx
+            .global::<AppWindows>()
+            .overlays
+            .iter()
+            .map(|(_, handle)| *handle)
+            .collect();
+        overlays
+            .into_iter()
+            .filter_map(|handle| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let number = platform::window_number(window)
+                            .and_then(|number| u32::try_from(number).ok())?;
+                        Some((number, platform::native_window(window)?))
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .collect()
+    };
+    let windows = cx.global_mut::<AppWindows>();
+    let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+    let was_visible = windows.main_visible_before_picker;
+    dismiss_overlays(false, cx);
+    cx.default_global::<CapturesHeldForNext>().0 = true;
+    let windows = cx.global_mut::<AppWindows>();
+    windows.main_hidden_for_picker = hidden;
+    windows.main_visible_before_picker = was_visible;
+    #[cfg(target_os = "macos")]
+    return order_out_leaving(leaving, cx);
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// Orders the dismissed overlays out with no gpui borrow held, rather than
+/// whenever their windows finish closing; their window numbers.
+#[cfg(target_os = "macos")]
+fn order_out_leaving(leaving: Vec<(u32, platform::NativeWindow)>, cx: &mut App) -> Vec<u32> {
+    let (numbers, natives): (Vec<u32>, Vec<platform::NativeWindow>) = leaving.into_iter().unzip();
+    cx.spawn(async move |_| {
+        for native in &natives {
+            platform::hide_native(native);
+        }
+    })
+    .detach();
+    numbers
+}
+
+/// How often a capture asks whether dismissed overlays are still on screen,
+/// and how many times before it captures anyway (half a second).
+const OVERLAYS_LEAVE_POLL: std::time::Duration = std::time::Duration::from_millis(4);
+const OVERLAYS_LEAVE_POLLS: u32 = 125;
+/// One display frame, for the screen to be put together without them.
+const OVERLAYS_LEAVE_FRAME: std::time::Duration = std::time::Duration::from_millis(17);
+
+/// Resolves once none of the windows numbered in `numbers` is on screen, as
+/// the window server lists them, and one display frame more. Every capture
+/// started after a cancelled countdown waits on this, a picker's freeze grab
+/// and a direct shot alike: a grab before then takes the countdown's dim.
+pub async fn overlays_gone(numbers: Vec<u32>, executor: gpui::BackgroundExecutor) {
+    let started = std::time::Instant::now();
+    let timed_out =
+        wait_until_off_screen(&numbers, crate::overlay_backdrop::any_on_screen, &executor).await;
+    if timed_out {
+        tracing::warn!("dismissed overlays still on screen; capturing anyway");
+    }
+    if !numbers.is_empty() {
+        tracing::info!(
+            waited_ms = started.elapsed().as_secs_f64() * 1000.,
+            "dismissed overlays off screen"
+        );
+    }
+}
+
+/// [`overlays_gone`] with the window server's answer passed in. True when it
+/// gave up waiting.
+async fn wait_until_off_screen(
+    numbers: &[u32],
+    on_screen: impl Fn(&[u32]) -> bool,
+    executor: &gpui::BackgroundExecutor,
+) -> bool {
+    if numbers.is_empty() {
+        return false;
+    }
+    let mut polls = 0;
+    let mut timed_out = false;
+    while on_screen(numbers) {
+        polls += 1;
+        if polls >= OVERLAYS_LEAVE_POLLS {
+            timed_out = true;
+            break;
+        }
+        executor.timer(OVERLAYS_LEAVE_POLL).await;
+    }
+    executor.timer(OVERLAYS_LEAVE_FRAME).await;
+    timed_out
+}
+
+/// Set while a countdown cancelled for another capture has left the cards,
+/// the Studio stack and the history band away for it. A picker that opens or
+/// a capture that finishes takes over (each puts them back as it ends);
+/// a flow that ends with neither releases them
+/// ([`release_captures_held_for_next`]).
+#[derive(Default)]
+struct CapturesHeldForNext(bool);
+
+impl Global for CapturesHeldForNext {}
+
+fn captures_held_for_next(cx: &App) -> bool {
+    cx.try_global::<CapturesHeldForNext>().is_some_and(|held| held.0)
+}
+
+/// A picker opened or a capture finished: it puts the captures back itself.
+fn captures_taken_over(cx: &mut App) {
+    if captures_held_for_next(cx) {
+        cx.global_mut::<CapturesHeldForNext>().0 = false;
+    }
+}
+
+/// The flow a cancelled countdown handed over to ended with no picker and no
+/// capture (the scrolling guide closed, say): the captures come back.
+pub fn release_captures_held_for_next(cx: &mut App) {
+    if captures_held_for_next(cx) {
+        cx.global_mut::<CapturesHeldForNext>().0 = false;
+        restore_captures_after_cancel(cx);
     }
 }
 
@@ -2483,13 +2899,27 @@ fn picker_start_visibility(
     }
 }
 
+/// A screenshot picker puts the main window back as it found it: a closed
+/// one stays closed, whatever `keepMainHiddenOnCancel` says.
 fn reveal_main_after_picker_cancel(
     hidden_for_picker: bool,
     was_visible: bool,
     idle: bool,
     keep_hidden: bool,
+    screenshot: bool,
 ) -> bool {
-    hidden_for_picker && idle && (was_visible || !keep_hidden)
+    hidden_for_picker && idle && (was_visible || !(keep_hidden || screenshot))
+}
+
+/// The level the open picker's overlays take: screenshot pickers shield the
+/// screen ([`platform::screenshot_picker_level`]); recording pickers keep
+/// theirs, above the menu bar only.
+pub(crate) fn picker_level(cx: &App) -> isize {
+    if TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot {
+        platform::screenshot_picker_level()
+    } else {
+        platform::target_overlay_level()
+    }
 }
 
 /// Drop the picker overlays under macOS's own prompts while one is asking
@@ -2502,11 +2932,7 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
         .iter()
         .map(|(_, handle)| *handle)
         .collect();
-    let level = if lowered {
-        0
-    } else {
-        platform::target_overlay_level()
-    };
+    let level = if lowered { 0 } else { picker_level(cx) };
     for handle in overlays {
         let native = handle
             .update(cx, |_, window, _| platform::native_window(window))
@@ -2521,8 +2947,11 @@ pub fn lower_target_overlays(lowered: bool, cx: &mut App) {
 /// Close the overlays and disarm the cursor probe, leaving the main window's
 /// selection alone.
 pub fn close_target_overlays(cx: &mut App) {
+    // A text capture the picker was opened for ends with the picker.
+    crate::text_capture::cancel_pending();
     close_overlay_windows(cx);
     disarm_target_selection(cx);
+    crate::capture_overlay::picker_closed(cx);
 }
 
 fn disarm_target_selection(cx: &mut App) {
@@ -3027,6 +3456,12 @@ fn open_overlay(
             cx.global_mut::<AppWindows>()
                 .overlays
                 .push((display.id(), handle));
+            if handle
+                .read(cx)
+                .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
+            {
+                keep_out_of_recording(handle, cx);
+            }
             // Only *read* the native handle while the App is borrowed; the
             // AppKit calls that move, raise and show the panel synchronously
             // re-enter gpui's own window callbacks, so they run from a fresh
@@ -3037,6 +3472,7 @@ fn open_overlay(
                 .ok()
                 .flatten();
             let (x, y) = (bounds.position().x(), bounds.position().y());
+            let level = picker_level(cx);
             cx.spawn(async move |cx| {
                 if !cx.update(|cx| {
                     cx.global::<AppWindows>()
@@ -3047,20 +3483,29 @@ fn open_overlay(
                     return;
                 }
                 if let Some(native) = &native {
-                    platform::place_overlay_panel(
-                        native,
-                        x,
-                        y,
-                        width,
-                        height,
-                        platform::target_overlay_level(),
-                    );
+                    let place = || {
+                        platform::place_overlay_panel(native, x, y, width, height, level)
+                    };
+                    #[cfg(target_os = "macos")]
+                    if crate::scrolling_capture::picker_armed() {
+                        platform::fade_in_native(
+                            native,
+                            crate::scrolling_capture::OVERLAY_FADE,
+                            crate::scrolling_capture::OVERLAY_EASE,
+                            place,
+                        );
+                    } else {
+                        place();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    place();
                 }
                 handle
                     .update(cx, |view, window, cx| {
                         // Restart the macOS 26 display link now that the
                         // window is visible (the unit-3 finding).
                         platform::kick_display_link(window);
+                        crate::scrolling_capture::picker_placed();
                         if focus {
                             // Escape is a key handler on the overlay here
                             // rather than the Tauri app's global shortcut, so
@@ -3087,9 +3532,13 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
         return;
     };
     let (_, handle) = overlays.remove(index);
+    let none_left = overlays.is_empty();
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();
+    if none_left {
+        crate::screenshot_card::set_picker_open(false, cx);
+    }
 }
 
 fn close_overlay_windows(cx: &mut App) {
@@ -3105,6 +3554,7 @@ fn close_overlay_windows(cx: &mut App) {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
+    crate::screenshot_card::set_picker_open(false, cx);
 }
 
 // -- Our own windows, for capture exclusion and content protection ----------
@@ -3475,6 +3925,64 @@ fn apply_content_protection(
         // the flips, in the same task, where the ordering is certain.
         if let Some((_, native, _)) = work.iter().find(|(kind, _, _)| *kind == OwnWindow::Main) {
             platform::restore_borderless_style(native);
+        }
+    })
+    .detach();
+}
+
+/// Whether screenshot UI can show during a recording and still stay out of
+/// it: sharing type none on macOS, display affinity on Windows.
+const SCREENSHOT_UI_EXCLUDABLE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Screenshot UI (cards, Capture History, the screenshot picker and its HUD)
+/// opened while a recording runs shows, but stays out of the recording.
+/// Pins are the person's own content and stay capturable, so they never
+/// come through here.
+pub(crate) fn keep_out_of_recording(handle: impl Into<gpui::AnyWindowHandle>, cx: &mut App) {
+    if SCREENSHOT_UI_EXCLUDABLE && RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        set_screenshot_ui_capture_hidden(vec![handle.into()], true, cx);
+    }
+}
+
+/// The screenshot UI on screen now, beyond the cards (which keep their own
+/// windows out through `screenshot_card::set_capture_excluded`).
+fn screenshot_ui_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let picker = cx
+        .global::<AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| *handle)
+        .filter(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|overlay| overlay.recording_mode(cx) == Mode::Screenshot)
+        })
+        .map(Into::into);
+    crate::capture_history::windows_on_screen(cx)
+        .into_iter()
+        .chain(picker)
+        .collect()
+}
+
+fn set_screenshot_ui_capture_hidden(windows: Vec<gpui::AnyWindowHandle>, hidden: bool, cx: &mut App) {
+    let natives: Vec<_> = windows
+        .into_iter()
+        .filter_map(|handle| {
+            handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten()
+        })
+        .collect();
+    if natives.is_empty() {
+        return;
+    }
+    // Sharing-type flips run with no gpui borrow held (see
+    // `apply_content_protection`).
+    cx.spawn(async move |_| {
+        for native in &natives {
+            let sharing = platform::set_window_capture_hidden(native, hidden);
+            tracing::info!(hidden, sharing, "screenshot UI recording exclusion");
         }
     })
     .detach();
@@ -4929,7 +5437,7 @@ fn camera_level(cx: &App) -> isize {
     let picking = TargetSelect::global(cx).read(cx).mode.is_some()
         && !cx.global::<AppWindows>().overlays.is_empty();
     if picking {
-        platform::target_overlay_level() + 1
+        picker_level(cx) + 1
     } else {
         platform::recording_controls_level()
     }
@@ -7738,6 +8246,7 @@ pub fn abort_editor_recording_flow(cx: &mut App) {
 /// sets the target mode on the main window and opens the overlays; here the
 /// main window owns that state, so it is armed there, as its tiles arm it.
 pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         let mode = view.mode().for_recording();
@@ -7747,6 +8256,7 @@ pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
 }
 
 pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| view.arm_overlay_for(kind, mode, cx))
         .ok();
@@ -7755,6 +8265,7 @@ pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
 /// The "Screenshot …" shortcuts and tray items that need a picker: it takes
 /// a screenshot, and the saved mode stays as it is.
 pub fn arm_screenshot_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         view.arm_overlay_for(kind, Mode::Screenshot, cx)
@@ -8006,6 +8517,14 @@ fn open_controls(
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     let overlay_was_visible =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+    // Where captures leave the cards out on their own they stay up: nothing
+    // to take down and nothing to wait for.
+    let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
+        overlay_was_visible
+    } else {
+        crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
+            || overlay_was_visible
+    };
     if cx.global::<AppWindows>().overlays.is_empty() {
         return overlay_was_visible;
     }
@@ -8040,10 +8559,11 @@ pub fn empty_overlays_for_screenshot(cx: &mut App) -> Option<impl Future<Output 
         .map(|(_, handle)| *handle)
         .collect();
     let recordings = crate::recordings_overlay::empty_for_screenshot(cx);
-    if overlays.is_empty() && recordings.is_none() {
+    let cards = crate::screenshot_card::empty_for_screenshot(cx);
+    if overlays.is_empty() && recordings.is_none() && cards.is_empty() {
         return None;
     }
-    let mut shown: Vec<_> = recordings.into_iter().collect();
+    let mut shown: Vec<_> = recordings.into_iter().chain(cards).collect();
     for handle in overlays {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = handle.update(cx, |view, window, cx| {
@@ -8095,8 +8615,21 @@ pub fn screenshot_finished(
     captured: Option<PathBuf>,
     editor_choice: Option<bool>,
     rule_deletes: bool,
+    after_capture: Option<crate::screenshot_entry::AfterCapture>,
+    options: crate::capture_overlay::CaptureOptions,
     cx: &mut App,
 ) {
+    tracing::info!(
+        copy_to_clipboard = options.copy_to_clipboard,
+        skip_preset = options.skip_preset,
+        "screenshot finished"
+    );
+    captures_taken_over(cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    take_picker_cleared_history(cx);
+    if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+        return;
+    }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8106,7 +8639,31 @@ pub fn screenshot_finished(
         return;
     };
 
-    crate::recordings_overlay::screenshot_captured((!rule_deletes).then_some(png.as_path()), cx);
+    // A "Capture Area & ..." shortcut adds its action to the after-capture
+    // settings for this one capture.
+    let mut card_settings = crate::screenshot_card::settings::Settings::load();
+    if let Some(after) = after_capture {
+        card_settings.after = after.card_actions(card_settings.after);
+    }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says. First, so the clipboard does not wait on the card and the
+    // other follow-up work below.
+    if card_settings.after.copy || options.copy_to_clipboard {
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = copied.await {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
+    }
+    // With its own card on, a screenshot no longer joins the Studio stack.
+    let studio_card = !rule_deletes && !card_settings.after.show_card;
+    crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
+    if !rule_deletes {
+        crate::pinned_screenshots::remember_screenshot(&png, cx);
+    }
     crate::tray::refresh_previous(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings
@@ -8117,24 +8674,30 @@ pub fn screenshot_finished(
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 
-    let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
-    if behaviour.copies() {
-        let copied = platform::copy_image_to_clipboard(png.clone(), cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = copied.await {
-                tracing::error!("copying the screenshot to the clipboard failed: {error}");
-            }
-        })
-        .detach();
+    let editor_choice = editor_choice.filter(|_| after_capture.is_none());
+    if let Some(after) = after_capture {
+        crate::screenshot_entry::after_capture_extras(after, &png, cx);
+    }
+    if !rule_deletes {
+        crate::screenshot_card::captured(&png, &card_settings, cx);
     }
 
-    if editor_choice.unwrap_or_else(|| behaviour.opens_editor()) {
-        // The editor owns the foreground now, the way a stopped studio
-        // recording hands off to the video editor; `screenshot_editor_closed`
-        // brings the main window back.
-        cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-        open_screenshot_editor(png, cx);
-        return;
+    if editor_choice.unwrap_or(card_settings.after.open_editor) {
+        // An image too tall for the editor opens in the system viewer, which
+        // never brings the main window back, so that case falls through to
+        // the copy-or-save rule below.
+        let oversized = screenshot_editor::resolve_bundle(&png)
+            .and_then(|bundle| crate::scrolling_capture::too_large_for_editor(&bundle))
+            .is_some();
+        if !oversized {
+            // The editor owns the foreground now, the way a stopped studio
+            // recording hands off to the video editor;
+            // `screenshot_editor_closed` brings the main window back.
+            cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
+            open_screenshot_editor_without_done(png, cx);
+            return;
+        }
+        open_screenshot_editor_without_done(png.clone(), cx);
     }
 
     // Copy or save only: put the main window back only if it was actually on
@@ -8200,6 +8763,16 @@ pub fn apply_preset_for_automation(
 /// Must be reached through `cx.defer` from anything inside an entity update:
 /// opening a window paints it synchronously and would double-lease the caller.
 pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, true, cx);
+}
+
+/// The editor straight after a capture or from a link: no card holds the
+/// image, so it offers Save as without Done.
+pub fn open_screenshot_editor_without_done(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, false, cx);
+}
+
+fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
         return;
@@ -8208,6 +8781,10 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         tracing::error!(path = %path.display(), "not a screenshot bundle; not opening the editor");
         return;
     };
+    if let Some(image) = crate::scrolling_capture::too_large_for_editor(&bundle) {
+        crate::library::open_with_system(&image, cx);
+        return;
+    }
     let key = editor_key(&bundle);
 
     cx.add_recent_document(&bundle);
@@ -8238,11 +8815,63 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         return;
     }
 
-    let (bounds, display_id) = opening_window_placement(
-        size(
-            px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
-            px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
-        ),
+    if !OPENING_EDITORS.with(|opening| opening.borrow_mut().insert(key.clone())) {
+        return;
+    }
+    let source = screenshot_editor::start_source_load(key.clone(), cx);
+    cx.spawn(async move |cx| {
+        let source = source.await;
+        // A capture whose render is its own image opens with that image in
+        // its first frame: no hidden window, no "Loading" frame.
+        let primed = match &source {
+            Ok(source) => {
+                let prepared = screenshot_editor::first_frame_source(source);
+                match prepared {
+                    Some((rgba, size)) => cx
+                        .background_executor()
+                        .spawn(async move { screenshot_editor::first_frame_image(rgba, size) })
+                        .await
+                        .map(|image| (image, size)),
+                    None => None,
+                }
+            }
+            Err(_) => None,
+        };
+        cx.update(|cx| {
+            OPENING_EDITORS.with(|opening| opening.borrow_mut().remove(&key));
+            open_screenshot_editor_window(key, done, source, primed, cx);
+        });
+    })
+    .detach();
+}
+
+thread_local! {
+    /// Editors whose image is still being read, so a second open of the same
+    /// capture in that time does not open a second window.
+    static OPENING_EDITORS: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn open_screenshot_editor_window(
+    key: PathBuf,
+    done: bool,
+    source: Result<screenshot_editor::LoadedSource, String>,
+    primed: Option<(std::sync::Arc<gpui::RenderImage>, (u32, u32))>,
+    cx: &mut App,
+) {
+    let primed_config = match (&primed, &source) {
+        (Some(_), Ok(source)) => Some(source.config.clone()),
+        _ => None,
+    };
+    let primed = primed.zip(primed_config);
+    let is_primed = primed.is_some();
+    let (bounds, display_id) = screenshot_editor_placement(
+        crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
+            size(
+                px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
+                px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
+            )
+        }),
         cx,
     );
 
@@ -8257,9 +8886,15 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            // The header drags the window itself, so a double-click on one of
+            // its controls never zooms it.
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             focus: true,
-            show: true,
+            // macOS: a window without its image yet opens hidden, so it is
+            // transparent before it is first on screen (shown below).
+            show: is_primed || !cfg!(target_os = "macos"),
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(fitted_window_min_size(
@@ -8273,7 +8908,15 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         },
         {
             let key = key.clone();
-            move |window, cx| cx.new(|cx| ScreenshotEditorWindow::new(key, window, cx))
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ScreenshotEditorWindow::new(key, window, cx);
+                    if let Some(((image, size), config)) = primed {
+                        view.prime_first_frame(image, size, config);
+                    }
+                    view
+                })
+            }
         },
     );
 
@@ -8288,24 +8931,42 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
     cx.global_mut::<AppWindows>()
         .screenshot_editors
         .push((key.clone(), handle));
-    handle
-        .update(cx, |_, window, _| {
+    let (native, hidden) = handle
+        .update(cx, |view, window, cx| {
+            view.canvas.save_in_place = done;
+            let hidden = !is_primed
+                && crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),
                 path = %key.display(),
                 "screenshot editor window opened"
             );
+            (platform::native_window(window), hidden)
         })
-        .ok();
+        .unwrap_or((None, false));
 
-    hide_main_window(cx);
+    // A transparent editor puts the main window away as it shows.
+    if !hidden {
+        hide_main_window(cx);
+    }
     // A global shortcut fires while another app is frontmost, and a window
     // opened by an inactive app lands behind that app's windows: the editor
-    // only showed up once Cap was clicked.
-    cx.defer(move |cx| bring_screenshot_editor_forward(handle, cx));
+    // only showed up once Cap was clicked. On macOS the window opened hidden
+    // and is already transparent here; showing it re-enters gpui's window
+    // callbacks, so it runs from a fresh runloop turn.
+    cx.spawn(async move |cx| {
+        if cfg!(target_os = "macos")
+            && hidden
+            && let Some(native) = &native
+        {
+            platform::show_native(native);
+        }
+        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
+    })
+    .detach();
     prewarm_shared_wgpu_device(cx);
-    screenshot_editor::load_screenshot_project(key, handle, cx);
+    screenshot_editor::load_screenshot_project(source, handle, cx);
 }
 
 fn bring_screenshot_editor_forward(handle: WindowHandle<ScreenshotEditorWindow>, cx: &mut App) {
@@ -8814,6 +9475,87 @@ mod tests {
             clean_capture: None,
             clean_capture_generation: 0,
         }
+    }
+
+    #[gpui::test]
+    fn a_capture_after_a_cancel_waits_until_the_overlays_leave(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        // On screen for the first two asks, then gone.
+        let asks = Rc::new(Cell::new(0u32));
+        let done = Rc::new(Cell::new(None));
+        let executor = cx.executor();
+        cx.foreground_executor()
+            .spawn({
+                let (asks, done, executor) = (asks.clone(), done.clone(), executor.clone());
+                async move {
+                    let on_screen = |_: &[u32]| {
+                        asks.set(asks.get() + 1);
+                        asks.get() <= 2
+                    };
+                    done.set(Some(wait_until_off_screen(&[7], on_screen, &executor).await));
+                }
+            })
+            .detach();
+        cx.run_until_parked();
+        assert_eq!(done.get(), None, "still on screen");
+        for _ in 0..2 {
+            executor.advance_clock(OVERLAYS_LEAVE_POLL);
+            cx.run_until_parked();
+        }
+        assert_eq!(asks.get(), 3);
+        assert_eq!(done.get(), None, "gone, one frame to go");
+        executor.advance_clock(OVERLAYS_LEAVE_FRAME);
+        cx.run_until_parked();
+        assert_eq!(done.get(), Some(false));
+
+        // Never leaving: the capture goes ahead after half a second.
+        let gave_up = Rc::new(Cell::new(None));
+        cx.foreground_executor()
+            .spawn({
+                let (gave_up, executor) = (gave_up.clone(), executor.clone());
+                async move {
+                    gave_up.set(Some(wait_until_off_screen(&[7], |_| true, &executor).await));
+                }
+            })
+            .detach();
+        for _ in 0..(Duration::from_millis(600).as_millis() / OVERLAYS_LEAVE_POLL.as_millis()) {
+            executor.advance_clock(OVERLAYS_LEAVE_POLL);
+            cx.run_until_parked();
+        }
+        assert_eq!(gave_up.get(), Some(true));
+
+        // Nothing dismissed: no wait at all.
+        let at_once = Rc::new(Cell::new(None));
+        cx.foreground_executor()
+            .spawn({
+                let (at_once, executor) = (at_once.clone(), executor.clone());
+                async move {
+                    at_once.set(Some(wait_until_off_screen(&[], |_| true, &executor).await));
+                }
+            })
+            .detach();
+        cx.run_until_parked();
+        assert_eq!(at_once.get(), Some(false));
+    }
+
+    #[gpui::test]
+    fn captures_held_for_the_next_capture_come_back_when_nothing_takes_over(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            release_captures_held_for_next(cx);
+            assert!(!captures_held_for_next(cx));
+            cx.default_global::<CapturesHeldForNext>().0 = true;
+            release_captures_held_for_next(cx);
+            assert!(!captures_held_for_next(cx));
+            // A picker or a capture takes over: it puts them back itself.
+            cx.default_global::<CapturesHeldForNext>().0 = true;
+            captures_taken_over(cx);
+            assert!(!captures_held_for_next(cx));
+        });
     }
 
     /// Linux hides the bar's camera preview by closing its window. The choice
@@ -9818,12 +10560,22 @@ mod tests {
 
     #[test]
     fn cancelling_a_picker_keeps_main_hidden_only_when_asked() {
-        assert!(reveal_main_after_picker_cancel(true, false, true, false));
-        assert!(reveal_main_after_picker_cancel(true, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, false, true, true));
-        assert!(reveal_main_after_picker_cancel(true, true, true, true));
-        assert!(!reveal_main_after_picker_cancel(false, true, true, false));
-        assert!(!reveal_main_after_picker_cancel(true, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, false, true, false, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, false));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, false));
+        assert!(!reveal_main_after_picker_cancel(false, true, true, false, false));
+        assert!(!reveal_main_after_picker_cancel(true, true, false, false, false));
+    }
+
+    #[test]
+    fn cancelling_a_screenshot_picker_leaves_main_as_it_was() {
+        // Closed before the picker: stays closed, with or without the setting.
+        assert!(!reveal_main_after_picker_cancel(true, false, true, false, true));
+        assert!(!reveal_main_after_picker_cancel(true, false, true, true, true));
+        // Open before: comes back.
+        assert!(reveal_main_after_picker_cancel(true, true, true, false, true));
+        assert!(reveal_main_after_picker_cancel(true, true, true, true, true));
     }
 
     #[test]
@@ -9917,6 +10669,15 @@ mod tests {
             );
             assert_eq!(bounds.size, size(px(expected_size.0), px(expected_size.1)));
         }
+    }
+
+    #[test]
+    fn kept_overlays_change_level_between_screenshot_and_recording_pickers() {
+        assert!(rearm_changes_level(Mode::Screenshot, Mode::Studio));
+        assert!(rearm_changes_level(Mode::Screenshot, Mode::Instant));
+        assert!(rearm_changes_level(Mode::Studio, Mode::Screenshot));
+        assert!(!rearm_changes_level(Mode::Screenshot, Mode::Screenshot));
+        assert!(!rearm_changes_level(Mode::Studio, Mode::Instant));
     }
 
     #[test]

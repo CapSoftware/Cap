@@ -665,7 +665,7 @@ const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
-type LinuxReopenActions = Vec<crate::deeplink::DeepLinkAction>;
+type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -763,7 +763,7 @@ fn write_linux_reopen_actions(
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::DeepLinkAction> {
+fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlAction> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -776,7 +776,7 @@ fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::Deep
         return Err(invalid());
     }
     let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::DeepLinkAction::try_from(&url).map_err(|_| invalid())
+    crate::deeplink::parse_url(&url).map_err(|_| invalid())
 }
 
 #[cfg(target_os = "linux")]
@@ -1180,7 +1180,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
             cx.update(|cx| {
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_action(action);
+                        crate::deeplink::submit_url_action(action);
                     }
                     return;
                 }
@@ -2910,7 +2910,7 @@ int main(int argc, char **argv) {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_reopen_tests {
     use super::*;
-    use crate::deeplink::DeepLinkAction;
+    use crate::deeplink::{DeepLinkAction, ScreenshotUrlAction, UrlAction};
     use std::io::{Read, Write};
     use std::os::{
         linux::net::SocketAddrExt,
@@ -2999,7 +2999,10 @@ mod linux_reopen_tests {
         write_linux_reopen_request(&mut with_actions, owner, &payload, Some("token")).unwrap();
         assert_eq!(
             read_linux_reopen_request(&mut with_actions.as_slice(), owner).unwrap(),
-            (vec![DeepLinkAction::StopRecording], Some("token".to_string()))
+            (
+                vec![DeepLinkAction::StopRecording.into()],
+                Some("token".to_string())
+            )
         );
 
         // A token with spaces or control characters is not a compositor's.
@@ -3101,7 +3104,37 @@ mod linux_reopen_tests {
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
-        assert_eq!(received.recv().unwrap(), expected);
+        assert_eq!(
+            received.recv().unwrap(),
+            expected
+                .into_iter()
+                .map(UrlAction::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A screenshot URL that launches a second Cap reaches the running one,
+    /// in order with action URLs, and never a URL outside the list.
+    #[test]
+    fn screenshot_urls_are_forwarded_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload = linux_reopen_action_payload([
+            "cap-desktop://screenshot/area".to_string(),
+            "cap://screenshot/pin-last".to_string(),
+            "cap-desktop://screenshot/record".to_string(),
+            action_url(&DeepLinkAction::StopRecording),
+        ])
+        .unwrap();
+        assert_eq!(
+            read_linux_reopen_actions(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            vec![
+                UrlAction::Screenshot(ScreenshotUrlAction::Shot(
+                    crate::screenshot_entry::ShotAction::Area
+                )),
+                UrlAction::Screenshot(ScreenshotUrlAction::PinLast),
+                DeepLinkAction::StopRecording.into(),
+            ]
+        );
     }
 
     #[test]
@@ -3205,7 +3238,7 @@ mod linux_reopen_tests {
             let raw = format!("{scheme}://action?value=%22stop_recording%22");
             assert_eq!(
                 parse_linux_reopen_action(&raw).unwrap(),
-                DeepLinkAction::StopRecording
+                DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
         }

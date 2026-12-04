@@ -43,6 +43,8 @@ fn requests(count: usize, pixelate: bool, event: usize) -> Vec<MaskRequest> {
                 region: mask_region([x, y, 640., 360.], content, SIZE).unwrap(),
                 pixelate,
                 level: 16_f64.to_bits(),
+                redaction: Default::default(),
+                seed: 0,
             }
         })
         .collect()

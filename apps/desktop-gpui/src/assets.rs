@@ -137,6 +137,18 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "highlighter.svg",
     "slash.svg",
     "circle-number.svg",
+    "square-filled.svg",
+    "pixelate.svg",
+    "spotlight.svg",
+    "pipette.svg",
+    "smile.svg",
+    "droplet.svg",
+    "square-rounded.svg",
+    "line-weight.svg",
+    "arrow-fancy.svg",
+    "arrow-curved.svg",
+    "arrow-double.svg",
+    "arrow-standard.svg",
     "monitor-outline.svg",
     "music.svg",
     "panel-right.svg",
@@ -158,6 +170,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "square.svg",
     "square-play.svg",
     "terminal.svg",
+    "timer.svg",
     "trash.svg",
     "triangle-alert.svg",
     "scan-text.svg",
@@ -220,6 +233,13 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "circle-check.svg",
     "lock.svg",
     "lock-open.svg",
+    // Pinned screenshots: the close, padlock and Drag me glyphs drawn to the
+    // reference's measured shapes.
+    "pin-x.svg",
+    "pin-lock.svg",
+    "pin-lock-open.svg",
+    "pin-grip.svg",
+    "pin-doc.svg",
     // The screenshot editor's annotation toolbar, layers panel and header
     // (`AnnotationTools.tsx`, `LayersPanel.tsx`, `Header.tsx`). Lucide 24x24
     // originals, matching the `~icons/lucide/*` imports over there.
@@ -230,6 +250,8 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "save.svg",
     "grip-vertical.svg",
     "chevron-up.svg",
+    "popover-arrow-left.svg",
+    "popover-arrow-right.svg",
     "arrow-left.svg",
     "arrow-left-to-line.svg",
     "arrow-right-to-line.svg",
@@ -382,12 +404,20 @@ mod tests {
         // The export page's destination cards and share-status glyphs.
         include_str!("editor_export.rs"),
         include_str!("editor_audio_only.rs"),
+        // The screenshot card and the preview beside it.
+        include_str!("screenshot_card/view.rs"),
+        include_str!("screenshot_card/preview.rs"),
         // The screenshot editor's toolbar, popovers and zoom HUD; the
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),
         include_str!("screenshot_annotations.rs"),
+        include_str!("screenshot_annotations/tool_bar.rs"),
         // The crop overlay's own ratio glyph.
         include_str!("screenshot_crop.rs"),
+        include_str!("screenshot_canvas/crop_mode.rs"),
+        include_str!("screenshot_canvas/background_panel.rs"),
+        include_str!("screenshot_canvas/bottom_bar.rs"),
+        include_str!("editor_window/style_preset_ui.rs"),
         // `ui::SelectionHeader` names the check and the trash itself.
         include_str!("ui/selection_header.rs"),
         include_str!("ui/radio_cards.rs"),
@@ -417,6 +447,7 @@ mod tests {
         include_str!("meetings_ui/documents/start.rs"),
         include_str!("meetings_ui/documents/style.rs"),
         include_str!("meetings_ui/documents/upgrade.rs"),
+        include_str!("pinned_screenshots.rs"),
     ];
 
     /// Every icon a window asks for must be in the table. gpui draws

@@ -1615,6 +1615,8 @@ mod mac {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
+        fn CGShieldingWindowLevel() -> i32;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
 
     /// The level the recording controls bar runs at.
@@ -1648,6 +1650,17 @@ mod mac {
     /// not be started or dragged into it (#1852).
     pub fn target_overlay_level() -> isize {
         unsafe { CGWindowLevelForKey(9) as isize + 1 }
+    }
+
+    /// The screenshot pickers' level. Shielding, above every window (menus
+    /// and other apps' floating panels included), as the reference; until
+    /// Screen Recording is granted they keep the recording pickers' level so
+    /// the system's prompt can show over them. Anything that must sit over a
+    /// screenshot picker goes above this.
+    pub fn screenshot_picker_level() -> isize {
+        let shielding = unsafe { CGShieldingWindowLevel() } as isize;
+        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        crate::platform::picker_level_for(true, granted, shielding, target_overlay_level())
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
@@ -1876,6 +1889,48 @@ mod mac {
         ns_window.orderFrontRegardless();
     }
 
+    /// A placed panel made fully clear, or opaque again, through the window
+    /// server. Two such flips in one turn land on the same screen refresh.
+    pub fn set_panel_clear(native: &NativeWindow, clear: bool) {
+        native.0.setAlphaValue(if clear { 0. } else { 1. });
+    }
+
+    /// Shows a panel with `show`, fading it in from transparent through the
+    /// window server on the cubic bezier `curve`. The compositor runs the
+    /// fade at the display's rate from the moment it starts; one drawn frame
+    /// by frame starts late on a newly shown window and drops frames while
+    /// the window server is busy grabbing.
+    pub fn fade_in_native(
+        native: &NativeWindow,
+        duration: std::time::Duration,
+        curve: (f32, f32, f32, f32),
+        show: impl FnOnce(),
+    ) {
+        use objc2::{class, msg_send};
+        let ns_window = &native.0;
+        ns_window.setAlphaValue(0.);
+        show();
+        let (x1, y1, x2, y2) = curve;
+        let timing =
+            objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
+        unsafe {
+            let context_class = class!(NSAnimationContext);
+            let _: () = msg_send![context_class, beginGrouping];
+            let context: *mut AnyObject = msg_send![context_class, currentContext];
+            if !context.is_null() {
+                let _: () = msg_send![context, setDuration: duration.as_secs_f64()];
+                let _: () = msg_send![context, setTimingFunction: &*timing];
+            }
+            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
+            if animator.is_null() {
+                ns_window.setAlphaValue(1.);
+            } else {
+                let _: () = msg_send![animator, setAlphaValue: 1.0f64];
+            }
+            let _: () = msg_send![context_class, endGrouping];
+        }
+    }
+
     /// The window's raw AppKit frame (bottom-left origin). The dev-restore
     /// snapshot stores frames in AppKit coordinates and hands them straight
     /// back to [`set_window_frame`], so the roundtrip needs no flip math and
@@ -1888,6 +1943,27 @@ mod mac {
             frame.size.width,
             frame.size.height,
         )
+    }
+
+    /// The visible frame (menu bar and Dock excluded) of the screen the window
+    /// is on, in the same AppKit coordinates as [`window_frame`].
+    pub fn window_visible_frame(native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        use objc2::{msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+
+        // Raw messages: the typed `NSScreen` binding needs a feature that
+        // would pull in a second objc2-app-kit build.
+        let screen: *mut AnyObject = unsafe { msg_send![&*native.0, screen] };
+        if screen.is_null() {
+            return None;
+        }
+        let visible: NSRect = unsafe { msg_send![screen, visibleFrame] };
+        Some((
+            visible.origin.x,
+            visible.origin.y,
+            visible.size.width,
+            visible.size.height,
+        ))
     }
 
     /// Counterpart of [`window_frame`]: `setFrame:display:` with the captured
@@ -2146,6 +2222,14 @@ mod mac {
     pub fn set_window_click_through(native: &NativeWindow, click_through: bool) -> bool {
         native.0.setIgnoresMouseEvents(click_through);
         native.0.ignoresMouseEvents() == click_through
+    }
+
+    /// No AppKit fade when the window is shown or closed: the window draws
+    /// its own.
+    pub fn set_window_unanimated(native: &NativeWindow) {
+        native
+            .0
+            .setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
     }
 
     thread_local! {
@@ -2745,6 +2829,9 @@ mod mac {
         const K_EVENT_CLASS_KEYBOARD: u32 = 0x6b65_7962;
         const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
         const KVK_ESCAPE: u32 = 53;
+        const KVK_RETURN: u32 = 36;
+        const ESCAPE_ID: u32 = 1;
+        const RETURN_ID: u32 = 2;
         const SIGNATURE: u32 = 0x4361_7047;
         /// `kEventParamDirectObject` (`'----'`) / `typeEventHotKeyID` (`'hkid'`) /
         /// `eventNotHandledErr`.
@@ -2785,7 +2872,9 @@ mod mac {
 
         thread_local! {
             static ESCAPE_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
+            static RETURN_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
             static HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+            static RETURN_HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
             static HANDLER_INSTALLED: Cell<bool> = const { Cell::new(false) };
         }
 
@@ -2817,12 +2906,92 @@ mod mac {
             if status != 0 || pressed.signature != SIGNATURE {
                 return EVENT_NOT_HANDLED_ERR;
             }
-            ESCAPE_TX.with(|tx| {
+            let channel = if pressed.id == RETURN_ID {
+                &RETURN_TX
+            } else {
+                &ESCAPE_TX
+            };
+            channel.with(|tx| {
                 if let Some(sender) = tx.borrow().as_ref() {
                     let _ = sender.send(());
                 }
             });
             0
+        }
+
+        /// Return presses while [`register_return`] holds the key. Each call
+        /// replaces the previous stream.
+        pub fn return_events() -> flume::Receiver<()> {
+            let (tx, rx) = flume::unbounded();
+            RETURN_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+            rx
+        }
+
+        /// Register the global Return, for as long as a capture runs. It
+        /// takes Return from every app, so it is never held longer.
+        pub fn register_return() {
+            if !RETURN_HOTKEY.with(|slot| slot.get().is_null()) || !install_handler() {
+                return;
+            }
+            let id = EventHotKeyId {
+                signature: SIGNATURE,
+                id: RETURN_ID,
+            };
+            let mut hotkey = std::ptr::null_mut();
+            let status = unsafe {
+                RegisterEventHotKey(
+                    KVK_RETURN,
+                    0,
+                    id,
+                    GetEventDispatcherTarget(),
+                    0,
+                    &mut hotkey,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "RegisterEventHotKey(Return) failed");
+                return;
+            }
+            RETURN_HOTKEY.with(|slot| slot.set(hotkey));
+            tracing::info!("global Return hotkey registered");
+        }
+
+        pub fn unregister_return() {
+            let hotkey = RETURN_HOTKEY.with(|slot| slot.replace(std::ptr::null_mut()));
+            if hotkey.is_null() {
+                return;
+            }
+            unsafe {
+                let _ = UnregisterEventHotKey(hotkey);
+            }
+            tracing::info!("global Return hotkey unregistered");
+        }
+
+        fn install_handler() -> bool {
+            if HANDLER_INSTALLED.with(Cell::get) {
+                return true;
+            }
+            let spec = EventTypeSpec {
+                event_class: K_EVENT_CLASS_KEYBOARD,
+                event_kind: K_EVENT_HOT_KEY_PRESSED,
+            };
+            let mut handler_ref = std::ptr::null_mut();
+            let status = unsafe {
+                InstallEventHandler(
+                    GetEventDispatcherTarget(),
+                    escape_pressed,
+                    1,
+                    &spec,
+                    std::ptr::null_mut(),
+                    &mut handler_ref,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "InstallEventHandler failed; no global keys");
+                return false;
+            }
+            HANDLER_INSTALLED.with(|slot| slot.set(true));
+            true
         }
 
         /// The press stream. First call wires the channel; the handler itself
@@ -2840,31 +3009,13 @@ mod mac {
             if !HOTKEY.with(|slot| slot.get().is_null()) {
                 return;
             }
+            if !install_handler() {
+                return;
+            }
             unsafe {
-                let target = GetEventDispatcherTarget();
-                if !HANDLER_INSTALLED.with(Cell::get) {
-                    let spec = EventTypeSpec {
-                        event_class: K_EVENT_CLASS_KEYBOARD,
-                        event_kind: K_EVENT_HOT_KEY_PRESSED,
-                    };
-                    let mut handler_ref = std::ptr::null_mut();
-                    let status = InstallEventHandler(
-                        target,
-                        escape_pressed,
-                        1,
-                        &spec,
-                        std::ptr::null_mut(),
-                        &mut handler_ref,
-                    );
-                    if status != 0 {
-                        tracing::warn!(status, "InstallEventHandler failed; no global Escape");
-                        return;
-                    }
-                    HANDLER_INSTALLED.with(|slot| slot.set(true));
-                }
                 let id = EventHotKeyId {
                     signature: SIGNATURE,
-                    id: 1,
+                    id: ESCAPE_ID,
                 };
                 let mut hotkey = std::ptr::null_mut();
                 let status = RegisterEventHotKey(
@@ -2905,6 +3056,15 @@ mod mac {
     }
     pub fn unregister_escape_hotkey() {
         escape_hotkey::unregister();
+    }
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        escape_hotkey::return_events()
+    }
+    pub fn register_return_hotkey() {
+        escape_hotkey::register_return();
+    }
+    pub fn unregister_return_hotkey() {
+        escape_hotkey::unregister_return();
     }
 
     /// `performMiniaturize:` -- the selector muda gives the Window menu's
@@ -3228,6 +3388,36 @@ mod mac {
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
             let _: *mut AnyObject =
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            let response: isize = msg_send![&*alert, runModal];
+            response == NS_ALERT_FIRST_BUTTON_RETURN
+        }
+    }
+
+    /// [`confirm_dialog`] with only a title, over everything at the capture
+    /// overlay level: an alert's own modal level sits beneath those panels.
+    /// Cap comes forward so the alert takes the keyboard. Same borrow rule:
+    /// call it from a spawned task.
+    pub fn ask_above_panels(title: &str, accept: &str, cancel: &str) -> bool {
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+        const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+
+        activate_app();
+        unsafe {
+            let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+            let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            let _: () = msg_send![&*alert, layout];
+            let window: *mut AnyObject = msg_send![&*alert, window];
+            if !window.is_null() {
+                let _: () = msg_send![window, setLevel: target_overlay_level() + 1];
+            }
             let response: isize = msg_send![&*alert, runModal];
             response == NS_ALERT_FIRST_BUTTON_RETURN
         }
@@ -3591,6 +3781,9 @@ mod stub {
     pub fn target_overlay_level() -> isize {
         0
     }
+    pub fn screenshot_picker_level() -> isize {
+        0
+    }
     pub fn recording_area_level() -> isize {
         0
     }
@@ -3611,6 +3804,8 @@ mod stub {
     pub fn set_window_click_through(_native: &NativeWindow, _click_through: bool) -> bool {
         false
     }
+
+    pub fn set_window_unanimated(_native: &NativeWindow) {}
     pub fn set_draw_cursor() {}
     pub fn reset_cursor() {}
     pub fn native_window(_window: &Window) -> Option<NativeWindow> {
@@ -3630,6 +3825,7 @@ mod stub {
         _level: isize,
     ) {
     }
+    pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
     pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
@@ -3769,6 +3965,9 @@ mod stub {
         (0., 0., 0., 0.)
     }
     pub fn set_window_frame(_native: &NativeWindow, _x: f64, _y: f64, _width: f64, _height: f64) {}
+    pub fn window_visible_frame(_native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
     pub fn order_front_native(_native: &NativeWindow) {}
     pub fn raise_panel_native(_native: &NativeWindow, _level: isize) {}
     pub fn frame_is_on_screen(_x: f64, _y: f64, _width: f64, _height: f64) -> bool {
@@ -3784,6 +3983,11 @@ mod stub {
     }
     pub fn register_escape_hotkey() {}
     pub fn unregister_escape_hotkey() {}
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        flume::unbounded().1
+    }
+    pub fn register_return_hotkey() {}
+    pub fn unregister_return_hotkey() {}
     pub fn minimize_native(_native: &NativeWindow) {}
     pub fn window_is_minimized(_window: &Window) -> bool {
         false
@@ -3816,6 +4020,7 @@ mod stub {
                 message: message.to_string(),
                 accept: accept.to_string(),
                 cancel: Some(cancel.to_string()),
+                cancel_filled: false,
             })
         {
             return accepted;
@@ -3844,6 +4049,7 @@ mod stub {
                 message: message.to_string(),
                 accept: "OK".to_string(),
                 cancel: None,
+                cancel_filled: false,
             })
             .is_some()
         {
@@ -3919,8 +4125,30 @@ mod stub {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use stub::*;
 
+/// The level a picker overlay takes: shielding for a screenshot picker once
+/// Screen Recording is granted, the recording pickers' level otherwise.
+pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+    if screenshot && screen_granted {
+        shielding
+    } else {
+        picker
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
+        let (shielding, picker) = (2_147_483_628, 26);
+        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        // Until it is granted the system's prompt must be able to show.
+        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        // Recording pickers keep their level.
+        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
+        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {

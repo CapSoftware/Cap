@@ -3260,3 +3260,192 @@ mod bgrx_ssse3_tests {
         assert_eq!(got, scalar_bgrx(&unaligned[1..], stride, width, height));
     }
 }
+
+pub struct WindowScreenshot {
+    pub image: DynamicImage,
+    /// The system's own shadow is already in `image`; the caller must not
+    /// draw another.
+    pub has_system_shadow: bool,
+}
+
+pub async fn capture_window_screenshot(
+    target: ScreenCaptureTarget,
+    with_shadow: bool,
+) -> anyhow::Result<WindowScreenshot> {
+    #[cfg(target_os = "macos")]
+    if with_shadow && let ScreenCaptureTarget::Window { id } = &target {
+        match capture_macos_window_with_shadow(id) {
+            Some(image) => {
+                return Ok(WindowScreenshot {
+                    image: DynamicImage::ImageRgba8(image),
+                    has_system_shadow: true,
+                });
+            }
+            None => debug!("window capture with its shadow failed, capturing the bare window"),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = with_shadow;
+    let image = capture_screenshot(target).await?;
+    Ok(WindowScreenshot {
+        image,
+        has_system_shadow: false,
+    })
+}
+
+/// `CGWindowListCreateImage` without `kCGWindowImageBoundsIgnoreFraming`:
+/// the window server includes the window's shadow, with real alpha, and keeps
+/// its rounded corners. Works for windows behind others and in inactive apps,
+/// since it reads the window's own backing store.
+#[cfg(target_os = "macos")]
+fn capture_macos_window_with_shadow(id: &scap_targets::WindowId) -> Option<RgbaImage> {
+    use core_foundation::data::CFData;
+    use core_graphics::display::CGRectNull;
+    use core_graphics::window::{
+        CGWindowID, create_image, kCGWindowImageDefault, kCGWindowListOptionIncludingWindow,
+    };
+
+    let window = scap_targets::Window::from_id(id)?;
+    let window_id: CGWindowID = window.id().to_string().parse().ok()?;
+    let image = create_image(
+        unsafe { CGRectNull },
+        kCGWindowListOptionIncludingWindow,
+        window_id,
+        kCGWindowImageDefault,
+    )?;
+    let data: CFData = image.data();
+    let mut rgba = rgba_from_raw(
+        data.bytes(),
+        image.width(),
+        image.height(),
+        image.bytes_per_row(),
+        ChannelOrder::Bgra,
+    )?;
+    // Window server images are premultiplied; everything downstream is
+    // straight alpha.
+    unpremultiply_rgba(&mut rgba);
+    Some(rgba)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unpremultiply_rgba(image: &mut RgbaImage) {
+    for pixel in image.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        match alpha {
+            255 => {}
+            0 => pixel.0 = [0, 0, 0, 0],
+            _ => {
+                for channel in 0..3 {
+                    let value = (u32::from(pixel[channel]) * 255 + alpha / 2) / alpha;
+                    pixel[channel] = value.min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn capture_desktop_wallpaper(display: &scap_targets::DisplayId) -> Option<RgbImage> {
+    use core_foundation::{
+        base::FromVoid, data::CFData, dictionary::CFDictionary, number::CFNumber, string::CFString,
+    };
+    use core_graphics::geometry::CGRect;
+    use core_graphics::window::{
+        CGWindowID, copy_window_info, create_image, kCGNullWindowID, kCGWindowBounds,
+        kCGWindowImageDefault, kCGWindowLayer, kCGWindowListOptionIncludingWindow,
+        kCGWindowListOptionOnScreenBelowWindow, kCGWindowListOptionOnScreenOnly, kCGWindowNumber,
+    };
+    use std::ffi::c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowLevelForKey(key: i32) -> i32;
+    }
+    // `kCGDesktopIconWindowLevelKey`.
+    let icon_level = unsafe { CGWindowLevelForKey(18) };
+
+    let display = scap_targets::Display::from_id(display)?;
+    let display_bounds = display.raw_handle().inner().bounds();
+    let windows = copy_window_info(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)?;
+
+    // Front to back: the first window below the icons that covers this
+    // display is the top of the wallpaper stack there.
+    let mut top: Option<CGWindowID> = None;
+    for window in windows.iter() {
+        let dict = unsafe { CFDictionary::<CFString, *const c_void>::from_void(*window) };
+        let layer = unsafe {
+            dict.find(kCGWindowLayer)
+                .and_then(|value| CFNumber::from_void(*value).to_i32())
+        };
+        let Some(layer) = layer else { continue };
+        if layer >= icon_level {
+            continue;
+        }
+        let bounds = unsafe {
+            dict.find(kCGWindowBounds).and_then(|value| {
+                CGRect::from_dict_representation(&CFDictionary::from_void(*value))
+            })
+        };
+        let covers = bounds.is_some_and(|bounds| {
+            bounds.origin.x <= display_bounds.origin.x + 1.0
+                && bounds.origin.y <= display_bounds.origin.y + 1.0
+                && bounds.origin.x + bounds.size.width
+                    >= display_bounds.origin.x + display_bounds.size.width - 1.0
+                && bounds.origin.y + bounds.size.height
+                    >= display_bounds.origin.y + display_bounds.size.height - 1.0
+        });
+        if !covers {
+            continue;
+        }
+        top = unsafe {
+            dict.find(kCGWindowNumber)
+                .and_then(|value| CFNumber::from_void(*value).to_i64())
+                .map(|number| number as CGWindowID)
+        };
+        if top.is_some() {
+            break;
+        }
+    }
+
+    let image = create_image(
+        display_bounds,
+        kCGWindowListOptionOnScreenBelowWindow | kCGWindowListOptionIncludingWindow,
+        top?,
+        kCGWindowImageDefault,
+    )?;
+    let data: CFData = image.data();
+    rgb_from_rgba(
+        data.bytes(),
+        image.width(),
+        image.height(),
+        image.bytes_per_row(),
+        ChannelOrder::Bgra,
+    )
+}
+
+#[cfg(test)]
+mod window_screenshot_tests {
+    use super::*;
+
+    #[test]
+    fn unpremultiply_restores_straight_alpha() {
+        let mut image = RgbaImage::from_raw(
+            4,
+            1,
+            vec![100, 50, 0, 128, 0, 0, 0, 0, 7, 8, 9, 0, 10, 20, 30, 255],
+        )
+        .unwrap();
+        unpremultiply_rgba(&mut image);
+        assert_eq!(image.get_pixel(0, 0).0, [199, 100, 0, 128]);
+        assert_eq!(image.get_pixel(1, 0).0, [0, 0, 0, 0]);
+        assert_eq!(image.get_pixel(2, 0).0, [0, 0, 0, 0]);
+        assert_eq!(image.get_pixel(3, 0).0, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn unpremultiply_never_overflows_a_channel() {
+        let mut image = RgbaImage::from_raw(1, 1, vec![200, 200, 200, 100]).unwrap();
+        unpremultiply_rgba(&mut image);
+        assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 100]);
+    }
+}

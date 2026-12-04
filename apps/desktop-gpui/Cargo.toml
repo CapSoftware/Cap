@@ -222,6 +222,16 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-rs = "0.2.4"
+# Windows.Media.Ocr for Capture Text. The recording crates already build this
+# `windows`; only the OCR, imaging and stream features are new.
+windows = { version = "0.60", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
 raw-window-handle = "0.6"
 same-file = "1.0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }
@@ -229,6 +239,7 @@ tray-icon = { version = "0.21.1", default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
@@ -240,6 +251,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -270,6 +282,7 @@ objc2-app-kit = { version = "0.3.2", features = [
     "NSResponder",
     "NSGraphics",
     "NSPasteboard",
+    "NSPasteboardItem",
     "NSMenuItemBadge",
     "NSVisualEffectView",
     "NSWorkspace",
@@ -277,6 +290,7 @@ objc2-app-kit = { version = "0.3.2", features = [
 ] }
 objc2-quartz-core = { version = "0.3.2", features = [
     "CALayer",
+    "CAMediaTimingFunction",
     "CATransaction",
     "objc2-core-foundation",
 ] }

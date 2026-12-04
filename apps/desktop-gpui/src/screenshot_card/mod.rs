@@ -1,0 +1,3566 @@
+//! The card that follows every screenshot: a floating thumbnail in a bottom
+//! corner of the screen the person is using, newest on top. Hovering shows
+//! Copy and Save, plus Close, Annotate and Upload in the corners; the keys
+//! work only while the pointer is over a card. Dragging the card drops the
+//! file into another app, a two-finger swipe closes it or folds the stack
+//! into a tab, and Restore Last Capture brings back what was closed.
+//!
+//! The Studio recording cards (`crate::recordings_overlay`) are a separate
+//! window and keep working as before; when both are up in the same corner,
+//! these cards sit above them.
+//!
+//! What happens after a capture (card, copy, save, upload, editor) is read
+//! from [`settings`].
+
+pub(crate) mod anim;
+mod hover_keys;
+mod layout;
+mod native;
+pub(crate) use native::choose_save_path_in;
+mod preview;
+pub mod settings;
+mod tips;
+mod tooltip;
+pub(crate) mod settings_ui;
+mod view;
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use cap_project::RecordingMeta;
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, Task, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
+};
+
+use crate::{i18n::tr, platform};
+pub(crate) use hover_keys::Key;
+use layout::Closed;
+use settings::{AutoCloseAction, CardPrefs, SaveButton, Settings};
+use view::CardView;
+
+/// How long "Copied" / "Saved" stay before the card closes.
+const DONE_VISIBLE: Duration = Duration::from_millis(700);
+/// How long "Link copied" stays.
+const LINK_VISIBLE: Duration = Duration::from_millis(1500);
+const FAILURE_VISIBLE: Duration = Duration::from_secs(5);
+/// Thumbnails are drawn at this many times the largest card width, so they
+/// stay sharp on Retina screens.
+const THUMBNAIL_SCALE: f32 = 2.;
+const BLUR_SIGMA: f32 = 6.;
+
+/// What the capture itself asked for, on top of the settings: one type with
+/// the capture overlay's (⌃ copies, ⇧ skips the background preset).
+#[allow(unused_imports)]
+pub use crate::capture_overlay::CaptureOptions;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Job {
+    Copy,
+    Save,
+    Upload,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CardState {
+    Idle,
+    Busy(Job),
+    Done(Job),
+    Failed(Job, String),
+}
+
+impl CardState {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Busy(_))
+    }
+
+    pub fn title(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Idle => return None,
+            Self::Busy(Job::Copy) => tr::recordings_overlay::progress::copying(),
+            Self::Busy(Job::Save) => tr::recordings_overlay::progress::saving_image(),
+            Self::Busy(Job::Upload) => tr::screenshot_card::uploading(),
+            Self::Done(Job::Copy) => tr::recordings_overlay::progress::copied(),
+            Self::Done(Job::Save) => tr::recordings_overlay::progress::saved_image(),
+            Self::Done(Job::Upload) => tr::recordings_overlay::progress::link_copied(),
+            Self::Failed(Job::Copy, _) => tr::recordings_overlay::progress::copy_failed(),
+            Self::Failed(Job::Save, _) => tr::recordings_overlay::progress::save_failed(),
+            Self::Failed(Job::Upload, _) => tr::recordings_overlay::progress::share_failed(),
+        })
+    }
+}
+
+/// What happens to a card once its job is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    Stay,
+    Close,
+}
+
+pub(crate) struct Card {
+    pub id: u64,
+    pub png: PathBuf,
+    bundle: PathBuf,
+    /// A file name for saves and drags, from the capture's name.
+    stem: String,
+    /// Off when the card exists only to run an after-capture save or upload
+    /// with "Show card" turned off; it goes away when that finishes.
+    pub visible: bool,
+    pub sharp: Option<PathBuf>,
+    pub blurred: Option<PathBuf>,
+    /// Width over height of the capture, once its thumbnail is made.
+    aspect: Option<f32>,
+    /// The latest thumbnail request: an older one that finishes later is
+    /// dropped, so a bigger size never loses to a smaller one.
+    thumbs_asked: u64,
+    drag_file: Option<PathBuf>,
+    pub state: CardState,
+    /// The last upload put its link on the clipboard (the Clipboard setting
+    /// can keep the copied image there instead).
+    pub link_copied: bool,
+    saved_to: Option<PathBuf>,
+    pub added: Instant,
+    pub swipe_dx: f32,
+    pub swipe_dy: f32,
+    pub swiping: bool,
+    /// Pointer over it: blur, dim and the controls ease in and out together.
+    pub hover: anim::Toggle,
+    /// Sliding out after a close: when it started and the x offset it
+    /// started from.
+    pub leaving: Option<(Instant, f32)>,
+    /// Which slide it leaves with.
+    pub exit: anim::Exit,
+    /// Out of the stack's flow while it leaves: how far its bottom sits above
+    /// the stack's, so the cards above can drop into its place at once.
+    pub slot_bottom: Option<f32>,
+    /// Dropping into a slot a card left: when it started and the y offset
+    /// it started from (negative is above its place).
+    pub drop: Option<(Instant, f32)>,
+    /// The edited image the editor's Done wrote for this capture. Shown,
+    /// copied, saved and dragged instead of the original when set.
+    edited: Option<PathBuf>,
+    /// How many times the editor has updated it; each update draws its
+    /// thumbnails under new paths so no cached image is shown.
+    edits: u32,
+    /// Copy or Save just worked: its pill shows ✓ for a moment.
+    pub check: Option<(Job, Instant)>,
+    /// Opacity easing to a new value: start, from, to, how long, and
+    /// whether it follows the drag spring instead of CSS ease.
+    pub dim: Option<(Instant, f32, f32, Duration, bool)>,
+    /// A save panel is open for it: auto-close and the stack limit leave it.
+    choosing: bool,
+    /// After Capture's Save is still writing; counts as work in flight.
+    saving: bool,
+    job: Option<Task<()>>,
+    settle: Option<Task<()>>,
+    auto_close: Option<Task<()>>,
+}
+
+impl Card {
+    fn thumbnail_dir(&self) -> PathBuf {
+        cache_root().join(self.id.to_string())
+    }
+
+    /// The image the card stands for: the edited one once the editor has
+    /// written it, otherwise the capture.
+    fn content(&self) -> &Path {
+        self.edited.as_deref().unwrap_or(&self.png)
+    }
+}
+
+/// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
+/// "(Ctrl+C)" off macOS.
+fn tooltip_text(label: &str, chips: &[&str]) -> String {
+    if chips.is_empty() {
+        return label.to_string();
+    }
+    let joiner = if cfg!(target_os = "macos") { "" } else { "+" };
+    let keys: Vec<String> = chips
+        .iter()
+        .map(|chip| crate::ui::kbd_symbol(chip).to_string())
+        .collect();
+    format!("{label} ({})", keys.join(joiner))
+}
+
+/// How far above its place a dropping card is drawn at `now`.
+fn drop_offset(card: &Card, now: Instant) -> f32 {
+    card.drop.map_or(0., |(since, from)| {
+        from * anim::damped(now.saturating_duration_since(since), anim::DROP_OMEGA, anim::DROP_ZETA)
+    })
+}
+
+fn cache_root() -> PathBuf {
+    std::env::temp_dir().join(format!("cap-screenshot-cards-{}", std::process::id()))
+}
+
+#[derive(Default)]
+pub(crate) struct Stack {
+    pub cards: Vec<Card>,
+    next_id: u64,
+    pub prefs: CardPrefs,
+    window: Option<WindowHandle<CardView>>,
+    /// What the open window was laid out for.
+    shape: Option<Shape>,
+    /// Folded into the tab at the bottom edge for now.
+    pub folded: bool,
+    hidden_for_recording: bool,
+    hidden_for_screenshot: bool,
+    pub emptied_for_screenshot: bool,
+    closed: Closed,
+    keys: hover_keys::HoverKeys,
+    pub hovered: Option<u64>,
+    display: Option<scap_targets::Display>,
+    /// How many cards fit on the screen the window last opened on.
+    limit: usize,
+    /// Debug harness: draw this card as if the pointer were over it.
+    pub shown_hovered: Option<u64>,
+    /// The card being dragged out, drawn faded until the drag ends.
+    pub dragging: Option<u64>,
+    /// The stack sliding into the tab (`true`) or back out of it.
+    pub fold_anim: Option<(Instant, bool)>,
+    /// How far that slide goes.
+    pub fold_distance: f32,
+    /// How far the window has grown below the stack so the slide is not cut
+    /// off at its edge.
+    pub extend: f32,
+    /// Lay the cards out from the window's top while it grows or shrinks
+    /// below them for a fold, so the resize itself moves nothing.
+    pub top_anchor: bool,
+    /// A card arrived while the stack was still sliding into the tab: bring
+    /// it back up as soon as the slide ends.
+    unfold_when_folded: bool,
+    /// The first-use tip to show above the stack, its window, and where that
+    /// window last went.
+    note: Option<tips::Tip>,
+    note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
+    /// The note's own height once it has drawn; until then `tips::HEIGHT`.
+    note_height: Option<f32>,
+    /// Every card window is left out of screen captures: always where the
+    /// system can do it per window, otherwise while recording.
+    capture_excluded: bool,
+    /// Where the pointer last was over the stack, in screen points.
+    pointer: Option<gpui::Point<gpui::Pixels>>,
+    /// The control the pointer rests on, waiting for its tooltip.
+    tip_owner: Option<gpui::SharedString>,
+    tip_pending: Option<Task<()>>,
+    tip_window: Option<WindowHandle<tooltip::TipView>>,
+    /// Tooltips still fading out, kept until they close so a capture can
+    /// close them first.
+    tip_fading: Vec<WindowHandle<tooltip::TipView>>,
+    /// Whether the account has Pro, read when a card is hovered (its
+    /// controls only show then): Get link takes the middle for Pro.
+    pub pro: bool,
+    /// The hovered card's key row beside it, and the wait before it shows.
+    key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
+    key_row_pending: Option<Task<()>>,
+    /// Where the open window sits, for placing the preview beside a card.
+    placed: Option<Placed>,
+    preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
+    /// While the preview is up: Esc, held as a global key, and a watch for
+    /// clicks in other apps, both of which close it.
+    preview_esc: Vec<global_hotkey::hotkey::HotKey>,
+    /// Space was pressed for this card and its preview is about to open.
+    preview_opening: Option<u64>,
+    preview_watch: Option<(native::ClickWatch, Task<()>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    bounds: gpui::Bounds<gpui::Pixels>,
+    work_area: gpui::Bounds<gpui::Pixels>,
+    display_id: Option<gpui::DisplayId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    folded: bool,
+    cards: usize,
+    card_width: f32,
+    side: settings::Side,
+    lifted: f32,
+}
+
+struct StackGlobal(Entity<Stack>);
+
+impl Global for StackGlobal {}
+
+fn model(cx: &mut App) -> Entity<Stack> {
+    if let Some(global) = cx.try_global::<StackGlobal>() {
+        return global.0.clone();
+    }
+    let model = cx.new(|_| Stack {
+        prefs: Settings::load().card,
+        capture_excluded: ALWAYS_EXCLUDED,
+        ..Stack::default()
+    });
+    cx.observe(&model, |model, cx| {
+        cx.defer(move |cx| sync_window(&model, cx));
+    })
+    .detach();
+    let drags = native::drag_events();
+    let weak = model.downgrade();
+    cx.spawn(async move |cx| {
+        while let Ok(ended) = drags.recv_async().await {
+            let Some(model) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| model.update(cx, |stack, cx| stack.drag_ended(ended, cx)));
+        }
+    })
+    .detach();
+    cx.set_global(StackGlobal(model.clone()));
+    model
+}
+
+fn existing_model(cx: &App) -> Option<Entity<Stack>> {
+    cx.try_global::<StackGlobal>().map(|global| global.0.clone())
+}
+
+/// A screenshot was written. Shows its card and runs the after-capture save
+/// and upload the settings ask for. Copy and the editor are handled by the
+/// caller, which already owns those.
+pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
+    let after = settings.after;
+    if after.pin && settings::PIN_AVAILABLE {
+        crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
+    }
+    if !after.show_card && !after.save && !after.upload {
+        return;
+    }
+    let model = model(cx);
+    model.update(cx, |stack, cx| {
+        stack.prefs = settings.card.clone();
+        if after.show_card && stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        let id = if after.show_card {
+            let id = stack.bring_back(png.to_path_buf(), cx);
+            stack.offer_capture_tip(cx);
+            id
+        } else {
+            stack.add(png.to_path_buf(), false, cx)
+        };
+        if after.save {
+            stack.save_after_capture(id, cx);
+        }
+        if after.upload {
+            let keep_image =
+                after.copy && stack.prefs.clipboard_when_both == settings::ClipboardWhenBoth::Image;
+            stack.upload_and_copy(id, !keep_image, cx);
+        }
+    });
+    #[cfg(debug_assertions)]
+    run_auto_actions(model, cx);
+}
+
+/// `CAP_GPUI_AUTO_SCREENSHOT_CARD=hover,key:copy,close,restore,...`: drive the
+/// newest card after a capture, one step a second, so real-app tests can
+/// prove each action without synthetic clicks (unprivileged sessions drop
+/// them). Steps: `hover`, `unhover`, `copy`, `save`, `save_as:<path>`,
+/// `upload`, `annotate`, `close`, `restore`, `fold`, `unfold`, `preview`,
+/// `swipe:<dx>:<dy>`, `toggle_overlays`, `save_all`, `close_all`,
+/// `key:<copy|save|annotate|upload|close|preview>`
+/// (through the held keys, as a press would arrive), `drag_end`,
+/// `drag_end_keep`, `wait` to let a second go by, and `after:<path>` to hold
+/// the next step until that file exists.
+#[cfg(debug_assertions)]
+fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let Ok(spec) = std::env::var("CAP_GPUI_AUTO_SCREENSHOT_CARD") else {
+        return;
+    };
+    if STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let steps: Vec<String> = spec
+        .split(',')
+        .map(|step| step.trim().to_string())
+        .filter(|step| !step.is_empty())
+        .collect();
+    cx.spawn(async move |cx| {
+        for step in steps {
+            if let Some(path) = step.strip_prefix("after:") {
+                while !Path::new(path).exists() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
+                continue;
+            }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            tracing::info!(step = %step, "screenshot card auto action");
+            cx.update(|cx| {
+                let newest = model.read(cx).visible_cards().next().map(|card| card.id);
+                let key = |name: &str| match name {
+                    "copy" => Some(Key::Copy),
+                    "save" => Some(Key::Save),
+                    "annotate" => Some(Key::Annotate),
+                    "upload" => Some(Key::Upload),
+                    "close" => Some(Key::Close),
+                    "preview" => Some(Key::QuickLook),
+                    _ => None,
+                };
+                match (step.as_str(), newest) {
+                    ("restore", _) => restore_last(cx),
+                    ("toggle_overlays", _) => toggle_overlays(cx),
+                    ("save_all", _) => save_all(cx),
+                    ("close_all", _) => close_all(cx),
+                    ("unfold", _) => model.update(cx, |stack, cx| stack.set_folded(false, cx)),
+                    ("hover", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.set_hovered(id, true, cx);
+                        stack.shown_hovered = Some(id);
+                        cx.notify();
+                    }),
+                    ("unhover", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.set_hovered(id, false, cx);
+                        stack.shown_hovered = None;
+                        cx.notify();
+                    }),
+                    ("copy", Some(id)) => model.update(cx, |stack, cx| stack.copy(id, false, cx)),
+                    ("save", Some(id)) => model.update(cx, |stack, cx| {
+                        stack.save_to_export_location(id, Then::Close, cx)
+                    }),
+                    ("upload", Some(id)) => model.update(cx, |stack, cx| stack.upload(id, cx)),
+                    ("annotate", Some(id)) => model.update(cx, |stack, cx| stack.annotate(id, cx)),
+                    ("close", Some(id)) => model.update(cx, |stack, cx| stack.close(id, cx)),
+                    ("fold", Some(_)) => model.update(cx, |stack, cx| stack.set_folded(true, cx)),
+                    ("preview", Some(id)) => {
+                        model.update(cx, |stack, cx| stack.toggle_preview(id, cx))
+                    }
+                    ("drag_end", Some(id)) | ("drag_end_keep", Some(id)) => {
+                        let keep = step == "drag_end_keep";
+                        model.update(cx, |stack, cx| {
+                            stack.drag_ended(
+                                native::DragEnded {
+                                    card: id,
+                                    dropped: true,
+                                    keep,
+                                },
+                                cx,
+                            )
+                        });
+                    }
+                    ("wait", _) => {}
+                    (step, Some(id)) if step.starts_with("swipe:") => {
+                        let mut parts = step["swipe:".len()..].split(':');
+                        let dx: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0.);
+                        let dy: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0.);
+                        model.update(cx, |stack, cx| {
+                            stack.swipe(id, gpui::TouchPhase::Started, 0., 0., cx);
+                            stack.swipe(id, gpui::TouchPhase::Moved, dx, dy, cx);
+                            stack.swipe(id, gpui::TouchPhase::Ended, 0., 0., cx);
+                        });
+                    }
+                    (step, Some(id)) if step.starts_with("save_as:") => {
+                        let file = PathBuf::from(&step["save_as:".len()..]);
+                        model.update(cx, |stack, cx| stack.save_to_file(id, file, cx));
+                    }
+                    (step, Some(_)) if step.starts_with("key:") => {
+                        match key(&step["key:".len()..]) {
+                            Some(key) => {
+                                let held = hotkey_event(key.hotkey().id(), true, cx);
+                                hotkey_event(key.hotkey().id(), false, cx);
+                                tracing::info!(?key, held, "screenshot card key step");
+                            }
+                            None => tracing::warn!(step, "unknown card key"),
+                        }
+                    }
+                    (step, None) => tracing::warn!(step, "no screenshot card for this step"),
+                    (step, _) => tracing::warn!(step, "unknown screenshot card step"),
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Uploads a capture the way the card's Upload does, for callers with no
+/// card (a pinned screenshot): its existing link when it has one, sign-in or
+/// the upgrade page when needed, then the same private share, with the link
+/// on the clipboard.
+pub fn upload_capture(png: PathBuf, cx: &mut App) {
+    let Some(bundle) = png
+        .parent()
+        .filter(|parent| parent.extension().and_then(|ext| ext.to_str()) == Some("cap"))
+        .map(Path::to_path_buf)
+    else {
+        tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
+        return;
+    };
+    let existing = RecordingMeta::load_for_project(&bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+        .map(|sharing| sharing.link);
+    if let Some(link) = existing {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        return;
+    }
+    let auth = crate::store::auth_snapshot();
+    if !auth.signed_in() {
+        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+        });
+        return;
+    }
+    if !auth.is_upgraded() {
+        cx.open_url(crate::auth::PRICING_URL);
+        return;
+    }
+    cx.spawn(async move |cx| {
+        match crate::recordings_overlay::share_screenshot(png, bundle, cx).await {
+            Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
+            }
+            Ok(crate::recordings_overlay::ShareOutcome::SignIn) => cx.update(|cx| {
+                crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                    sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+                });
+            }),
+            Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
+                cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            }
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        }
+    })
+    .detach();
+}
+
+/// The three Quick Access Overlay shortcut slots, for the shortcut list to
+/// register: everything a slot needs, unbound by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayAction {
+    /// Show or hide cards.
+    Toggle,
+    SaveAll,
+    CloseAll,
+}
+
+impl OverlayAction {
+    pub const ALL: [Self; 3] = [Self::Toggle, Self::SaveAll, Self::CloseAll];
+
+    pub fn run(self) -> fn(&mut App) {
+        match self {
+            Self::Toggle => toggle_overlays,
+            Self::SaveAll => save_all,
+            Self::CloseAll => close_all,
+        }
+    }
+
+    /// Stable store keys for the shortcut bindings.
+    pub fn store_key(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggleOverlays",
+            Self::SaveAll => "saveAllOverlays",
+            Self::CloseAll => "closeAllOverlays",
+        }
+    }
+
+    pub fn menu_title(self, hidden: bool) -> &'static str {
+        match self {
+            Self::Toggle if hidden => tr::screenshot_card::actions::show_overlays(),
+            Self::Toggle => tr::screenshot_card::actions::hide_overlays(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all(),
+        }
+    }
+
+    /// The slot's name in the app and tray menus, in Title Case.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::Toggle => tr::screenshot_card::actions::toggle_label(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all(),
+        }
+    }
+
+    /// The slot's name on Settings › Shortcuts, in sentence case.
+    pub fn settings_label(self) -> &'static str {
+        match self {
+            Self::Toggle => tr::screenshot_card::actions::toggle_setting(),
+            Self::SaveAll => tr::screenshot_card::actions::save_all_setting(),
+            Self::CloseAll => tr::screenshot_card::actions::close_all_setting(),
+        }
+    }
+
+    /// `(phrase, sentence)` for the shortcut list.
+    pub fn effect(self) -> (fn() -> &'static str, fn() -> &'static str) {
+        match self {
+            Self::Toggle => (
+                tr::screenshot_card::actions::toggle_effect,
+                tr::screenshot_card::actions::toggle_sentence,
+            ),
+            Self::SaveAll => (
+                tr::screenshot_card::actions::save_all_effect,
+                tr::screenshot_card::actions::save_all_sentence,
+            ),
+            Self::CloseAll => (
+                tr::screenshot_card::actions::close_all_effect,
+                tr::screenshot_card::actions::close_all_sentence,
+            ),
+        }
+    }
+
+    /// The settings group these slots sit in.
+    pub fn group_title() -> &'static str {
+        tr::screenshot_card::actions::group()
+    }
+}
+
+/// Show or hide cards: folds the stack into its tab, or brings it back.
+pub fn toggle_overlays(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        if stack.folded || stack.fold_anim.is_some_and(|(_, hiding)| hiding) {
+            stack.set_folded(false, cx);
+        } else if stack.visible_cards().next().is_some() {
+            stack.set_folded(true, cx);
+        }
+    });
+}
+
+/// Whether the stack is folded into its tab: the menu row reads Show.
+pub fn overlays_hidden(cx: &App) -> bool {
+    existing_model(cx).is_some_and(|model| model.read(cx).folded)
+}
+
+/// Save All Cards: every card's capture to the export location. The
+/// cards stay.
+pub fn save_all(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        let ids: Vec<u64> = stack
+            .visible_cards()
+            .filter(|card| card.leaving.is_none() && !card.saving)
+            .filter(|card| !card.saved_to.as_ref().is_some_and(|saved| saved.exists()))
+            .map(|card| card.id)
+            .collect();
+        for id in ids {
+            stack.save_quietly(id, cx);
+        }
+    });
+}
+
+/// Close All Cards: every card closes at once, with no question. Nothing is
+/// lost: each capture stays in the library, and Restore Last Capture and
+/// Recent Captures bring it back.
+pub fn close_all(cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
+        for id in ids {
+            stack.close(id, cx);
+        }
+    });
+}
+
+/// Where the system can leave one window out of screen captures (macOS
+/// sharing type none, Windows display affinity), the cards never appear in
+/// one: a screenshot taken with cards up neither hides them nor waits for
+/// them to go, and a recording never shows them.
+const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether captures leave the cards out on their own, so a screenshot need
+/// not take them down first: every card window on screen has to report it
+/// (Windows keeps them capturable on a streamed desktop or when exclusion is
+/// switched off, and then they are taken down as before).
+pub fn stays_out_of_captures(cx: &mut App) -> bool {
+    if !ALWAYS_EXCLUDED {
+        return false;
+    }
+    windows_on_screen(cx).into_iter().all(|handle| {
+        handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+            .is_some_and(|native| platform::window_capture_hidden(&native))
+    })
+}
+
+/// Leaves every card window (stack, tooltip, preview, tip) out of screen
+/// captures, or puts them back: cards stay usable during a recording without
+/// appearing in it. Where [`ALWAYS_EXCLUDED`], they stay out either way.
+pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
+    let excluded = excluded || ALWAYS_EXCLUDED;
+    let model = model(cx);
+    let windows = model.update(cx, |stack, _| {
+        stack.capture_excluded = excluded;
+        (
+            stack.window,
+            stack.tip_windows(),
+            stack.preview.map(|(_, handle)| handle),
+            stack.note_window.map(|(handle, _)| handle),
+        )
+    });
+    let (stack, tips, preview, note) = windows;
+    if let Some(handle) = stack {
+        exclude_window(handle, excluded, cx);
+    }
+    for handle in tips {
+        exclude_window(handle, excluded, cx);
+    }
+    if let Some(handle) = preview {
+        exclude_window(handle, excluded, cx);
+    }
+    if let Some(handle) = note {
+        exclude_window(handle, excluded, cx);
+    }
+}
+
+/// Brings back the most recently closed card. Tray, shortcut and the card's
+/// own menu all end here.
+pub fn restore_last(cx: &mut App) {
+    let hooks = hooks(cx);
+    if let Some(message) = hooks.history_off.and_then(|off| off()) {
+        show_alert(message, "", cx);
+        return;
+    }
+    let model = model(cx);
+    let (plan, on_screen) = model.update(cx, |stack, _| {
+        // A card kept only while its save finishes is closed, not on screen.
+        let on_screen: Vec<PathBuf> = stack
+            .visible_cards()
+            .map(|card| card.png.clone())
+            .collect();
+        let session = stack.closed.pop(&on_screen, |path| path.exists());
+        (
+            plan_restore(session, hooks.latest_capture.is_some()),
+            on_screen,
+        )
+    });
+    match plan {
+        RestorePlan::Card(png) => bring_back_card(&model, png, cx),
+        RestorePlan::AskHistory => {
+            let Some(latest) = hooks.latest_capture else {
+                return;
+            };
+            let found = cx.background_executor().spawn(async move { latest() });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match restore_outcome(found) {
+                    RestoreOutcome::Run(restore) => restore(cx),
+                    RestoreOutcome::Alert(title, body) => show_alert(title, body, cx),
+                });
+            })
+            .detach();
+        }
+        RestorePlan::AskLibrary => {
+            // Reading the library walks every bundle, so it runs off the
+            // main thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move { latest_capture(&on_screen) });
+            cx.spawn(async move |cx| {
+                let found = found.await;
+                cx.update(|cx| match found {
+                    Some(png) => {
+                        let showing = model.read(cx).visible_cards().any(|card| card.png == png);
+                        if !showing {
+                            bring_back_card(&model, png, cx);
+                        }
+                    }
+                    None => {
+                        tracing::info!("no closed screenshot card to restore");
+                        show_alert(
+                            tr::screenshot_card::nothing_to_restore(),
+                            tr::screenshot_card::nothing_to_restore_body(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+/// What Restore Last Capture does, before anything blocking runs.
+#[derive(Debug, PartialEq)]
+enum RestorePlan {
+    /// A card for this capture comes back.
+    Card(PathBuf),
+    /// History decides, off the main thread.
+    AskHistory,
+    /// The newest library capture comes back, read off the main thread.
+    AskLibrary,
+}
+
+/// A card closed this session comes back first. After that History decides
+/// when it is there; only without it does the newest library capture come
+/// back.
+fn plan_restore(session: Option<PathBuf>, history: bool) -> RestorePlan {
+    match (session, history) {
+        (Some(png), _) => RestorePlan::Card(png),
+        (None, true) => RestorePlan::AskHistory,
+        (None, false) => RestorePlan::AskLibrary,
+    }
+}
+
+enum RestoreOutcome {
+    Run(Box<dyn FnOnce(&mut App) + Send>),
+    Alert(&'static str, &'static str),
+}
+
+fn restore_outcome(found: LatestCapture) -> RestoreOutcome {
+    match found {
+        LatestCapture::Item(restore) => RestoreOutcome::Run(restore),
+        LatestCapture::Disabled(message) => RestoreOutcome::Alert(message, ""),
+        LatestCapture::Empty => RestoreOutcome::Alert(
+            tr::screenshot_card::nothing_to_restore(),
+            tr::screenshot_card::nothing_to_restore_body(),
+        ),
+    }
+}
+
+fn bring_back_card(model: &Entity<Stack>, png: PathBuf, cx: &mut App) {
+    model.update(cx, |stack, cx| {
+        stack.prefs = Settings::load().card;
+        if stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        stack.bring_back(png, cx);
+    });
+}
+
+/// A modal runs its own event loop, so it waits for a clean borrow.
+fn show_alert(title: &'static str, body: &'static str, cx: &mut App) {
+    cx.spawn(async move |_| platform::alert_dialog(title, body))
+        .detach();
+}
+
+/// A failure in the card's own words: the shared sign-in message talks
+/// about recordings.
+fn card_message(message: String) -> String {
+    if message == tr::editor::export::sign_in_required() {
+        tr::screenshot_card::sign_in_to_upload().to_string()
+    } else {
+        message
+    }
+}
+
+/// The newest screenshot in the library that is not on screen: Restore Last
+/// Capture after a relaunch when History is not there to decide.
+fn latest_capture(on_screen: &[PathBuf]) -> Option<PathBuf> {
+    let shots = crate::library::list_screenshots_limited(8)
+        .into_iter()
+        .map(|shot| Shot {
+            png: shot.path,
+            taken_ms: shot.sort_time_millis,
+        })
+        .collect();
+    pick_latest(shots, on_screen, |shot| shot.png.exists())
+}
+
+/// A capture in the library, as Restore Last Capture weighs it.
+struct Shot {
+    png: PathBuf,
+    taken_ms: f64,
+}
+
+/// The newest of `shots` that is not on screen and that `allowed` accepts.
+fn pick_latest(
+    mut shots: Vec<Shot>,
+    on_screen: &[PathBuf],
+    allowed: impl Fn(&Shot) -> bool,
+) -> Option<PathBuf> {
+    shots.sort_by(|a, b| b.taken_ms.total_cmp(&a.taken_ms));
+    shots
+        .into_iter()
+        .find(|shot| !on_screen.contains(&shot.png) && allowed(shot))
+        .map(|shot| shot.png)
+}
+
+/// History's Restore for a screenshot: the capture comes back as a new card
+/// on top of the stack, exactly as a fresh capture would, unless it is
+/// already showing.
+pub fn restore(png: PathBuf, cx: &mut App) {
+    // The card is all Restore wants; which one it is does not matter here.
+    let _ = card_for(png, cx);
+}
+
+/// Recent Captures' Get link for a screenshot: the capture comes up as a
+/// card (or the card already showing it is used), and Get link runs there,
+/// exactly as a click on the card's own Get link: one click, the ring, the
+/// link on the clipboard.
+pub fn get_link(png: PathBuf, cx: &mut App) {
+    if let Some((model, id)) = card_for(png, cx) {
+        model.update(cx, |stack, cx| stack.upload(id, cx));
+    }
+}
+
+/// The card for `png`: the one showing it, or a new one on top of the stack,
+/// as a fresh capture brings. `None` when the file is gone.
+fn card_for(png: PathBuf, cx: &mut App) -> Option<(Entity<Stack>, u64)> {
+    if !png.exists() {
+        return None;
+    }
+    let model = model(cx);
+    let id = model.update(cx, |stack, cx| {
+        if let Some(card) = stack.visible_cards().find(|card| card.png == png) {
+            return card.id;
+        }
+        stack.prefs = Settings::load().card;
+        if stack.prefs.follow_active_screen {
+            stack.display = active_display();
+        }
+        stack.bring_back(png, cx)
+    });
+    Some((model, id))
+}
+
+/// What other features lend the card, registered once at startup. Each is
+/// optional: without it the card leaves that part out or uses its own
+/// default.
+#[derive(Clone, Copy, Default)]
+pub struct Hooks {
+    /// Capture Text's recognition on an image file. Adds "Extract text" to
+    /// the card's menu.
+    pub extract_text: Option<fn(PathBuf, &mut App)>,
+    /// Where Save As starts and the file name it suggests, for a capture's
+    /// bundle: the export folder and the file-name template.
+    pub save_as: Option<fn(&Path) -> (PathBuf, String)>,
+    /// History's message when it keeps nothing (Keep History: Never).
+    /// Restore Last Capture shows it instead of restoring anything, even a
+    /// card closed this session.
+    pub history_off: Option<fn() -> Option<&'static str>>,
+    /// The newest capture History can bring back, with retention, Clear and
+    /// removed items applied, so it survives a relaunch. Restore Last
+    /// Capture asks when nothing was closed this session. Blocking: it runs
+    /// off the main thread. Without it, the newest screenshot in the library
+    /// comes back.
+    pub latest_capture: Option<fn() -> LatestCapture>,
+}
+
+/// What History has for Restore Last Capture.
+pub enum LatestCapture {
+    /// History keeps nothing; the message to show.
+    Disabled(&'static str),
+    /// Nothing left to bring back.
+    Empty,
+    /// Brings the item back (a screenshot comes back as a card).
+    Item(Box<dyn FnOnce(&mut App) + Send>),
+}
+
+struct HooksGlobal(Hooks);
+
+impl Global for HooksGlobal {}
+
+pub fn register_hooks(hooks: Hooks, cx: &mut App) {
+    cx.set_global(HooksGlobal(hooks));
+}
+
+pub(crate) fn hooks(cx: &App) -> Hooks {
+    cx.try_global::<HooksGlobal>()
+        .map(|hooks| hooks.0)
+        .unwrap_or_default()
+}
+
+/// The editor's Done wrote `image` for the capture at `png` (the card's own
+/// file, or a rendered copy): the card stays and shows, copies, saves and
+/// drags the edited image from now on.
+pub fn edited(png: &Path, image: &Path, cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |stack, cx| {
+        let Some(id) = stack.cards.iter().find(|card| card.png == png).map(|card| card.id) else {
+            return;
+        };
+        if let Some(card) = stack.card_mut(id) {
+            card.edited = (image != png).then(|| image.to_path_buf());
+            card.edits += 1;
+            // A save from before the edit no longer matches what is shown.
+            card.saved_to = None;
+        }
+        stack.prepare_thumbnails(id, cx);
+        cx.notify();
+    });
+}
+
+/// The settings page changed a card preference: lay the stack out again.
+pub fn settings_changed(cx: &mut App) {
+    if let Some(model) = existing_model(cx) {
+        model.update(cx, |stack, cx| {
+            let was = stack.prefs.size;
+            stack.prefs = Settings::load().card;
+            if stack.prefs.size > was {
+                let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
+                for id in ids {
+                    stack.prepare_thumbnails(id, cx);
+                }
+            }
+            stack.reschedule_auto_close(cx);
+            cx.notify();
+        });
+    }
+}
+
+/// Something else in the corner changed size (the Studio stack): place the
+/// cards again if that moves them.
+pub fn relayout(cx: &mut App) {
+    if let Some(model) = existing_model(cx) {
+        let wanted = model.read(cx).wanted_shape(cx);
+        if wanted != model.read(cx).shape && model.read(cx).window.is_some() {
+            model.update(cx, |_, cx| cx.notify());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    Recording,
+    Screenshot,
+}
+
+/// Takes the stack off screen while a capture runs. Returns whether it was
+/// up, so a screenshot can wait for the compositor to drop it.
+pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
+    let Some(model) = existing_model(cx) else {
+        return false;
+    };
+    let visible = model.read(cx).window.is_some();
+    let (handle, preview, note) = model.update(cx, |stack, cx| {
+        stack.set_hidden(capture, true, cx);
+        stack.close_tip_now(cx);
+        stack.release_keys(cx);
+        stack.shape = None;
+        stack.drop_preview_watch(cx);
+        (
+            stack.window.take(),
+            stack.preview.take(),
+            stack.note_window.take(),
+        )
+    });
+    if let Some(handle) = handle {
+        close_window(handle, cx);
+    }
+    if let Some((_, preview)) = preview {
+        preview::close(preview, cx);
+    }
+    // In the same turn as the rest: a grab right after must not find it.
+    if let Some((note, _)) = note {
+        tips::close(note, cx);
+    }
+    visible
+}
+
+/// Every window the cards have on screen now (the stack or its tab, the
+/// tooltip and any still fading out, the preview, the first-use tip), for a
+/// capture to leave out.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let Some(model) = existing_model(cx) else {
+        return Vec::new();
+    };
+    let stack = model.read(cx);
+    stack
+        .window
+        .map(Into::into)
+        .into_iter()
+        .chain(stack.tip_windows().into_iter().map(Into::into))
+        .chain(stack.preview.map(|(_, preview)| preview.into()))
+        .chain(stack.note_window.map(|(note, _)| note.into()))
+        .collect()
+}
+
+pub fn show_after(capture: Capture, cx: &mut App) {
+    if let Some(model) = existing_model(cx) {
+        // After the Studio stack has had its turn, so this one can sit above it.
+        cx.defer(move |cx| {
+            model.update(cx, |stack, cx| stack.set_hidden(capture, false, cx));
+        });
+    }
+}
+
+/// See `recordings_overlay::empty_for_screenshot`: Wayland animates a closing
+/// window, so the stack and any preview draw nothing first. One receiver per
+/// window, each resolving once its empty frame is on screen.
+#[cfg(target_os = "linux")]
+pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+    fn next_frames(window: &mut gpui::Window) -> tokio::sync::oneshot::Receiver<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, _| {
+                let _ = sender.send(());
+            });
+        });
+        receiver
+    }
+    let Some(model) = existing_model(cx) else {
+        return Vec::new();
+    };
+    let mut shown = Vec::new();
+    let (window, preview, tips, note) = {
+        let stack = model.read(cx);
+        (
+            stack.window,
+            stack.preview,
+            stack.tip_windows(),
+            stack.note_window.map(|(handle, _)| handle),
+        )
+    };
+    if let Some(handle) = note
+        && let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        })
+    {
+        shown.push(receiver);
+    }
+    for handle in tips {
+        if let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        }) {
+            shown.push(receiver);
+        }
+    }
+    if let Some(handle) = window {
+        model.update(cx, |stack, cx| {
+            stack.emptied_for_screenshot = true;
+            cx.notify();
+        });
+        if let Ok(receiver) = handle.update(cx, |_, window, cx| {
+            cx.notify();
+            next_frames(window)
+        }) {
+            shown.push(receiver);
+        }
+    }
+    if let Some((_, handle)) = preview
+        && let Ok(receiver) = handle.update(cx, |view, window, cx| {
+            view.empty = true;
+            cx.notify();
+            next_frames(window)
+        })
+    {
+        shown.push(receiver);
+    }
+    shown
+}
+
+/// A save or upload is still running.
+pub fn work_in_flight(cx: &App) -> bool {
+    existing_model(cx).is_some_and(|model| {
+        model
+            .read(cx)
+            .cards
+            .iter()
+            .any(|card| card.state.is_busy() || card.saving)
+    })
+}
+
+/// A global shortcut went down or up. True when it was one of the card keys
+/// held while the pointer is over a card; those act on the way down.
+pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
+    let Some(model) = existing_model(cx) else {
+        return false;
+    };
+    if model.read(cx).preview_esc.iter().any(|key| key.id() == id) {
+        if pressed {
+            model.update(cx, |stack, cx| stack.close_preview(cx));
+        }
+        return true;
+    }
+    let (owned, hovered, window) = {
+        let stack = model.read(cx);
+        (stack.keys.owns(id), stack.hovered, stack.window)
+    };
+    if !owned {
+        return false;
+    }
+    if !pressed {
+        return true;
+    }
+    let (Some(key), Some(card)) = (Key::from_id(id), hovered) else {
+        return true;
+    };
+    tracing::info!(?key, "screenshot card key");
+    match key {
+        Key::Save => {
+            if let Some(window) = window {
+                window
+                    .update(cx, |view, window, cx| view.save(card, false, window, cx))
+                    .ok();
+            }
+        }
+        key => model.update(cx, |stack, cx| stack.key(card, key, cx)),
+    }
+    true
+}
+
+/// The display under the pointer, where a new card goes when "Move to
+/// active screen" is on.
+fn active_display() -> Option<scap_targets::Display> {
+    scap_targets::Display::get_containing_cursor()
+}
+
+fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .ok();
+}
+
+fn sync_window(model: &Entity<Stack>, cx: &mut App) {
+    sync_stack_window(model, cx);
+    sync_note(model, cx);
+}
+
+/// The tip note sits just above the top card, moving with it, and goes when
+/// the stack folds, hides or empties. Each tip shows once, so one that loses
+/// its place is not shown again.
+fn sync_note(model: &Entity<Stack>, cx: &mut App) {
+    let (wanted, shown, excluded) = {
+        let stack = model.read(cx);
+        let place = stack.note.and_then(|tip| {
+            let top = stack.visible_cards().next()?.id;
+            if stack.folded || stack.hidden() || stack.window.is_none() {
+                return None;
+            }
+            let placed = stack.placed?;
+            let card = stack.card_rect(top, placed.bounds)?;
+            let height = stack.note_height.unwrap_or(tips::HEIGHT);
+            Some((
+                tip,
+                tips::bounds_above(card, placed.work_area, height, stack.prefs.side),
+                placed.display_id,
+            ))
+        });
+        (place, stack.note_window, stack.capture_excluded)
+    };
+    match (wanted, shown) {
+        (None, None) => {}
+        (None, Some((handle, _))) => {
+            model.update(cx, |stack, _| {
+                stack.note = None;
+                stack.note_window = None;
+            });
+            tips::close(handle, cx);
+        }
+        (Some((tip, bounds, display_id)), None) => {
+            let weak = model.downgrade();
+            let measured = model.downgrade();
+            let handle = tips::open(
+                tip,
+                bounds,
+                display_id,
+                excluded,
+                move |cx| {
+                    if let Some(model) = weak.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note = None;
+                            cx.notify();
+                        });
+                    }
+                },
+                move |height, cx| {
+                    if let Some(model) = measured.upgrade() {
+                        model.update(cx, |stack, cx| {
+                            stack.note_height = Some(height);
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            );
+            model.update(cx, |stack, _| {
+                stack.note_window = handle.map(|handle| (handle, bounds));
+            });
+        }
+        (Some((_, bounds, _)), Some((handle, at))) if bounds != at => {
+            model.update(cx, |stack, _| stack.note_window = Some((handle, bounds)));
+            move_window(handle, bounds, cx);
+        }
+        _ => {}
+    }
+}
+
+/// Puts a small window at `bounds` (screen points) without reopening it.
+fn move_window<V: 'static>(handle: WindowHandle<V>, bounds: gpui::Bounds<gpui::Pixels>, cx: &mut App) {
+    let native = handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten();
+    let Some(native) = native else {
+        return;
+    };
+    // The frame change runs outside any update: AppKit calls back into gpui.
+    cx.spawn(async move |_| {
+        platform::place_overlay_panel(
+            &native,
+            f64::from(bounds.origin.x),
+            f64::from(bounds.origin.y),
+            f64::from(bounds.size.width),
+            f64::from(bounds.size.height),
+            overlay_level(),
+        );
+    })
+    .detach();
+}
+
+/// Leaves `handle`'s window out of screen captures, or puts it back.
+fn exclude_window<V: 'static>(handle: WindowHandle<V>, excluded: bool, cx: &mut App) {
+    if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
+        platform::set_window_capture_hidden(&native, excluded);
+    }
+}
+
+fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
+    // A preview outlives neither its card nor the stack being on screen.
+    let stale_preview = {
+        let stack = model.read(cx);
+        stack.preview.filter(|(id, _)| {
+            stack.window.is_none()
+                || stack.folded
+                || !stack.visible_cards().any(|card| card.id == *id)
+        })
+    };
+    if let Some((_, handle)) = stale_preview {
+        model.update(cx, |stack, cx| {
+            stack.preview = None;
+            stack.drop_preview_watch(cx);
+        });
+        preview::close(handle, cx);
+    }
+    let (wanted, window, shown) = {
+        let stack = model.read(cx);
+        (stack.wanted_shape(cx), stack.window, stack.shape)
+    };
+    match (wanted, window) {
+        (None, Some(handle)) => {
+            model.update(cx, |stack, cx| {
+                stack.window = None;
+                stack.shape = None;
+                stack.release_keys(cx);
+            });
+            close_window(handle, cx);
+        }
+        (Some(shape), None) => open_window(model, shape, cx),
+        (Some(shape), Some(handle)) if Some(shape) != shown => {
+            let only_count = shown.is_some_and(|shown| {
+                Shape {
+                    cards: shape.cards,
+                    ..shown
+                } == shape
+                    && !shape.folded
+            });
+            if only_count && cfg!(any(target_os = "macos", windows)) {
+                let extend = model.update(cx, |stack, _| {
+                    stack.shape = Some(shape);
+                    // The resize keeps the window's bottom where it is; the
+                    // stored bounds follow, since card positions count from
+                    // the top. Room a fold is using below the stack stays.
+                    let height = gpui::px(
+                        layout::stack_height(shape.cards, stack.prefs.card_height()) + stack.extend,
+                    );
+                    if let Some(placed) = &mut stack.placed {
+                        let bottom = placed.bounds.origin.y + placed.bounds.size.height;
+                        placed.bounds.origin.y = bottom - height;
+                        placed.bounds.size.height = height;
+                    }
+                    stack.extend
+                });
+                resize_window(handle, shape, extend, cx);
+            } else if shown.is_some_and(|shown| shown.folded != shape.folded) {
+                // Into the tab or out of it: the new window opens first and the
+                // old one stays, frozen on its last frame and letting the
+                // pointer through, until the new one has had time to draw, so
+                // nothing blinks out between the two.
+                handle
+                    .update(cx, |view, window, _| {
+                        view.retire();
+                        if let Some(native) = platform::native_window(window) {
+                            platform::set_window_click_through(&native, true);
+                        }
+                    })
+                    .ok();
+                model.update(cx, |stack, cx| {
+                    stack.window = None;
+                    stack.shape = None;
+                    stack.release_keys(cx);
+                });
+                open_window(model, shape, cx);
+                // Gone once the new window has drawn (two frames, so the
+                // first has reached the screen); the timer is a fallback.
+                if let Some(new) = model.read(cx).window {
+                    new.update(cx, |_, window, _| {
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |_, cx| close_window(handle, cx));
+                        });
+                    })
+                    .ok();
+                }
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(SWAP_OVERLAP).await;
+                    cx.update(|cx| close_window(handle, cx));
+                })
+                .detach();
+            } else {
+                model.update(cx, |stack, cx| {
+                    stack.window = None;
+                    stack.shape = None;
+                    stack.release_keys(cx);
+                });
+                close_window(handle, cx);
+                let model = model.clone();
+                cx.defer(move |cx| sync_window(&model, cx));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How long a window being replaced (stack and tab) stays up after its
+/// replacement opens: long enough for the new one's first frame.
+const SWAP_OVERLAP: Duration = Duration::from_millis(400);
+
+/// `kCGPopUpMenuWindowLevel`: where macOS puts every pop-up menu.
+pub(crate) const POP_UP_MENU_LEVEL: isize = 101;
+
+/// Cap windows the cards step under while they are open, one bit each: a
+/// capture picker (Cap's target overlay) and the History band.
+static UNDER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const UNDER_PICKER: u8 = 1;
+const UNDER_HISTORY: u8 = 2;
+
+/// On macOS the cards sit two levels above pop-up menus, as the reference's
+/// do, so other apps' floating panels never cover them. While one of Cap's
+/// capture pickers or the History band is up they sit just under it
+/// instead, so it gets every click and nothing of it is covered; a
+/// screenshot takes them down entirely. A card also steps under the menu
+/// level while its own menu is up.
+pub(crate) fn overlay_level() -> isize {
+    level_for(UNDER.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn level_for(under: u8) -> isize {
+    if !cfg!(target_os = "macos") {
+        platform::recording_area_level()
+    } else if under != 0 {
+        platform::target_overlay_level() - 1
+    } else {
+        POP_UP_MENU_LEVEL + 2
+    }
+}
+
+/// A capture picker opened or closed: every card window moves under it, or
+/// back above pop-up menus.
+pub fn set_picker_open(open: bool, cx: &mut App) {
+    set_under(UNDER_PICKER, open, cx);
+}
+
+/// The History band opened or closed: the cards step under it while it is
+/// up, so they never cover its items.
+pub fn set_history_open(open: bool, cx: &mut App) {
+    set_under(UNDER_HISTORY, open, cx);
+}
+
+fn set_under(reason: u8, open: bool, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    let before = if open {
+        UNDER.fetch_or(reason, Ordering::Relaxed)
+    } else {
+        UNDER.fetch_and(!reason, Ordering::Relaxed)
+    };
+    let after = if open {
+        before | reason
+    } else {
+        before & !reason
+    };
+    if level_for(before) == level_for(after) || !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    let (stack, tips, preview, note) = {
+        let stack = model.read(cx);
+        (
+            stack.window,
+            stack.tip_windows(),
+            stack.preview.map(|(_, handle)| handle),
+            stack.note_window.map(|(handle, _)| handle),
+        )
+    };
+    let mut natives = Vec::new();
+    if let Some(handle) = stack {
+        natives.extend(native_of(handle, cx));
+    }
+    for handle in tips {
+        natives.extend(native_of(handle, cx));
+    }
+    if let Some(handle) = preview {
+        natives.extend(native_of(handle, cx));
+    }
+    if let Some(handle) = note {
+        natives.extend(native_of(handle, cx));
+    }
+    // Ordering calls run outside any update.
+    cx.spawn(async move |_| {
+        let level = overlay_level();
+        for native in &natives {
+            platform::set_panel_level(native, level);
+        }
+    })
+    .detach();
+}
+
+fn native_of<V: 'static>(handle: WindowHandle<V>, cx: &mut App) -> Option<platform::NativeWindow> {
+    handle
+        .update(cx, |_, window, _| platform::native_window(window))
+        .ok()
+        .flatten()
+}
+
+fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if crate::app_windows::clean_capture_active(cx) {
+        return;
+    }
+    let display = model
+        .read(cx)
+        .display
+        .or_else(active_display)
+        .or_else(|| Some(scap_targets::Display::primary()));
+    let Some(work_area) = crate::app_windows::display_work_area(display.as_ref(), cx) else {
+        tracing::warn!("screenshot card has no display to open on");
+        return;
+    };
+    let prefs = model.read(cx).prefs.clone();
+    let card_height = prefs.card_height();
+    let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
+    let screen_bottom = display_id
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| {
+            cx.displays()
+                .into_iter()
+                .find(|screen| screen.bounds().contains(&work_area.center()))
+        })
+        .map(|screen| {
+            let bounds = screen.bounds();
+            bounds.origin.y + bounds.size.height
+        })
+        .unwrap_or(work_area.origin.y + work_area.size.height);
+    let limit = layout::max_cards(work_area, screen_bottom, card_height, shape.lifted);
+    model.update(cx, |stack, cx| {
+        stack.limit = limit;
+        stack.enforce_limit(limit, cx)
+    });
+    // Remembered as asked for, so cards that could not be dropped (busy)
+    // do not make every later sync reopen the window.
+    let wanted = model.read(cx).wanted_shape(cx).unwrap_or(shape);
+    let shape = Shape {
+        cards: shape.cards.min(limit),
+        ..shape
+    };
+    let bounds = if shape.folded {
+        layout::tab_bounds(work_area, shape.side, shape.card_width)
+    } else {
+        let mut bounds = layout::stack_bounds(
+            work_area,
+            screen_bottom,
+            shape.side,
+            shape.card_width,
+            card_height,
+            shape.cards,
+            shape.lifted,
+        );
+        // Coming back from the tab: room below for the cards to rise from.
+        bounds.size.height += gpui::px(model.read(cx).extend);
+        bounds
+    };
+    let view_model = model.clone();
+    let handle = cx.open_window(
+        WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::app_windows::app_id().into()),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| CardView::new(view_model, window, cx)),
+    );
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::error!("screenshot card window failed to open: {error:#}");
+            return;
+        }
+    };
+    model.update(cx, |stack, _| {
+        stack.window = Some(handle);
+        stack.shape = Some(wanted);
+        stack.placed = Some(Placed {
+            bounds,
+            work_area,
+            display_id,
+        });
+    });
+    tracing::info!(cards = shape.cards, folded = shape.folded, "screenshot cards shown");
+    let native = handle
+        .update(cx, |_, window, _| {
+            platform::apply_panel_behavior(
+                window,
+                platform::PanelBehavior {
+                    level: overlay_level(),
+                    join_all_spaces: true,
+                    shadow: false,
+                },
+            );
+            platform::show_window_without_focus(window);
+            platform::native_window(window)
+        })
+        .ok()
+        .flatten();
+    if let Some(native) = &native
+        && model.read(cx).capture_excluded
+    {
+        platform::set_window_capture_hidden(native, true);
+    }
+    crate::app_windows::remove_popup_window_chrome(native, cx);
+}
+
+/// Grows the window downward by `extra` points (shrinks it for a negative
+/// value), keeping its top where it is, then runs `done`. The frame change
+/// runs in a task: AppKit calls straight back into gpui while it resizes,
+/// which a change made inside an update would lose. False where the
+/// platform cannot move a window's frame directly.
+fn grow_window(
+    handle: WindowHandle<CardView>,
+    extra: f32,
+    cx: &mut App,
+    done: impl FnOnce(&mut App) + 'static,
+) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
+            (platform::native_window(window), window.scale_factor())
+        }) else {
+            return false;
+        };
+        cx.spawn(async move |cx| {
+            let (x, y, width, height) = platform::window_frame(&native);
+            if width > 0. {
+                let extra = f64::from(extra);
+                #[cfg(target_os = "macos")]
+                {
+                    // AppKit frames grow up from the bottom-left corner.
+                    let _ = scale;
+                    platform::set_window_frame(&native, x, y - extra, width, height + extra);
+                }
+                #[cfg(windows)]
+                {
+                    platform::set_window_frame(
+                        &native,
+                        x,
+                        y,
+                        width,
+                        height + extra * f64::from(scale),
+                    );
+                }
+            }
+            cx.update(done);
+        })
+        .detach();
+        true
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (handle, extra, cx, done);
+        false
+    }
+}
+
+/// `extend` is the room a fold animation has added below the stack; it is
+/// kept so the fold's own shrink later lands on the stack's height.
+fn resize_window(handle: WindowHandle<CardView>, shape: Shape, extend: f32, cx: &mut App) {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let card_height = Settings::load().card.card_height();
+        let height = f64::from(layout::stack_height(shape.cards, card_height) + extend);
+        if let Ok((Some(native), scale)) = handle.update(cx, |_, window, _| {
+            (platform::native_window(window), window.scale_factor())
+        }) {
+            // Outside any update, as in `grow_window`: AppKit redraws the
+            // window inside the frame change, which it cannot do while gpui
+            // is mid-update, and the window would show empty for a frame.
+            cx.spawn(async move |_| {
+                let (x, y, width, current) = platform::window_frame(&native);
+                if width <= 0. {
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = (current, scale);
+                    platform::set_window_frame(&native, x, y, width, height);
+                }
+                #[cfg(windows)]
+                {
+                    let height = height * f64::from(scale);
+                    platform::set_window_frame(&native, x, y + current - height, width, height);
+                }
+            })
+            .detach();
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (handle, shape, extend, cx);
+    }
+}
+
+impl Stack {
+    pub fn visible_cards(&self) -> impl Iterator<Item = &Card> {
+        self.cards.iter().filter(|card| card.visible)
+    }
+
+    fn hidden(&self) -> bool {
+        self.hidden_for_recording || self.hidden_for_screenshot
+    }
+
+    fn wanted_shape(&self, cx: &App) -> Option<Shape> {
+        let cards = self.visible_cards().count();
+        if cards == 0 || self.hidden() {
+            return None;
+        }
+        let lifted = if !self.folded && self.prefs.side == settings::Side::Left {
+            crate::recordings_overlay::visible_height(cx).unwrap_or(0.)
+        } else {
+            0.
+        };
+        // An overflowed card sliding out sits in the bottom slot, out of the
+        // flow, so the window never needs room past the limit.
+        let cards = if self.limit > 0 { cards.min(self.limit) } else { cards };
+        Some(Shape {
+            folded: self.folded,
+            cards: if self.folded { 1 } else { cards },
+            card_width: self.prefs.card_width(),
+            side: self.prefs.side,
+            lifted,
+        })
+    }
+
+    fn set_hidden(&mut self, capture: Capture, hidden: bool, cx: &mut Context<Self>) {
+        let flag = match capture {
+            Capture::Recording => &mut self.hidden_for_recording,
+            Capture::Screenshot => &mut self.hidden_for_screenshot,
+        };
+        if *flag == hidden {
+            return;
+        }
+        *flag = hidden;
+        if !hidden && capture == Capture::Screenshot {
+            self.emptied_for_screenshot = false;
+        }
+        if !self.hidden() {
+            self.cards
+                .retain(|card| card.state.is_busy() || card.png.exists());
+        }
+        cx.notify();
+    }
+
+    /// The hover is over: the card's keys go back, and its key row goes at
+    /// once (the callers that let it fade hide it first).
+    fn release_keys(&mut self, cx: &mut App) {
+        self.keys.release(cx);
+        self.hovered = None;
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            tooltip::close(handle, cx);
+        }
+    }
+
+    pub fn pointer_moved(&mut self, at: gpui::Point<gpui::Pixels>) {
+        self.pointer = Some(at);
+    }
+
+    /// The pointer came onto (or left) a control with a tooltip. Each
+    /// control waits the full delay again; leaving fades the shown one out.
+    pub fn tip_hover(
+        &mut self,
+        key: gpui::SharedString,
+        tip: (crate::theme::Theme, &'static str, &'static [&'static str]),
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.hide_tip(cx);
+            self.tip_owner = Some(key.clone());
+            let due = Instant::now() + anim::TOOLTIP_DELAY;
+            self.tip_pending = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(anim::TOOLTIP_DELAY.saturating_sub(anim::TOOLTIP_OPEN_EARLY))
+                    .await;
+                this.update(cx, |stack, cx| stack.show_tip(&key, tip, due, cx)).ok();
+            }));
+        } else if self.tip_owner.as_ref() == Some(&key) {
+            self.tip_owner = None;
+            self.hide_tip(cx);
+        }
+    }
+
+    fn show_tip(
+        &mut self,
+        key: &gpui::SharedString,
+        (theme, label, chips): (crate::theme::Theme, &'static str, &'static [&'static str]),
+        due: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        self.tip_pending = None;
+        if self.tip_owner.as_ref() != Some(key) || self.window.is_none() {
+            return;
+        }
+        let (Some(pointer), Some(placed)) = (self.pointer, self.placed) else {
+            return;
+        };
+        let bounds = tooltip::bounds_for(pointer, placed.work_area);
+        // Light on a light system and dark on a dark one, like a system
+        // tooltip.
+        let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips))
+            .style(crate::ui::TooltipStyle::Light);
+        self.tip_window = tooltip::open(
+            move |_, cx| cx.new(|_| tip).into(),
+            false,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
+        if let Some(handle) = self.tip_window
+            && self.capture_excluded
+        {
+            exclude_window(handle, true, cx);
+        }
+    }
+
+    /// Every tooltip window up: the shown one, the key row, and those still
+    /// fading out.
+    fn tip_windows(&self) -> Vec<WindowHandle<tooltip::TipView>> {
+        self.tip_window
+            .into_iter()
+            .chain(self.key_row.map(|(_, handle)| handle))
+            .chain(self.tip_fading.iter().copied())
+            .collect()
+    }
+
+    /// The key row for a hovered card: it shows once the card's hover has
+    /// eased in, beside the card, and fades out when the pointer leaves.
+    fn schedule_key_row(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.key_row.is_some_and(|(shown, _)| shown == id) {
+            return;
+        }
+        self.hide_key_row(cx);
+        let due = Instant::now() + anim::HOVER_IN;
+        self.key_row_pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(anim::HOVER_IN).await;
+            this.update(cx, |stack, cx| stack.show_key_row(id, due, cx))
+                .ok();
+        }));
+    }
+
+    fn show_key_row(&mut self, id: u64, due: Instant, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if self.hovered != Some(id) || self.folded || self.hidden() || self.window.is_none() {
+            return;
+        }
+        let Some(placed) = self.placed else {
+            return;
+        };
+        let Some(card) = self.card_rect(id, placed.bounds) else {
+            return;
+        };
+        let (bounds, align_end) = tooltip::key_row_bounds(card, placed.work_area, self.prefs.side);
+        let handle = tooltip::open(
+            |window, cx| {
+                let theme = crate::theme::Theme::for_window(window, cx, false);
+                cx.new(|_| tooltip::KeyRow::new(theme)).into()
+            },
+            align_end,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
+        if let Some(handle) = handle {
+            if self.capture_excluded {
+                exclude_window(handle, true, cx);
+            }
+            self.key_row = Some((id, handle));
+        }
+    }
+
+    fn hide_key_row(&mut self, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            self.fade_out_tip(handle, cx);
+        }
+    }
+
+    /// Fades the shown tooltip out, then closes it.
+    fn hide_tip(&mut self, cx: &mut Context<Self>) {
+        self.tip_pending = None;
+        let Some(handle) = self.tip_window.take() else {
+            return;
+        };
+        self.fade_out_tip(handle, cx);
+    }
+
+    fn fade_out_tip(&mut self, handle: WindowHandle<tooltip::TipView>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        handle
+            .update(cx, |view, _, cx| view.fade_out(now, cx))
+            .ok();
+        self.tip_fading.push(handle);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(tooltip::OUT).await;
+            this.update(cx, |stack, cx| {
+                // A capture may have closed it already.
+                if let Some(index) = stack.tip_fading.iter().position(|fading| *fading == handle) {
+                    stack.tip_fading.remove(index);
+                    tooltip::close(handle, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Gone at once, for a capture about to grab the screen.
+    fn close_tip_now(&mut self, cx: &mut App) {
+        self.tip_pending = None;
+        self.tip_owner = None;
+        self.key_row_pending = None;
+        let fading = std::mem::take(&mut self.tip_fading);
+        let key_row = self.key_row.take().map(|(_, handle)| handle);
+        for handle in self.tip_window.take().into_iter().chain(key_row).chain(fading) {
+            tooltip::close(handle, cx);
+        }
+    }
+
+    /// A leaving card keeps its place on screen but stops holding a slot:
+    /// the cards above it drop into the gap on the drop spring while it
+    /// slides away.
+    fn take_out_of_flow(&mut self, id: u64, now: Instant) {
+        let pitch = self.prefs.card_height() + layout::GAP;
+        // Top (newest) first, as drawn.
+        let order: Vec<u64> = self.visible_cards().map(|card| card.id).collect();
+        let Some(position) = order.iter().position(|other| *other == id) else {
+            return;
+        };
+        let in_flow_below = order[position + 1..]
+            .iter()
+            .filter(|other| self.card(**other).is_some_and(|card| card.slot_bottom.is_none()))
+            .count();
+        let lift = self.card(id).map_or(0., |card| drop_offset(card, now));
+        if let Some(card) = self.card_mut(id) {
+            card.slot_bottom = Some(layout::PADDING + in_flow_below as f32 * pitch - lift);
+            card.drop = None;
+        }
+        for other in &order[..position] {
+            // A card that has only just arrived (the one that pushed an
+            // overflowed card out) fades in at its place instead.
+            if let Some(card) = self.card_mut(*other)
+                && card.slot_bottom.is_none()
+                && now.saturating_duration_since(card.added) >= Duration::from_millis(50)
+            {
+                card.drop = Some((now, drop_offset(card, now) - pitch));
+            }
+        }
+    }
+
+    /// More cards than fit: the oldest idle ones are saved to the export
+    /// location and slide out, and the rest drop into their places.
+    fn enforce_limit(&mut self, limit: usize, cx: &mut Context<Self>) {
+        let staying: Vec<&Card> = self
+            .cards
+            .iter()
+            .filter(|card| card.leaving.is_none())
+            .collect();
+        let busy: Vec<bool> = staying
+            .iter()
+            .map(|card| card.state.is_busy() || card.choosing || card.saving || !card.visible)
+            .collect();
+        let dropped: Vec<u64> = layout::overflow(&busy, limit)
+            .into_iter()
+            .map(|index| staying[index].id)
+            .collect();
+        // Bottom first, so each one's place is worked out before the next.
+        for id in dropped {
+            let saved = self
+                .card(id)
+                .and_then(|card| card.saved_to.as_ref())
+                .is_some_and(|saved| saved.exists());
+            if !saved {
+                self.save_quietly(id, cx);
+            }
+            self.close(id, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn card(&self, id: u64) -> Option<&Card> {
+        self.cards.iter().find(|card| card.id == id)
+    }
+
+    fn card_mut(&mut self, id: u64) -> Option<&mut Card> {
+        self.cards.iter_mut().find(|card| card.id == id)
+    }
+
+    /// A card for `png` arrives on top, as a capture does: it fades in where
+    /// it lands, the stack limit applies, and a folded stack slides back up
+    /// with it (or does so as soon as a fold under way finishes).
+    fn bring_back(&mut self, png: PathBuf, cx: &mut Context<Self>) -> u64 {
+        if self.folded {
+            self.set_folded(false, cx);
+        } else if self.fold_anim.is_some_and(|(_, hiding)| hiding) {
+            self.unfold_when_folded = true;
+        }
+        self.add(png, true, cx)
+    }
+
+    fn add(&mut self, png: PathBuf, visible: bool, cx: &mut Context<Self>) -> u64 {
+        if let Some(existing) = self.cards.iter_mut().find(|card| card.png == png) {
+            let revived = visible && !existing.visible;
+            existing.visible |= visible;
+            if revived {
+                // Back from a slide-out that was waiting on its save: it
+                // returns on top like any restored card.
+                existing.leaving = None;
+                existing.slot_bottom = None;
+                existing.drop = None;
+                existing.exit = anim::Exit::Close;
+                existing.hover = anim::Toggle::default();
+                existing.check = None;
+                existing.settle = None;
+                // A finished or failed job's message would otherwise stay
+                // with no timer left to clear it; a running job keeps going.
+                if !existing.state.is_busy() {
+                    existing.state = CardState::Idle;
+                }
+                existing.added = Instant::now();
+            }
+            let id = existing.id;
+            if revived {
+                if let Some(index) = self.cards.iter().position(|card| card.id == id) {
+                    let card = self.cards.remove(index);
+                    self.cards.insert(0, card);
+                }
+                self.schedule_auto_close(id, cx);
+                if self.limit > 0 {
+                    self.enforce_limit(self.limit, cx);
+                }
+            }
+            cx.notify();
+            return id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let bundle = png
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| png.clone());
+        let pretty = RecordingMeta::load_for_project(&bundle)
+            .map(|meta| meta.pretty_name)
+            .unwrap_or_default();
+        let file_name = crate::editor_export::export_file_name(&pretty, "png");
+        let stem = Path::new(&file_name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.trim().is_empty())
+            .unwrap_or_else(|| "Screenshot".into());
+        self.closed.forget(&png);
+        self.cards.insert(
+            0,
+            Card {
+                id,
+                png: png.clone(),
+                bundle,
+                stem,
+                visible,
+                sharp: None,
+                blurred: None,
+                aspect: None,
+                thumbs_asked: 0,
+                drag_file: None,
+                state: CardState::Idle,
+                link_copied: true,
+                saved_to: None,
+                added: Instant::now(),
+                swipe_dx: 0.,
+                swipe_dy: 0.,
+                swiping: false,
+                hover: anim::Toggle::default(),
+                leaving: None,
+                exit: anim::Exit::Close,
+                slot_bottom: None,
+                drop: None,
+                edited: None,
+                edits: 0,
+                check: None,
+                dim: None,
+                choosing: false,
+                saving: false,
+                job: None,
+                settle: None,
+                auto_close: None,
+            },
+        );
+        if visible {
+            self.prepare_thumbnails(id, cx);
+            self.schedule_auto_close(id, cx);
+        }
+        if self.limit > 0 {
+            self.enforce_limit(self.limit, cx);
+        }
+        cx.notify();
+        id
+    }
+
+    fn prepare_thumbnails(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        card.thumbs_asked += 1;
+        let asked = card.thumbs_asked;
+        let card = &*card;
+        let png = card.content().to_path_buf();
+        let dir = match card.edits {
+            0 => card.thumbnail_dir(),
+            edits => card.thumbnail_dir().join(format!("edit-{edits}")),
+        };
+        let stem = card.stem.clone();
+        // Sized to the card as it is now; a bigger card size makes new ones.
+        let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
+        let task = cx
+            .background_executor()
+            .spawn(async move { write_thumbnails(&png, &dir, &stem, width) });
+        cx.spawn(async move |this, cx| {
+            let made = task.await;
+            this.update(cx, |stack, cx| {
+                let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
+                if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
+                    match made {
+                        Ok(made) => {
+                            // The card draws the thumbnails from now on:
+                            // the full-size capture (unless its preview is
+                            // up) and any older thumbnails can go.
+                            let mut spent: Vec<PathBuf> = card
+                                .sharp
+                                .iter()
+                                .chain(card.blurred.iter())
+                                .cloned()
+                                .collect();
+                            if !previewing {
+                                spent.push(card.png.clone());
+                                spent.extend(card.edited.clone());
+                            }
+                            spent.retain(|path| *path != made.sharp && *path != made.blurred);
+                            card.sharp = Some(made.sharp);
+                            card.blurred = Some(made.blurred);
+                            card.drag_file = Some(made.drag_file);
+                            card.aspect = Some(made.aspect);
+                            evict_images(spent, cx);
+                        }
+                        Err(error) => tracing::warn!("screenshot card thumbnail failed: {error}"),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn schedule_auto_close(&mut self, id: u64, cx: &mut Context<Self>) {
+        let prefs = self.prefs.clone();
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        if !prefs.auto_close || !card.visible {
+            card.auto_close = None;
+            return;
+        }
+        let delay = Duration::from_secs(u64::from(prefs.auto_close_secs)) + anim::AUTO_CLOSE_EXTRA;
+        card.auto_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |stack, cx| stack.auto_close(id, cx)).ok();
+        }));
+    }
+
+    fn reschedule_auto_close(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.cards.iter().map(|card| card.id).collect();
+        for id in ids {
+            self.schedule_auto_close(id, cx);
+        }
+    }
+
+    fn auto_close(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.hovered == Some(id) {
+            // Waits for the pointer to leave; `set_hovered` starts it again.
+            return;
+        }
+        let Some(card) = self.card(id) else {
+            return;
+        };
+        if card.state.is_busy() || card.choosing {
+            // Tries again once the interval has passed again.
+            self.schedule_auto_close(id, cx);
+            return;
+        }
+        match self.prefs.auto_close_action {
+            AutoCloseAction::SaveAndClose if card.saved_to.is_none() => {
+                self.save_to_export_location(id, Then::Close, cx);
+            }
+            _ => self.close(id, cx),
+        }
+    }
+
+    pub fn set_hovered(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let leaving = self.card(id).is_some_and(|card| card.leaving.is_some());
+        if let Some(card) = self.card_mut(id) {
+            card.hover.set(hovered && !leaving, now);
+        }
+        if hovered && !leaving {
+            self.hovered = Some(id);
+            self.pro = crate::store::auth_snapshot().is_upgraded();
+            self.keys.hold(cx);
+            self.schedule_key_row(id, cx);
+        } else if self.hovered == Some(id) {
+            self.hovered = None;
+            self.keys.release(cx);
+            self.hide_key_row(cx);
+            self.schedule_auto_close(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes a card: it slides out towards the screen edge, then goes, and
+    /// is remembered for Restore Last Capture.
+    pub fn close(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.leave_from(id, 0., cx);
+    }
+
+    fn leave_from(&mut self, id: u64, offset: f32, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let (visible, exit) = {
+            let Some(card) = self.card_mut(id) else {
+                return;
+            };
+            if card.leaving.is_some() {
+                return;
+            }
+            card.leaving = Some((now, offset));
+            card.hover.set(false, now);
+            card.auto_close = None;
+            (card.visible, card.exit)
+        };
+        if self.hovered == Some(id) {
+            self.hide_key_row(cx);
+            self.release_keys(cx);
+            self.tip_owner = None;
+            self.hide_tip(cx);
+        }
+        if !visible || cx.reduce_motion() {
+            self.remove_now(id, cx);
+            return;
+        }
+        self.take_out_of_flow(id, now);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(exit.length()).await;
+            this.update(cx, |stack, cx| stack.remove_now(id, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Where a leaving card ends up: just past the screen edge on its side.
+    pub fn leave_distance(&self) -> f32 {
+        let travel = layout::EDGE + self.prefs.card_width() + layout::PADDING;
+        match self.prefs.side {
+            settings::Side::Left => -travel,
+            settings::Side::Right => travel,
+        }
+    }
+
+    fn remove_now(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.cards.iter().position(|card| card.id == id) else {
+            return;
+        };
+        if self.cards[index].saving {
+            // Off screen, but still counted as work in flight until its save
+            // lands; `drop_if_spent` lets it go then.
+            let card = &mut self.cards[index];
+            if card.visible {
+                tracing::info!(id, "screenshot card closed while saving");
+                card.visible = false;
+                let png = card.png.clone();
+                self.closed.push(png);
+            }
+        } else {
+            let card = self.cards.remove(index);
+            if card.visible {
+                tracing::info!(id, "screenshot card closed");
+                self.closed.push(card.png.clone());
+            }
+            forget_thumbnails(&card, cx);
+        }
+        if self.hovered == Some(id) {
+            self.release_keys(cx);
+        }
+        if self.visible_cards().next().is_none() {
+            self.folded = false;
+            self.fold_anim = None;
+        }
+        cx.notify();
+    }
+
+    /// Folds the stack into the tab (sliding down first) or brings it back
+    /// (sliding up out of it).
+    pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        if folded {
+            if self.folded || self.fold_anim.is_some_and(|(_, hiding)| hiding) {
+                return;
+            }
+            self.hide_key_row(cx);
+            self.release_keys(cx);
+            self.tip_owner = None;
+            self.hide_tip(cx);
+            if cx.reduce_motion() {
+                self.folded = true;
+                cx.notify();
+                return;
+            }
+            self.fold_distance = self.measure_fold_distance();
+            // Cards hang from the top while the window grows below them, so
+            // the resize moves nothing; the slide starts once the room is there.
+            self.top_anchor = true;
+            cx.notify();
+            let distance = self.fold_distance;
+            let this = cx.weak_entity();
+            let window = self.window;
+            // After this update: a swipe or the card's menu folds from inside
+            // the stack window's own update, where the window cannot be
+            // reached, and the slide would run without the room below it.
+            cx.defer(move |cx| {
+                let grown_this = this.clone();
+                let grown = window.is_some_and(|handle| {
+                    grow_window(handle, distance, cx, move |cx| {
+                        grown_this
+                            .update(cx, |stack, cx| {
+                                stack.extend = distance;
+                                if let Some(placed) = &mut stack.placed {
+                                    placed.bounds.size.height += gpui::px(distance);
+                                }
+                                stack.start_fold_slide(true, cx);
+                            })
+                            .ok();
+                    })
+                });
+                if !grown {
+                    this.update(cx, |stack, cx| stack.start_fold_slide(true, cx)).ok();
+                }
+            });
+            return;
+        }
+        if !self.folded {
+            return;
+        }
+        self.unfold_when_folded = false;
+        self.folded = false;
+        self.release_keys(cx);
+        if cx.reduce_motion() {
+            cx.notify();
+            return;
+        }
+        // The stack window opens with the room below already there, and the
+        // cards start where they went in.
+        if self.fold_distance <= 0. {
+            self.fold_distance = self.measure_fold_distance();
+        }
+        self.extend = if cfg!(any(target_os = "macos", windows)) {
+            self.fold_distance
+        } else {
+            0.
+        };
+        self.top_anchor = true;
+        self.start_fold_slide(false, cx);
+    }
+
+    /// Runs the slide into the tab (`hiding`) or back out of it, and tidies
+    /// up when it ends.
+    fn start_fold_slide(&mut self, hiding: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.fold_anim = Some((now, hiding));
+        let length = if hiding { anim::HIDE } else { anim::RESTORE_TIME };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(length).await;
+            this.update(cx, |stack, cx| {
+                if stack.fold_anim != Some((now, hiding)) {
+                    return;
+                }
+                stack.fold_anim = None;
+                if hiding {
+                    // The tab replaces the window, extension and all.
+                    stack.extend = 0.;
+                    stack.top_anchor = false;
+                    stack.folded = true;
+                    if std::mem::take(&mut stack.unfold_when_folded) {
+                        stack.set_folded(false, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                let extra = stack.extend;
+                let this = cx.weak_entity();
+                let shrinking = extra > 0.
+                    && stack.window.is_some_and(|handle| {
+                        grow_window(handle, -extra, cx, move |cx| {
+                            this.update(cx, |stack, cx| {
+                                stack.extend = 0.;
+                                if let Some(placed) = &mut stack.placed {
+                                    placed.bounds.size.height -= gpui::px(extra);
+                                }
+                                stack.top_anchor = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                    });
+                if !shrinking {
+                    stack.extend = 0.;
+                    stack.top_anchor = false;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The slide into the tab for the stack as it stands on screen.
+    fn measure_fold_distance(&self) -> f32 {
+        let height = self.prefs.card_height();
+        let Some(placed) = self.placed.filter(|_| !self.folded) else {
+            // Not measured from a stack on screen (a fold made under reduced
+            // motion): the distance the reference geometry gives.
+            return layout::BOTTOM - layout::TAB_HEIGHT - layout::TAB_TUCK + height;
+        };
+        // Counted from the window's top, which no extension moves; the first
+        // card is the bottom one.
+        let above = self.visible_cards().count().saturating_sub(1) as f32;
+        let first_top =
+            placed.bounds.origin.y + gpui::px(layout::PADDING + above * (height + layout::GAP));
+        layout::fold_distance(placed.work_area, first_top)
+    }
+
+    fn set_state(&mut self, id: u64, state: CardState, then: Then, cx: &mut Context<Self>) {
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        let visible = card.visible;
+        let linger = match &state {
+            CardState::Done(Job::Upload) => Some(LINK_VISIBLE),
+            CardState::Done(_) => Some(DONE_VISIBLE),
+            CardState::Failed(..) => Some(FAILURE_VISIBLE),
+            _ => None,
+        };
+        card.state = state;
+        card.settle = None;
+        if let Some(linger) = linger {
+            if !visible {
+                // Nothing on screen to show it on.
+                self.drop_if_spent(id, cx);
+                return;
+            }
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(linger).await;
+                this.update(cx, |stack, cx| {
+                    let failed = stack
+                        .card(id)
+                        .is_some_and(|card| matches!(card.state, CardState::Failed(..)));
+                    if then == Then::Close && !failed {
+                        stack.close(id, cx);
+                    } else if let Some(card) = stack.card_mut(id) {
+                        card.state = CardState::Idle;
+                        card.settle = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            if let Some(card) = self.card_mut(id) {
+                card.settle = Some(task);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether a new job may start on the card. One showing ✓ is about to
+    /// leave or settle, and a new job would be cut off.
+    fn can_start(&self, id: u64) -> bool {
+        self.card(id).is_some_and(|card| {
+            !card.state.is_busy() && card.leaving.is_none() && card.check.is_none()
+        })
+    }
+
+    fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
+        if !self.can_start(id) {
+            return false;
+        }
+        let Some(card) = self.card(id) else {
+            return false;
+        };
+        if !card.png.exists() {
+            self.close(id, cx);
+            return false;
+        }
+        self.set_state(id, CardState::Busy(job), Then::Stay, cx);
+        true
+    }
+
+    fn finish(&mut self, id: u64, job: Job, result: Result<(), String>, then: Then, cx: &mut Context<Self>) {
+        let visible = match self.card_mut(id) {
+            Some(card) => {
+                card.job = None;
+                card.visible
+            }
+            None => return,
+        };
+        // Copy and Save answer in their own pill: ✓ for a moment, then the
+        // card leaves (or the label comes back).
+        if result.is_ok() && visible && matches!(job, Job::Copy | Job::Save) {
+            crate::screenshot_output::play_screenshot_sound(
+                crate::screenshot_output::ScreenshotSound::Action,
+            );
+            let now = Instant::now();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(anim::CHECK).await;
+                this.update(cx, |stack, cx| {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.settle = None;
+                    }
+                    if then == Then::Close {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.exit = match job {
+                                Job::Save => anim::Exit::Saved,
+                                _ => anim::Exit::Copied,
+                            };
+                        }
+                        stack.close(id, cx);
+                    } else if let Some(card) = stack.card_mut(id)
+                        && card.check.is_some_and(|(_, at)| at == now)
+                    {
+                        card.check = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            if let Some(card) = self.card_mut(id) {
+                card.state = CardState::Idle;
+                card.check = Some((job, now));
+                // Held here so the card going away first cancels it.
+                card.settle = Some(task);
+            }
+            cx.notify();
+            return;
+        }
+        let state = match result {
+            Ok(()) => {
+                if matches!(job, Job::Copy | Job::Save) {
+                    crate::screenshot_output::play_screenshot_sound(
+                        crate::screenshot_output::ScreenshotSound::Action,
+                    );
+                } else {
+                    crate::app_sounds::play_notification();
+                }
+                CardState::Done(job)
+            }
+            Err(error) => {
+                tracing::error!(?job, error, "screenshot card action failed");
+                CardState::Failed(
+                    job,
+                    card_message(crate::recordings_overlay::failure_message(
+                        match job {
+                            Job::Upload => crate::recordings_overlay::ActionKind::Share,
+                            Job::Save => crate::recordings_overlay::ActionKind::Save,
+                            Job::Copy => crate::recordings_overlay::ActionKind::Copy,
+                        },
+                        error,
+                    )),
+                )
+            }
+        };
+        self.set_state(id, state, then, cx);
+    }
+
+    pub fn copy(&mut self, id: u64, keep: bool, cx: &mut Context<Self>) {
+        if !self.begin(id, Job::Copy, cx) {
+            return;
+        }
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return;
+        };
+        // Through the output settings: format, scale, border and sRGB.
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        let then = if keep { Then::Stay } else { Then::Close };
+        let task = cx.spawn(async move |this, cx| {
+            let result = copied.await;
+            this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
+                .ok();
+        });
+        if let Some(card) = self.card_mut(id) {
+            card.job = Some(task);
+        }
+    }
+
+    pub fn save_to_export_location(&mut self, id: u64, then: Then, cx: &mut Context<Self>) {
+        let dir = settings::export_dir();
+        self.save_into(id, SaveTarget::Folder(dir), then, cx);
+    }
+
+    pub fn save_to_file(&mut self, id: u64, file: PathBuf, cx: &mut Context<Self>) {
+        self.save_into(id, SaveTarget::File(file), Then::Close, cx);
+    }
+
+    /// After Capture's Save: written beside whatever else the card does, so
+    /// an Upload asked for at the same time still runs. Only a failure shows
+    /// on the card.
+    fn save_after_capture(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.save_quietly(id, cx);
+    }
+
+    /// Writes the card's capture to the export location without showing
+    /// anything on the card unless it fails.
+    fn save_quietly(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return;
+        };
+        if let Some(card) = self.card_mut(id) {
+            card.saving = true;
+        }
+        // Through the output settings: export location, file name, format.
+        let write = crate::screenshot_output::save_bundle(bundle, cx);
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |stack, cx| {
+                if let Some(card) = stack.card_mut(id) {
+                    card.saving = false;
+                }
+                match result {
+                    Ok(Some(destination)) => stack.after_capture_saved(id, Ok(destination), cx),
+                    // The name prompt was cancelled.
+                    Ok(None) => stack.drop_if_spent(id, cx),
+                    Err(error) => stack.after_capture_saved(id, Err(error), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn after_capture_saved(
+        &mut self,
+        id: u64,
+        result: Result<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(destination) => {
+                tracing::info!(path = %destination.display(), "screenshot saved after capture");
+                if let Some(card) = self.card_mut(id) {
+                    card.saved_to = Some(destination);
+                }
+            }
+            Err(error) => {
+                tracing::error!(error, "saving the screenshot after capture failed");
+                if self.card(id).is_some_and(|card| !card.state.is_busy()) {
+                    let message = crate::recordings_overlay::failure_message(
+                        crate::recordings_overlay::ActionKind::Save,
+                        error,
+                    );
+                    self.set_state(id, CardState::Failed(Job::Save, message), Then::Stay, cx);
+                }
+            }
+        }
+        self.drop_if_spent(id, cx);
+    }
+
+    /// A card kept only to run After Capture jobs, with "Show card" off,
+    /// goes once none of them is running.
+    fn drop_if_spent(&mut self, id: u64, cx: &mut Context<Self>) {
+        let spent = self
+            .cards
+            .iter()
+            .position(|card| card.id == id && !card.visible && !card.state.is_busy() && !card.saving);
+        if let Some(index) = spent {
+            let card = self.cards.remove(index);
+            forget_thumbnails(&card, cx);
+            cx.notify();
+        }
+    }
+
+    /// While a save panel is open the card stays, whatever auto-close says.
+    pub fn set_choosing(&mut self, id: u64, choosing: bool, cx: &mut Context<Self>) {
+        if let Some(card) = self.card_mut(id) {
+            card.choosing = choosing;
+        }
+        if !choosing {
+            self.schedule_auto_close(id, cx);
+        }
+    }
+
+    fn save_into(&mut self, id: u64, target: SaveTarget, then: Then, cx: &mut Context<Self>) {
+        if let SaveTarget::Folder(_) = target
+            && self
+                .card(id)
+                .and_then(|card| card.saved_to.as_ref())
+                .is_some_and(|saved| saved.exists())
+        {
+            // Already there from After Capture: nothing to write twice.
+            if then == Then::Close {
+                self.close(id, cx);
+            }
+            return;
+        }
+        if !self.begin(id, Job::Save, cx) {
+            return;
+        }
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return;
+        };
+        // Both through the output settings (format, scale, sRGB, border):
+        // a chosen file keeps its place, the folder gets the export location
+        // and file name.
+        let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
+            SaveTarget::File(file) => {
+                let saved = crate::screenshot_output::save_bundle_to(bundle, file, cx);
+                cx.spawn(async move |_, _| saved.await.map(Some))
+            }
+            SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let result = write.await;
+            this.update(cx, |stack, cx| {
+                let result = match result {
+                    // The name prompt was cancelled: nothing was saved.
+                    Ok(None) => {
+                        if let Some(card) = stack.card_mut(id) {
+                            card.job = None;
+                        }
+                        stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                        return;
+                    }
+                    Ok(Some(destination)) => {
+                        tracing::info!(path = %destination.display(), "screenshot card saved");
+                        if let Some(card) = stack.card_mut(id) {
+                            card.saved_to = Some(destination);
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
+                stack.finish(id, Job::Save, result, then, cx);
+            })
+            .ok();
+        });
+        if let Some(card) = self.card_mut(id) {
+            card.job = Some(task);
+        }
+    }
+
+    pub fn upload(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.upload_and_copy(id, true, cx);
+    }
+
+    /// Uploads the card, and copies the link when `copy_link`. Only an
+    /// after-capture upload that runs next to an after-capture Copy may
+    /// leave the clipboard alone (the Clipboard setting).
+    fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
+        // Before any sign-in or upgrade message, which would replace the
+        // card's pending timers.
+        if !self.can_start(id) {
+            return;
+        }
+        if let Some(card) = self.card_mut(id) {
+            card.link_copied = copy_link;
+        }
+        let Some(card) = self.card(id) else {
+            return;
+        };
+        let bundle = card.bundle.clone();
+        let png = card.png.clone();
+        let then = if self.prefs.close_after_upload {
+            Then::Close
+        } else {
+            Then::Stay
+        };
+        let existing = RecordingMeta::load_for_project(&bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+            .map(|sharing| sharing.link);
+        if let Some(link) = existing {
+            if !self.begin(id, Job::Upload, cx) {
+                return;
+            }
+            if copy_link {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            }
+            self.finish(id, Job::Upload, Ok(()), then, cx);
+            return;
+        }
+        let auth = crate::store::auth_snapshot();
+        if !auth.signed_in() {
+            self.set_state(
+                id,
+                CardState::Failed(Job::Upload, tr::screenshot_card::sign_in_to_upload().to_string()),
+                Then::Stay,
+                cx,
+            );
+            crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+            });
+            return;
+        }
+        if !auth.is_upgraded() {
+            cx.open_url(crate::auth::PRICING_URL);
+            self.set_state(
+                id,
+                CardState::Failed(Job::Upload, tr::editor::export::upgrade_message().to_string()),
+                Then::Stay,
+                cx,
+            );
+            return;
+        }
+        if !self.begin(id, Job::Upload, cx) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let result = crate::recordings_overlay::share_screenshot(png, bundle, cx).await;
+            let result = match result {
+                Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+                    if copy_link {
+                        cx.update(|cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
+                        });
+                    }
+                    Ok(())
+                }
+                Ok(crate::recordings_overlay::ShareOutcome::SignIn) => {
+                    cx.update(|cx| {
+                        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
+                            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
+                        });
+                    });
+                    Err(tr::editor::export::sign_in_required().to_string())
+                }
+                Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
+                    cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+                    Err(tr::editor::export::upgrade_message().to_string())
+                }
+                Err(error) => Err(error),
+            };
+            this.update(cx, |stack, cx| stack.finish(id, Job::Upload, result, then, cx))
+                .ok();
+        });
+        if let Some(card) = self.card_mut(id) {
+            card.job = Some(task);
+        }
+    }
+
+    /// Opens the editor. The card stays; the editor's Done updates it
+    /// through [`edited`].
+    pub fn annotate(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(png) = self.card(id).map(|card| card.png.clone()) else {
+            return;
+        };
+        if png.exists() {
+            cx.defer(move |cx| crate::app_windows::open_screenshot_editor(png, cx));
+        }
+    }
+
+    /// Space: the preview popover beside the card, or closes it when it is
+    /// already open for that card.
+    /// Fades the preview out. Space, Esc and a click elsewhere end here; the
+    /// pointer leaving the card does not.
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.drop_preview_watch(cx);
+        if let Some((id, handle)) = self.preview.take() {
+            tracing::info!(id, "screenshot preview closed");
+            cx.defer(move |cx| preview::fade_close(handle, cx));
+        }
+    }
+
+    fn watch_preview(&mut self, cx: &mut Context<Self>) {
+        self.drop_preview_watch(cx);
+        self.preview_esc = crate::hotkeys::hold(
+            &[global_hotkey::hotkey::HotKey::new(None, global_hotkey::hotkey::Code::Escape)],
+            cx,
+        );
+        let (clicked, clicks) = flume::unbounded();
+        if let Some(watch) = native::watch_clicks_elsewhere(clicked) {
+            let task = cx.spawn(async move |this, cx| {
+                if clicks.recv_async().await.is_ok() {
+                    this.update(cx, |stack, cx| stack.close_preview(cx)).ok();
+                }
+            });
+            self.preview_watch = Some((watch, task));
+        }
+    }
+
+    fn drop_preview_watch(&mut self, cx: &mut App) {
+        self.preview_opening = None;
+        self.preview_watch = None;
+        if !self.preview_esc.is_empty() {
+            crate::hotkeys::release(&std::mem::take(&mut self.preview_esc), cx);
+        }
+    }
+
+    pub fn toggle_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        let was_open = self.preview.map(|(open, _)| open).or(self.preview_opening);
+        self.close_preview(cx);
+        if was_open == Some(id) {
+            return;
+        }
+        let Some(placed) = self.placed else {
+            return;
+        };
+        let Some(card) = self.card_rect(id, placed.bounds) else {
+            return;
+        };
+        let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) else {
+            return;
+        };
+        let side = self.prefs.side;
+        let bounds = preview::bounds_for(card, side, placed.work_area);
+        let center = card.origin.y + card.size.height / 2.;
+        let weak = cx.weak_entity();
+        self.preview_opening = Some(id);
+        cx.spawn(async move |_, cx| {
+            // The reference's popover shows about 100 ms after Space.
+            cx.background_executor().timer(preview::OPEN_DELAY).await;
+            cx.update(|cx| {
+                let still_wanted = weak.upgrade().is_some_and(|model| {
+                    model.update(cx, |stack, _| {
+                        let wanted = stack.preview_opening == Some(id);
+                        stack.preview_opening = None;
+                        wanted
+                    })
+                });
+                if !still_wanted {
+                    return;
+                }
+                let on_close = {
+                    let weak = weak.clone();
+                    move |cx: &mut App| {
+                        if let Some(model) = weak.upgrade() {
+                            model.update(cx, |stack, cx| {
+                                if stack.preview.is_some_and(|(open, _)| open == id) {
+                                    stack.toggle_preview(id, cx);
+                                }
+                            });
+                        }
+                    }
+                };
+                let handle = preview::open(png, side, bounds, center, placed.display_id, on_close, cx);
+                if let (Some(handle), Some(model)) = (handle, weak.upgrade()) {
+                    tracing::info!(id, "screenshot preview shown");
+                    model.update(cx, |stack, cx| {
+                        stack.preview = Some((id, handle));
+                        if stack.capture_excluded {
+                            exclude_window(handle, true, cx);
+                        }
+                        stack.watch_preview(cx);
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A visible card's bounds on screen, from where the window sits.
+    fn card_rect(
+        &self,
+        id: u64,
+        window: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        use gpui::{point, px, size};
+        let index = self.visible_cards().position(|card| card.id == id)? as f32;
+        let (width, height) = (self.prefs.card_width(), self.prefs.card_height());
+        // From the window's top, which a fold's extra room below never moves.
+        let top = window.origin.y + px(layout::PADDING + index * (height + layout::GAP));
+        Some(gpui::Bounds {
+            origin: point(
+                window.origin.x + px(layout::card_inset(self.prefs.side)),
+                top,
+            ),
+            size: size(px(width), px(height)),
+        })
+    }
+
+    pub fn reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(card) = self.card(id) {
+            let path = card.saved_to.clone().filter(|path| path.exists()).unwrap_or_else(|| card.content().to_path_buf());
+            crate::library::reveal_path(&path, cx);
+        }
+    }
+
+    /// Pins the capture above other windows; the card stays.
+    pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(png) = self.card(id).map(|card| card.png.clone()) {
+            crate::pinned_screenshots::pin_screenshot(png, cx);
+        }
+    }
+
+    fn key(&mut self, id: u64, key: Key, cx: &mut Context<Self>) {
+        match key {
+            Key::Copy => self.copy(id, false, cx),
+            Key::Annotate => self.annotate(id, cx),
+            Key::Upload => self.upload(id, cx),
+            Key::Close => self.close(id, cx),
+            Key::QuickLook => self.toggle_preview(id, cx),
+            // Needs a window for "ask"; see `hotkey_pressed`.
+            Key::Save => self.save_to_export_location(id, Then::Close, cx),
+        }
+    }
+
+    /// The file a drag hands over, the picture that follows the pointer and
+    /// that picture's size: 130 wide, at the capture's own shape.
+    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
+        const DRAG_WIDTH: f64 = 130.;
+        let card = self.card(id)?;
+        let file = card
+            .drag_file
+            .clone()
+            .filter(|file| file.exists())
+            .unwrap_or_else(|| card.content().to_path_buf());
+        let image = card.sharp.clone().unwrap_or_else(|| card.content().to_path_buf());
+        let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
+        Some((file, image, (DRAG_WIDTH, (DRAG_WIDTH / aspect).round())))
+    }
+
+    pub fn drag_started(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.dragging = Some(id);
+        self.ease_opacity(id, anim::DRAGGED, anim::DRAG_DIM, true);
+        cx.notify();
+    }
+
+    /// The card's opacity eases from wherever it is to `to`.
+    fn ease_opacity(&mut self, id: u64, to: f32, length: Duration, spring: bool) {
+        let now = Instant::now();
+        if let Some(card) = self.card_mut(id) {
+            let from = card_opacity(card, now);
+            card.dim = Some((now, from, to, length, spring));
+        }
+    }
+
+    fn drag_ended(&mut self, ended: native::DragEnded, cx: &mut Context<Self>) {
+        tracing::info!(?ended, "screenshot card drag ended");
+        if self.dragging.take().is_some() {
+            cx.notify();
+        }
+        let closes = ended.dropped && !ended.keep && self.prefs.close_after_drag;
+        if !closes {
+            self.ease_opacity(ended.card, 1., anim::DRAG_UNDIM, false);
+            cx.notify();
+        }
+        if ended.dropped && !ended.keep && self.prefs.close_after_drag {
+            self.close(ended.card, cx);
+        }
+    }
+
+    pub fn swipe(&mut self, id: u64, phase: gpui::TouchPhase, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        let side = self.prefs.side;
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        match phase {
+            gpui::TouchPhase::Started => {
+                card.swiping = true;
+                card.swipe_dx = 0.;
+                card.swipe_dy = 0.;
+            }
+            gpui::TouchPhase::Moved if card.swiping => {
+                card.swipe_dx += dx;
+                card.swipe_dy += dy;
+                // A swipe down hides the stack as soon as it reads as one,
+                // without waiting for the fingers to lift.
+                if layout::closes_early(card.swipe_dx, card.swipe_dy, side) {
+                    // Gone as soon as it reads as a close: the card carries on
+                    // from where the fingers took it.
+                    let offset = layout::swipe_offset(card.swipe_dx, side);
+                    tracing::info!(dx = card.swipe_dx, "screenshot card swipe closes the card");
+                    card.swiping = false;
+                    card.swipe_dx = 0.;
+                    card.swipe_dy = 0.;
+                    card.exit = anim::Exit::Swiped;
+                    self.leave_from(id, offset, cx);
+                    return;
+                }
+                if layout::hides_early(card.swipe_dx, card.swipe_dy) {
+                    tracing::info!(dy = card.swipe_dy, "screenshot card swipe hides the stack");
+                    card.swiping = false;
+                    card.swipe_dx = 0.;
+                    card.swipe_dy = 0.;
+                    self.set_folded(true, cx);
+                    return;
+                }
+                cx.notify();
+            }
+            gpui::TouchPhase::Moved => {}
+            gpui::TouchPhase::Cancelled => {
+                card.swiping = false;
+                card.swipe_dx = 0.;
+                card.swipe_dy = 0.;
+                cx.notify();
+            }
+            gpui::TouchPhase::Ended => {
+                if !card.swiping {
+                    return;
+                }
+                card.swiping = false;
+                let outcome = layout::swipe(card.swipe_dx, card.swipe_dy, side);
+                let offset = layout::swipe_offset(card.swipe_dx, side);
+                tracing::info!(
+                    dx = card.swipe_dx,
+                    dy = card.swipe_dy,
+                    ?outcome,
+                    "screenshot card swipe"
+                );
+                card.swipe_dx = 0.;
+                card.swipe_dy = 0.;
+                if outcome == Some(layout::Swipe::Close) {
+                    card.exit = anim::Exit::Swiped;
+                }
+                match outcome {
+                    Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
+                    Some(layout::Swipe::Hide) => self.set_folded(true, cx),
+                    None => cx.notify(),
+                }
+            }
+        }
+    }
+
+    pub fn save_button(&self) -> SaveButton {
+        self.prefs.save_button
+    }
+
+    /// Shows `tip` above the stack unless it has been shown before or
+    /// another tip is up. It counts as shown from now on.
+    fn offer_tip(&mut self, tip: tips::Tip, cx: &mut Context<Self>) {
+        if self.note.is_some() || settings::tips_shown().iter().any(|key| key == tip.key()) {
+            return;
+        }
+        settings::mark_tip_shown(tip.key());
+        self.note = Some(tip);
+        self.note_height = None;
+        cx.notify();
+    }
+
+    fn offer_capture_tip(&mut self, cx: &mut Context<Self>) {
+        if self.note.is_some() {
+            return;
+        }
+        let shown = settings::tips_shown();
+        if let Some(tip) = tips::for_capture(&shown) {
+            self.offer_tip(tip, cx);
+        }
+    }
+}
+
+/// A card's opacity from its drag dim, at `now`.
+pub(crate) fn card_opacity(card: &Card, now: Instant) -> f32 {
+    dim_opacity(card.dim, now)
+}
+
+/// Where an opacity ease stands at `now`, and whether it is still moving.
+pub(crate) fn dim_opacity(dim: Option<(Instant, f32, f32, Duration, bool)>, now: Instant) -> f32 {
+    let Some((since, from, to, length, spring)) = dim else {
+        return 1.;
+    };
+    let p = if spring {
+        anim::spring(now.saturating_duration_since(since), anim::DRAG_SPRING_OMEGA)
+    } else {
+        anim::EASE.at(anim::progress(since, now, length))
+    };
+    from + (to - from) * p
+}
+
+enum SaveTarget {
+    Folder(PathBuf),
+    File(PathBuf),
+}
+
+/// `stem.png` in `dir`, numbered when that name is taken.
+/// Copies `png` into `dir` as `<stem>.png`, or `<stem> 2.png` and so on
+/// when taken. Each name is claimed with `create_new`, so saves running at
+/// once (Save All, cards with the same name) never land on the same file.
+fn write_into_folder(png: &Path, dir: &Path, stem: &str) -> Result<PathBuf, String> {
+    use std::io::ErrorKind;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("Could not create the folder: {error}"))?;
+    for n in 1..=1000u32 {
+        let candidate = if n == 1 {
+            dir.join(format!("{stem}.png"))
+        } else {
+            dir.join(format!("{stem} {n}.png"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let copied = std::fs::File::open(png)
+                    .and_then(|mut source| std::io::copy(&mut source, &mut file));
+                return match copied {
+                    Ok(_) => Ok(candidate),
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&candidate);
+                        Err(error.to_string())
+                    }
+                };
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(format!("No free name for {stem} in {}", dir.display()))
+}
+
+struct Thumbnails {
+    sharp: PathBuf,
+    blurred: PathBuf,
+    drag_file: PathBuf,
+    aspect: f32,
+}
+
+/// A small sharp copy and a blurred one for the hover state, and a hard link
+/// (or copy) of the capture under its own name, which is what a drag hands
+/// to other apps instead of `original.png`.
+fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Thumbnails, String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let image = image::open(png).map_err(|error| error.to_string())?;
+    let aspect = image.width() as f32 / image.height().max(1) as f32;
+    let height = ((width as f32) * settings::CARD_ASPECT * 1.5) as u32;
+    let small = image.thumbnail(width, height.max(1));
+    // The width is in the name: gpui caches a decoded image by its path.
+    let sharp = dir.join(format!("sharp-{width}.png"));
+    small.save(&sharp).map_err(|error| error.to_string())?;
+    let blurred_image = small.blur(BLUR_SIGMA);
+    let blurred = dir.join(format!("blurred-{width}.png"));
+    blurred_image
+        .save(&blurred)
+        .map_err(|error| error.to_string())?;
+    let drag_dir = dir.join("file");
+    std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
+    let drag_file = drag_dir.join(format!("{stem}.png"));
+    // A copy, not a link: an app that edits the dropped file in place must
+    // not change the capture Cap keeps. On APFS the copy is a clone.
+    if !drag_file.exists() {
+        std::fs::copy(png, &drag_file).map_err(|error| error.to_string())?;
+    }
+    Ok(Thumbnails {
+        sharp,
+        blurred,
+        drag_file,
+        aspect,
+    })
+}
+
+/// Lets go of decoded images gpui keeps for the paths it was asked to draw
+/// (the asset cache and every window's texture atlas). Deferred so no window
+/// is mid-update and every atlas is reached.
+pub(crate) fn evict_images(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for path in paths {
+            gpui::ImageSource::from(path).evict(None, cx);
+        }
+    });
+}
+
+/// Every image a card may have had drawn: the capture, its edit, the
+/// thumbnails.
+fn card_images(card: &Card) -> Vec<PathBuf> {
+    std::iter::once(card.png.clone())
+        .chain(card.edited.clone())
+        .chain(card.sharp.clone())
+        .chain(card.blurred.clone())
+        .collect()
+}
+
+/// The folder also holds the named copy a drag handed to another app, which
+/// may still be copying it after the card closes, so it goes a minute later.
+/// The decoded images go at once.
+fn forget_thumbnails(card: &Card, cx: &mut App) {
+    evict_images(card_images(card), cx);
+    let dir = card.thumbnail_dir();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn cards_step_under_a_picker_or_history_and_come_back() {
+        let free = level_for(0);
+        assert!(level_for(UNDER_PICKER) <= free);
+        assert_eq!(level_for(UNDER_PICKER), level_for(UNDER_HISTORY));
+        assert_eq!(
+            level_for(UNDER_PICKER | UNDER_HISTORY),
+            level_for(UNDER_PICKER)
+        );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(free, POP_UP_MENU_LEVEL + 2);
+            assert!(level_for(UNDER_HISTORY) < platform::target_overlay_level());
+        }
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    /// Thumbnails come at the size asked for (the card's, doubled), named by
+    /// width so a bigger size never reuses a cached smaller one.
+    #[test]
+    fn thumbnails_are_card_sized_and_named_by_width() {
+        let root = std::env::temp_dir().join(format!("cap-card-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let png = root.join("capture.png");
+        image::RgbaImage::from_pixel(1920, 1080, image::Rgba([200, 100, 50, 255]))
+            .save(&png)
+            .unwrap();
+        let width = (settings::SIZE_STEPS[2] * THUMBNAIL_SCALE) as u32;
+        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture", width).unwrap();
+        assert!(made.sharp.ends_with(format!("sharp-{width}.png")));
+        assert!(made.blurred.ends_with(format!("blurred-{width}.png")));
+        let sharp = image::open(&made.sharp).unwrap();
+        assert!(sharp.width() <= width, "{}", sharp.width());
+        assert!(sharp.width() < 1920 / 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cards_stay_out_of_captures_where_the_system_allows() {
+        assert_eq!(
+            ALWAYS_EXCLUDED,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod write_into_folder_tests {
+    use super::*;
+
+    #[test]
+    fn saves_with_the_same_name_each_get_their_own_file() {
+        let root = std::env::temp_dir().join(format!("cap-card-save-{}", std::process::id()));
+        let source = root.join("capture.png");
+        let export = root.join("export");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&source, b"png bytes").unwrap();
+        let first = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let second = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        let third = write_into_folder(&source, &export, "Display 03.58").unwrap();
+        assert_eq!(first, export.join("Display 03.58.png"));
+        assert_eq!(second, export.join("Display 03.58 2.png"));
+        assert_eq!(third, export.join("Display 03.58 3.png"));
+        assert_eq!(std::fs::read(&third).unwrap(), b"png bytes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod restore_last_tests {
+    use super::*;
+
+    fn shot(name: &str, taken_ms: f64) -> Shot {
+        Shot {
+            png: png(name),
+            taken_ms,
+        }
+    }
+
+    fn png(name: &str) -> PathBuf {
+        PathBuf::from(format!("/shots/{name}.cap/original.png"))
+    }
+
+    #[test]
+    fn a_card_closed_this_session_comes_back_first() {
+        for history in [true, false] {
+            assert_eq!(
+                plan_restore(Some(png("closed")), history),
+                RestorePlan::Card(png("closed"))
+            );
+        }
+    }
+
+    #[test]
+    fn with_history_it_decides_and_the_library_is_never_read() {
+        assert_eq!(plan_restore(None, true), RestorePlan::AskHistory);
+    }
+
+    #[test]
+    fn without_history_the_library_fallback_decides() {
+        assert_eq!(plan_restore(None, false), RestorePlan::AskLibrary);
+    }
+
+    #[test]
+    fn what_history_finds_becomes_a_restore_or_a_message() {
+        assert!(matches!(
+            restore_outcome(LatestCapture::Item(Box::new(|_| {}))),
+            RestoreOutcome::Run(_)
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Disabled("History is off.")),
+            RestoreOutcome::Alert("History is off.", "")
+        ));
+        assert!(matches!(
+            restore_outcome(LatestCapture::Empty),
+            RestoreOutcome::Alert(title, _) if title == tr::screenshot_card::nothing_to_restore()
+        ));
+    }
+
+    fn shots() -> Vec<Shot> {
+        vec![shot("older", 1_000.), shot("newest", 3_000.), shot("middle", 2_000.)]
+    }
+
+    #[test]
+    fn without_history_the_newest_capture_off_screen_comes_back() {
+        assert_eq!(
+            pick_latest(shots(), &[], |_| true),
+            Some(PathBuf::from("/shots/newest.cap/original.png"))
+        );
+        let showing = [PathBuf::from("/shots/newest.cap/original.png")];
+        assert_eq!(
+            pick_latest(shots(), &showing, |_| true),
+            Some(PathBuf::from("/shots/middle.cap/original.png"))
+        );
+    }
+
+    #[test]
+    fn the_library_fallback_skips_captures_that_are_gone() {
+        assert_eq!(
+            pick_latest(shots(), &[], |shot| shot.png != png("newest")),
+            Some(png("middle"))
+        );
+        assert_eq!(pick_latest(shots(), &[], |_| false), None);
+    }
+}
+
+#[cfg(test)]
+mod tooltip_text_tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_carry_their_shortcut_in_brackets() {
+        let copy = tooltip_text("Copy", Key::Copy.chips());
+        if cfg!(target_os = "macos") {
+            assert_eq!(copy, "Copy (⌘C)");
+        } else {
+            assert_eq!(copy, "Copy (Ctrl+C)");
+        }
+        assert_eq!(tooltip_text("Pin", &[]), "Pin");
+    }
+}
+
+#[cfg(test)]
+mod editor_done_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// Annotate, then Done: the editor hands the card its edited image. The
+    /// card stays open and shows, copies, saves and drags the edit.
+    #[gpui::test]
+    fn done_in_the_editor_keeps_the_card_open_on_the_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        image::RgbaImage::new(6, 4).save(&edited_png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+
+        cx.update(|cx| edited(&original, &edited_png, cx));
+        cx.run_until_parked();
+
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards.len(), 1);
+            let card = &stack.cards[0];
+            assert!(card.visible, "the card stays open");
+            assert_eq!(card.png, original);
+            assert_eq!(card.content(), edited_png.as_path());
+        });
+
+        // A Done that wrote over the capture itself is no separate edit.
+        cx.update(|cx| edited(&original, &original, cx));
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].content(), original.as_path());
+        });
+    }
+}
+
+#[cfg(test)]
+mod picker_capture_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// The picker takes the stack off screen; a capture another feature
+    /// finishes itself (Capture Text, with or without text) must put it back.
+    #[gpui::test]
+    fn the_stack_comes_back_after_a_capture_the_picker_handed_off(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        image::RgbaImage::new(4, 4).save(&png).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(png.clone(), true, cx));
+            stack
+        });
+
+        cx.update(|cx| hide_for(Capture::Screenshot, cx));
+        stack.read_with(cx, |stack, _| {
+            assert!(stack.hidden(), "the picker hides it")
+        });
+
+        cx.update(crate::app_windows::restore_captures_after_capture);
+        cx.run_until_parked();
+        stack.read_with(cx, |stack, _| {
+            assert!(!stack.hidden(), "the stack is back");
+            assert_eq!(stack.visible_cards().count(), 1);
+        });
+    }
+}

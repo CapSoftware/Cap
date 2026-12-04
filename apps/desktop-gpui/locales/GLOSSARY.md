@@ -8,8 +8,8 @@ from English, and `cargo test -p cap-i18n-build` fails while any key is missing.
 ## Never translate
 
 - Product and feature names: Cap, Cap Web, Cap Pro, Studio, Instant,
-  Studio Sound, Quick Capture. Join them the way the language joins words:
-  enregistrements Instant, Instant-Aufnahmen, Instant 录制, Instant録画.
+  Studio Sound. Join them the way the language joins words: enregistrements
+  Instant, Instant-Aufnahmen, Instant 录制, Instant録画.
 - Release channel names: Stable, Nightly. The channel picker still shows them
   in English.
 - Quoted values that end up in file names, such as `"studio"`, `"Display"` and
