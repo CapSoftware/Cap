@@ -757,7 +757,7 @@ fn start_hover_events(cx: &mut App) {
 
 /// The pin's hover bar window: hidden until the pointer is over the pin.
 fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar::PinBar>> {
-    let entity = pin.root(cx).ok()?;
+    let entity = pin.update(cx, |_, _, cx| cx.entity()).ok()?;
     let bounds = Bounds {
         origin: point(px(0.), px(0.)),
         size: size(px(bar::BAR_START_WIDTH), px(bar::BAR_HEIGHT)),
