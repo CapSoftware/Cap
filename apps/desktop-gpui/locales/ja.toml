@@ -4672,14 +4672,14 @@ error_save = "Capはこのスクリーンショットを保存できませんで
 error_title = "スクリーンショットを固定できませんでした"
 error_unreadable = "Capはこの画像を開けませんでした。"
 zoom_badge = "{percent}%"
-tooltip_lock = "ロックしてマウスを重ねたときにスクリーンショットを隠す"
+tooltip_lock = "クリックスルー"
 tooltip_unlock = "ロックを解除"
 
 [pinned_screenshots.menu]
 close = "閉じる"
-copy = "クリップボードにコピー"
-lock = "ロック"
-open_annotation_tool = "注釈ツールを開く..."
+copy = "コピー"
+lock = "クリックスルー"
+open_annotation_tool = "編集"
 save = "別名で保存..."
 border = "枠線"
 opacity = "不透明度"
@@ -4711,7 +4711,7 @@ toggle_sentence = "固定したスクリーンショットを表示または非�
 [pinned_screenshots.tray]
 close_all = "すべての固定を閉じる"
 hide_pins = "固定を非表示"
-pin_image = "画面に固定..."
+pin_image = "画像を固定..."
 pin_last = "最後のスクリーンショットを固定"
 show_pins = "固定を表示"
 unlock_pins = "固定のロックを解除"

@@ -4672,14 +4672,14 @@ error_save = "Cap यह स्क्रीनशॉट सेव नहीं �
 error_title = "स्क्रीनशॉट पिन नहीं हो सका"
 error_unreadable = "Cap यह इमेज नहीं खोल सका।"
 zoom_badge = "{percent}%"
-tooltip_lock = "लॉक करें और माउस ऊपर आने पर स्क्रीनशॉट छिपाएँ"
+tooltip_lock = "क्लिक आर-पार"
 tooltip_unlock = "अनलॉक करें"
 
 [pinned_screenshots.menu]
 close = "बंद करें"
-copy = "क्लिपबोर्ड पर कॉपी करें"
-lock = "लॉक करें"
-open_annotation_tool = "एनोटेशन टूल खोलें..."
+copy = "कॉपी करें"
+lock = "क्लिक आर-पार"
+open_annotation_tool = "संपादित करें"
 save = "इस रूप में सेव करें..."
 border = "बॉर्डर"
 opacity = "अपारदर्शिता"
@@ -4711,7 +4711,7 @@ toggle_sentence = "अपने पिन किए गए स्क्रीन
 [pinned_screenshots.tray]
 close_all = "सभी पिन बंद करें"
 hide_pins = "पिन छिपाएँ"
-pin_image = "स्क्रीन पर पिन करें..."
+pin_image = "इमेज पिन करें..."
 pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
 show_pins = "पिन दिखाएँ"
 unlock_pins = "पिन अनलॉक करें"

@@ -572,7 +572,7 @@ pub fn pin_last_screenshot(cx: &mut App) {
     .detach();
 }
 
-/// "Pin to the Screen...": choose an image file, then pin it.
+/// "Pin an Image...": choose an image file, then pin it.
 pub fn choose_and_pin(cx: &mut App) {
     if !SUPPORTED {
         return;
