@@ -170,7 +170,6 @@ impl CaptureSettings {
         }
     }
 
-    /// The magnifier needs the crosshair, the way the setting says.
     /// The magnifier shows on its own setting: it no longer needs the
     /// crosshair lines.
     pub fn magnifier_enabled(&self) -> bool {
