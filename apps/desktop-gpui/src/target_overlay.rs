@@ -4827,9 +4827,8 @@ impl OverlayWindow {
                 tr::text_capture::overlay_pill().to_string()
             }
             Some(crop) => format!("{} × {}", crop.width.round(), crop.height.round()),
-            // The screenshot picker takes a clicked window too (macOS, where
-            // the window list is).
-            None if cfg!(target_os = "macos") && self.screenshot_aids(cx) => {
+            // The screenshot picker takes a clicked window too.
+            None if self.screenshot_aids(cx) => {
                 tr::capture_overlay::picker::idle().to_string()
             }
             None => tr::overlay::area::draw().to_string(),
@@ -6399,16 +6398,24 @@ impl OverlayWindow {
         crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
     }
 
-    /// The frontmost window under `point` on this display, from the list
-    /// taken as the picker opened, or taken now if that has not landed.
+    /// The frontmost window under `point` on this display. macOS reads the
+    /// list taken as the picker opened (or takes it now if that has not
+    /// landed); Windows and Linux ask for the window under the pointer,
+    /// during the release, the way Quick Capture follows it.
     fn window_under(
         &self,
         point: (f32, f32),
         cx: &App,
     ) -> Option<crate::target_overlay::HoveredWindow> {
-        let stack = crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
-            .unwrap_or_else(|| crate::capture_overlay::window_stack(&self.display_id));
-        crate::capture_overlay::window_at(&stack, point, self.capture_scale).cloned()
+        if cfg!(target_os = "macos") {
+            let stack = crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
+                .unwrap_or_else(|| crate::capture_overlay::window_stack(&self.display_id));
+            return crate::capture_overlay::window_at(&stack, point, self.capture_scale).cloned();
+        }
+        crate::devices::topmost_foreign_window_at_cursor()
+            .as_ref()
+            .and_then(HoveredWindow::from_window)
+            .filter(|window| window.display_id == self.display_id)
     }
 
     /// Whether the pointer itself drew a selection big enough to take: a
