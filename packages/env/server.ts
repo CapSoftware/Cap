@@ -44,6 +44,9 @@ function createServerEnv() {
 			CAP_INFRA_BILLING_EMAILS: boolString(false).describe(
 				"Sends the Cap Infra out of credit and failed auto top-up emails when set to 'true'",
 			),
+			CHECKOUT_RECOVERY_EMAILS: boolString(false).describe(
+				"Sends the Loops checkout recovery event after an expired Cap Pro checkout when set to 'true'",
+			),
 
 			/// S3 configuration
 			// Though they are prefixed with `CAP_AWS`, these don't have to be

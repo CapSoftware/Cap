@@ -52,10 +52,10 @@ export const promotionForPlan = (
 		? parsePromotionCode(value)
 		: null;
 
-export type CheckoutSource = "team_path";
+export type CheckoutSource = "team_path" | "recovery_email";
 
 export const parseCheckoutSource = (value: unknown): CheckoutSource | null =>
-	value === "team_path" ? value : null;
+	value === "team_path" || value === "recovery_email" ? value : null;
 
 export const checkoutPath = ({
 	plan,

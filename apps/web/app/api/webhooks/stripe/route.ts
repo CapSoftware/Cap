@@ -58,6 +58,7 @@ import {
 const relevantEvents = new Set([
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
+	"checkout.session.expired",
 	"customer.subscription.created",
 	"customer.subscription.updated",
 	"customer.subscription.deleted",
@@ -501,6 +502,19 @@ export const POST = async (req: Request) => {
 
 	if (relevantEvents.has(event.type)) {
 		try {
+			if (event.type === "checkout.session.expired") {
+				const session = event.data.object as Stripe.Checkout.Session;
+				const { recoverExpiredCheckout } = await import(
+					"@/lib/checkout/recovery"
+				);
+				const outcome = await recoverExpiredCheckout(session);
+				console.log("Checkout recovery:", {
+					sessionId: session.id,
+					sent: outcome.sent,
+					reason: outcome.sent ? undefined : outcome.reason,
+				});
+				return NextResponse.json({ received: true });
+			}
 			if (
 				event.type === "payment_intent.succeeded" ||
 				event.type === "payment_intent.payment_failed"
