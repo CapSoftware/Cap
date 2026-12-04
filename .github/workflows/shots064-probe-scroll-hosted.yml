@@ -66,6 +66,8 @@ jobs:
             done
           done
           sudo killall tccd 2>/dev/null || true; sleep 2
+          python3 $R/approvals.py $PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui \
+            $R/bin/inp $R/bin/tw /usr/sbin/screencapture $(command -v python3)
           system_profiler SPDisplaysDataType | grep -E "Resolution|UI Looks" || true
       - name: Seam runs (base, then head)
         run: |
