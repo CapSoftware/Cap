@@ -266,6 +266,33 @@ class StudioTest {
     }
 
     @Test
+    fun theDefaultSkyBackgroundIsExported() {
+        val recorded = record()
+        scenario.close()
+
+        val output = export(recorded, "default-background.mp4", motionBlur = false)
+
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(output.path)
+        val frame = frame(retriever, 0.5)
+        retriever.release()
+        assertColour(Rgb(0x00, 0x90, 0xFF), frame.getPixel(frame.width / 2, 4))
+        assertColour(
+            Rgb(0xC5, 0xEA, 0xFF),
+            frame.getPixel(frame.width / 2, frame.height - 5),
+        )
+        val row = (frame.height * 0.18).toInt()
+        val reds =
+            ((frame.width * 0.72).toInt() until frame.width).map {
+                frame.getPixel(it, row) shr 16 and 0xFF
+            }
+        assertTrue(
+            "The exported upper cloud was not soft enough: ${reds.min()}..${reds.max()}",
+            reds.max() - reds.min() > 30,
+        )
+    }
+
+    @Test
     fun anExportBurnsInCaptionsOnlyWhileTheyAreSpoken() {
         val recorded = record()
         scenario.close()

@@ -9,8 +9,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.set
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertNotNull
@@ -18,7 +21,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundSource
+import so.cap.kit.ScreenshotProject
 import so.cap.kit.Studio
+import so.cap.mobile.features.screenshot.ScreenshotImages
+import so.cap.mobile.features.screenshot.renderScreenshot
 import so.cap.mobile.features.studio.SkyClouds
 import so.cap.mobile.features.studio.Wallpaper
 import so.cap.mobile.features.studio.drawBackground
@@ -34,8 +40,8 @@ class BackgroundRenderingTest {
         assertClose(0xFF2EB4FF.toInt(), studio.pixel(0.5, 0.48), tolerance = 5)
         assertClose(0xFFC5EAFF.toInt(), studio.pixel(0.5, 1.0))
 
-        val upperStudio = reds(studio, 0.72..1.0, 0.14..0.24)
-        val upperScreenshot = reds(screenshot, 0.72..1.0, 0.14..0.24)
+        val upperStudio = horizontalReds(studio, 0.72..1.0, 0.18)
+        val upperScreenshot = horizontalReds(screenshot, 0.72..1.0, 0.18)
         assertTrue(upperStudio.max() - upperStudio.min() > 50)
         assertTrue(upperStudio.toSet().size > 4)
         assertTrue(upperScreenshot.max() - upperScreenshot.min() <= 2)
@@ -59,6 +65,32 @@ class BackgroundRenderingTest {
         assertClose(0xFF1B1B1B.toInt(), render(Studio.INK_WALLPAPER).pixel(0.5, 0.5))
         assertClose(0xFFBFE8D5.toInt(), render(Studio.MINT_WALLPAPER).pixel(0.5, 0.5))
         assertClose(0xFFE7D9C4.toInt(), render(Studio.SAND_WALLPAPER).pixel(0.5, 0.5))
+    }
+
+    @Test
+    fun theDefaultScreenshotExportUsesSkyWithOneCloud() {
+        val app = ApplicationProvider.getApplicationContext<CapApplication>()
+        val source = createBitmap(1080, 2400)
+        for (y in 0 until source.height) for (x in 0 until source.width step 4) {
+            val value = if ((x + y) / 40 % 2 == 0) 0xFFFFFFFF.toInt() else 0xFF202020.toInt()
+            for (dx in 0 until 4) source[x + dx, y] = value
+        }
+        val project = ScreenshotProject("default-sky", source.width, source.height)
+
+        val rendered = renderScreenshot(app, project, ScreenshotImages.of(source))
+        File(app.cacheDir, "default-screenshot.png").outputStream().use {
+            rendered.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+
+        assertClose(0xFF0090FF.toInt(), rendered.getPixel(rendered.width / 2, 0), tolerance = 3)
+        assertClose(
+            0xFFC5EAFF.toInt(),
+            rendered.getPixel(rendered.width / 2, rendered.height - 1),
+            tolerance = 3,
+        )
+        val upper = horizontalReds(rendered, 0.95..1.0, 0.18)
+        assertTrue(upper.max() - upper.min() <= 2)
+        assertTrue(reds(rendered, 0.0..0.28, 0.68..0.9).max() > 225)
     }
 
     @Test
@@ -97,6 +129,17 @@ class BackgroundRenderingTest {
             (x * (width - 1)).roundToInt().coerceIn(0, width - 1),
             (y * (height - 1)).roundToInt().coerceIn(0, height - 1),
         )
+
+    private fun horizontalReds(
+        bitmap: Bitmap,
+        xs: ClosedFloatingPointRange<Double>,
+        yFraction: Double,
+    ): List<Int> {
+        val left = (xs.start * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+        val right = (xs.endInclusive * bitmap.width).roundToInt().coerceIn(left, bitmap.width - 1)
+        val y = (yFraction * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+        return (left..right).map { x -> android.graphics.Color.red(bitmap.getPixel(x, y)) }
+    }
 
     private fun reds(
         bitmap: Bitmap,
