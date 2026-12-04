@@ -811,7 +811,7 @@ private fun GradientSwatches(model: ScreenshotEditorModel) {
                         )
                     )
                 },
-                brush = gradientBrush(gradient, Size(48f, 48f)),
+                brush = gradientBrush(gradient),
                 size = 48,
             )
         }

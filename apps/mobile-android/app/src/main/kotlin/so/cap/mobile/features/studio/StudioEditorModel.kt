@@ -193,6 +193,11 @@ class StudioEditorModel(
         change(project.keepingZoom(index))
     }
 
+    fun keepAllZooms() {
+        if (project.zoomSegments.none { it.suggested }) return
+        change(project.copy(zoomSegments = project.zoomSegments.map { it.copy(suggested = false) }))
+    }
+
     fun deleteZoom() {
         val index = selectedZoom ?: return
         selectedZoom = null
