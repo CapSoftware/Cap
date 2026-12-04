@@ -92,6 +92,18 @@ class Notifications(private val context: Context) {
             }
             .build()
 
+    fun recordingCountdown(recordingAtMillis: Long): Notification =
+        builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
+            .setSmallIcon(R.drawable.ic_schedule)
+            .setContentText(context.getString(R.string.screen_recording_countdown_detail))
+            .setOngoing(true)
+            .setGroup(RECORDING)
+            .setShowWhen(true)
+            .setWhen(recordingAtMillis)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .build()
+
     fun recordingSaved(capId: String?, text: String): Notification =
         builder(
                 RECORDING,
