@@ -301,19 +301,6 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
     }
 }
 
-#[test]
-fn a_locked_pin_takes_clicks_only_on_its_buttons() {
-    let pin = (400., 300.);
-    assert!(on_control((9., 9.), pin));
-    assert!(on_control((33., 33.), pin));
-    assert!(!on_control((34., 20.), pin));
-    assert!(!on_control((8., 8.), pin));
-    assert!(on_control((400. - 9. - 12., 20.), pin));
-    assert!(!on_control((400. - 5., 20.), pin));
-    assert!(!on_control((200., 150.), pin));
-    assert!(!on_control((20., 290.), pin));
-}
-
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cap-pins-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

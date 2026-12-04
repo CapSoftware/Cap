@@ -5,12 +5,12 @@
 //! be moved by dragging, resized from a corner or with a pinch or ⌘-scroll
 //! (a zoom badge shows the size while it changes), faded with a two-finger
 //! scroll, nudged with the arrow keys and closed with Esc, a middle click or
-//! its close button. Lock makes a pin click-through until it is unlocked from
-//! the menu bar. "Drag me" drags the file out into another app; the pin
+//! the close button on its hover bar. Click-through lets clicks pass through a
+//! pin until it is turned off from that bar or the menu bar. "Drag me" drags the file out into another app; the pin
 //! closes after a drop unless ⌥ is held.
 //!
-//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin to the
-//! Screen..." and "Pin Last Screenshot", their shortcuts, and any capture flow
+//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin an
+//! Image..." and "Pin Last Screenshot", their shortcuts, and any capture flow
 //! that wants a pin. Pins need a window manager that lets a window float and
 //! move itself, so they run on macOS and Windows only ([`SUPPORTED`]).
 
@@ -358,17 +358,6 @@ pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -
         origin.0 + (start.0 - next.0) / 2.,
         origin.1 + (start.1 - next.1) / 2.,
     )
-}
-
-/// Whether a point inside a pin (pin-local points) is on its close or lock
-/// button, the parts of a locked pin that still take clicks.
-#[cfg(test)]
-pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
-    let within = |x: f32, y: f32| {
-        local.0 >= x && local.0 <= x + BUTTON_HIT && local.1 >= y && local.1 <= y + BUTTON_HIT
-    };
-    within(BUTTON_HIT_INSET, BUTTON_HIT_INSET)
-        || within(pin.0 - BUTTON_HIT_INSET - BUTTON_HIT, BUTTON_HIT_INSET)
 }
 
 /// Which hover controls a pin of `size` points has room for. A pin can shrink
@@ -1770,8 +1759,8 @@ impl PinView {
         self.dim_armed = !pointer_on_pin;
         let id = self.id;
         if locked {
-            // The pointer is on the lock button that was just clicked, so the
-            // pin keeps taking clicks until the first poll says otherwise.
+            // The first poll turns click-through on and fades the pin while
+            // the pointer is over it.
             let own = self.handle;
             self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -1792,9 +1781,9 @@ impl PinView {
         } else {
             self.lock_poll = None;
             self.apply_click_through(false, window, cx);
-            // gpui reports hover only when it changes, and an unlock from the
-            // lock button leaves the pointer on the pin: show the controls
-            // without waiting for it to leave and come back.
+            // gpui reports hover only when it changes, and turning
+            // Click-through off can leave the pointer on the pin: show the
+            // controls without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
             self.follow_pointer_while_inactive(window, cx);
         }
@@ -2040,8 +2029,7 @@ impl PinView {
         true
     }
 
-    /// A locked pin under the pointer fades and lets clicks through, except
-    /// on its close and lock buttons.
+    /// A locked pin under the pointer fades and lets every click through.
     fn poll_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.locked {
             return false;
@@ -2067,7 +2055,6 @@ impl PinView {
         }
         // The pin itself has no buttons: its bar, outside it, turns
         // Click-through off again.
-        let _ = (local, size);
         self.apply_click_through(true, window, cx);
         true
     }

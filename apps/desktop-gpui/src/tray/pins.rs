@@ -22,7 +22,7 @@ pub fn state(cx: &App) -> PinMenu {
     }
 }
 
-/// "Pin to the Screen..." and "Pin Last Screenshot" always; the rows that act
+/// "Pin an Image..." and "Pin Last Screenshot" always; the rows that act
 /// on open pins only while there are some.
 pub fn entries(menu: &PinMenu) -> Vec<Entry> {
     if !menu.supported {
