@@ -19,8 +19,6 @@ pub const SIDECAR_IMAGE: &str = "window.png";
 pub const SIDECAR_META: &str = "window-shot.json";
 /// The picture the window was placed on, so reopening the shot rebuilds the
 /// same background whatever the wallpaper setting or desktop picture is now.
-/// A chosen image is kept as its own file; the desktop picture is saved as a
-/// JPEG, as the editor's own desktop background import does.
 const SIDECAR_WALLPAPER: &str = "window-wallpaper";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -567,37 +565,27 @@ pub struct Sidecar {
     pub wallpaper: Option<SavedWallpaper>,
 }
 
-pub enum SavedWallpaper {
-    File(std::path::PathBuf),
-    Pixels(RgbImage),
-}
-
-fn editor_reads(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["png", "jpg", "jpeg"].contains(&extension.to_ascii_lowercase().as_str())
-        })
+/// The pixels the window was composed on. A chosen image keeps them exactly
+/// (PNG, as decoded, so transparency is flattened the way the capture saw it);
+/// the desktop picture is a JPEG, as the editor's own desktop import is.
+pub struct SavedWallpaper {
+    pixels: RgbImage,
+    lossless: bool,
 }
 
 impl SavedWallpaper {
     fn file_name(&self) -> String {
-        let extension = match self {
-            Self::File(path) => path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default(),
-            Self::Pixels(_) => "jpg".into(),
-        };
+        let extension = if self.lossless { "png" } else { "jpg" };
         format!("{SIDECAR_WALLPAPER}.{extension}")
     }
 
     fn write(&self, path: &Path) -> anyhow::Result<()> {
-        match self {
-            Self::File(source) => std::fs::copy(source, path).map(drop)?,
-            Self::Pixels(image) => image.save_with_format(path, image::ImageFormat::Jpeg)?,
-        }
+        let format = if self.lossless {
+            image::ImageFormat::Png
+        } else {
+            image::ImageFormat::Jpeg
+        };
+        self.pixels.save_with_format(path, format)?;
         Ok(())
     }
 }
@@ -680,12 +668,18 @@ pub async fn capture(
                 crate::capture_wallpaper::Source::Color(color) => {
                     sidecar.meta.wallpaper_color = Some(color);
                 }
-                crate::capture_wallpaper::Source::Image(Some(path))
-                    if path.is_file() && editor_reads(&path) =>
-                {
-                    sidecar.wallpaper = Some(SavedWallpaper::File(path));
+                crate::capture_wallpaper::Source::Image(Some(_)) => {
+                    sidecar.wallpaper = Some(SavedWallpaper {
+                        pixels,
+                        lossless: true,
+                    });
                 }
-                _ => sidecar.wallpaper = Some(SavedWallpaper::Pixels(pixels)),
+                _ => {
+                    sidecar.wallpaper = Some(SavedWallpaper {
+                        pixels,
+                        lossless: false,
+                    });
+                }
             }
         }
         sidecar.meta.wallpaper_image = sidecar.wallpaper.as_ref().map(SavedWallpaper::file_name);
