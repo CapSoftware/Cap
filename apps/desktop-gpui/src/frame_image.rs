@@ -213,10 +213,7 @@ pub fn write_capture(dir: &Path, pretty_name: &str, image: &RgbaImage) -> Result
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
     let filename = crate::recording::project_bundle_filename(pretty_name);
-    let filename = cap_utils::ensure_unique_filename(&filename, dir)?;
-    let bundle = dir.join(filename);
-    std::fs::create_dir(&bundle)
-        .map_err(|error| format!("Could not create {}: {error}", bundle.display()))?;
+    let bundle = screenshot_output::claim_new_dir(dir, &filename)?;
     match write_bundle(&bundle, pretty_name, image) {
         Ok(png) => Ok(png),
         Err(error) => {
@@ -404,6 +401,23 @@ mod tests {
         let again = write_capture(dir.path(), "Demo: take 2 (0:12)", &image).unwrap();
         assert_ne!(again, png);
         assert_eq!(crate::library::list_screenshots_in(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn sixty_saves_of_one_frame_all_get_their_own_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        let pngs: Vec<PathBuf> = (0..60)
+            .map(|_| write_capture(dir.path(), "Demo (0:12)", &image).unwrap())
+            .collect();
+        let bundles: std::collections::HashSet<_> = pngs
+            .iter()
+            .map(|png| png.parent().unwrap().to_path_buf())
+            .collect();
+        assert_eq!(bundles.len(), 60);
+        assert!(pngs.iter().all(|png| png.is_file()));
+        assert!(dir.path().join("Demo (0.12) (59).cap").is_dir());
+        assert_eq!(crate::library::list_screenshots_in(dir.path()).len(), 60);
     }
 
     #[test]
