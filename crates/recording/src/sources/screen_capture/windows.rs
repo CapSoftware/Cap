@@ -1,3 +1,4 @@
+use super::box_downscale::{exact_box, scale_exact_box};
 use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
@@ -185,6 +186,7 @@ struct WindowsFrameScaler {
     pixel_format: scap_direct3d::PixelFormat,
     d3d_device: ID3D11Device,
     state: Option<FrameScalerState>,
+    scratch: Vec<u16>,
 }
 
 impl WindowsFrameScaler {
@@ -200,6 +202,7 @@ impl WindowsFrameScaler {
             pixel_format,
             d3d_device,
             state: None,
+            scratch: Vec::new(),
         }
     }
 
@@ -211,6 +214,28 @@ impl WindowsFrameScaler {
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
+        let dst_width = self.target_width;
+        let dst_height = self.target_height;
+        let kind = exact_box(src_width, src_height, dst_width, dst_height);
+
+        let buffer = frame.as_buffer().ok()?;
+        let boxed = if let Some(kind) = kind {
+            scale_exact_box(
+                kind,
+                buffer.data(),
+                buffer.stride() as usize,
+                src_width,
+                src_height,
+                (dst_width, dst_height),
+                &mut self.scratch,
+            )
+        } else {
+            None
+        };
+        if let Some(pixel_data) = boxed {
+            drop(buffer);
+            return self.finish_scaled(pixel_data);
+        }
 
         let needs_reinit = self
             .state
@@ -241,7 +266,6 @@ impl WindowsFrameScaler {
             });
         }
 
-        let buffer = frame.as_buffer().ok()?;
         let src_data = buffer.data();
         let src_stride = buffer.stride() as usize;
         let row_length = (src_width * 4) as usize;
@@ -297,7 +321,11 @@ impl WindowsFrameScaler {
                     .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
             }
         }
+        self.finish_scaled(pixel_data)
+    }
 
+    fn finish_scaled(&self, pixel_data: Vec<u8>) -> Option<ScreenFrame> {
+        let dst_row_length = (self.target_width * 4) as usize;
         let dxgi_format = match self.pixel_format {
             scap_direct3d::PixelFormat::R8G8B8A8Unorm => {
                 ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM

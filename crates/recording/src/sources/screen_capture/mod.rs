@@ -11,6 +11,8 @@ use tracing::*;
 pub mod cadence;
 pub mod frame_accounting;
 
+mod box_downscale;
+
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
