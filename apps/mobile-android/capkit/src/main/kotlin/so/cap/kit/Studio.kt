@@ -253,5 +253,29 @@ object Studio {
             Rgb(0x00, 0x00, 0x00),
         )
 
-    val DEFAULT_BACKGROUND: BackgroundSource = GRADIENT_PRESETS[3]
+    const val SKY_WALLPAPER_ID = "design/sky"
+    const val DUSK_WALLPAPER_ID = "design/dusk"
+    const val PAPER_WALLPAPER_ID = "design/paper"
+    const val INK_WALLPAPER_ID = "design/ink"
+    const val MINT_WALLPAPER_ID = "design/mint"
+    const val SAND_WALLPAPER_ID = "design/sand"
+
+    val SKY_WALLPAPER = BackgroundSource.Wallpaper(SKY_WALLPAPER_ID)
+    val DUSK_WALLPAPER = BackgroundSource.Wallpaper(DUSK_WALLPAPER_ID)
+    val PAPER_WALLPAPER = BackgroundSource.Wallpaper(PAPER_WALLPAPER_ID)
+    val INK_WALLPAPER = BackgroundSource.Wallpaper(INK_WALLPAPER_ID)
+    val MINT_WALLPAPER = BackgroundSource.Wallpaper(MINT_WALLPAPER_ID)
+    val SAND_WALLPAPER = BackgroundSource.Wallpaper(SAND_WALLPAPER_ID)
+
+    val WALLPAPER_PRESETS: List<BackgroundSource.Wallpaper> =
+        listOf(
+            SKY_WALLPAPER,
+            DUSK_WALLPAPER,
+            PAPER_WALLPAPER,
+            INK_WALLPAPER,
+            MINT_WALLPAPER,
+            SAND_WALLPAPER,
+        )
+
+    val DEFAULT_BACKGROUND: BackgroundSource = SKY_WALLPAPER
 }
