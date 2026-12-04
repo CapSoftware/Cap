@@ -132,6 +132,9 @@ class GalleryActivity : ComponentActivity() {
 }
 
 enum class GallerySection(val title: String, val content: @Composable (ToastCenter) -> Unit) {
+    Foundations("Design tokens, type and icons", { FoundationSamples() }),
+    Controls("Buttons and controls", { ControlSamples() }),
+    Panels("Panels, tools and sheets", { PanelSamples() }),
     Buttons("Buttons", { ButtonSamples() }),
     Text("Error text, section header and stat label", { TextSamples() }),
     Badges("Badges", { BadgeSamples() }),
