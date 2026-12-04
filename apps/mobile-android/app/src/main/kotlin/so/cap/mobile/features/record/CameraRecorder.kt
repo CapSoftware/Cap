@@ -44,7 +44,7 @@ class CameraRecorder(
                 rotation = command.degrees
                 renderer?.setDisplayRotation(command.degrees)
             }
-            is RecorderCommand.Start -> start(command.job)
+            is RecorderCommand.Start -> start(command.job, command.microphoneOn)
             RecorderCommand.Stop -> stop()
             is RecorderCommand.SetPaused -> setPaused(command.paused)
             is RecorderCommand.SetMicrophone -> setMicrophone(command.enabled)
@@ -100,7 +100,7 @@ class CameraRecorder(
         }
     }
 
-    private fun start(job: RecordingJob) {
+    private fun start(job: RecordingJob, microphoneEnabled: Boolean) {
         val renderer = renderer ?: return model.recordingCouldNotStart(UNAVAILABLE)
         val writer =
             try {
@@ -139,7 +139,7 @@ class CameraRecorder(
         renderer.startEncoding(writer.inputSurface, job.format.width, job.format.height) {
             main.post { model.recordingFailed(SegmentWriterException.Reason.CANT_ENCODE.message) }
         }
-        microphoneOn = job.hasAudio
+        microphoneOn = microphoneEnabled && job.hasAudio
         paused = false
         if (job.hasAudio) {
             microphone =
