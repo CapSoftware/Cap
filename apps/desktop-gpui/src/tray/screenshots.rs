@@ -1,13 +1,19 @@
-//! The screenshot block of the menu bar menu, in the reference's layout: the
-//! capture rows with Cap's Record Display / Window / Area closing that group,
-//! then desktop icons, open and pin, then capture history. It replaces the
-//! mode-dependent capture rows and "Take a Screenshot".
+//! The capture block of the menu bar menu: Quick Capture, a Screenshot
+//! section (rarer actions under More), a Record section with the same three
+//! targets, and Recent with the newest captures as thumbnails. It replaces
+//! the mode-dependent capture rows and "Take a Screenshot".
 
-use gpui::App;
+use std::path::Path;
+
+use gpui::{App, Global};
 
 use super::{Entry, TrayItem, menu_icon};
-use crate::main_window::{Mode, TargetType};
-use crate::screenshot_entry::{self, MENU_CAPTURE, MENU_TOOLS, ShotAction};
+use crate::capture_history::{self, HistoryItem, Kind};
+use crate::i18n::tr;
+use crate::screenshot_entry::{self, MENU_ALL, MENU_MORE, MENU_SCREENSHOT, ShotAction};
+
+/// How many captures Recent lists.
+pub const RECENT_COUNT: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShotMenu {
@@ -22,9 +28,8 @@ impl ShotMenu {
     /// first area capture.
     #[cfg(test)]
     pub fn everything() -> Self {
-        let visible: Vec<_> = MENU_CAPTURE
+        let visible: Vec<_> = MENU_ALL
             .iter()
-            .chain(MENU_TOOLS.iter().flat_map(|group| group.iter()))
             .copied()
             .filter(|action| *action != ShotAction::PreviousArea && action.supported())
             .collect();
@@ -70,18 +75,16 @@ pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> Option<&'static
         ShotAction::OpenFile | ShotAction::AnnotateLast => "pencil",
         ShotAction::OpenFromClipboard => "doc.on.clipboard",
         ShotAction::PinImage => "pin",
-        ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => {
-            "clock.arrow.circlepath"
+        ShotAction::CaptureHistory | ShotAction::RestoreLastCapture => "clock.arrow.circlepath",
+        ShotAction::ToggleOverlays | ShotAction::SaveAllOverlays | ShotAction::CloseAllOverlays => {
+            "rectangle.stack"
         }
-        ShotAction::ToggleOverlays
-        | ShotAction::SaveAllOverlays
-        | ShotAction::CloseAllOverlays => "rectangle.stack",
     })
 }
 
-fn row(action: ShotAction, menu: &ShotMenu) -> Entry {
+fn row(action: ShotAction, title: &str, menu: &ShotMenu) -> Entry {
     Entry::Item {
-        title: action.menu_title(menu.desktop_icons_hidden).into(),
+        title: title.into(),
         item: Some(TrayItem::Shot(action)),
         enabled: menu.available.contains(&action),
         icon: icon(action).and_then(menu_icon),
@@ -89,26 +92,140 @@ fn row(action: ShotAction, menu: &ShotMenu) -> Entry {
     }
 }
 
-pub fn entries(menu: &ShotMenu) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = MENU_CAPTURE
-        .iter()
-        .filter(|action| menu.visible.contains(action))
-        .map(|action| row(*action, menu))
-        .collect();
-    for group in MENU_TOOLS {
+/// Under the Screenshot header the target alone says it, as under Record.
+fn section_title(action: ShotAction, menu: &ShotMenu) -> &'static str {
+    match action {
+        ShotAction::Area => tr::tray::row::area(),
+        ShotAction::Window => tr::tray::row::window(),
+        ShotAction::Fullscreen => tr::tray::row::display(),
+        ShotAction::Scrolling => tr::tray::row::scrolling(),
+        _ => action.menu_title(menu.desktop_icons_hidden),
+    }
+}
+
+fn shown(action: ShotAction, menu: &ShotMenu) -> Option<Entry> {
+    menu.visible
+        .contains(&action)
+        .then(|| row(action, section_title(action, menu), menu))
+}
+
+/// A capture Recent lists, with its 32x32 thumbnail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentCapture {
+    pub item: HistoryItem,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+struct Recent(Vec<RecentCapture>);
+
+impl Global for Recent {}
+
+/// The newest captures the history band would show, thumbnails decoded.
+/// Blocking: the menu's background scan runs it.
+pub fn scan_recent() -> Vec<RecentCapture> {
+    capture_history::recent(RECENT_COUNT)
+        .into_iter()
+        .map(|item| RecentCapture {
+            thumbnail: item
+                .thumbnail
+                .as_deref()
+                .and_then(super::load_thumbnail_png),
+            item,
+        })
+        .collect()
+}
+
+pub fn set_recent(recent: Vec<RecentCapture>, cx: &mut App) {
+    cx.set_global(Recent(recent));
+}
+
+pub fn recent(cx: &App) -> Vec<RecentCapture> {
+    cx.try_global::<Recent>()
+        .map(|recent| recent.0.clone())
+        .unwrap_or_default()
+}
+
+/// A Recent row: the capture comes back the way the history band restores
+/// it (a screenshot or Studio recording to the card stack).
+pub fn open_recent(bundle: &Path, cx: &mut App) {
+    match recent(cx)
+        .into_iter()
+        .find(|recent| recent.item.bundle == bundle)
+    {
+        Some(recent) => capture_history::restore(&recent.item, cx),
+        None => tracing::warn!("menu Recent row no longer in the list"),
+    }
+}
+
+fn recent_title(item: &HistoryItem) -> String {
+    let kind = if item.kind == Kind::Screenshot {
+        crate::streaming_mode::TitleKind::Screenshot
+    } else {
+        crate::streaming_mode::TitleKind::Recording
+    };
+    super::truncate_title(&crate::streaming_mode::title(kind, &item.name))
+}
+
+pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = shown(ShotAction::AllInOne, menu).into_iter().collect();
+
+    entries.push(Entry::SectionHeader {
+        title: tr::tray::section::screenshot().into(),
+    });
+    entries.extend(
+        MENU_SCREENSHOT
+            .iter()
+            .filter_map(|action| shown(*action, menu)),
+    );
+    let mut more = Vec::new();
+    for group in MENU_MORE {
         let rows: Vec<_> = group
             .iter()
-            .filter(|action| menu.visible.contains(action))
-            .map(|action| row(*action, menu))
+            .filter_map(|action| shown(*action, menu))
             .collect();
         if rows.is_empty() {
             continue;
         }
-        if !entries.is_empty() {
-            entries.push(Entry::Separator);
+        if !more.is_empty() {
+            more.push(Entry::Separator);
         }
-        entries.extend(rows);
+        more.extend(rows);
     }
+    if !more.is_empty() {
+        entries.push(Entry::Submenu {
+            title: tr::tray::section::more().into(),
+            enabled: true,
+            items: more,
+            icon: None,
+        });
+    }
+
+    entries.push(Entry::SectionHeader {
+        title: tr::tray::section::record().into(),
+    });
+    entries.extend([
+        Entry::icon_item(tr::tray::row::area(), TrayItem::RecordArea, "area"),
+        Entry::icon_item(tr::tray::row::window(), TrayItem::RecordWindow, "window"),
+        Entry::icon_item(tr::tray::row::display(), TrayItem::RecordDisplay, "display"),
+    ]);
+
+    entries.push(Entry::Separator);
+    entries.push(Entry::SectionHeader {
+        title: tr::tray::section::recent().into(),
+    });
+    entries.extend(recent.iter().map(|recent| {
+        Entry::Item {
+            title: recent_title(&recent.item),
+            item: Some(TrayItem::Recent(recent.item.bundle.clone())),
+            enabled: true,
+            icon: recent
+                .thumbnail
+                .clone()
+                .filter(|_| !crate::streaming_mode::enabled()),
+            accelerator: None,
+        }
+    }));
+    entries.extend(shown(ShotAction::CaptureHistory, menu));
     entries
 }
 
@@ -131,9 +248,9 @@ fn is_mode_row(entry: &Entry) -> bool {
 }
 
 /// Put the block where the mode's capture rows were. Those rows (and "Take a
-/// Screenshot", which Capture Fullscreen covers) leave; Record Display,
-/// Window and Area close the block's capture group whatever the mode, where
-/// the reference has its Record Screen row, so no action is listed twice.
+/// Screenshot", which Screenshot Display covers) leave; the block's Record
+/// section has the same three targets in every mode, so nothing is listed
+/// twice.
 pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
     if block.is_empty() {
         return;
@@ -143,22 +260,14 @@ pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
         .iter()
         .position(is_mode_row)
         .or_else(|| {
-            entries
-                .iter()
-                .position(|entry| matches!(entry, Entry::Submenu { title, .. } if title == previous))
+            entries.iter().position(
+                |entry| matches!(entry, Entry::Submenu { title, .. } if title == previous),
+            )
         })
         .unwrap_or(entries.len());
     let had_mode_rows = entries.iter().any(is_mode_row);
     entries.retain(|entry| !is_mode_row(entry));
-
     let mut block = block;
-    let captures_end = block
-        .iter()
-        .position(|entry| matches!(entry, Entry::Separator))
-        .unwrap_or(block.len());
-    let recording = [TargetType::Display, TargetType::Window, TargetType::Area]
-        .map(|target| super::capture_entry(target, Mode::Studio));
-    block.splice(captures_end..captures_end, recording);
     if !had_mode_rows {
         block.push(Entry::Separator);
     }
@@ -176,10 +285,7 @@ pub fn desktop_icons_hidden() -> bool {
 }
 
 pub fn state(cx: &App) -> ShotMenu {
-    let all = MENU_CAPTURE
-        .iter()
-        .chain(MENU_TOOLS.iter().flat_map(|group| group.iter()))
-        .copied();
+    let all = MENU_ALL.iter().copied();
     ShotMenu {
         visible: all
             .clone()
@@ -206,80 +312,136 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 Entry::Separator => "-".to_string(),
-                Entry::Item { title, .. } | Entry::Submenu { title, .. } => title.clone(),
-                Entry::SectionHeader { title } => title.clone(),
+                Entry::Item { title, .. } => title.clone(),
+                Entry::Submenu { title, items, .. } => {
+                    format!("{title} > {}", titles(items).join(" | "))
+                }
+                Entry::SectionHeader { title } => format!("[{title}]"),
                 Entry::ModePicker { .. } => "mode".to_string(),
             })
             .collect()
     }
 
-    fn desktop_icons_row() -> &'static [&'static str] {
+    fn more() -> String {
+        let mut rows = vec![
+            "Screenshot with Timer",
+            "Pin an Image\u{2026}",
+            "Edit an Image\u{2026}",
+        ];
         if cfg!(any(target_os = "macos", target_os = "windows")) {
-            &["Hide Desktop Icons", "-"]
-        } else {
-            &[]
+            rows.extend(["-", "Hide Desktop Icons"]);
+        }
+        format!("More > {}", rows.join(" | "))
+    }
+
+    fn recent_item(name: &str) -> RecentCapture {
+        RecentCapture {
+            item: HistoryItem {
+                kind: Kind::Screenshot,
+                bundle: format!("/tmp/{name}.cap").into(),
+                path: format!("/tmp/{name}.cap/original.png").into(),
+                created_millis: 0.,
+                thumbnail: None,
+                name: name.into(),
+            },
+            thumbnail: Some(vec![1, 2, 3]),
         }
     }
 
     #[test]
-    fn the_block_follows_the_reference_order() {
-        let mut expected = vec![
-            "All-In-One",
-            "Capture Area",
-            "Capture Fullscreen",
-            "Capture Window",
-            "Scrolling Capture",
-            "Self-Timer",
-            "Capture Text (OCR)",
-            "-",
-        ];
-        expected.extend(desktop_icons_row());
-        expected.extend(["Open...", "Pin to the Screen...", "-", "Capture History..."]);
-        assert_eq!(titles(&entries(&ShotMenu::everything())), expected);
-    }
-
-    #[test]
-    fn previous_area_appears_under_capture_area_once_there_is_one() {
-        let mut menu = ShotMenu::everything();
-        menu.visible.insert(2, ShotAction::PreviousArea);
-        menu.available.push(ShotAction::PreviousArea);
-        let titles = titles(&entries(&menu));
+    fn three_sections_then_recent() {
+        let recent = [recent_item("one"), recent_item("two")];
         assert_eq!(
-            &titles[..4],
-            &[
-                "All-In-One",
-                "Capture Area",
-                "Capture Previous Area",
-                "Capture Fullscreen"
+            titles(&entries(&ShotMenu::everything(), &recent)),
+            [
+                "Quick Capture".to_string(),
+                "[Screenshot]".into(),
+                "Area".into(),
+                "Window".into(),
+                "Display".into(),
+                "Scrolling".into(),
+                "Copy Text from Screen".into(),
+                more(),
+                "[Record]".into(),
+                "Area".into(),
+                "Window".into(),
+                "Display".into(),
+                "-".into(),
+                "[Recent]".into(),
+                "one".into(),
+                "two".into(),
+                "Recent Captures\u{2026}".into(),
             ]
         );
     }
 
     #[test]
+    fn recent_rows_carry_their_thumbnail_and_restore_their_bundle() {
+        let rows = entries(&ShotMenu::everything(), &[recent_item("one")]);
+        let row = rows
+            .iter()
+            .find(|entry| {
+                matches!(
+                    entry,
+                    Entry::Item {
+                        item: Some(TrayItem::Recent(_)),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let Entry::Item { item, icon, .. } = row else {
+            unreachable!()
+        };
+        assert_eq!(item, &Some(TrayItem::Recent("/tmp/one.cap".into())));
+        assert_eq!(icon.as_deref(), Some(&[1u8, 2, 3][..]));
+    }
+
+    #[test]
+    fn same_area_again_joins_more_once_there_is_one() {
+        let mut menu = ShotMenu::everything();
+        menu.visible.push(ShotAction::PreviousArea);
+        menu.available.push(ShotAction::PreviousArea);
+        let titles = titles(&entries(&menu, &[]));
+        let more = titles
+            .iter()
+            .find(|title| title.starts_with("More > "))
+            .unwrap();
+        assert!(more.starts_with("More > Screenshot with Timer | Same Area Again | "));
+    }
+
+    #[test]
     fn rows_without_their_feature_are_greyed_in_place() {
         let mut menu = ShotMenu::everything();
-        menu.available.retain(|action| *action != ShotAction::Scrolling);
-        let rows = entries(&menu);
+        menu.available
+            .retain(|action| *action != ShotAction::Scrolling);
+        let rows = entries(&menu, &[]);
         let scrolling = rows
             .iter()
             .find(|entry| {
-                matches!(entry, Entry::Item { item: Some(TrayItem::Shot(ShotAction::Scrolling)), .. })
+                matches!(
+                    entry,
+                    Entry::Item {
+                        item: Some(TrayItem::Shot(ShotAction::Scrolling)),
+                        ..
+                    }
+                )
             })
             .unwrap();
         assert!(matches!(scrolling, Entry::Item { enabled: false, .. }));
-        assert_eq!(rows.len(), entries(&ShotMenu::everything()).len());
+        assert_eq!(rows.len(), entries(&ShotMenu::everything(), &[]).len());
     }
 
     #[test]
     fn hidden_desktop_icons_read_show() {
         let mut menu = ShotMenu::everything();
         menu.desktop_icons_hidden = true;
-        let titles = titles(&entries(&menu));
+        let titles = titles(&entries(&menu, &[])).join("\n");
         assert_eq!(
-            titles.iter().any(|title| title == "Show Desktop Icons"),
+            titles.contains("Show Desktop Icons"),
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
-        assert!(!titles.iter().any(|title| title == "Hide Desktop Icons"));
+        assert!(!titles.contains("Hide Desktop Icons"));
     }
 
     fn mode_rows(entries: &[Entry]) -> Vec<TrayItem> {
@@ -294,67 +456,47 @@ mod tests {
             .collect()
     }
 
-    /// The block replaces the mode's capture rows in every mode: Record
-    /// Display / Window / Area close the capture group, nothing is listed
-    /// twice, and the rows after it (Notes, Previous, Settings) stay.
+    /// The block replaces the mode's capture rows in every mode: Record Area,
+    /// Window and Display appear once, under Record, and the rows after it
+    /// (Previous, Settings) stay.
     #[test]
     fn the_block_takes_the_place_of_the_mode_rows() {
         for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
             let mut menu = super::super::build_menu(mode, &[], "0.1.0");
-            insert(&mut menu, entries(&ShotMenu::everything()));
+            insert(&mut menu, entries(&ShotMenu::everything(), &[]));
             let titles = titles(&menu);
-            let text = titles
-                .iter()
-                .position(|title| title == "Capture Text (OCR)")
-                .unwrap();
-            assert_eq!(
-                &titles[text + 1..text + 5],
-                &["Record Display", "Record Window", "Record Area", "-"],
-                "{mode:?}"
-            );
             assert_eq!(
                 mode_rows(&menu),
                 vec![
-                    TrayItem::RecordDisplay,
+                    TrayItem::RecordArea,
                     TrayItem::RecordWindow,
-                    TrayItem::RecordArea
+                    TrayItem::RecordDisplay
                 ],
                 "{mode:?}"
             );
             assert!(!titles.iter().any(|title| title.starts_with("Screenshot ")));
             assert!(!titles.iter().any(|title| title == "Take a Screenshot"));
-            let all_in_one = titles.iter().position(|title| title == "All-In-One").unwrap();
-            assert_eq!(titles[all_in_one - 1], "-");
-            let previous = titles.iter().position(|title| title == "Previous").unwrap();
+            let quick = titles
+                .iter()
+                .position(|title| title == "Quick Capture")
+                .unwrap();
+            assert_eq!(titles[quick - 1], "-");
+            let previous = titles
+                .iter()
+                .position(|title| title.starts_with("Previous"))
+                .unwrap();
             assert_eq!(titles[previous - 1], "-");
-            assert_eq!(titles[previous - 2], "Capture History...");
+            assert_eq!(titles[previous - 2], "Recent Captures\u{2026}");
             assert!(titles.iter().any(|title| title == "Settings..."));
         }
-        let mut menu = super::super::build_menu(Mode::Studio, &[], "0.1.0");
-        insert(&mut menu, entries(&ShotMenu::everything()));
-        let mut meeting = menu.clone();
-        super::super::meetings::insert(
-            &mut meeting,
-            vec![Entry::item("Start Notes", TrayItem::MeetingToggle)],
-        );
-        let with_notes = titles(&meeting);
-        let notes = with_notes.iter().position(|title| title == "Start Notes").unwrap();
-        let history = with_notes
-            .iter()
-            .position(|title| title == "Capture History...")
-            .unwrap();
-        assert!(history < notes);
     }
 
     #[test]
     fn every_row_carries_its_shortcut_slot() {
-        for action in MENU_CAPTURE
-            .iter()
-            .chain(MENU_TOOLS.iter().flat_map(|group| group.iter()))
-        {
-            let hotkey = crate::hotkeys::HotkeyAction::for_shot(*action);
+        for action in MENU_ALL {
+            let hotkey = crate::hotkeys::HotkeyAction::for_shot(action);
             assert_eq!(
-                super::super::hotkey_action(&TrayItem::Shot(*action)),
+                super::super::hotkey_action(&TrayItem::Shot(action)),
                 Some(hotkey)
             );
         }

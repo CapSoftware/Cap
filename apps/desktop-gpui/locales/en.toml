@@ -106,6 +106,18 @@ instant = { text = "Instant", context = "Recording mode name." }
 screenshot = { text = "Screenshot", context = "Recording mode name." }
 studio = { text = "Studio", context = "Recording mode name." }
 
+[tray.row]
+area = "Area"
+display = "Display"
+scrolling = "Scrolling"
+window = "Window"
+
+[tray.section]
+more = "More"
+recent = "Recent"
+record = "Record"
+screenshot = "Screenshot"
+
 [settings.nav]
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
@@ -4641,18 +4653,18 @@ set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
 [shot_entry.menu]
-all_in_one = { text = "All-In-One", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
-capture_area = "Capture Area"
-capture_fullscreen = "Capture Fullscreen"
-capture_history = "Capture History..."
-capture_previous_area = "Capture Previous Area"
-capture_text = "Capture Text (OCR)"
-capture_window = "Capture Window"
+all_in_one = { text = "Quick Capture", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
+capture_area = "Screenshot Area"
+capture_fullscreen = "Screenshot Display"
+capture_history = "Recent Captures…"
+capture_previous_area = "Same Area Again"
+capture_text = "Copy Text from Screen"
+capture_window = "Screenshot Window"
 hide_desktop_icons = "Hide Desktop Icons"
-open = { text = "Open...", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
-pin_to_screen = { text = "Pin to the Screen...", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
-scrolling_capture = "Scrolling Capture"
-self_timer = "Self-Timer"
+open = { text = "Edit an Image…", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
+pin_to_screen = { text = "Pin an Image…", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
+scrolling_capture = "Scrolling Screenshot"
+self_timer = "Screenshot with Timer"
 show_desktop_icons = "Show Desktop Icons"
 
 [shot_entry.label]
@@ -4718,9 +4730,9 @@ scrolling = "Scrolling capture"
 
 [shot_entry.shortcuts]
 no_results = "No shortcuts match."
-not_disabled = "It looks like you haven't disabled Screenshots shortcuts."
+not_disabled = "macOS still uses ⇧⌘3 and ⇧⌘4. Turn its screenshot shortcuts off to use them in Cap."
 options_title = "Options"
-reserved = "Shortcut is reserved for macOS"
+reserved = "macOS uses this shortcut"
 restore_cancel = "Cancel"
 restore_confirm = "Restore"
 restore_defaults = "Restore defaults"
@@ -4728,34 +4740,33 @@ restore_message = "Every shortcut on this page goes back to how Cap ships. Short
 restore_title = "Restore default shortcuts?"
 search = "Search shortcuts"
 show_how = "Show me how"
-use_system_defaults = { text = "Use system default shortcuts...", context = "Button: binds ⇧⌘4 to Capture Area and ⇧⌘3 to Capture Fullscreen." }
+use_system_defaults = { text = "Use ⇧⌘3 and ⇧⌘4…", context = "Button: binds ⇧⌘4 to Capture Area and ⇧⌘3 to Capture Fullscreen." }
 
 [shot_entry.defaults]
 all_in_one_accept = "Use ⇧⌘5"
 all_in_one_cancel = "Not Now"
-all_in_one_message = "Do you want to assign the system default shortcut to All-In-One?"
-all_in_one_title = "Use the same shortcut as macOS?"
+all_in_one_message = "⇧⌘5 opens Quick Capture instead of the macOS screenshot bar."
+all_in_one_title = "Use ⇧⌘5 for Quick Capture?"
 done = "Done"
-intro_accept = "Yes!"
-intro_cancel = "No, thanks"
-intro_message = "Do you want to assign shortcuts to Cap?"
-intro_title = "Set as default screenshot tool?"
-later = "I'll do it later"
-not_disabled_title = "Shortcuts not disabled"
+intro_accept = "Use Cap"
+intro_cancel = "Not Now"
+intro_message = "⇧⌘3 and ⇧⌘4 will open Cap instead of the macOS tools."
+intro_title = "Use Cap for screenshots?"
+later = "Later"
+not_disabled_title = "macOS shortcuts are still on"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  Turn off all shortcuts."
-one_after = "."
-one_before = "1.  Open "
-one_link = "System Settings"
-three = "3.  Choose **Screenshots** from the list on the left."
-two = "2.  Open **Keyboard** panel and click on **Keyboard Shortcuts...** button."
+[shot_entry.card]
+allow = "Allow"
+allowed = "Allowed"
+open_settings = "Open Settings"
+screen = "Screen Recording access (screenshots and video)"
+shortcuts = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
 set_up = { text = "Set Up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
-title = "Set Cap as your screenshot tool?"
+title = "Use Cap for screenshots?"
 
 [url_api.prompt]
 allow = "Allow"

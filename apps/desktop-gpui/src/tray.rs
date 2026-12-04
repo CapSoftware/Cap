@@ -82,6 +82,8 @@ pub enum TrayItem {
     RequestPermissions,
     Quit,
     PreviousItem(PathBuf),
+    /// A Recent row: a capture history bundle.
+    Recent(PathBuf),
     ModeStudio,
     ModeInstant,
     ModeScreenshot,
@@ -733,7 +735,10 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
-    screenshots::insert(&mut entries, screenshots::entries(&screenshots::state(cx)));
+    screenshots::insert(
+        &mut entries,
+        screenshots::entries(&screenshots::state(cx), &screenshots::recent(cx)),
+    );
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
@@ -850,6 +855,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         }
         TrayItem::Quit => menus::quit(menus::QuitSource::Tray, cx),
         TrayItem::PreviousItem(path) => open_previous_item(path, cx),
+        TrayItem::Recent(bundle) => screenshots::open_recent(&bundle, cx),
         TrayItem::ModeStudio => set_mode(Mode::Studio, cx),
         TrayItem::ModeInstant => set_mode(Mode::Instant, cx),
         TrayItem::ModeScreenshot => set_mode(Mode::Screenshot, cx),
@@ -1446,12 +1452,13 @@ mod mac {
         // with no Previous items, and the library scan (plus six image decodes)
         // replaces it when it lands.
         cx.spawn(async move |cx| {
-            let previous = cx
+            let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { scan_previous(true) })
+                .spawn(async { (scan_previous(true), screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 cx.global_mut::<Tray>().previous = previous;
+                screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })
@@ -1947,7 +1954,7 @@ mod mac {
                 // Previous's rows are photo thumbnails; every other iconed row
                 // is an SF Symbol, template-tinted by the menu. Windows draws
                 // `icon`'s raster instead.
-                let photo = matches!(item, Some(TrayItem::PreviousItem(_)));
+                let photo = matches!(item, Some(TrayItem::PreviousItem(_) | TrayItem::Recent(_)));
                 let image = if photo {
                     let image = icon
                         .as_deref()
@@ -2228,9 +2235,9 @@ mod mac {
         tray.previous_generation = tray.previous_generation.wrapping_add(1);
         let generation = tray.previous_generation;
         cx.spawn(async move |cx| {
-            let previous = cx
+            let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { scan_previous(true) })
+                .spawn(async { (scan_previous(true), screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation
@@ -2238,6 +2245,7 @@ mod mac {
                     return;
                 }
                 cx.global_mut::<Tray>().previous = previous;
+                screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })

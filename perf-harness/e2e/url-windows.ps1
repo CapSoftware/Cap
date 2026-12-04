@@ -231,6 +231,11 @@ Store @("general_settings.didAskAboutUrlSchemeApi=true", "general_settings.allow
 Launch "gate-off"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4
 Check @("log:URL scheme API is off", "nolog:screenshot entry", "nolog:screenshot captured"); Stop-App
 
+# The menu as the tray builds it, with the captures above in Recent.
+$dump = Join-Path $Out "tray-dump.txt"; $env:CAP_GPUI_TRAY_DUMP = $dump
+Launch "tray"; Start-Sleep 8; Stop-App; Remove-Item env:CAP_GPUI_TRAY_DUMP -ErrorAction SilentlyContinue
+"tray-dump`t$(if ((Test-Path $dump) -and (Select-String -Path $dump -SimpleMatch "Quick Capture" -Quiet)) { 'PASS' } else { 'FAIL' })`t$(if (Test-Path $dump) { (Get-Content $dump) -join ' | ' })`t" | Add-Content $Res
+
 Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "HKCU:\Software\Classes\cap-desktop" -ErrorAction SilentlyContinue
 Get-Content $Res
