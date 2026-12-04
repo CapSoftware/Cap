@@ -548,11 +548,10 @@ mod tests {
         assert!(options.copy_to_clipboard && options.skip_preset);
         assert!(CLICK_KEYS.lock().unwrap().is_none(), "used once");
 
-        *CLICK_KEYS.lock().unwrap() = Some((
-            std::time::Instant::now() - std::time::Duration::from_secs(5),
-            true,
-            true,
-        ));
+        let five_seconds_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .expect("the clock is at least five seconds past its origin");
+        *CLICK_KEYS.lock().unwrap() = Some((five_seconds_ago, true, true));
         let stale = held_capture_options();
         let (control, shift) = held_control_shift();
         assert_eq!(stale.copy_to_clipboard, control, "a stale note is ignored");
