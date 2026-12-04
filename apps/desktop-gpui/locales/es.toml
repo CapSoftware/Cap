@@ -3573,6 +3573,7 @@ paused = "Subida en pausa; la grabación local se conserva"
 worker_failed = "El proceso de subida ha fallado; la grabación local se conserva"
 deleted_on_web = "Esta grabación se eliminó en la web; la grabación local se conserva"
 empty = "La grabación guardada está vacía"
+drive_full = "Tu Google Drive está lleno. Libera espacio en Google Drive y vuelve a intentar la subida."
 no_resumable_state = "Esta grabación no tiene una subida que se pueda reanudar"
 verification_failed = "La verificación de la grabación ha fallado: {status}"
 

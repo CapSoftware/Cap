@@ -136,6 +136,11 @@ impl UploadState {
     }
 
     fn fail(&mut self, error: String, now: i64) {
+        let error = if error.contains(GOOGLE_DRIVE_FULL) {
+            GOOGLE_DRIVE_FULL.to_string()
+        } else {
+            error
+        };
         let auth = error.to_ascii_lowercase();
         let needs_authentication = auth.contains("authenticat")
             || auth.contains("sign in")
@@ -148,6 +153,7 @@ impl UploadState {
         } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS
             && error != RECORDING_DELETED_ON_WEB
             && error != RECORDING_REPLACED_ON_WEB
+            && error != GOOGLE_DRIVE_FULL
         {
             UploadPhase::Retrying
         } else {

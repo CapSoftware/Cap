@@ -113,6 +113,10 @@ const EXACT: &[(&str, fn() -> &'static str)] = &[
     ),
     ("The saved recording is empty", tr::message::upload::empty),
     (
+        "Your Google Drive is full. Free up space in Google Drive, then retry the upload.",
+        tr::message::upload::drive_full,
+    ),
+    (
         "This recording has no resumable upload state",
         tr::message::upload::no_resumable_state,
     ),

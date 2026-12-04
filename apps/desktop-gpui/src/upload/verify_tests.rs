@@ -154,6 +154,8 @@ impl Route {
 pub(super) enum Fault {
     /// Read the whole body, then answer with this status.
     Status(u16),
+    /// Read the whole body, then answer with this status and JSON body.
+    Json(u16, &'static str),
     /// Read this fraction of the body, then reset the connection.
     Reset(f64),
     /// Read this fraction of the body, then take the network down: every open
@@ -740,6 +742,16 @@ impl Server {
                 Some(Fault::Status(status)) => {
                     self.record(&head, status);
                     if respond(&mut stream, status, &[], br#"{"error":"injected"}"#)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Fault::Json(status, body)) => {
+                    self.record(&head, status);
+                    if respond(&mut stream, status, &[], body.as_bytes())
                         .await
                         .is_err()
                     {
