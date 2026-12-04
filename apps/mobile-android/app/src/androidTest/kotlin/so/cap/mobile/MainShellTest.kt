@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -56,10 +57,12 @@ class MainShellTest {
 
     private fun pageTitle(title: String) = compose.onNode(hasText(title) and !isSelectable())
 
+    private fun libraryTitle() = compose.onNode(hasText("Caps") and isHeading() and !isSelectable())
+
     @Test
     fun theAppStartsOnCaps() {
         tab("Caps").assertIsSelected()
-        pageTitle("My Caps").assertIsDisplayed()
+        libraryTitle().assertIsDisplayed()
         tab("Record").assertIsNotSelected()
         tab("Analytics").assertIsNotSelected()
         tab("Settings").assertIsNotSelected()
@@ -77,7 +80,7 @@ class MainShellTest {
 
         tab("Caps").performClick()
         tab("Caps").assertIsSelected()
-        pageTitle("My Caps").assertIsDisplayed()
+        libraryTitle().assertIsDisplayed()
     }
 
     @Test
@@ -113,6 +116,6 @@ class MainShellTest {
         Espresso.pressBack()
 
         tab("Caps").assertIsSelected()
-        pageTitle("My Caps").assertIsDisplayed()
+        libraryTitle().assertIsDisplayed()
     }
 }
