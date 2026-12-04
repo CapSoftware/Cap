@@ -187,7 +187,7 @@ jobs:
 
       - name: Check, test and build
         working-directory: apps/mobile-android
-        run: ./gradlew spotlessCheck :capkit:test :app:lintDebug :app:assembleRelease
+        run: ./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 
   format-biome:
     name: Format (Biome)
