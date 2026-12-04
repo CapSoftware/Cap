@@ -106,6 +106,18 @@ instant = { text = "Instant", context = "Recording mode name." }
 screenshot = { text = "Screenshot", context = "Recording mode name." }
 studio = { text = "Studio", context = "Recording mode name." }
 
+[tray.row]
+area = "Area"
+display = "Display"
+scrolling = "Scrolling"
+window = "Window"
+
+[tray.section]
+more = "More"
+recent = "Recent"
+record = "Record"
+screenshot = "Screenshot"
+
 [settings.nav]
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
@@ -4641,18 +4653,18 @@ set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
 [shot_entry.menu]
-all_in_one = { text = "All-In-One", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
-capture_area = "Capture Area"
-capture_fullscreen = "Capture Fullscreen"
-capture_history = "Capture History..."
-capture_previous_area = "Capture Previous Area"
-capture_text = "Capture Text (OCR)"
-capture_window = "Capture Window"
+all_in_one = { text = "Quick Capture", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
+capture_area = "Screenshot Area"
+capture_fullscreen = "Screenshot Display"
+capture_history = "Recent Captures…"
+capture_previous_area = "Same Area Again"
+capture_text = "Copy Text from Screen"
+capture_window = "Screenshot Window"
 hide_desktop_icons = "Hide Desktop Icons"
-open = { text = "Open...", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
-pin_to_screen = { text = "Pin to the Screen...", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
-scrolling_capture = "Scrolling Capture"
-self_timer = "Self-Timer"
+open = { text = "Edit an Image…", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
+pin_to_screen = { text = "Pin an Image…", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
+scrolling_capture = "Scrolling Screenshot"
+self_timer = "Screenshot with Timer"
 show_desktop_icons = "Show Desktop Icons"
 
 [shot_entry.label]

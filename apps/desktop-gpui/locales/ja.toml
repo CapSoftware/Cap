@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "スクリーンショット"
 studio = "Studio"
 
+[tray.row]
+area = "範囲"
+display = "ディスプレイ"
+scrolling = "スクロール"
+window = "ウインドウ"
+
+[tray.section]
+more = "その他"
+recent = "最近"
+record = "収録"
+screenshot = "スクリーンショット"
+
 [settings.nav]
 annotate = "注釈"
 automations = "オートメーション"
@@ -4639,18 +4651,18 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [shot_entry.menu]
-all_in_one = "オールインワン"
-capture_area = "範囲をキャプチャ"
-capture_fullscreen = "全画面をキャプチャ"
-capture_history = "キャプチャ履歴…"
-capture_previous_area = "前回の範囲をキャプチャ"
-capture_text = "テキストをキャプチャ (OCR)"
-capture_window = "ウインドウをキャプチャ"
+all_in_one = "クイックキャプチャ"
+capture_area = "範囲のスクリーンショット"
+capture_fullscreen = "ディスプレイのスクリーンショット"
+capture_history = "最近のキャプチャ…"
+capture_previous_area = "同じ範囲をもう一度"
+capture_text = "画面のテキストをコピー"
+capture_window = "ウインドウのスクリーンショット"
 hide_desktop_icons = "デスクトップアイコンを隠す"
-open = "開く…"
-pin_to_screen = "画面にピン留め…"
-scrolling_capture = "スクロールキャプチャ"
-self_timer = "セルフタイマー"
+open = "画像を編集…"
+pin_to_screen = "画像をピン留め…"
+scrolling_capture = "スクロールスクリーンショット"
+self_timer = "タイマー付きスクリーンショット"
 show_desktop_icons = "デスクトップアイコンを表示"
 
 [shot_entry.label]

@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "Captura de pantalla"
 studio = "Studio"
 
+[tray.row]
+area = "Área"
+display = "Pantalla"
+scrolling = "Desplazamiento"
+window = "Ventana"
+
+[tray.section]
+more = "Más"
+recent = "Recientes"
+record = "Grabar"
+screenshot = "Captura"
+
 [settings.nav]
 annotate = "Anotar"
 automations = "Automatizaciones"
@@ -4639,18 +4651,18 @@ set_up = "Configurar"
 shortcuts = "Atajos de teclado"
 
 [shot_entry.menu]
-all_in_one = "Todo en uno"
-capture_area = "Capturar área"
-capture_fullscreen = "Capturar pantalla completa"
-capture_history = "Historial de capturas..."
-capture_previous_area = "Capturar área anterior"
-capture_text = "Capturar texto (OCR)"
-capture_window = "Capturar ventana"
+all_in_one = "Captura rápida"
+capture_area = "Captura de un área"
+capture_fullscreen = "Captura de la pantalla"
+capture_history = "Capturas recientes…"
+capture_previous_area = "Misma área otra vez"
+capture_text = "Copiar texto de la pantalla"
+capture_window = "Captura de una ventana"
 hide_desktop_icons = "Ocultar iconos del escritorio"
-open = "Abrir..."
-pin_to_screen = "Fijar en la pantalla..."
+open = "Editar una imagen…"
+pin_to_screen = "Fijar una imagen…"
 scrolling_capture = "Captura con desplazamiento"
-self_timer = "Temporizador"
+self_timer = "Captura con temporizador"
 show_desktop_icons = "Mostrar iconos del escritorio"
 
 [shot_entry.label]

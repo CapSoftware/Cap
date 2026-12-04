@@ -317,6 +317,16 @@ pub fn latest_restorable() -> Restorable {
     latest(items, &prefs, now)
 }
 
+/// The newest `count` items the band would show, for the menu bar menu's
+/// Recent rows. Blocking: call it off the main thread.
+pub fn recent(count: usize) -> Vec<HistoryItem> {
+    let prefs = Prefs::load();
+    let now = now_millis();
+    let mut items = visible(scan(&prefs, now, prefs.hidden.len() + count), &prefs, now);
+    items.truncate(count);
+    items
+}
+
 /// What Restore Last says when history is off.
 #[allow(dead_code)]
 pub fn disabled_message() -> &'static str {

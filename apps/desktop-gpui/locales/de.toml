@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "Bildschirmfoto"
 studio = "Studio"
 
+[tray.row]
+area = "Bereich"
+display = "Bildschirm"
+scrolling = "Scrollen"
+window = "Fenster"
+
+[tray.section]
+more = "Mehr"
+recent = "Zuletzt"
+record = "Aufnehmen"
+screenshot = "Screenshot"
+
 [settings.nav]
 annotate = "Annotieren"
 automations = "Automatisierungen"
@@ -4639,18 +4651,18 @@ set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
 [shot_entry.menu]
-all_in_one = "All-in-One"
-capture_area = "Bereich aufnehmen"
-capture_fullscreen = "Vollbild aufnehmen"
-capture_history = "Aufnahmeverlauf …"
-capture_previous_area = "Vorherigen Bereich aufnehmen"
-capture_text = "Text erfassen (OCR)"
-capture_window = "Fenster aufnehmen"
+all_in_one = "Schnellaufnahme"
+capture_area = "Screenshot eines Bereichs"
+capture_fullscreen = "Screenshot des Bildschirms"
+capture_history = "Letzte Aufnahmen…"
+capture_previous_area = "Gleicher Bereich erneut"
+capture_text = "Text vom Bildschirm kopieren"
+capture_window = "Screenshot eines Fensters"
 hide_desktop_icons = "Schreibtischsymbole ausblenden"
-open = "Öffnen …"
-pin_to_screen = "Am Bildschirm anheften …"
-scrolling_capture = "Scrollende Aufnahme"
-self_timer = "Selbstauslöser"
+open = "Bild bearbeiten…"
+pin_to_screen = "Bild anheften…"
+scrolling_capture = "Scroll-Screenshot"
+self_timer = "Screenshot mit Timer"
 show_desktop_icons = "Schreibtischsymbole einblenden"
 
 [shot_entry.label]

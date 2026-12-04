@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
+[tray.row]
+area = "क्षेत्र"
+display = "डिस्प्ले"
+scrolling = "स्क्रॉलिंग"
+window = "विंडो"
+
+[tray.section]
+more = "और"
+recent = "हाल के"
+record = "रिकॉर्ड"
+screenshot = "स्क्रीनशॉट"
+
 [settings.nav]
 annotate = "एनोटेट"
 automations = "ऑटोमेशन"
@@ -4639,18 +4651,18 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [shot_entry.menu]
-all_in_one = "ऑल-इन-वन"
-capture_area = "क्षेत्र कैप्चर करें"
-capture_fullscreen = "पूरी स्क्रीन कैप्चर करें"
-capture_history = "कैप्चर इतिहास..."
-capture_previous_area = "पिछला क्षेत्र कैप्चर करें"
-capture_text = "टेक्स्ट कैप्चर करें (OCR)"
-capture_window = "विंडो कैप्चर करें"
+all_in_one = "क्विक कैप्चर"
+capture_area = "क्षेत्र का स्क्रीनशॉट"
+capture_fullscreen = "डिस्प्ले का स्क्रीनशॉट"
+capture_history = "हाल के कैप्चर…"
+capture_previous_area = "वही क्षेत्र फिर से"
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
+capture_window = "विंडो का स्क्रीनशॉट"
 hide_desktop_icons = "डेस्कटॉप आइकन छिपाएँ"
-open = "खोलें..."
-pin_to_screen = "स्क्रीन पर पिन करें..."
-scrolling_capture = "स्क्रॉलिंग कैप्चर"
-self_timer = "सेल्फ़-टाइमर"
+open = "इमेज एडिट करें…"
+pin_to_screen = "इमेज पिन करें…"
+scrolling_capture = "स्क्रॉलिंग स्क्रीनशॉट"
+self_timer = "टाइमर के साथ स्क्रीनशॉट"
 show_desktop_icons = "डेस्कटॉप आइकन दिखाएँ"
 
 [shot_entry.label]

@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "截图"
 studio = "Studio"
 
+[tray.row]
+area = "区域"
+display = "显示器"
+scrolling = "滚动"
+window = "窗口"
+
+[tray.section]
+more = "更多"
+recent = "最近"
+record = "录制"
+screenshot = "截图"
+
 [settings.nav]
 annotate = "标注"
 automations = "自动化"
@@ -4639,16 +4651,16 @@ set_up = "设置"
 shortcuts = "键盘快捷键"
 
 [shot_entry.menu]
-all_in_one = "多合一"
+all_in_one = "快速截取"
 capture_area = "截取区域"
-capture_fullscreen = "截取全屏"
-capture_history = "截图历史…"
-capture_previous_area = "截取上次区域"
-capture_text = "截取文字 (OCR)"
+capture_fullscreen = "截取显示器"
+capture_history = "最近截取…"
+capture_previous_area = "再次截取同一区域"
+capture_text = "复制屏幕上的文字"
 capture_window = "截取窗口"
 hide_desktop_icons = "隐藏桌面图标"
-open = "打开…"
-pin_to_screen = "固定到屏幕…"
+open = "编辑图片…"
+pin_to_screen = "固定图片…"
 scrolling_capture = "滚动截图"
 self_timer = "定时截图"
 show_desktop_icons = "显示桌面图标"
