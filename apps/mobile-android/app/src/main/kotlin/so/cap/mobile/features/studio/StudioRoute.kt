@@ -125,6 +125,7 @@ private fun StudioSession(
             initial.recording.duration,
             camera?.let { Uri.fromFile(it).toString() },
             initial.recording.cameraOffset,
+            initial.recording.cameraDuration,
         )
     }
     DisposableEffect(preview) {

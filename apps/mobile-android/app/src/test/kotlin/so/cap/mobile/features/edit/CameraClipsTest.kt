@@ -11,7 +11,7 @@ class CameraClipsTest {
     @Test
     fun aCameraThatStartedLaterWaitsBeforeItPlays() {
         assertEquals(
-            listOf(CameraClip(leadMs = 400, startMs = 0, endMs = null)),
+            listOf(CameraClip(leadMs = 400, startMs = 0, endMs = null, visibleMs = null)),
             cameraClips(EditTimeline(10.0), 0.4),
         )
     }
@@ -19,7 +19,7 @@ class CameraClipsTest {
     @Test
     fun aCameraThatStartedEarlierSkipsAhead() {
         assertEquals(
-            listOf(CameraClip(leadMs = 0, startMs = 300, endMs = null)),
+            listOf(CameraClip(leadMs = 0, startMs = 300, endMs = null, visibleMs = null)),
             cameraClips(EditTimeline(10.0), -0.3),
         )
     }
@@ -30,8 +30,8 @@ class CameraClipsTest {
 
         assertEquals(
             listOf(
-                CameraClip(leadMs = 200, startMs = 0, endMs = 600),
-                CameraClip(leadMs = 0, startMs = 2600, endMs = 4600),
+                CameraClip(leadMs = 200, startMs = 0, endMs = 600, visibleMs = null),
+                CameraClip(leadMs = 0, startMs = 2600, endMs = 4600, visibleMs = null),
             ),
             cameraClips(timeline, 0.4),
         )
@@ -43,10 +43,60 @@ class CameraClipsTest {
 
         assertEquals(
             listOf(
-                CameraClip(leadMs = 300, startMs = 0, endMs = null),
-                CameraClip(leadMs = 0, startMs = 600, endMs = null),
+                CameraClip(leadMs = 300, startMs = 0, endMs = null, visibleMs = 0),
+                CameraClip(leadMs = 0, startMs = 600, endMs = null, visibleMs = null),
             ),
             cameraClips(timeline, 0.4),
+        )
+    }
+
+    @Test
+    fun aCameraThatEndedIsClippedAndHidesAtItsEnd() {
+        val clip = cameraClips(EditTimeline(10.0), 0.4, 2.0).single()
+
+        assertEquals(CameraClip(leadMs = 400, startMs = 0, endMs = 2000, visibleMs = 2000), clip)
+        assertTrue(clip.showsAt(0))
+        assertTrue(clip.showsAt(1999))
+        assertFalse(clip.showsAt(2000))
+    }
+
+    @Test
+    fun aCameraThatEndedBeforeAClipNeverShowsThere() {
+        val timeline = EditTimeline(10.0, listOf(EditRange(3.0, 5.0)))
+        val clip = cameraClips(timeline, 0.4, 1.0).single()
+
+        assertEquals(0L, clip.visibleMs)
+        assertFalse(clip.showsAt(0))
+    }
+
+    @Test
+    fun anExportCameraSequenceFillsTheTimeAfterTheCameraEnds() {
+        assertEquals(
+            listOf(
+                CameraSequencePiece.Gap(400),
+                CameraSequencePiece.Media(0, 2000),
+                CameraSequencePiece.Gap(7600),
+            ),
+            cameraSequencePieces(listOf(EditRange(0.0, 10.0)), 0.4, 2.0),
+        )
+    }
+
+    @Test
+    fun anExportCameraSequenceStaysAsLongAsItsScreenClip() {
+        val pieces = cameraSequencePieces(listOf(EditRange(0.0, 10.0)), -0.3, 2.0)
+
+        assertEquals(
+            listOf(CameraSequencePiece.Media(300, 2000), CameraSequencePiece.Gap(8300)),
+            pieces,
+        )
+        assertEquals(10_000L, pieces.sumOf { it.durationMs })
+    }
+
+    @Test
+    fun anExportCameraSequenceIsAllGapWhereTheCameraHasNoFootage() {
+        assertEquals(
+            listOf(CameraSequencePiece.Gap(10_000)),
+            cameraSequencePieces(listOf(EditRange(0.0, 10.0)), 11.0, null),
         )
     }
 
@@ -54,16 +104,26 @@ class CameraClipsTest {
     fun theCameraWaitsOnlyWhereItsClipStartsBeforeTheCameraDid() {
         val clips = listOf(EditRange(0.2, 1.0), EditRange(3.0, 5.0))
 
-        assertTrue(cameraWaits(clips, 0.4, 0.1))
-        assertFalse(cameraWaits(clips, 0.4, 0.2))
-        assertFalse(cameraWaits(clips, 0.4, 0.9))
+        assertTrue(!cameraCovers(clips, 0.4, 0.1))
+        assertTrue(cameraCovers(clips, 0.4, 0.2))
+        assertTrue(cameraCovers(clips, 0.4, 0.9))
+    }
+
+    @Test
+    fun theCameraHidesAgainWhereItsFootageEnds() {
+        val clips = listOf(EditRange(0.0, 10.0))
+
+        assertTrue(cameraCovers(clips, 0.4, 0.5, 2.0))
+        assertFalse(cameraCovers(clips, 0.4, 2.5, 2.0))
+        assertTrue(cameraCovers(clips, -0.3, 1.6, 2.0))
+        assertFalse(cameraCovers(clips, -0.3, 1.7, 2.0))
     }
 
     @Test
     fun aTrimmedStartAfterTheCameraNeverWaits() {
         val clips = listOf(EditRange(3.0, 5.0))
 
-        assertFalse(cameraWaits(clips, 0.4, 0.0))
-        assertFalse(cameraWaits(clips, 0.4, 0.3))
+        assertTrue(cameraCovers(clips, 0.4, 0.0))
+        assertTrue(cameraCovers(clips, 0.4, 0.3))
     }
 }

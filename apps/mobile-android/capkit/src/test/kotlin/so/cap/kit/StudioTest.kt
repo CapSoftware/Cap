@@ -166,6 +166,28 @@ class StudioTest {
     }
 
     @Test
+    fun aCameraDurationRoundTripsAndIsAbsentInOlderProjects() {
+        val withDuration = project.copy(recording = project.recording.copy(cameraDuration = 12.0))
+        val encoded = CapJson.json.encodeToString(StudioProject.serializer(), withDuration)
+        assertEquals(
+            withDuration,
+            CapJson.json.decodeFromString(StudioProject.serializer(), encoded),
+        )
+
+        val older =
+            """{"id":"p1","title":"Studio Recording","createdAt":0,""" +
+                """"recording":{"duration":20.0,"screen":{"width":1080,"height":2340},""" +
+                """"camera":{"width":720,"height":1280}}}"""
+
+        assertNull(
+            CapJson.json
+                .decodeFromString(StudioProject.serializer(), older)
+                .recording
+                .cameraDuration
+        )
+    }
+
+    @Test
     fun hidesTheCameraWhenThereIsNoneOrItIsHidden() {
         assertTrue(!project.copy(camera = project.camera.copy(hide = true)).showsCamera)
         assertTrue(!project.copy(recording = project.recording.copy(camera = null)).showsCamera)
