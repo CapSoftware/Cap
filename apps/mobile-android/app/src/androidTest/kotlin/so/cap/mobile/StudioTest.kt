@@ -127,7 +127,7 @@ class StudioTest {
         acceptCaptureConsent()
         awaitServiceCountdown()
         compose.onNode(hasContentDescription("Cancel")).performClick()
-        awaitCountdownCancel()
+        awaitCountdownCancelled()
 
         val started = runBlocking {
             withTimeoutOrNull(1_000) {
@@ -160,7 +160,7 @@ class StudioTest {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        awaitCountdownCancel()
+        awaitCountdownCancelButton()
 
         compose.onNode(hasContentDescription("Cancel")).performClick()
 
@@ -177,7 +177,7 @@ class StudioTest {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        awaitCountdownCancel()
+        awaitCountdownCancelButton()
 
         compose.onNode(hasContentDescription("Close")).performClick()
         compose.onNode(hasContentDescription("Close")).performClick()
@@ -744,9 +744,15 @@ class StudioTest {
         )
     }
 
-    private fun awaitCountdownCancel() {
+    private fun awaitCountdownCancelButton() {
         compose.waitUntil(2_000) {
             compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun awaitCountdownCancelled() {
+        compose.waitUntil(2_000) {
+            compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isEmpty()
         }
     }
 

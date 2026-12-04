@@ -170,14 +170,12 @@ class RecorderTest {
     }
 
     @Test
-    fun screenshotModeStaysUnavailableInTheStudioLayer() {
-        compose
-            .onNode(hasContentDescription("Screenshot Mode"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
-            .performClick()
+    fun screenshotModeIsPartOfTheDial() {
+        compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
 
+        compose.onNode(hasContentDescription("Screenshot Mode")).assertIsSelected()
+
+        compose.onNode(hasContentDescription("Instant Mode")).performClick()
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
     }
 

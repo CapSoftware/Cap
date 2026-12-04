@@ -179,6 +179,8 @@ fun RecordScreen(
             mutableStateOf<OverlayPermissionFlow?>(null)
         }
     var overlayFor by rememberSaveable { mutableStateOf<CaptureMode?>(null) }
+    var overlayInSettings by rememberSaveable { mutableStateOf(false) }
+    var overlayReturned by rememberSaveable { mutableStateOf(false) }
     var overlaySheet by rememberSaveable { mutableStateOf(false) }
     val studio by StudioRecordingService.current.collectAsState()
     val view = LocalView.current
@@ -256,6 +258,8 @@ fun RecordScreen(
             OverlayStep.Explain -> overlaySheet = true
             OverlayStep.OpenSettings -> {
                 overlaySheet = false
+                overlayInSettings = true
+                coordinator.pendingOverlayMode = overlayFor
                 try {
                     context.startActivity(
                         Intent(
@@ -269,6 +273,8 @@ fun RecordScreen(
             }
             is OverlayStep.Record -> {
                 overlaySheet = false
+                overlayInSettings = false
+                coordinator.pendingOverlayMode = null
                 overlayFlow = null
                 overlayGranted = Settings.canDrawOverlays(context)
                 withOverlay = step.overlay
@@ -290,9 +296,22 @@ fun RecordScreen(
             proceed(flow.start(Settings.canDrawOverlays(context)))
         }
     }
+    LaunchedEffect(coordinator.pendingOverlayMode) {
+        val pending = coordinator.pendingOverlayMode ?: return@LaunchedEffect
+        if (overlayFor == null) overlayFor = pending
+        if (overlayFlow == null) overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
+        overlayInSettings = true
+        overlayReturned = true
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        overlayGranted = Settings.canDrawOverlays(context)
+        if (overlayInSettings) overlayReturned = true
+    }
+    LaunchedEffect(overlayReturned) {
+        if (!overlayReturned) return@LaunchedEffect
+        overlayReturned = false
+        if (overlayFlow == null) overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
         val granted = Settings.canDrawOverlays(context)
-        overlayGranted = granted
         overlayFlow?.returned(granted)?.let { step ->
             if (granted) capture.setOverlayDeclined(false)
             proceed(step)
@@ -511,25 +530,6 @@ fun RecordScreen(
         ) {
             val phase = model.phase
             val camera = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA
-            if (camera)
-                when (phase) {
-                    RecordPhase.CameraDenied ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam,
-                            title = stringResource(R.string.recorder_camera_denied_title),
-                            message = stringResource(R.string.recorder_camera_denied_message),
-                            action = R.string.recorder_open_settings to { openSettings(context) },
-                        )
-                    is RecordPhase.Unavailable ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam_off,
-                            title = stringResource(R.string.recorder_camera_unavailable),
-                            message = phase.message,
-                            action = null,
-                        )
-                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                    else -> Unit
-                }
             Controls(
                 model,
                 coordinator,
@@ -583,6 +583,25 @@ fun RecordScreen(
                 cancelCountdown,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
+            if (camera)
+                when (phase) {
+                    RecordPhase.CameraDenied ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam,
+                            title = stringResource(R.string.recorder_camera_denied_title),
+                            message = stringResource(R.string.recorder_camera_denied_message),
+                            action = R.string.recorder_open_settings to { openSettings(context) },
+                        )
+                    is RecordPhase.Unavailable ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam_off,
+                            title = stringResource(R.string.recorder_camera_unavailable),
+                            message = phase.message,
+                            action = null,
+                        )
+                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                    else -> Unit
+                }
         }
     }
 }
@@ -642,6 +661,10 @@ private fun Controls(
         countdown.remaining != null ||
             model.screen is ScreenRecordingState.Counting ||
             studio.state is StudioRecordingState.Counting
+    val serviceCountdown =
+        (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+            ?: (studio.state as? StudioRecordingState.Counting)?.recordingAt
+    val serviceCountdownRemaining = serviceCountdownSeconds(serviceCountdown)
     var savedCapture by remember { mutableStateOf<SavedCapture?>(null) }
     LaunchedEffect(savedCapture) {
         val shown = savedCapture ?: return@LaunchedEffect
@@ -694,15 +717,7 @@ private fun Controls(
     val readout =
         when (visualPhase) {
             RecorderVisualPhase.Countdown ->
-                (countdown.remaining
-                        ?: (model.screen as? ScreenRecordingState.Counting)
-                            ?.recordingAt
-                            ?.let(::secondsUntil)
-                        ?: (studio.state as? StudioRecordingState.Counting)
-                            ?.recordingAt
-                            ?.let(::secondsUntil)
-                        ?: countdownSeconds)
-                    .toString()
+                (countdown.remaining ?: serviceCountdownRemaining ?: countdownSeconds).toString()
             RecorderVisualPhase.Saved ->
                 if (saved?.kind == CaptureMode.SCREENSHOT) frame
                 else recordingClock(saved?.seconds ?: liveSeconds)
