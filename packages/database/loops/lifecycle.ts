@@ -271,3 +271,16 @@ export function nextProfileCheck(
 export function retryDelay(failures: number) {
 	return Math.min(60 * 60_000, 30_000 * 2 ** Math.min(failures, 7));
 }
+
+// A changed address stays held until it is reconciled in Loops, so retrying
+// it hourly only spends API calls; any new profile change still re-queues it.
+const heldIdentityRecheckMs = 30 * 24 * 60 * 60_000;
+// A contact owned by another user id waits for someone to fix the contact, so
+// recheck it daily instead of on the normal retry schedule.
+const identityConflictRecheckMs = 24 * 60 * 60_000;
+
+export function deferDelay(reason: string, failures: number) {
+	if (reason === "identity_change_held") return heldIdentityRecheckMs;
+	if (reason === "identity_conflict") return identityConflictRecheckMs;
+	return retryDelay(failures);
+}
