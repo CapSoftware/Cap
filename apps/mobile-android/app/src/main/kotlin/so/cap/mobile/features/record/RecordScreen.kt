@@ -163,9 +163,10 @@ fun RecordScreen(
         }
     val defaults = loadedDefaults ?: return
     val countdownJob = remember { SupervisorJob() }
-    val countdown = remember(countdownJob) {
-        RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
-    }
+    val countdown =
+        remember(countdownJob) {
+            RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
+        }
     DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
     var captureMode by rememberSaveable { mutableStateOf(CaptureMode.INSTANT) }
     var modeRestored by rememberSaveable { mutableStateOf(false) }
