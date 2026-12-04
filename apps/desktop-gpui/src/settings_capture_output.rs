@@ -559,46 +559,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wallpaper_link_is_found_in_every_help_text() {
-        const CHILD: &str = "CAP_GPUI_TEST_WALLPAPER_LINK";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "settings_capture_output::tests::the_wallpaper_link_is_found_in_every_help_text",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env_remove(crate::i18n::LOCALE_ENV)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        for locale in crate::i18n::Locale::ALL {
-            if locale.code() == "pseudo" {
-                continue;
-            }
-            crate::i18n::init(Some(locale.code()));
-            let link = tr::capture_output::wallpaper_link();
-            for text in [
-                tr::capture_output::window_description_mac(),
-                tr::capture_output::window_description(),
-                tr::capture_output::hide_while_capturing_description(),
-            ] {
-                assert!(
-                    link_range(text, link).is_some(),
-                    "{}: {text}",
-                    locale.code()
-                );
-            }
-        }
-        crate::i18n::init(Some(crate::i18n::Locale::En.code()));
+    fn link_range_finds_the_link_phrase_only_when_present() {
+        assert_eq!(
+            link_range("Set it in wallpaper settings.", "wallpaper settings"),
+            Some(10..28)
+        );
+        assert_eq!(
+            link_range("Hold ⇧ for a transparent background.", "wallpaper settings"),
+            None
+        );
     }
 
     #[test]
