@@ -179,7 +179,33 @@ case "hideothers":
   }
   print("hidden: \(hidden.joined(separator: ", "))")
 
+case "snapedges":
+  // The lines a picker's edges snap to (7 pt): the main display's edges and centre lines, and the edges
+  // and centre lines of every other on-screen window of 48 pt or more (the Dock, the menu bar, widgets).
+  // Prints "x v v ..." and "y v v ..." in points; reliab.sh keeps random rects clear of them.
+  var xs: Set<Int> = [], ys: Set<Int> = []
+  if let screen = NSScreen.screens.first {
+    let f = screen.frame
+    for v in [0, f.width / 2, f.width] { xs.insert(Int(v.rounded())) }
+    for v in [0, f.height / 2, f.height] { ys.insert(Int(v.rounded())) }
+    // The work area (below the menu bar, above the Dock) is a snap target too, centre lines included.
+    let v = screen.visibleFrame
+    let top = f.height - (v.origin.y + v.height), bottom = f.height - v.origin.y
+    for x in [v.origin.x, v.origin.x + v.width / 2, v.origin.x + v.width] { xs.insert(Int(x.rounded())) }
+    for y in [top, (top + bottom) / 2, bottom] { ys.insert(Int(y.rounded())) }
+  }
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  for w in list {
+    guard let b = w[kCGWindowBounds as String] as? [String: Double],
+          let x = b["X"], let y = b["Y"], let ww = b["Width"], let hh = b["Height"],
+          ww >= 48, hh >= 48 else { continue }
+    for v in [x, x + ww / 2, x + ww] { xs.insert(Int(v.rounded())) }
+    for v in [y, y + hh / 2, y + hh] { ys.insert(Int(v.rounded())) }
+  }
+  print("x " + xs.sorted().map(String.init).joined(separator: " "))
+  print("y " + ys.sorted().map(String.init).joined(separator: " "))
+
 default:
-  print("usage: pw wall | clip <log> [ms] | winwatch <pid> <log> [ms] | wins <pid> | displays | fixture [--front] | hideothers [keep pids]")
+  print("usage: pw wall | clip <log> [ms] | winwatch <pid> <log> [ms] | wins <pid> | displays | fixture [--front] | hideothers [keep pids] | snapedges")
   exit(2)
 }

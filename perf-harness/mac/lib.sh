@@ -113,7 +113,17 @@ quiet_screen() {
 }
 
 # drag x0 y0 x1 y1: press, move in steps, release. The "up" event is what the analyser calls release.
-drag() { I down "$1" "$2" none drag_down >/dev/null; I dragto "$3" "$4" "${DRAG_STEPS:-12}" 12 >/dev/null; I wait 60 >/dev/null; I up "$3" "$4" none release >/dev/null; }
+# The release must find the final position applied: after the stepped moves, the last move is posted again
+# at the exact end point on its own and given a frame (inp stays 20 ms after it), then 20 ms more before the
+# release. A fast 12-step drag let base's picker take the release with only 10 of 12 moves applied (~83% rects).
+drag() {
+  I down "$1" "$2" none drag_down >/dev/null
+  I dragto "$3" "$4" "${DRAG_STEPS:-24}" 12 >/dev/null
+  I wait 20 >/dev/null
+  I dragto "$3" "$4" 1 20 >/dev/null
+  I wait 20 >/dev/null
+  I up "$3" "$4" none release >/dev/null
+}
 
 # Cap's primary button (blue): find it on screen and click it. Used where a picker needs a
 # confirm click (the base build's overlays). Prints the point or nothing.

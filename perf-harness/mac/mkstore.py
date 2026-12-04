@@ -28,6 +28,9 @@ s = {
         "enableNotifications": False,
         "theme": "light",
     },
+    # Both variants: the area picker's aspect-ratio snap off, so a drag ends at the asked size (it pulled
+    # 903x453 to 906x453, 2:1, and read as a wrong size). Same setting key in base and combined.
+    "gpui_area_selection": {"snapToRatio": False},
 }
 if variant == "base":
     s["general_settings"]["postScreenshotBehaviour"] = {

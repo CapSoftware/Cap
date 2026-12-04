@@ -12,17 +12,36 @@ SEED=${SEED:-1}; EVERY=${SAMPLE_EVERY:-25}; SCEN=${SCEN:-copysave}
 export EVLOG=$WORK/ev-reliab.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW PTS_H=$DH
 "$TOOLS/pw" fixture --front > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
+# The lines a picker snaps to on this box (Dock, display centre, widgets), read once with the screen quiet.
+quiet_screen
+SNAP_EDGES_X=$("$TOOLS/pw" snapedges | awk '/^x /{$1=""; print}')
+SNAP_EDGES_Y=$("$TOOLS/pw" snapedges | awk '/^y /{$1=""; print}')
+echo "snap lines x:$SNAP_EDGES_X y:$SNAP_EDGES_Y" > "$WORK/snap-lines.txt"
 [ -f "$WORK/results.tsv" ] || printf 'variant\tmode\tn\tx\ty\tw\th\tverdict\tow\toh\tox\toy\tmatch\tclip\tfaillog\tms\n' > "$WORK/results.tsv"
 [ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\tfootprint_mb\n' > "$WORK/samples.tsv"
 
 RANDOM=$SEED
 rnd_rect() { # random rect inside the fixture, clear of the text band (top-left) and the card stack (bottom-left)
   local minx=$(( DW * 4 / 10 > 420 ? DW * 4 / 10 : 420 )) miny=$(( DH * 4 / 10 > 400 ? DH * 4 / 10 : 400 ))
-  # Keep 90 pt clear at the bottom: the Dock covers it on runners where it does not autohide.
-  local maxw=$(( DW - minx - 10 )) maxh=$(( DH - miny - 90 ))
-  local w=$(( 40 + RANDOM % (maxw - 40) )) h=$(( 30 + RANDOM % (maxh - 30) ))
-  local x=$(( minx + RANDOM % (maxw - w + 1) )) y=$(( miny + RANDOM % (maxh - h + 1) ))
+  # Keep 110 pt clear at the bottom (the Dock covers ~90 where it does not autohide) and 30 at the right, so
+  # an edge never lands within a picker's snap distance of the Dock or the display edge: a snapped edge
+  # would read as a wrong size.
+  local maxw=$(( DW - minx - 30 )) maxh=$(( DH - miny - 110 ))
+  local w h x y tries=0
+  while :; do
+    w=$(( 40 + RANDOM % (maxw - 40) )); h=$(( 30 + RANDOM % (maxh - 30) ))
+    x=$(( minx + RANDOM % (maxw - w + 1) )); y=$(( miny + RANDOM % (maxh - h + 1) ))
+    # Redraw a rect with an edge or centre within 9 pt of a snap line (SNAP_EDGES_X/Y): the picker would
+    # snap it there and the capture would read as a wrong size.
+    clear_of "$x $((x + w)) $((x + w / 2))" "$SNAP_EDGES_X" && clear_of "$y $((y + h)) $((y + h / 2))" "$SNAP_EDGES_Y" && break
+    tries=$((tries + 1)); [ $tries -ge 200 ] && break
+  done
   echo "$x $y $w $h"
+}
+clear_of() { # clear_of "<values>" "<snap lines>": no value within 9 pt of any line
+  local v e
+  for v in $1; do for e in $2; do [ $(( v > e ? v - e : e - v )) -le 9 ] && return 1; done; done
+  return 0
 }
 sample() { # sample <mode> <n>
   quiet_screen
