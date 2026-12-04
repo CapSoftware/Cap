@@ -18,7 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -40,6 +40,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -57,6 +61,7 @@ import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioZoom
 import so.cap.kit.ZoomSegment
+import so.cap.mobile.R
 
 @Composable
 fun StudioStage(
@@ -101,12 +106,21 @@ fun StudioStage(
                         if (onTapScreen == null) Modifier
                         else
                             Modifier.pointerInput(project.recording.screen, frame.display, zoom) {
-                                detectTapGestures { point ->
-                                    val x = (point.x - frame.display.x) / frame.display.width
-                                    val y = (point.y - frame.display.y) / frame.display.height
-                                    onTapScreen(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+                                    detectTapGestures { point ->
+                                        val x = (point.x - frame.display.x) / frame.display.width
+                                        val y = (point.y - frame.display.y) / frame.display.height
+                                        onTapScreen(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+                                    }
                                 }
-                            }
+                                .pointerInput(project.recording.screen, frame.display, zoom) {
+                                    detectDragGestures { change, _ ->
+                                        change.consume()
+                                        val point = change.position
+                                        val x = (point.x - frame.display.x) / frame.display.width
+                                        val y = (point.y - frame.display.y) / frame.display.height
+                                        onTapScreen(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+                                    }
+                                }
                     )
             ) {
                 StudioBackground(project.background, Modifier.fillMaxSize())
@@ -172,6 +186,29 @@ private fun CameraBubble(
     val haptics = LocalHapticFeedback.current
     var drag by remember { mutableStateOf(Offset.Zero) }
     val shape = RoundedCornerShape(with(density) { frame.cameraRadius.toFloat().toDp() })
+    val positionActions =
+        if (onMove == null) emptyList()
+        else
+            listOf(
+                    CameraPosition(CameraXPosition.LEFT, CameraYPosition.TOP) to
+                        stringResource(R.string.camera_move_top_left),
+                    CameraPosition(CameraXPosition.CENTER, CameraYPosition.TOP) to
+                        stringResource(R.string.camera_move_top_centre),
+                    CameraPosition(CameraXPosition.RIGHT, CameraYPosition.TOP) to
+                        stringResource(R.string.camera_move_top_right),
+                    CameraPosition(CameraXPosition.LEFT, CameraYPosition.BOTTOM) to
+                        stringResource(R.string.camera_move_bottom_left),
+                    CameraPosition(CameraXPosition.CENTER, CameraYPosition.BOTTOM) to
+                        stringResource(R.string.camera_move_bottom_centre),
+                    CameraPosition(CameraXPosition.RIGHT, CameraYPosition.BOTTOM) to
+                        stringResource(R.string.camera_move_bottom_right),
+                )
+                .map { (position, label) ->
+                    CustomAccessibilityAction(label) {
+                        if (position != project.camera.position) onMove(position)
+                        true
+                    }
+                }
     Box(
         Modifier.offset {
                 IntOffset((rect.x + drag.x).roundToInt(), (rect.y + drag.y).roundToInt())
@@ -190,6 +227,7 @@ private fun CameraBubble(
                 ),
             )
             .clip(shape)
+            .semantics { customActions = positionActions }
             .then(
                 if (onMove == null) Modifier
                 else
@@ -220,7 +258,8 @@ private fun CameraBubble(
                     }
             )
             .graphicsLayer { if (project.camera.mirror) scaleX = -1f }
-            .drawBehind {
+            .drawWithContent {
+                drawContent()
                 if (highlighted) {
                     drawRoundRect(
                         Color.White,
