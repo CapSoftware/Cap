@@ -21,7 +21,6 @@ use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputMenu {
-    FileFormat,
     BackgroundPreset,
     Clipboard,
     ShutterSound,
@@ -541,10 +540,6 @@ impl SettingsWindow {
     pub(super) fn output_menu_items(&self, menu: OutputMenu) -> Vec<ui::MenuItem> {
         let settings = &self.output.settings;
         match menu {
-            OutputMenu::FileFormat => FileFormat::ALL
-                .iter()
-                .map(|format| ui::MenuItem::new(format.label(), *format == settings.file_format))
-                .collect(),
             OutputMenu::Clipboard => ClipboardFormat::ALL
                 .iter()
                 .map(|format| {
@@ -571,11 +566,6 @@ impl SettingsWindow {
 
     pub(super) fn output_choose(&mut self, menu: OutputMenu, index: usize, cx: &mut Context<Self>) {
         match menu {
-            OutputMenu::FileFormat => {
-                if let Some(format) = FileFormat::ALL.get(index) {
-                    self.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
-                }
-            }
             OutputMenu::Clipboard => {
                 if let Some(format) = ClipboardFormat::ALL.get(index) {
                     self.write_output(keys::CLIPBOARD_FORMAT, Value::from(format.as_json()), cx);
@@ -781,15 +771,20 @@ impl SettingsWindow {
         )
     }
 
+    /// Format as one segmented control, every choice in view; Quality follows
+    /// when the format has one.
     fn format_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = &self.output.settings;
+        let options = FileFormat::ALL
+            .iter()
+            .map(|format| ui::SegmentOption::new(format.label(), *format == settings.file_format))
+            .collect();
         let format_control = self
-            .select(
-                "output-format",
-                settings.file_format.label(),
-                MenuKind::ScreenshotOutput(OutputMenu::FileFormat),
-                cx,
-            )
+            .segmented_raw("output-format", options, cx, |this, index, cx| {
+                if let Some(format) = FileFormat::ALL.get(index) {
+                    this.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
+                }
+            })
             .into_any_element();
         let mut rows = vec![self.setting_row(
             tr::screenshot_output::output::format(),
