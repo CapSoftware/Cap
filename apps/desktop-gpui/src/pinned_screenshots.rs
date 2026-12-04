@@ -842,10 +842,33 @@ fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar
         }
     }
     if let Some(native) = native.as_ref() {
+        // Pin chrome is never part of a capture; the pinned image is.
+        platform::set_window_capture_hidden(native, true);
         platform::hide_native(native);
     }
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)
+}
+
+/// How long the pins' hover controls stay off screen for a capture grab.
+const CAPTURE_HOLD: Duration = Duration::from_millis(1000);
+
+/// Before a capture grab. The zoom label, Drag me and the corner marks are
+/// drawn in the pin's own window, which captures keep (the image belongs in
+/// them), so they leave the screen for the grab. Returns whether any were
+/// up: the caller's cue to let a frame land before grabbing.
+pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
+    if !cx.has_global::<Pins>() {
+        return false;
+    }
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let mut showing = false;
+    for handle in handles {
+        showing |= handle
+            .update(cx, |view, window, cx| view.hold_chrome_for_capture(window, cx))
+            .unwrap_or(false);
+    }
+    showing
 }
 
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
@@ -1383,6 +1406,8 @@ pub struct PinView {
     /// The pointer is crossing the gap between the pin and its bar.
     leave_grace: bool,
     leave_task: Option<Task<()>>,
+    /// A capture grab is about to run: no hover controls until it ends.
+    capture_hold: Option<Task<()>>,
     /// The hover controls' fade, as drawn in the last frame (the bar reads it).
     chrome_now: f32,
     #[cfg(target_os = "macos")]
@@ -1496,6 +1521,7 @@ impl PinView {
             bar_hovered: false,
             leave_grace: false,
             leave_task: None,
+            capture_hold: None,
             chrome_now: 0.,
             #[cfg(target_os = "macos")]
             bar_window_number: 0,
@@ -1548,6 +1574,7 @@ impl PinView {
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing
+            && self.capture_hold.is_none()
             && !pins_hidden(cx)
             && !capture_overlay_up(cx)
             && ((!self.locked && self.hovered)
@@ -1972,6 +1999,29 @@ impl PinView {
         }
         self.sync_transitions(cx);
         cx.notify();
+    }
+
+    /// See [`hide_chrome_for_capture`]. The controls go at once, not with
+    /// their fade, and come back after [`CAPTURE_HOLD`] if still hovered.
+    fn hold_chrome_for_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let showing = self.chrome_now > 0.001 || self.corner_drag.is_some();
+        self.capture_hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CAPTURE_HOLD).await;
+            this.update(cx, |this, cx| {
+                this.capture_hold = None;
+                this.sync_transitions(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        if showing {
+            self.chrome.snap(0.);
+            self.chrome_now = 0.;
+            self.set_bar_visible(false, window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+        showing
     }
 
     /// Hide Pins / Show Pins. The bar is a window of its own, so it hides
@@ -2633,7 +2683,7 @@ impl Render for PinView {
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
-        let badge = if !fit.badge {
+        let badge = if !fit.badge || self.capture_hold.is_some() {
             None
         } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))

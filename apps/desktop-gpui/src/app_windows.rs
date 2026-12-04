@@ -2316,7 +2316,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         request.recording_mode,
         move |cx| {
             (
-                hide_main_for_picker(cx) | prepared.cleared,
+                hide_main_for_picker(cx)
+                    | prepared.cleared
+                    | crate::pinned_screenshots::hide_chrome_for_capture(cx),
                 prepared.icons_painted,
             )
         },

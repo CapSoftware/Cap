@@ -842,7 +842,8 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         tracing::info!("All-In-One copy is not available on Wayland");
         return;
     }
-    let settle = crate::app_windows::prepare_for_screenshot_capture(cx);
+    let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path =
