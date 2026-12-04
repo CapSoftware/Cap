@@ -109,7 +109,14 @@ const LINE_SAMPLE_WEIGHTS: [f32; 6] = [1.5, 2., 3.5, 4.5, 5., 6.5];
 
 const TOOL_PITCH: f32 = 36.;
 const TOOL_HEIGHT: f32 = 24.;
+const GROUP_CHEVRON: f32 = 12.;
+const GROUP_ROW: f32 = 30.;
+const GROUP_MENU_WIDTH: f32 = 220.;
 const CONTROL_SIZE: (f32, f32) = (42., 28.);
+
+pub(crate) const PROPERTIES_ROW_HEIGHT: f32 = 40.;
+const INLINE_SWATCH: f32 = 18.;
+const INLINE_SWATCH_GAP: f32 = 8.;
 
 const HOLD_HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
 
@@ -287,8 +294,13 @@ impl ScreenshotEditorWindow {
             self.selected_annotation = None;
         }
         self.fade_out_tool_popover(cx);
+        self.annotation_state.group_menu = None;
         self.annotation_state.picking = false;
-        if self.annotation_state.tools.tool != tool {
+        let shown = self.annotation_state.tools.group_last;
+        self.annotation_state.tools.remember_tool(tool);
+        if self.annotation_state.tools.tool != tool
+            || self.annotation_state.tools.group_last != shown
+        {
             self.annotation_state.tools.tool = tool;
             self.save_tools();
         }
@@ -593,6 +605,10 @@ impl ScreenshotEditorWindow {
     ) -> bool {
         if key == "escape" {
             self.end_picker_drag(cx);
+            if self.annotation_state.group_menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
             if self.annotation_state.tool_popover.take().is_some() {
                 self.annotation_state.popover_fade = None;
                 cx.notify();
@@ -699,7 +715,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn tooltips_quiet(&self) -> bool {
-        self.annotation_state.tool_popover.is_some() || self.header_menu_open()
+        self.tool_popover_open() || self.header_menu_open()
     }
 
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -712,69 +728,11 @@ impl ScreenshotEditorWindow {
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
             .bg(theme.gray_3);
-        for (index, tool) in Tool::ALL.into_iter().enumerate() {
+        for (index, slot) in tools::TOOL_SLOTS.into_iter().enumerate() {
             if index > 0 {
                 group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5));
             }
-            let active = self.tool == tool;
-            let label = tool.label();
-            let key = self.tool_key_label(tool);
-            group = group.child(
-                div()
-                    .relative()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("screenshot-tool-{}", tool.id())))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(TOOL_PITCH - 1.))
-                            .h(px(TOOL_HEIGHT))
-                            .rounded(px(TOOL_HEIGHT / 2.))
-                            .when(active, |this| this.bg(theme.blue_9))
-                            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
-                            .child(svg().path(tool.icon()).size(px(icon_px(tool))).text_color(if active {
-                                gpui::white()
-                            } else {
-                                theme.gray_12.into()
-                            }))
-                            .when(!quiet, |this| {
-                                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
-                                    move |_window, cx| {
-                                        ToolTooltip::view(
-                                            tr::screenshot_tools::tool::with_key(label, &key),
-                                            theme,
-                                            cx,
-                                        )
-                                    },
-                                )
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.begin_tool_hold(tool, window, cx);
-                                }),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                                    this.end_tool_hold(cx);
-                                }),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                                    this.end_tool_hold(cx);
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                cx.stop_propagation();
-                                this.select_tool(tool, cx);
-                            })),
-                    )
-            );
+            group = group.child(self.render_tool_slot(index, slot, quiet, cx));
         }
         let cell = self.annotation_state.tool_group.clone();
         div()
@@ -789,19 +747,220 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
+    fn render_tool_slot(
+        &self,
+        index: usize,
+        slot: tools::ToolSlot,
+        quiet: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let (tool, group) = match slot {
+            tools::ToolSlot::Single(tool) => (tool, None),
+            tools::ToolSlot::Group(group) => {
+                (self.annotation_state.tools.shown_in(group), Some(group))
+            }
+        };
+        let active = match group {
+            Some(group) => tools::ToolGroup::of(self.tool) == Some(group),
+            None => self.tool == tool,
+        };
+        let menu_open = group.is_some() && self.annotation_state.group_menu == group;
+        let foreground: Hsla = if active {
+            gpui::white()
+        } else {
+            theme.gray_12.into()
+        };
+        let label = tool.label();
+        let key = self.tool_key_label(tool);
+        let slot_id = group.map_or(tool.id(), |group| group.id());
+        let button = div()
+            .id(SharedString::from(format!("screenshot-tool-{slot_id}")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(TOOL_PITCH - 1.))
+            .h(px(TOOL_HEIGHT))
+            .rounded(px(TOOL_HEIGHT / 2.))
+            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
+            .child(
+                svg()
+                    .path(tool.icon())
+                    .size(px(icon_px(tool)))
+                    .text_color(foreground),
+            )
+            .when(!quiet, |this| {
+                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                    .tooltip(move |_window, cx| {
+                        ToolTooltip::view(
+                            tr::screenshot_tools::tool::with_key(label, &key),
+                            theme,
+                            cx,
+                        )
+                    })
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_tool_hold(tool, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.end_tool_hold(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.end_tool_hold(cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                cx.stop_propagation();
+                this.select_tool(tool, cx);
+            }));
+        let cell = self.annotation_state.slot_anchors[index].clone();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(TOOL_HEIGHT))
+            .rounded(px(TOOL_HEIGHT / 2.))
+            .when(active, |this| this.bg(theme.blue_9))
+            .when(!active && menu_open, |this| this.bg(theme.gray_5))
+            .child(
+                canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(button)
+            .when_some(group, |this, group| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "screenshot-tool-group-{}",
+                            group.id()
+                        )))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(GROUP_CHEVRON))
+                        .h(px(TOOL_HEIGHT))
+                        .mr(px(3.))
+                        .rounded(px(TOOL_HEIGHT / 2.))
+                        .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
+                        .child(
+                            svg()
+                                .path("icons/chevron-down.svg")
+                                .size(px(9.))
+                                .text_color(foreground),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_group_menu(group, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn toggle_group_menu(&mut self, group: tools::ToolGroup, cx: &mut Context<Self>) {
+        let open = self.annotation_state.group_menu == Some(group);
+        self.dismiss_tool_popover(cx);
+        if !open {
+            self.annotation_state.group_menu = Some(group);
+        }
+        cx.notify();
+    }
+
+    fn render_group_menu(
+        &self,
+        group: tools::ToolGroup,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let index = tools::TOOL_SLOTS
+            .iter()
+            .position(|slot| *slot == tools::ToolSlot::Group(group))?;
+        let slot = self.annotation_state.slot_anchors[index].get()?;
+        let theme = self.theme;
+        let mut column = div().flex().flex_col();
+        for &tool in group.tools() {
+            let selected = self.tool == tool;
+            let key = self.tool_key_label(tool);
+            column = column.child(
+                self.popover_row(
+                    SharedString::from(format!("screenshot-tool-group-item-{}", tool.id())),
+                    GROUP_ROW,
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .w_full()
+                        .px(px(8.))
+                        .child(div().w(px(12.)).when(selected, |this| this.child("✓")))
+                        .child(
+                            svg()
+                                .path(tool.icon())
+                                .size(px(icon_px(tool)))
+                                .text_color(theme.gray_12),
+                        )
+                        .child(div().flex_1().child(tool.label()))
+                        .child(div().text_color(theme.gray_10).child(key))
+                        .into_any_element(),
+                    move |this, _window, cx| this.select_tool(tool, cx),
+                    cx,
+                ),
+            );
+        }
+        let viewport = window.viewport_size();
+        let left = slot
+            .origin
+            .x
+            .min(viewport.width - px(GROUP_MENU_WIDTH + 8.))
+            .max(px(8.));
+        Some(
+            div()
+                .id("screenshot-tool-group-menu")
+                .occlude()
+                .absolute()
+                .left(left)
+                .top(slot.origin.y + slot.size.height + px(6.))
+                .w(px(GROUP_MENU_WIDTH))
+                .p(px(POPOVER_INSET))
+                .rounded(px(POPOVER_RADIUS))
+                .border_1()
+                .border_color(theme.gray_5)
+                .bg(theme.gray_2)
+                .shadow_lg()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(column)
+                .into_any_element(),
+        )
+    }
+
     fn render_held_hint(&self) -> Option<AnyElement> {
         let (tool, shown) = self.annotation_state.held_tool?;
-        let group = self.annotation_state.tool_group.get()?;
         if !shown {
             return None;
         }
-        let index = Tool::ALL.iter().position(|entry| *entry == tool)? as f32;
+        let index = tools::TOOL_SLOTS
+            .iter()
+            .position(|slot| *slot == tools::slot_of(tool))?;
+        let slot = self.annotation_state.slot_anchors[index].get()?;
         let theme = self.theme;
         Some(
             div()
                 .absolute()
-                .left(group.origin.x + px(index * TOOL_PITCH + 7.))
-                .top(group.origin.y + group.size.height + px(4.))
+                .left(slot.origin.x + px(7.))
+                .top(slot.origin.y + slot.size.height + px(4.))
                 .min_w(px(20.))
                 .h(px(18.))
                 .px(px(5.))
@@ -951,226 +1110,343 @@ impl ScreenshotEditorWindow {
             .unwrap_or_else(|| self.annotation_state.tools.color.clone())
     }
 
-    pub(crate) fn render_tool_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let quiet = self.tooltips_quiet();
-        let tool = self.options_tool();
-        let controls = tools::controls(tool);
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            // The header flows from the left, so the controls follow the
-            // tools at their own width and nothing after them moves.
-            .flex_shrink_0();
-        if controls.is_empty() {
-            return Some(row.into_any_element());
-        }
+    fn control_element(
+        &self,
+        control: Control,
+        quiet: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let theme = self.theme;
         let settings = &self.annotation_state.tools;
-        for control in controls {
-            let element = match control {
-                Control::Color => {
-                    let color = self.current_color();
-                    self.control_button(
-                        "screenshot-tool-color",
-                        ToolPopover::Color,
-                        tr::screenshot_tools::control::color(),
-                        div()
-                            .size(px(14.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(gpui::white().opacity(0.85))
-                            .bg(hex_hsla(&color))
-                            .into_any_element(),
-                        cx,
-                    )
-                }
-                Control::Size => self.control_button(
-                    "screenshot-tool-size",
+        let element = match control {
+            Control::Color => {
+                let color = self.current_color();
+                self.control_button(
+                    "screenshot-tool-color",
+                    ToolPopover::Color,
+                    tr::screenshot_tools::control::color(),
+                    div()
+                        .size(px(14.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(gpui::white().opacity(0.85))
+                        .bg(hex_hsla(&color))
+                        .into_any_element(),
+                    cx,
+                )
+            }
+            Control::Size => self.control_button(
+                "screenshot-tool-size",
+                ToolPopover::Size,
+                tr::screenshot_tools::control::thickness(),
+                svg()
+                    .path("icons/line-weight.svg")
+                    .size(px(14.))
+                    .text_color(theme.gray_12)
+                    .into_any_element(),
+                cx,
+            ),
+            Control::TextSize => {
+                let size = self
+                    .selected()
+                    .filter(|annotation| annotation.annotation_type == AnnotationType::Text)
+                    .map_or(settings.text_size, |annotation| annotation.height);
+                self.control_button(
+                    "screenshot-tool-text-size",
                     ToolPopover::Size,
-                    tr::screenshot_tools::control::thickness(),
+                    tr::screenshot_tools::control::size_label(),
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.gray_12)
+                        .child(tr::screenshot_tools::control::points(&format!(
+                            "{}",
+                            size.round() as i64
+                        )))
+                        .into_any_element(),
+                    cx,
+                )
+            }
+            Control::ArrowStyle => {
+                let style = self
+                    .selected()
+                    .filter(|annotation| annotation.annotation_type == AnnotationType::Arrow)
+                    .map_or(settings.arrow_style, tools::arrow_style_of);
+                let icon = ARROW_STYLES
+                    .iter()
+                    .find(|(entry, _)| *entry == style)
+                    .map_or("icons/arrow-standard.svg", |(_, icon)| icon);
+                self.control_button(
+                    "screenshot-tool-arrow-style",
+                    ToolPopover::ArrowStyle,
+                    tr::screenshot_tools::control::arrow_style(),
                     svg()
-                        .path("icons/line-weight.svg")
+                        .path(icon)
                         .size(px(14.))
                         .text_color(theme.gray_12)
                         .into_any_element(),
                     cx,
-                ),
-                Control::TextSize => {
-                    let size = self
-                        .selected()
-                        .filter(|annotation| annotation.annotation_type == AnnotationType::Text)
-                        .map_or(settings.text_size, |annotation| annotation.height);
-                    self.control_button(
-                        "screenshot-tool-text-size",
-                        ToolPopover::Size,
-                        tr::screenshot_tools::control::size_label(),
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.gray_12)
-                            .child(tr::screenshot_tools::control::points(
-                                &format!("{}", size.round() as i64),
-                            ))
-                            .into_any_element(),
-                        cx,
-                    )
-                }
-                Control::ArrowStyle => {
-                    let style = self
-                        .selected()
-                        .filter(|annotation| annotation.annotation_type == AnnotationType::Arrow)
-                        .map_or(settings.arrow_style, tools::arrow_style_of);
-                    let icon = ARROW_STYLES
-                        .iter()
-                        .find(|(entry, _)| *entry == style)
-                        .map_or("icons/arrow-standard.svg", |(_, icon)| icon);
-                    self.control_button(
-                        "screenshot-tool-arrow-style",
-                        ToolPopover::ArrowStyle,
-                        tr::screenshot_tools::control::arrow_style(),
-                        svg()
-                            .path(icon)
-                            .size(px(14.))
-                            .text_color(theme.gray_12)
-                            .into_any_element(),
-                        cx,
-                    )
-                }
-                Control::TextStyle => self.control_button(
-                    "screenshot-tool-text-style",
-                    ToolPopover::TextStyle,
-                    tr::screenshot_tools::control::text_style(),
-                    div()
-                        .text_size(px(14.))
-                        .italic()
-                        .font_weight(FontWeight::SEMIBOLD)
+                )
+            }
+            Control::TextStyle => self.control_button(
+                "screenshot-tool-text-style",
+                ToolPopover::TextStyle,
+                tr::screenshot_tools::control::text_style(),
+                div()
+                    .text_size(px(14.))
+                    .italic()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.gray_12)
+                    .child("A")
+                    .into_any_element(),
+                cx,
+            ),
+            Control::RedactStyle => {
+                let style = self
+                    .selected()
+                    .and_then(tools::redact_style_of)
+                    .unwrap_or(settings.redact_style);
+                let icon = REDACT_STYLES
+                    .iter()
+                    .find(|(entry, _)| *entry == style)
+                    .map_or("icons/pixelate.svg", |(_, icon)| icon);
+                self.control_button(
+                    "screenshot-tool-redact-style",
+                    ToolPopover::RedactStyle,
+                    tr::screenshot_tools::control::redact_style(),
+                    svg()
+                        .path(icon)
+                        .size(px(14.))
                         .text_color(theme.gray_12)
-                        .child("A")
                         .into_any_element(),
                     cx,
-                ),
-                Control::RedactStyle => {
-                    let style = self
-                        .selected()
-                        .and_then(tools::redact_style_of)
-                        .unwrap_or(settings.redact_style);
-                    let icon = REDACT_STYLES
-                        .iter()
-                        .find(|(entry, _)| *entry == style)
-                        .map_or("icons/pixelate.svg", |(_, icon)| icon);
-                    self.control_button(
-                        "screenshot-tool-redact-style",
-                        ToolPopover::RedactStyle,
-                        tr::screenshot_tools::control::redact_style(),
-                        svg()
-                            .path(icon)
-                            .size(px(14.))
-                            .text_color(theme.gray_12)
-                            .into_any_element(),
-                        cx,
-                    )
-                }
-                Control::SpotlightShape => {
-                    let shape = self
-                        .selected()
-                        .filter(|annotation| tools::is_kind(annotation, AnnotationKind::Spotlight))
-                        .map_or(settings.spotlight_shape, tools::spotlight_shape_of);
-                    let icon = SPOTLIGHT_SHAPES
-                        .iter()
-                        .find(|(entry, _)| *entry == shape)
-                        .map_or("icons/square-rounded.svg", |(_, icon)| icon);
-                    self.control_button(
-                        "screenshot-tool-spotlight-shape",
-                        ToolPopover::SpotlightShape,
-                        tr::screenshot_tools::control::spotlight_shape(),
-                        svg()
-                            .path(icon)
-                            .size(px(14.))
-                            .text_color(theme.gray_12)
-                            .into_any_element(),
-                        cx,
-                    )
-                }
-                Control::CounterStyle => self.control_button(
-                    "screenshot-tool-counter-style",
-                    ToolPopover::CounterStyle,
-                    tr::screenshot_tools::control::counter_style(),
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                )
+            }
+            Control::SpotlightShape => {
+                let shape = self
+                    .selected()
+                    .filter(|annotation| tools::is_kind(annotation, AnnotationKind::Spotlight))
+                    .map_or(settings.spotlight_shape, tools::spotlight_shape_of);
+                let icon = SPOTLIGHT_SHAPES
+                    .iter()
+                    .find(|(entry, _)| *entry == shape)
+                    .map_or("icons/square-rounded.svg", |(_, icon)| icon);
+                self.control_button(
+                    "screenshot-tool-spotlight-shape",
+                    ToolPopover::SpotlightShape,
+                    tr::screenshot_tools::control::spotlight_shape(),
+                    svg()
+                        .path(icon)
+                        .size(px(14.))
                         .text_color(theme.gray_12)
-                        .child(match settings.counter_style {
-                            CounterStyle::Numbers => "123",
-                            CounterStyle::UpperLetters => "ABC",
-                            CounterStyle::Roman => "I II",
-                            CounterStyle::LowerLetters => "abc",
-                        })
                         .into_any_element(),
                     cx,
-                ),
-                Control::Intensity
-                    if self
-                        .selected()
-                        .filter(|annotation| annotation.annotation_type == AnnotationType::Mask)
-                        .map_or(self.annotation_state.tools.redact_style, |mask| {
-                            tools::redact_style_of(mask).unwrap_or(RedactStyle::Pixelate)
-                        })
-                        == RedactStyle::BlackOut =>
-                {
-                    continue;
-                }
-                Control::Intensity => self.render_tool_slider(ToolSlider::Intensity, cx),
-                Control::Dim => self.render_tool_slider(ToolSlider::Dim, cx),
-                Control::Opacity => self.render_tool_slider(ToolSlider::Opacity, cx),
-                Control::Lock => {
-                    let locked = settings.lock_canvas;
-                    self.tool_anchor(
-                        Control::Lock,
-                        div()
-                            .id("screenshot-tool-lock")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.))
-                            .rounded_full()
-                            .bg(if locked { theme.blue_9 } else { theme.gray_3 })
-                            .hover(|style| style.opacity(0.9))
-                            .child(
-                                svg()
-                                    .path(if locked {
-                                        "icons/lock.svg"
-                                    } else {
-                                        "icons/lock-open.svg"
-                                    })
-                                    .size(px(14.))
-                                    .text_color(if locked {
-                                        gpui::white()
-                                    } else {
-                                        theme.gray_12.into()
-                                    }),
+                )
+            }
+            Control::CounterStyle => self.control_button(
+                "screenshot-tool-counter-style",
+                ToolPopover::CounterStyle,
+                tr::screenshot_tools::control::counter_style(),
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.gray_12)
+                    .child(match settings.counter_style {
+                        CounterStyle::Numbers => "123",
+                        CounterStyle::UpperLetters => "ABC",
+                        CounterStyle::Roman => "I II",
+                        CounterStyle::LowerLetters => "abc",
+                    })
+                    .into_any_element(),
+                cx,
+            ),
+            Control::Intensity
+                if self
+                    .selected()
+                    .filter(|annotation| annotation.annotation_type == AnnotationType::Mask)
+                    .map_or(self.annotation_state.tools.redact_style, |mask| {
+                        tools::redact_style_of(mask).unwrap_or(RedactStyle::Pixelate)
+                    })
+                    == RedactStyle::BlackOut =>
+            {
+                return None;
+            }
+            Control::Intensity => self.render_tool_slider(ToolSlider::Intensity, cx),
+            Control::Dim => self.render_tool_slider(ToolSlider::Dim, cx),
+            Control::Opacity => self.render_tool_slider(ToolSlider::Opacity, cx),
+            Control::Lock => {
+                let locked = settings.lock_canvas;
+                self.tool_anchor(
+                    Control::Lock,
+                    div()
+                        .id("screenshot-tool-lock")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .rounded_full()
+                        .bg(if locked { theme.blue_9 } else { theme.gray_3 })
+                        .hover(|style| style.opacity(0.9))
+                        .child(
+                            svg()
+                                .path(if locked {
+                                    "icons/lock.svg"
+                                } else {
+                                    "icons/lock-open.svg"
+                                })
+                                .size(px(14.))
+                                .text_color(if locked {
+                                    gpui::white()
+                                } else {
+                                    theme.gray_12.into()
+                                }),
+                        )
+                        .when(!quiet, |this| {
+                            this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
+                                move |_window, cx| {
+                                    ToolTooltip::view(
+                                        tr::screenshot_tools::control::lock_canvas(),
+                                        theme,
+                                        cx,
+                                    )
+                                },
                             )
-                            .when(!quiet, |this| {
-                                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
-                                    move |_window, cx| {
-                                        ToolTooltip::view(
-                                            tr::screenshot_tools::control::lock_canvas(),
-                                            theme,
-                                            cx,
-                                        )
-                                    },
-                                )
-                            })
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                cx.stop_propagation();
-                                this.toggle_lock(cx);
-                            })),
-                    )
-                }
+                        })
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_lock(cx);
+                        })),
+                )
+            }
+        };
+        Some(element)
+    }
+
+    pub(crate) fn properties_row_visible(&self) -> bool {
+        self.crop.is_none()
+    }
+
+    // Shown for every tool, even with nothing to change, so the canvas never moves on a tool switch.
+    pub(crate) fn render_properties_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.properties_row_visible() {
+            return None;
+        }
+        let theme = self.theme;
+        let quiet = self.tooltips_quiet();
+        let controls = tools::controls(self.options_tool());
+        let mut row = div()
+            .id("screenshot-properties-row")
+            .occlude()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(20.))
+            .w_full()
+            .h(px(PROPERTIES_ROW_HEIGHT))
+            .flex_shrink_0()
+            .px(px(16.))
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(theme.gray_3)
+            .bg(if theme.is_dark() {
+                theme.gray_2
+            } else {
+                theme.gray_1
+            })
+            .text_size(px(12.))
+            .text_color(theme.gray_11);
+        if controls.is_empty() {
+            return Some(
+                row.child(tr::screenshot_tools::control::none())
+                    .into_any_element(),
+            );
+        }
+        for &control in controls {
+            let Some(element) = self.control_element(control, quiet, cx) else {
+                continue;
             };
-            row = row.child(element);
+            let label = match control {
+                Control::Color | Control::Lock => None,
+                Control::Size | Control::TextSize => {
+                    Some(tr::screenshot_tools::control::size_label())
+                }
+                Control::ArrowStyle => Some(tr::screenshot_tools::control::arrow_style()),
+                Control::TextStyle => Some(tr::screenshot_tools::control::text_style()),
+                Control::RedactStyle => Some(tr::screenshot_tools::control::redact_style()),
+                Control::SpotlightShape => Some(tr::screenshot_tools::control::spotlight_shape()),
+                Control::CounterStyle => Some(tr::screenshot_tools::control::counter_style()),
+                Control::Intensity => Some(tr::screenshot_tools::control::intensity()),
+                Control::Dim => Some(tr::screenshot_tools::control::dim()),
+                Control::Opacity => None,
+            };
+            let mut group = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .flex_shrink_0();
+            if control == Control::Color {
+                group = group.child(self.render_inline_swatches(cx));
+            }
+            row = row.child(
+                group
+                    .when_some(label, |this, label| this.child(label))
+                    .child(element),
+            );
         }
         Some(row.into_any_element())
+    }
+
+    fn render_inline_swatches(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.current_color();
+        let mut swatches = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(INLINE_SWATCH_GAP));
+        for (hex, name) in tools::PALETTE {
+            let selected = current.eq_ignore_ascii_case(hex);
+            let color = hex_hsla(hex);
+            let hex_owned = hex.to_string();
+            let theme = self.theme;
+            swatches = swatches.child(
+                div()
+                    .id(SharedString::from(format!("screenshot-row-swatch-{hex}")))
+                    .relative()
+                    .size(px(INLINE_SWATCH))
+                    .flex_shrink_0()
+                    .when(selected, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(-3.))
+                                .top(px(-3.))
+                                .size(px(INLINE_SWATCH + 6.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(color.opacity(0.55)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(gpui::black().opacity(0.25))
+                            .bg(color),
+                    )
+                    .when(!self.tooltips_quiet(), |this| {
+                        this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                            .tooltip(move |_window, cx| ToolTooltip::view(name(), theme, cx))
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.fade_out_tool_popover(cx);
+                        this.set_tool_color(hex_owned.clone(), window, cx);
+                    })),
+            );
+        }
+        swatches.into_any_element()
     }
 
     fn render_tool_slider(&self, slider: ToolSlider, cx: &mut Context<Self>) -> AnyElement {
@@ -1222,6 +1498,27 @@ impl ScreenshotEditorWindow {
                 )
                 .into_any_element(),
             );
+        }
+        if let Some(group) = self.annotation_state.group_menu {
+            layers.push(
+                div()
+                    .id("screenshot-tool-group-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.annotation_state.group_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            layers.extend(self.render_group_menu(group, window, cx));
         }
         if let Some(popover) = self.annotation_state.tool_popover {
             layers.push(
@@ -1390,14 +1687,16 @@ impl ScreenshotEditorWindow {
         self.annotation_state.favorite_menu = None;
         self.end_picker_drag(cx);
         self.annotation_state.popover_fade = None;
-        if self.annotation_state.tool_popover.take().is_some() {
+        let group_menu = self.annotation_state.group_menu.take().is_some();
+        if self.annotation_state.tool_popover.take().is_some() || group_menu {
             cx.notify();
         }
     }
 
-    /// A tool popover is open: the canvas's own tooltips stay hidden.
+    /// A tool popover or a toolbar group menu is open: the canvas's own tooltips
+    /// stay hidden, and Esc closes it before the editor.
     pub(crate) fn tool_popover_open(&self) -> bool {
-        self.annotation_state.tool_popover.is_some()
+        self.annotation_state.tool_popover.is_some() || self.annotation_state.group_menu.is_some()
     }
 
     /// The canvas colour pick is armed; Esc cancels it instead of closing.

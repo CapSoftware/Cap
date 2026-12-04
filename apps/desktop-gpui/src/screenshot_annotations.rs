@@ -1414,6 +1414,8 @@ pub struct AnnotationState {
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
     emoji_button: BoundsCell,
     tool_group: BoundsCell,
+    group_menu: Option<crate::screenshot_tools::ToolGroup>,
+    slot_anchors: [BoundsCell; 6],
     spotlight_cache: SpotlightCache,
     popover_fade: Option<(tool_bar::ToolPopover, std::time::Instant)>,
     own_button_close: bool,
@@ -1431,6 +1433,7 @@ pub struct AnnotationState {
 
 #[path = "screenshot_annotations/tool_bar.rs"]
 mod tool_bar;
+pub(crate) use tool_bar::PROPERTIES_ROW_HEIGHT;
 
 impl AnnotationState {
     /// A draw, move or resize is in progress.
@@ -6191,6 +6194,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod history_interruption {
         use super::*;
+
+        const HEADER_HEIGHT_FOR_TESTS: f32 = 52.;
         use crate::editor_edits::ProjectHistory;
         use gpui::{Render, point, size};
 
@@ -6681,6 +6686,41 @@ mod tests {
             }
             cx.simulate_keystrokes("escape");
             editor.read_with(cx, |editor, _| assert!(editor.canvas.output.prompt_open));
+        }
+
+        #[gpui::test]
+        fn the_properties_row_fits_the_narrowest_editor(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update(cx, |editor, _| editor.ready = true);
+            let width = crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_WIDTH;
+            cx.simulate_resize(size(px(width), px(600.)));
+            for tool in Tool::ALL {
+                editor.update(cx, |editor, cx| editor.select_tool(tool, cx));
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                editor.read_with(cx, |editor, _| {
+                    for control in crate::screenshot_tools::controls(tool) {
+                        let Some(bounds) = editor
+                            .annotation_state
+                            .tool_anchors
+                            .get(control)
+                            .and_then(|cell| cell.get())
+                        else {
+                            continue;
+                        };
+                        assert!(
+                            bounds.origin.y >= px(HEADER_HEIGHT_FOR_TESTS),
+                            "{tool:?} {control:?} sits in the row, not the header: {bounds:?}"
+                        );
+                        assert!(
+                            bounds.origin.x + bounds.size.width <= px(width - 16.),
+                            "{tool:?} {control:?} {bounds:?}"
+                        );
+                    }
+                });
+            }
         }
     }
 }
