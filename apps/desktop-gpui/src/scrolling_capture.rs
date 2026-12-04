@@ -44,7 +44,7 @@ const DONE_HOLD: Duration = Duration::from_millis(95);
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
-const BAR_HEIGHT: f32 = 40.;
+const BAR_HEIGHT: f32 = 44.;
 const BAR_PADDING: f32 = 6.;
 const BAR_GAP: f32 = 2.;
 const BAR_BUTTON_HEIGHT: f32 = 28.;
@@ -886,7 +886,11 @@ fn run_capture(
                 .map_or(0, |started| started.elapsed().as_millis());
             let why = stitcher.take_trace().unwrap_or_default();
             let ms = stitched.as_secs_f32() * 1000.;
-            let _ = writeln!(trace, "{at} {step:?} {why} stitch_ms={ms:.2}");
+            let grab = grabbed.as_secs_f32() * 1000.;
+            let _ = writeln!(
+                trace,
+                "{at} {step:?} {why} grab_ms={grab:.2} stitch_ms={ms:.2}"
+            );
         }
         timings.frames += 1;
         match step {
@@ -2291,9 +2295,6 @@ const HUD_INK: gpui::Hsla = gpui::Hsla {
     l: 1.,
     a: 0.92,
 };
-const DONE_FILL: u32 = 0x2f6fed;
-const DONE_HOVER: u32 = 0x4a82f0;
-const RETURN_KEY: &str = "\u{23ce}";
 /// Return finishes a capture through a global hotkey only macOS registers,
 /// so the key hint shows only there.
 const RETURN_FINISHES: bool = cfg!(target_os = "macos");
@@ -2330,16 +2331,13 @@ fn bar_width(cx: &App) -> f32 {
     } else {
         0.
     };
-    let key_hint = if RETURN_FINISHES {
-        text(RETURN_KEY, FontWeight::NORMAL) + 6.
-    } else {
-        0.
-    };
-    let primary = text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
-        tr::scrolling_capture::start_capture(),
-        FontWeight::SEMIBOLD,
-    )) + key_hint
-        + 24.;
+    let primary = crate::ui::hud::primary_button_width(
+        text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
+            tr::scrolling_capture::start_capture(),
+            FontWeight::SEMIBOLD,
+        )),
+        RETURN_FINISHES.then(|| text(crate::ui::hud::RETURN_KEY, FontWeight::NORMAL)),
+    );
     let gaps = 3. * BAR_GAP;
     hint + divider + cancel + auto + primary + gaps + 2. * BAR_PADDING + 2. + 8.
 }
@@ -2361,30 +2359,9 @@ fn hud_button(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<
         .child(text)
 }
 
+/// Quick Capture's main button, so Done reads the same in both HUDs.
 fn primary_button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(BAR_BUTTON_HEIGHT))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(8.))
-        .bg(gpui::rgb(DONE_FILL))
-        .hover(|style| style.bg(gpui::rgb(DONE_HOVER)))
-        .cursor_pointer()
-        .text_size(px(BAR_TEXT))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(LIGHT_TEXT)
-        .child(text)
-        .when(RETURN_FINISHES, |this| {
-            this.child(
-                div()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(gpui::hsla(0., 0., 1., 0.75))
-                    .child(RETURN_KEY),
-            )
-        })
+    crate::ui::hud::primary_button(id, text, true, RETURN_FINISHES)
 }
 
 impl Render for Bar {
