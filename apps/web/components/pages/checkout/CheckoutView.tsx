@@ -227,6 +227,7 @@ function HostedFallback({
 	plan,
 	seats,
 	onboarding,
+	source,
 	promo,
 	priceIds,
 	onRetry,
@@ -251,6 +252,7 @@ function HostedFallback({
 						isOnBoarding: onboarding,
 						hosted: true,
 						promo,
+						...(source ? { source } : {}),
 					}),
 				},
 			);
