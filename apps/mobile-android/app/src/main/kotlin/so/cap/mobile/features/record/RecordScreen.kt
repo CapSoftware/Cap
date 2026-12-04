@@ -1,12 +1,8 @@
 package so.cap.mobile.features.record
 
-import android.Manifest
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -92,6 +88,7 @@ import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.ScreenshotProjects
@@ -100,6 +97,11 @@ import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.permissions.PermissionOutcome
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
+import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
@@ -129,6 +131,7 @@ fun RecordScreen(
     studioProjects: StudioProjects,
     screenshotProjects: ScreenshotProjects,
     settings: SettingsPreferences,
+    firstRun: FirstRunPreferences,
     onClose: () -> Unit,
     onOpenCap: (String) -> Unit,
     onOpenStudio: (String) -> Unit,
@@ -283,7 +286,8 @@ fun RecordScreen(
     LaunchedEffect(coordinator.pendingOverlayMode) {
         val pending = coordinator.pendingOverlayMode ?: return@LaunchedEffect
         if (overlayFor == null) overlayFor = pending
-        if (overlayFlow == null) overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
+        if (overlayFlow == null)
+            overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
         overlayInSettings = true
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -328,38 +332,36 @@ fun RecordScreen(
         countdown.remaining != null ||
             model.screen is ScreenRecordingState.Counting ||
             studio is StudioRecordingState.Counting
-    val notifications =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val permissions = rememberRuntimePermissionRequester(firstRun)
+    var cameraPrimeShown by rememberSaveable { mutableStateOf(false) }
+    val refreshPermissions = {
+        if (captureMode == CaptureMode.INSTANT) {
+            model.prepare(
+                RuntimeAppPermission.Camera.granted(context),
+                RuntimeAppPermission.Microphone.granted(context),
+            )
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { refreshPermissions() }
+    LaunchedEffect(model.phase, model.mode, captureMode) {
+        if (
+            captureMode == CaptureMode.INSTANT &&
+                model.mode == RecordMode.CAMERA &&
+                model.phase == RecordPhase.CameraDenied &&
+                !cameraPrimeShown &&
+                permissions.prime == null
+        ) {
+            cameraPrimeShown = true
+            permissions.ask(RuntimeAppPermission.Camera) { refreshPermissions() }
+        }
+    }
     LaunchedEffect(model.mode) {
         if (
             model.mode == RecordMode.SCREEN &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                !isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
+                !RuntimeAppPermission.Notifications.granted(context) &&
+                permissions.prime == null
         ) {
-            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-    var asked by rememberSaveable { mutableStateOf(false) }
-    val permissions =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            granted ->
-            if (captureMode == CaptureMode.INSTANT) {
-                model.prepare(
-                    granted[Manifest.permission.CAMERA] == true,
-                    granted[Manifest.permission.RECORD_AUDIO] == true,
-                )
-            }
-        }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        val camera = isGranted(context, Manifest.permission.CAMERA)
-        val microphone = isGranted(context, Manifest.permission.RECORD_AUDIO)
-        if ((camera && microphone) || asked) {
-            if (captureMode == CaptureMode.INSTANT) model.prepare(camera, microphone)
-        } else {
-            asked = true
-            permissions.launch(
-                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-            )
+            permissions.ask(RuntimeAppPermission.Notifications) {}
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
@@ -372,11 +374,8 @@ fun RecordScreen(
             .collect { mode ->
                 if (mode != CaptureMode.INSTANT) {
                     model.pause()
-                } else if (asked || isGranted(context, Manifest.permission.CAMERA)) {
-                    model.prepare(
-                        isGranted(context, Manifest.permission.CAMERA),
-                        isGranted(context, Manifest.permission.RECORD_AUDIO),
-                    )
+                } else {
+                    refreshPermissions()
                 }
             }
     }
@@ -473,6 +472,103 @@ fun RecordScreen(
     }
     BackHandler(onBack = close)
 
+    val startCameraRecording = {
+        val begin: () -> Unit = { countdown.start(defaults.countdownSeconds) { model.record() } }
+        if (model.screenMicrophone && !model.hasMicrophone) {
+            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+                model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+                if (outcome != PermissionOutcome.Cancelled) begin()
+            }
+        } else {
+            begin()
+        }
+    }
+    val startScreenRecording = {
+        val askCamera: () -> Unit = {
+            if (screenCamera && !RuntimeAppPermission.Camera.granted(context)) {
+                permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                    if (outcome != PermissionOutcome.Cancelled) {
+                        if (!RuntimeAppPermission.Camera.granted(context)) screenCamera = false
+                        model.recordScreen()
+                    }
+                }
+            } else {
+                model.recordScreen()
+            }
+        }
+        if (model.screenMicrophone && !model.hasMicrophone) {
+            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+                model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+                if (outcome != PermissionOutcome.Cancelled) askCamera()
+            }
+        } else {
+            askCamera()
+        }
+    }
+    val startStudioCapture = {
+        val begin: () -> Unit = {
+            if (studio is StudioRecordingState.Recording) StudioRecordingService.stop(context)
+            else askForOverlay(CaptureMode.STUDIO)
+        }
+        val askCamera: () -> Unit = {
+            if (studioCamera && !RuntimeAppPermission.Camera.granted(context)) {
+                permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                    if (outcome != PermissionOutcome.Cancelled) {
+                        if (!RuntimeAppPermission.Camera.granted(context)) studioCamera = false
+                        begin()
+                    }
+                }
+            } else {
+                begin()
+            }
+        }
+        if (studioMicrophone && !RuntimeAppPermission.Microphone.granted(context)) {
+            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+                if (outcome != PermissionOutcome.Cancelled) {
+                    if (!RuntimeAppPermission.Microphone.granted(context)) {
+                        studioMicrophone = false
+                    }
+                    askCamera()
+                }
+            }
+        } else {
+            askCamera()
+        }
+    }
+    val toggleStudioCamera = {
+        if (studioCamera) {
+            studioCamera = false
+        } else if (RuntimeAppPermission.Camera.granted(context)) {
+            studioCamera = true
+        } else {
+            permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                if (outcome == PermissionOutcome.Granted) studioCamera = true
+            }
+        }
+    }
+    val toggleStudioMicrophone = {
+        if (studioMicrophone) {
+            studioMicrophone = false
+        } else if (RuntimeAppPermission.Microphone.granted(context)) {
+            studioMicrophone = true
+        } else {
+            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+                if (outcome == PermissionOutcome.Granted) studioMicrophone = true
+            }
+        }
+    }
+    val toggleScreenCamera = {
+        if (screenCamera) {
+            screenCamera = false
+        } else if (RuntimeAppPermission.Camera.granted(context)) {
+            screenCamera = true
+        } else {
+            permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                if (outcome == PermissionOutcome.Granted) screenCamera = true
+            }
+        }
+    }
+
     CapTheme(darkTheme = recorderDark) {
         if (confirmingDiscard) {
             AlertDialog(
@@ -518,15 +614,9 @@ fun RecordScreen(
                     camera = studioCamera,
                     microphone = studioMicrophone,
                     lastProject = lastProject,
-                    onToggleCamera = { studioCamera = !studioCamera },
-                    onToggleMicrophone = { studioMicrophone = !studioMicrophone },
-                    onRecord = {
-                        if (studio is StudioRecordingState.Recording) {
-                            StudioRecordingService.stop(context)
-                        } else {
-                            askForOverlay(CaptureMode.STUDIO)
-                        }
-                    },
+                    onToggleCamera = toggleStudioCamera,
+                    onToggleMicrophone = toggleStudioMicrophone,
+                    onRecord = startStudioCapture,
                     onResume = onOpenStudio,
                 ),
                 ScreenshotControls(
@@ -545,13 +635,7 @@ fun RecordScreen(
                 OverlayControls(
                     screenCamera = screenCamera,
                     overlayOff = !overlayGranted,
-                    onToggleScreenCamera = {
-                        if (isGranted(context, Manifest.permission.CAMERA)) {
-                            screenCamera = !screenCamera
-                        } else {
-                            openSettings(context)
-                        }
-                    },
+                    onToggleScreenCamera = toggleScreenCamera,
                     onTurnOnOverlay = { askForOverlay(null) },
                 ),
                 onOpenCap,
@@ -559,6 +643,9 @@ fun RecordScreen(
                 countdown,
                 defaults.countdownSeconds,
                 cancelCountdown,
+                startCameraRecording,
+                startScreenRecording,
+                permissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
             if (camera)
@@ -568,7 +655,13 @@ fun RecordScreen(
                             icon = R.drawable.ic_videocam,
                             title = stringResource(R.string.recorder_camera_denied_title),
                             message = stringResource(R.string.recorder_camera_denied_message),
-                            action = R.string.recorder_open_settings to { openSettings(context) },
+                            action =
+                                R.string.permission_camera_allow to
+                                    {
+                                        permissions.ask(RuntimeAppPermission.Camera) {
+                                            refreshPermissions()
+                                        }
+                                    },
                         )
                     is RecordPhase.Unavailable ->
                         Blocked(
@@ -581,6 +674,7 @@ fun RecordScreen(
                     else -> Unit
                 }
         }
+        RuntimePermissionPrimeSheet(permissions)
     }
 }
 
@@ -624,6 +718,9 @@ private fun Controls(
     countdown: RecordingCountdown,
     countdownSeconds: Int,
     onCancelCountdown: () -> Unit,
+    startCameraRecording: () -> Unit,
+    startScreenRecording: () -> Unit,
+    permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
     cameraPreview: (@Composable (Modifier) -> Unit)?,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -782,7 +879,7 @@ private fun Controls(
                         }
                         else -> {
                             haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                            model.recordScreen()
+                            startScreenRecording()
                         }
                     }
                 } else {
@@ -799,7 +896,7 @@ private fun Controls(
                         }
                         else -> {
                             haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                            countdown.start(countdownSeconds) { model.record() }
+                            startCameraRecording()
                         }
                     }
                 }
@@ -822,11 +919,17 @@ private fun Controls(
             }
             return@mic
         }
+        val askForMicrophone = {
+            permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
+                model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+                if (outcome == PermissionOutcome.Granted) model.toggleScreenMicrophone()
+            }
+        }
         when {
             captureMode == CaptureMode.STUDIO -> studio.onToggleMicrophone()
             screenMode ->
-                if (model.hasMicrophone) model.toggleScreenMicrophone() else openSettings(context)
-            cameraMode && !model.hasMicrophone -> openSettings(context)
+                if (model.hasMicrophone) model.toggleScreenMicrophone() else askForMicrophone()
+            cameraMode && !model.hasMicrophone -> askForMicrophone()
         }
     }
     val camera: () -> Unit = {
@@ -1143,14 +1246,4 @@ private fun Blocked(
             }
         }
     }
-}
-
-private fun isGranted(context: Context, permission: String): Boolean =
-    ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-
-private fun openSettings(context: Context) {
-    context.startActivity(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-            .setData(Uri.fromParts("package", context.packageName, null))
-    )
 }

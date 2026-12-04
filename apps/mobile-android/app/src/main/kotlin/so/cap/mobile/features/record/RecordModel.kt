@@ -147,6 +147,13 @@ class RecordModel(
     val limit: Duration?
         get() = if (session.isPro) null else FREE_LIMIT
 
+    fun updateMicrophonePermission(granted: Boolean) {
+        val microphoneWasGranted = hasMicrophone
+        if (!granted) screenMicrophone = false
+        else if (!microphoneWasGranted) screenMicrophone = defaults.microphoneOn
+        hasMicrophone = granted
+    }
+
     fun prepare(cameraGranted: Boolean, microphoneGranted: Boolean) {
         wantsCamera = true
         if (session.plan == null) session.refreshPlan()
@@ -158,10 +165,7 @@ class RecordModel(
         ) {
             return
         }
-        val microphoneWasGranted = hasMicrophone
-        if (!microphoneGranted) screenMicrophone = false
-        else if (!microphoneWasGranted) screenMicrophone = defaults.microphoneOn
-        hasMicrophone = microphoneGranted
+        updateMicrophonePermission(microphoneGranted)
         if (!cameraGranted) {
             phase = RecordPhase.CameraDenied
             return
