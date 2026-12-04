@@ -6070,6 +6070,25 @@ fn editor_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The screenshot editor open on `bundle` writes the edits it shows into the
+/// capture, staying open (see `save_edits_in_place`). `None` when no editor
+/// is open on it.
+pub fn save_open_screenshot_edits(
+    bundle: &Path,
+    cx: &mut App,
+) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    let key = editor_key(bundle);
+    let handle = cx
+        .try_global::<AppWindows>()?
+        .screenshot_editors
+        .iter()
+        .find(|(existing, _)| existing == &key)
+        .map(|(_, handle)| *handle)?;
+    handle
+        .update(cx, |view, window, cx| view.save_edits_in_place(window, cx))
+        .ok()
+}
+
 /// Open (or focus) the editor for a `.cap` bundle.
 ///
 /// `ShowCapWindow::Editor` looks the path up in `EditorWindowIds` and reuses

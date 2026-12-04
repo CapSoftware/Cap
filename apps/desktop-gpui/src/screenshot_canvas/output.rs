@@ -421,11 +421,35 @@ impl ScreenshotEditorWindow {
     /// editable project), the card is told, and the window closes in the
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(window, cx, |this, _, window, cx| this.close_editor(window, cx));
+        self.commit_edit(true, window, cx, |this, _, window, cx| this.close_editor(window, cx));
     }
 
+    /// A card about to hand the capture on (Get link, Copy, Save, a drag):
+    /// the edits on screen go into the capture as Done writes them, and the
+    /// editor stays open. `true` once they are on disk or when there is
+    /// nothing to write; `false` while a render or export holds the output.
+    pub(crate) fn save_edits_in_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (done, written) = tokio::sync::oneshot::channel();
+        if !self.canvas_has_changes() {
+            let _ = done.send(true);
+        } else if self.can_save_edits_now() {
+            self.commit_edit(false, window, cx, move |_, _, _, _| {
+                let _ = done.send(true);
+            });
+        } else {
+            let _ = done.send(false);
+        }
+        written
+    }
+
+    /// `closing`: the window fades out as the save starts (Done, Pin).
     fn commit_edit(
         &mut self,
+        closing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
@@ -433,7 +457,7 @@ impl ScreenshotEditorWindow {
         if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
             return;
         }
-        if let Some(native) = super::window::fade_handle(window) {
+        if closing && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
         self.pending_save().borrow_mut().flush();
@@ -760,7 +784,7 @@ impl ScreenshotEditorWindow {
         let Some(hook) = pin_hook(cx) else {
             return;
         };
-        self.commit_edit(window, cx, move |this, path, window, cx| {
+        self.commit_edit(true, window, cx, move |this, path, window, cx| {
             hook(path, cx);
             this.close_editor(window, cx);
         });

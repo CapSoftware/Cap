@@ -252,6 +252,9 @@ pub(crate) struct Stack {
     /// Whether the account has Pro, read when a card is hovered (its
     /// controls only show then): Get link takes the middle for Pro.
     pub pro: bool,
+    /// Cards whose capture an open editor is still writing (see
+    /// [`take_open_edits`]): a drag out of them waits for it.
+    committing: std::collections::HashSet<u64>,
     /// The hovered card's key row beside it, and the wait before it shows.
     key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
     key_row_pending: Option<Task<()>>,
@@ -562,6 +565,32 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// How often a card asks an open editor to write its edits before giving up,
+/// while a render or export holds the editor's output.
+const OPEN_EDIT_TRIES: usize = 10;
+
+/// An editor open on the capture at `bundle` writes the edits it shows into
+/// the capture first, so whatever the card hands on next (a link, a copy, a
+/// save, a drag) is the image as it is on screen, redactions and all. An
+/// error when the editor cannot write them, rather than handing on what it
+/// would hide.
+async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    for _ in 0..OPEN_EDIT_TRIES {
+        let Some(written) =
+            cx.update(|cx| crate::app_windows::save_open_screenshot_edits(bundle, cx))
+        else {
+            return Ok(());
+        };
+        if written.await == Ok(true) {
+            return Ok(());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+    }
+    Err(tr::screenshot_card::editor_busy().to_string())
+}
+
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
 /// capture took over; that one hands out the link.
@@ -570,6 +599,7 @@ async fn share_link(
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<String>, String> {
+    take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
     match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone())).await? {
         Shared::Link(link) => Ok(Some(link)),
@@ -1195,8 +1225,10 @@ pub fn edited(png: &Path, image: &Path, cx: &mut App) {
         if let Some(card) = stack.card_mut(id) {
             card.edited = (image != png).then(|| image.to_path_buf());
             card.edits += 1;
-            // A save from before the edit no longer matches what is shown.
+            // A save or a drag copy from before the edit no longer matches
+            // what is shown.
             card.saved_to = None;
+            card.drag_file = None;
         }
         stack.prepare_thumbnails(id, cx);
         cx.notify();
@@ -2473,6 +2505,7 @@ impl Stack {
             self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
             self.schedule_key_row(id, cx);
+            self.take_open_edits_for_drag(id, cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
             self.keys.release(cx);
@@ -2850,11 +2883,13 @@ impl Stack {
         let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        // Through the output settings: format, scale, border and sRGB.
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         let then = if keep { Then::Stay } else { Then::Close };
         let task = cx.spawn(async move |this, cx| {
-            let result = copied.await;
+            let result = match take_open_edits(&bundle, cx).await {
+                // Through the output settings: format, scale, border and sRGB.
+                Ok(()) => cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx)).await,
+                Err(error) => Err(error),
+            };
             this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
                 .ok();
         });
@@ -2981,15 +3016,20 @@ impl Stack {
         // Both through the output settings (format, scale, sRGB, border):
         // a chosen file keeps its place, the folder gets the export location
         // and file name.
-        let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
-            SaveTarget::File(file) => {
-                let saved = crate::screenshot_output::save_bundle_to(bundle, file, cx);
-                cx.spawn(async move |_, _| saved.await.map(Some))
-            }
-            SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
-        };
         let task = cx.spawn(async move |this, cx| {
-            let result = write.await;
+            let result = match take_open_edits(&bundle, cx).await {
+                Ok(()) => match target {
+                    SaveTarget::File(file) => {
+                        cx.update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                            .await
+                            .map(Some)
+                    }
+                    SaveTarget::Folder(_) => {
+                        cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx)).await
+                    }
+                },
+                Err(error) => Err(error),
+            };
             this.update(cx, |stack, cx| {
                 let result = match result {
                     // The name prompt was cancelled: nothing was saved.
@@ -3235,6 +3275,35 @@ impl Stack {
 
     /// The file a drag hands over, the picture that follows the pointer and
     /// that picture's size: 130 wide, at the capture's own shape.
+    /// Whether a drag out of the card must wait: an open editor is still
+    /// writing the capture's edits.
+    pub fn committing(&self, id: u64) -> bool {
+        self.committing.contains(&id)
+    }
+
+    /// Hovering a card readies it for a drag: an editor open on its capture
+    /// writes its edits now, so the file the drag hands over has them.
+    fn take_open_edits_for_drag(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return;
+        };
+        if self.committing.contains(&id) {
+            return;
+        }
+        self.committing.insert(id);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = take_open_edits(&bundle, cx).await {
+                tracing::warn!(error, "the open editor's edits were not written before a drag");
+            }
+            this.update(cx, |stack, cx| {
+                stack.committing.remove(&id);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
         const DRAG_WIDTH: f64 = 130.;
         let card = self.card(id)?;

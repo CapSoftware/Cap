@@ -4925,6 +4925,7 @@ uploading = "Wird hochgeladen …"
 nothing_to_restore = "Nichts zum Zurückholen"
 nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wiederherstellen gefunden."
 sign_in_to_upload = "Melden Sie sich an, um Screenshots hochzuladen"
+editor_busy = "Warten Sie, bis der Editor fertig ist, und versuchen Sie es dann erneut."
 
 [screenshot_card.menu]
 close = "Schließen"

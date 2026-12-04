@@ -4925,6 +4925,7 @@ uploading = "अपलोड हो रहा है…"
 nothing_to_restore = "वापस लाने के लिए कुछ नहीं"
 nothing_to_restore_body = "Cap को वापस लाने के लिए हाल ही में बंद किया गया कोई कैप्चर नहीं मिला।"
 sign_in_to_upload = "स्क्रीनशॉट अपलोड करने के लिए साइन इन करें"
+editor_busy = "एडिटर का काम पूरा होने दें, फिर दोबारा कोशिश करें।"
 
 [screenshot_card.menu]
 close = "बंद करें"

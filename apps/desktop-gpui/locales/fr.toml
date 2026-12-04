@@ -4925,6 +4925,7 @@ uploading = "Envoi en cours…"
 nothing_to_restore = "Rien à récupérer"
 nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée à restaurer."
 sign_in_to_upload = "Connectez-vous pour envoyer des captures d’écran"
+editor_busy = "Attendez que l’éditeur ait terminé, puis réessayez."
 
 [screenshot_card.menu]
 close = "Fermer"
