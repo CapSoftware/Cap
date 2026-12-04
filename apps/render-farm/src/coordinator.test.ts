@@ -701,7 +701,17 @@ describe("coordinator recovery", () => {
 		const h = harness();
 		const j = job();
 		h.jobs.set(j.id, j);
+		for (let index = 0; index < 3; index++) {
+			j.taskStats.push({ kind: "video", frames: 30, engineRenderMs: 1000 });
+		}
 		const original = videoState(j);
+		original.progress = {
+			frames: 15,
+			total: 30,
+			elapsedMs: 900,
+			at: 0,
+			advancedAt: Number.NEGATIVE_INFINITY,
+		};
 		await h.journalJob(j);
 		await h.dispatchedTask(j, original);
 		const hedge = videoState(j, true);
@@ -710,6 +720,27 @@ describe("coordinator recovery", () => {
 		h.requeue(hedge, "worker went away");
 		expect(hedge.state).toBe("done");
 		expect(h.queue).toHaveLength(0);
+		expect(original.duplicated).toBe(false);
+
+		const replacement = h.straggler();
+		expect(replacement?.task.taskId).toBe(hedge.task.taskId);
+		expect(replacement?.attempts).toBe(hedge.attempts);
+		expect(original.duplicated).toBe(true);
+		if (!replacement) throw new Error("expected replacement hedge");
+		replacement.attempts++;
+		replacement.state = "running";
+		replacement.worker = "worker-c";
+		const replacementTask = await h.dispatchedTask(j, replacement);
+		expect(
+			replacementTask.kind === "video" && replacementTask.upload.firstPart,
+		).toBe(23);
+
+		h.requeue(replacement, "worker went away");
+		expect(original.duplicated).toBe(false);
+		const chunk = j.chunks[0];
+		if (!chunk) throw new Error("missing chunk");
+		chunk.dispatches = recovery.PART_RANGES - 1;
+		expect(h.straggler()).toBeUndefined();
 
 		h.jobs.clear();
 		h.queue.length = 0;
@@ -719,7 +750,7 @@ describe("coordinator recovery", () => {
 			original.task.taskId,
 		]);
 		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("queued");
-		await h.fetch(heartbeat("worker-b", hedge.task.taskId, 1));
+		await h.fetch(heartbeat("worker-c", hedge.task.taskId, 2));
 		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("running");
 	});
 
