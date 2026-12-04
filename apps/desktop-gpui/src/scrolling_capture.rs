@@ -884,7 +884,8 @@ fn run_capture(
                 .started
                 .map_or(0, |started| started.elapsed().as_millis());
             let why = stitcher.take_trace().unwrap_or_default();
-            let _ = writeln!(trace, "{at} {step:?} {why}");
+            let ms = stitched.as_secs_f32() * 1000.;
+            let _ = writeln!(trace, "{at} {step:?} {why} stitch_ms={ms:.2}");
         }
         timings.frames += 1;
         match step {

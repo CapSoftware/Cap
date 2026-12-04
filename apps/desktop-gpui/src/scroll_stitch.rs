@@ -495,6 +495,10 @@ struct Canvas {
     /// frame the capture started from.
     below_changed: Vec<u32>,
     above_changed: Vec<u32>,
+    /// Each line's hash as stitched, so a frame showing the same line costs
+    /// one compare.
+    below_hash: Vec<u64>,
+    above_hash: Vec<u64>,
     anchor: i64,
 }
 
@@ -506,6 +510,8 @@ impl Canvas {
             above: Vec::new(),
             below_changed: Vec::new(),
             above_changed: Vec::new(),
+            below_hash: Vec::new(),
+            above_hash: Vec::new(),
             anchor,
         }
     }
@@ -529,53 +535,54 @@ impl Canvas {
     fn truncate(&mut self, (below, above): (usize, usize)) {
         self.below.truncate(below * self.line_bytes);
         self.below_changed.truncate(below);
+        self.below_hash.truncate(below);
         self.above.truncate(above * self.line_bytes);
         self.above_changed.truncate(above);
+        self.above_hash.truncate(above);
     }
 
     fn push_below(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.below, line);
         self.below_changed.push(changed);
+        self.below_hash.push(hash_line(line));
     }
 
     fn push_above(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.above, line);
         self.above_changed.push(changed);
+        self.above_hash.push(hash_line(line));
     }
 
     /// Rewrites the line at content position `at` with a placed frame's
     /// version: a browser can draw what scrolled in (a blank tile, a
     /// placeholder) at any time while it is in view, and the drawn version
     /// must win.
-    fn refresh(&mut self, at: i64, line: &[u8], followed: u32) -> bool {
-        let (pixels, changes, index) = if at >= self.anchor {
+    fn refresh(&mut self, at: i64, line: &[u8], hash: u64, followed: u32) -> bool {
+        let (pixels, changes, hashes, index) = if at >= self.anchor {
             (
                 &mut self.below,
                 &mut self.below_changed,
+                &mut self.below_hash,
                 (at - self.anchor) as usize,
             )
         } else {
             (
                 &mut self.above,
                 &mut self.above_changed,
+                &mut self.above_hash,
                 (self.anchor - 1 - at) as usize,
             )
         };
-        if index >= changes.len() {
+        if hashes.get(index).is_none_or(|stored| *stored == hash) {
             return false;
         }
+        hashes[index] = hash;
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
-        let mut changed = false;
         for (to, from) in out.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
-            if to != &from[..3] {
-                to.copy_from_slice(&from[..3]);
-                changed = true;
-            }
+            to.copy_from_slice(&from[..3]);
         }
-        if changed {
-            changes[index] = followed;
-        }
-        changed
+        changes[index] = followed;
+        true
     }
 
     /// Line `index` (top to bottom) has not changed for [`SETTLE_FRAMES`]
@@ -756,7 +763,7 @@ impl Stitcher {
         let lines = frame.height as usize;
         let (top, bottom) = fixed_bands(prev_signature, &signature);
         if top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES {
-            self.refresh_still(&frame);
+            self.refresh_still(&frame, &signature.hashes);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -799,7 +806,7 @@ impl Stitcher {
             return Step::Lost;
         };
         if shift == 0 {
-            self.refresh_still(&frame);
+            self.refresh_still(&frame, &signature.hashes);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -824,7 +831,7 @@ impl Stitcher {
         self.last_shift = shift;
         self.position += shift as i64;
 
-        self.refresh(&frame, header, lines - footer);
+        self.refresh(&frame, &signature.hashes, header, lines - footer);
         let added = self.extend(&frame, header, lines - footer);
         let end = lines - footer;
         let new_lines = if shift > 0 {
@@ -867,7 +874,7 @@ impl Stitcher {
         }
     }
 
-    fn refresh(&mut self, frame: &Frame, start: usize, end: usize) {
+    fn refresh(&mut self, frame: &Frame, hashes: &[u64], start: usize, end: usize) {
         let followed = self.followed + 1;
         let position = self.position;
         let Some(canvas) = self.canvas.as_mut() else {
@@ -876,17 +883,17 @@ impl Stitcher {
         let (top, bottom) = (canvas.top(), canvas.bottom());
         for i in start..end {
             let at = position + i as i64;
-            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), followed) {
+            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), hashes[i], followed) {
                 self.repaired = true;
                 self.repainted = true;
             }
         }
     }
 
-    fn refresh_still(&mut self, frame: &Frame) {
+    fn refresh_still(&mut self, frame: &Frame, hashes: &[u64]) {
         if let Some((header, footer)) = self.bands {
             let end = (frame.height as usize).saturating_sub(footer);
-            self.refresh(frame, header.min(end), end);
+            self.refresh(frame, hashes, header.min(end), end);
         }
     }
 
