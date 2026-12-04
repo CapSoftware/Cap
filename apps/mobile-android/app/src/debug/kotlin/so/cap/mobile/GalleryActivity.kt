@@ -181,7 +181,11 @@ enum class GallerySection(
         { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
     ),
     ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
-    StudioRoot("Studio editor", true, { StudioEditorSample(null, prepare = { model -> model.seek(6.0) }) }),
+    StudioRoot(
+        "Studio editor",
+        true,
+        { StudioEditorSample(null, prepare = { model -> model.seek(6.0) }) },
+    ),
     StudioBackground(
         "Studio editor, background",
         true,

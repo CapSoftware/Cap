@@ -5,7 +5,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -267,20 +266,26 @@ fun ScreenshotShareSample() {
 
 @Composable
 fun StudioExportSample(progress: Float?) {
-    StudioEditorSample(null, prepareExport = { exports ->
-        exports.open()
-        if (progress != null) {
-            exports.start { StudioExportHandle {} }
-            exports.progressed(progress)
-        }
-    })
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            if (progress != null) {
+                exports.start { StudioExportHandle {} }
+                exports.progressed(progress)
+            }
+        },
+    )
 }
 
 @Composable
 fun StudioDoneSample() {
-    StudioEditorSample(null, prepareExport = { exports ->
-        exports.open()
-        exports.start { StudioExportHandle {} }
-        exports.finished(File("walkthrough.mp4"))
-    })
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            exports.start { StudioExportHandle {} }
+            exports.finished(File("walkthrough.mp4"))
+        },
+    )
 }
