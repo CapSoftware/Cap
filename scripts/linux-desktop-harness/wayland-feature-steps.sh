@@ -245,8 +245,11 @@ if want timer && [[ $kde == no ]]; then
       note "timer capture centre: $centre"
       result timer_click_reached_window "$([[ $centre == "0,204,0" ]] && echo yes || echo "no ($centre)")"
       result timer_window_saw_click "$(grep -c 'target window clicked' "$out/target-window.log")"
-      result timer_cap_pointer "buttons=$(grep -ac 'wl_pointer[@#][0-9]*\.button(' "$log") enters=$(grep -ac 'wl_pointer[@#][0-9]*\.enter(' "$log") leaves=$(grep -ac 'wl_pointer[@#][0-9]*\.leave(' "$log") regions=$(grep -ac 'set_input_region(' "$log")"
-      grep -a 'wl_pointer[@#][0-9]*\.\(button\|enter\|leave\)(\|set_input_region(\|click-through set\|self-timer fired' "$log" | cut -c1-160 >"$out/timer-pointer.log"
+      # Cap sends its stderr, where the protocol trace goes, to its profile.
+      trace="$profile/logs/cap-gpui.log.stderr"
+      cp "$trace" "$out/timer-trace.log" 2>/dev/null
+      result timer_cap_pointer "buttons=$(grep -ac 'wl_pointer[@#][0-9]*\.button(' "$trace") enters=$(grep -ac 'wl_pointer[@#][0-9]*\.enter(' "$trace") leaves=$(grep -ac 'wl_pointer[@#][0-9]*\.leave(' "$trace") regions=$(grep -ac 'set_input_region(' "$trace")"
+      grep -a 'wl_pointer[@#][0-9]*\.\(button\|enter\|leave\)(\|set_input_region(\|wl_region[@#][0-9]*\.add(' "$trace" | cut -c1-200 >"$out/timer-pointer.log"
       note "timer target log: $(tr '\n' ' ' <"$out/target-window.log")"
       cp "$out/target-window.log" "$out/target-timer.log"
     else
