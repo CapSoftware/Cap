@@ -1,17 +1,9 @@
-//! One frame of an export as an image.
-//!
-//! The frame goes through the export's own render loop,
-//! [`cap_rendering::render_video_to_channel`], limited to a single frame, so
-//! the background, cursor, zoom, camera and captions match what an export
-//! writes for that frame.
-
 use cap_project::XY;
 use cap_rendering::{FrameWindows, RenderSegment, RenderedFrame};
 use image::RgbaImage;
 
 use crate::{ExportError, ExporterBase};
 
-/// The export frame a playhead time falls in.
 pub fn frame_at(time: f64, fps: u32, total_frames: u32) -> u32 {
     if total_frames == 0 || fps == 0 || !time.is_finite() {
         return 0;
@@ -27,7 +19,6 @@ pub fn frame_at(time: f64, fps: u32, total_frames: u32) -> u32 {
 }
 
 impl ExporterBase {
-    /// Renders export frame `frame_number` at `fps` and `resolution_base`.
     pub async fn render_still(
         &self,
         frame_number: u32,
@@ -60,14 +51,18 @@ impl ExporterBase {
             resolution_base,
             &self.recordings,
             Some(FrameWindows::new(
-                std::iter::once(frame_number..frame_number + 1).collect(),
+                std::iter::once(
+                    frame_number - crate::mp4::turbo::preroll_frames(fps, frame_number)
+                        ..frame_number + 1,
+                )
+                .collect(),
             )),
             true,
         );
         let receive = async {
             let mut still = None;
-            while let Some((frame, _)) = rx.recv().await {
-                if still.is_none() {
+            while let Some((frame, number)) = rx.recv().await {
+                if number == frame_number {
                     still = Some(frame);
                 }
             }
@@ -80,7 +75,6 @@ impl ExporterBase {
     }
 }
 
-/// The frame's pixels without the row padding the GPU readback adds.
 pub fn rgba_image(frame: &RenderedFrame) -> Result<RgbaImage, ExportError> {
     let width = frame.width as usize;
     let height = frame.height as usize;
