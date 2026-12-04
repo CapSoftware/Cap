@@ -33,7 +33,6 @@
     <string name="cap_open_in_browser">Open in browser</string>
     <string name="cap_over_share_limit">This Cap is over its free plan limit.</string>
     <string name="cap_over_share_limit_owner">This Cap is over your plan\'s monthly share limit.</string>
-    <string name="cap_owner_fallback">Cap user</string>
     <string name="cap_password_label">Password</string>
     <string name="cap_password_message">Enter the password the owner shared with you to watch it.</string>
     <string name="cap_password_title">This Cap is password protected</string>

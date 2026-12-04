@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -225,40 +226,43 @@ private fun LoadedContent(
     ) {
         FullscreenPlayer(player, detail.cap.title, chapters, model.captions)
     }
-    Column(Modifier.fillMaxSize()) {
-        PlayerStage(model, player, detail, Modifier.fillMaxWidth())
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val showsTimeline =
             player != null &&
                 !model.playbackFailed &&
                 !detail.viewer.isScreenshot &&
                 !detail.viewer.overShareLimit &&
                 (player.duration ?: 0.0) > 0
-        if (player != null && showsTimeline) {
-            PlaybackChrome(player, chapters)
-        }
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    try {
-                        model.refresh().join()
-                    } finally {
-                        isRefreshing = false
+        val stageHeight = capPlayerStageHeight(maxWidth, maxHeight, showsTimeline)
+        Column(Modifier.fillMaxSize()) {
+            PlayerStage(model, player, detail, Modifier.fillMaxWidth(), stageHeight)
+            if (player != null && showsTimeline) {
+                PlaybackChrome(player, chapters)
+            }
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        try {
+                            model.refresh().join()
+                        } finally {
+                            isRefreshing = false
+                        }
                     }
-                }
-            },
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        ) {
-            Column(
-                modifier =
-                    Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = CapTheme.pageMargin)
-                        .padding(top = 10.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
-                CapHeader(detail, owned)
+                Column(
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = CapTheme.pageMargin)
+                            .padding(top = 10.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    CapHeader(detail, owned)
+                }
             }
         }
     }
@@ -333,9 +337,10 @@ private fun PlayerStage(
     player: CapPlayer?,
     detail: CapDetail,
     modifier: Modifier = Modifier,
+    heightLimit: Dp = 360.dp,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().background(CapTheme.colors.dialFace)) {
-        val stageHeight = (maxWidth * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
+        val stageHeight = (maxWidth * STAGE_HEIGHT_RATIO).coerceAtMost(heightLimit)
         Box(
             modifier = Modifier.fillMaxWidth().height(stageHeight),
             contentAlignment = Alignment.Center,
@@ -383,6 +388,19 @@ private fun PlayerStage(
 }
 
 private val STAGE_HEIGHT_RATIO = 360f / 412f
+
+internal fun capPlayerStageHeight(
+    width: Dp,
+    availableHeight: Dp,
+    showsPlaybackChrome: Boolean,
+): Dp {
+    val designed = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
+    val reserved = MINIMUM_DETAIL_HEIGHT + if (showsPlaybackChrome) PLAYBACK_CHROME_HEIGHT else 0.dp
+    return minOf(designed, (availableHeight - reserved).coerceAtLeast(0.dp))
+}
+
+private val MINIMUM_DETAIL_HEIGHT = 96.dp
+private val PLAYBACK_CHROME_HEIGHT = 92.dp
 
 @Composable
 internal fun StageNotice(@DrawableRes icon: Int, text: String) {
