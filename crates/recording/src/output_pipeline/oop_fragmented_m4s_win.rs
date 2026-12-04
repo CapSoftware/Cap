@@ -16,6 +16,7 @@ use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::h264_packet::EncodePacketError;
 use cap_enc_ffmpeg::segmented_stream::{DiskSpaceCallback, SegmentCompletedEvent};
 use cap_media_info::{AudioInfo, VideoInfo};
+use std::error::Error;
 use std::{
     path::PathBuf,
     sync::{
@@ -439,9 +440,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 );
                                 tracker.flush_pending_segments();
                                 tracker.finalize(normalized_ts);
-                                Err(anyhow!(
-                                    "Windows OOP subprocess respawn exhausted after {attempts} attempts"
-                                ))
+                                Err(SubprocessRespawnExhausted { attempts }.into())
                             }
                             Err(EncodePacketError::Encode(e)) => {
                                 let err_str = format!("{e:?}");
@@ -517,6 +516,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                             {
                                 let discarded = readback.note_failed_final_submit();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
+                                if is_respawn_exhausted(&e) {
+                                    return Err(e);
+                                }
                             }
                             let drain_start = std::time::Instant::now();
                             let drain_timeout = Duration::from_millis(500);
@@ -636,6 +638,31 @@ impl WindowsOOPFragmentedM4SMuxer {
         );
         Ok(())
     }
+}
+
+#[derive(Debug)]
+struct SubprocessRespawnExhausted {
+    attempts: u32,
+}
+
+impl std::fmt::Display for SubprocessRespawnExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Windows OOP subprocess respawn exhausted after {} attempts",
+            self.attempts
+        )
+    }
+}
+
+impl std::error::Error for SubprocessRespawnExhausted {}
+
+fn is_respawn_exhausted(error: &anyhow::Error) -> bool {
+    error.chain().any(|source| {
+        source
+            .downcast_ref::<SubprocessRespawnExhausted>()
+            .is_some()
+    })
 }
 
 fn wire_codec_for(codec: &str) -> String {

@@ -277,7 +277,7 @@ impl StagingTexturePool {
         width: u32,
         height: u32,
         pixel_format: PixelFormat,
-    ) -> windows::core::Result<FrameBuffer> {
+    ) -> windows::core::Result<MappedReadback> {
         let mut mapped_resource = D3D11_MAPPED_SUBRESOURCE::default();
         if let Err(error) = unsafe {
             context.Map(
@@ -293,7 +293,7 @@ impl StagingTexturePool {
         }
         self.mark_mapped(acquired.slot);
         let len = (u64::from(height) * u64::from(mapped_resource.RowPitch)) as usize;
-        Ok(FrameBuffer {
+        Ok(MappedReadback {
             data: mapped_resource.pData.cast(),
             len,
             width,
@@ -1132,22 +1132,41 @@ impl Frame {
         self.staging_pool.multithread_protected
     }
 
-    /// Copy and map on the calling thread, and unmap when the buffer is
-    /// dropped. That is the synchronous path from main. Overlap does not use
-    /// this function.
-    pub fn as_buffer(&self) -> windows::core::Result<FrameBuffer> {
+    /// Copy and map on the calling thread. The buffer borrows this frame, as
+    /// on main, and unmaps when that borrow ends.
+    pub fn as_buffer(&self) -> windows::core::Result<FrameBuffer<'_>> {
         let acquired = self.staging_pool.acquire(self.width, self.height)?;
         unsafe {
             self.d3d_context
                 .CopyResource(&acquired.texture, &self.texture);
         }
-        self.staging_pool.map_acquired(
-            acquired,
-            &self.d3d_context,
-            self.width,
-            self.height,
-            self.pixel_format,
-        )
+        let mut mapped_resource = D3D11_MAPPED_SUBRESOURCE::default();
+        if let Err(error) = unsafe {
+            self.d3d_context.Map(
+                &acquired.texture,
+                0,
+                D3D11_MAP_READ,
+                0,
+                Some(&mut mapped_resource),
+            )
+        } {
+            self.staging_pool.release(acquired.slot);
+            return Err(error);
+        }
+        self.staging_pool.mark_mapped(acquired.slot);
+        let len = (u64::from(self.height) * u64::from(mapped_resource.RowPitch)) as usize;
+        let data = unsafe { std::slice::from_raw_parts(mapped_resource.pData.cast(), len) };
+        Ok(FrameBuffer {
+            data,
+            width: self.width,
+            height: self.height,
+            stride: mapped_resource.RowPitch,
+            pixel_format: self.pixel_format,
+            staging_texture: acquired.texture,
+            d3d_context: self.d3d_context.clone(),
+            staging_pool: Arc::clone(&self.staging_pool),
+            slot: acquired.slot,
+        })
     }
 
     /// Queue `CopyResource` and return the unmapped ticket.
@@ -1173,6 +1192,7 @@ impl Frame {
             staging_pool: Arc::clone(&self.staging_pool),
             acquired: Some(acquired),
             source: Some(self),
+            _send_only_when_protected: std::marker::PhantomData,
         }))
     }
 }
@@ -1190,10 +1210,15 @@ pub struct StagingCopy {
     staging_pool: Arc<StagingTexturePool>,
     acquired: Option<AcquiredStaging>,
     source: Option<Frame>,
+    _send_only_when_protected: std::marker::PhantomData<*const u8>,
 }
 
+// This ticket is built only after the immediate context confirmed multithread
+// protection. It is the overlapped path's copy, shared with the capture callback.
+unsafe impl Send for StagingCopy {}
+
 impl StagingCopy {
-    pub fn map(mut self) -> windows::core::Result<FrameBuffer> {
+    pub fn map(mut self) -> windows::core::Result<MappedReadback> {
         let acquired = self
             .acquired
             .take()
@@ -1235,7 +1260,50 @@ impl Drop for StagingCopy {
     }
 }
 
-pub struct FrameBuffer {
+pub struct FrameBuffer<'a> {
+    data: &'a [u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    pixel_format: PixelFormat,
+    staging_texture: ID3D11Texture2D,
+    d3d_context: ID3D11DeviceContext,
+    staging_pool: Arc<StagingTexturePool>,
+    slot: Option<usize>,
+}
+
+impl Drop for FrameBuffer<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.d3d_context.Unmap(&self.staging_texture, 0);
+        }
+        self.staging_pool.release(self.slot);
+    }
+}
+
+impl FrameBuffer<'_> {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn stride(&self) -> u32 {
+        self.stride
+    }
+
+    pub fn data(&self) -> &[u8] {
+        self.data
+    }
+
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.pixel_format
+    }
+}
+
+pub struct MappedReadback {
     data: *const u8,
     len: usize,
     width: u32,
@@ -1248,12 +1316,7 @@ pub struct FrameBuffer {
     slot: Option<usize>,
 }
 
-// `Send` is for the overlapped ticket this branch maps on the encoder thread,
-// and only after the immediate context confirmed multithread protection.
-// `as_buffer` still maps and unmaps on the caller, as on main.
-unsafe impl Send for FrameBuffer {}
-
-impl Drop for FrameBuffer {
+impl Drop for MappedReadback {
     fn drop(&mut self) {
         unsafe {
             self.d3d_context.Unmap(&self.staging_texture, 0);
@@ -1262,7 +1325,7 @@ impl Drop for FrameBuffer {
     }
 }
 
-impl FrameBuffer {
+impl MappedReadback {
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -1340,7 +1403,7 @@ mod staging_pool_tests {
         texture.ok_or_else(windows::core::Error::from_win32)
     }
 
-    fn assert_byte(buffer: &FrameBuffer, byte: u8) {
+    fn assert_byte(buffer: &MappedReadback, byte: u8) {
         let row = buffer.width() as usize * 4;
         let stride = buffer.stride() as usize;
         let data = buffer.data();

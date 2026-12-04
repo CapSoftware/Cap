@@ -19,6 +19,7 @@ use cap_enc_ffmpeg::segmented_stream::{
 use cap_media_info::{AudioInfo, Pixel, VideoInfo};
 use std::{
     cell::{Cell, RefCell},
+    error::Error,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -31,6 +32,23 @@ use std::{
 use tracing::*;
 
 const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
+
+#[derive(Debug)]
+struct EncoderMutexPoisoned;
+
+impl std::fmt::Display for EncoderMutexPoisoned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Encoder mutex poisoned - all subsequent frames would be lost")
+    }
+}
+
+impl std::error::Error for EncoderMutexPoisoned {}
+
+fn is_encoder_mutex_poisoned(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|source| source.downcast_ref::<EncoderMutexPoisoned>().is_some())
+}
 
 fn get_muxer_buffer_size() -> usize {
     std::env::var("CAP_MUXER_BUFFER_SIZE")
@@ -587,11 +605,7 @@ impl WindowsFragmentedM4SMuxer {
                                 "screen",
                             )
                         }
-                        Err(_) => {
-                            return Err(anyhow!(
-                                "Encoder mutex poisoned - all subsequent frames would be lost"
-                            ));
-                        }
+                        Err(_) => return Err(EncoderMutexPoisoned.into()),
                     };
 
                     let encode_elapsed_ms = encode_start.elapsed().as_millis();
@@ -672,6 +686,13 @@ impl WindowsFragmentedM4SMuxer {
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
                                 let discarded = readback.note_failed_final_submit();
+                                if is_encoder_mutex_poisoned(&e) {
+                                    error!(
+                                        discarded,
+                                        "Encoder mutex poisoned - encoder thread likely panicked, stopping"
+                                    );
+                                    return Err(e);
+                                }
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
                             let mut drained = 0u64;
