@@ -69,6 +69,7 @@ fun FolderScreen(
                     onOpenFolder = {},
                     onOpenCap = onOpenCap,
                     onAdd = onAdd,
+                    showsLibraryChrome = false,
                 )
             }
         }
