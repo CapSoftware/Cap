@@ -194,7 +194,7 @@ private fun MetricPicker(metric: TrendMetric, onSelect: (TrendMetric) -> Unit) {
             Text(stringResource(metric.title))
             Spacer(Modifier.width(4.dp))
             Icon(
-                painterResource(R.drawable.ic_unfold_more),
+                painterResource(R.drawable.ic_cap_chevron_down),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
