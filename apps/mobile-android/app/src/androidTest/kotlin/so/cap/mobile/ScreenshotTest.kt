@@ -14,6 +14,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.Display
 import android.view.Surface
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
@@ -135,17 +137,80 @@ class ScreenshotTest {
         }
         compose.onNode(hasTestTag("screenshot-done")).performClick()
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Upload to Cap")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         val export =
             File(app.cacheDir, "exports/screenshots/${folder.name}").walk().single { it.isFile }
         val rendered = checkNotNull(BitmapFactory.decodeFile(export.path))
         assertTrue(rendered.width > source.width && rendered.height > source.height)
-        compose.onNode(hasText("Upload to Cap")).performClick()
+        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
         compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         assertTrue(created, "image/jpeg" in created)
+        compose.waitUntil(UPLOAD_MILLIS) {
+            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text ==
+                "https://cap.so/s/cap_rec"
+        }
+    }
+
+    @Test
+    fun theDesignedEditingFlowStylesMovesAndSharesAnArrow() {
+        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        acceptCaptureConsent()
+        awaitCapture()
+        returnToCap()
+        awaitEditor()
+        val id = checkNotNull(shots.listFiles()).single().name
+
+        compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
+        compose.onNode(hasTestTag("screenshot-canvas")).performTouchInput {
+            down(Offset(width * 0.2f, height * 0.25f))
+            moveTo(Offset(width * 0.7f, height * 0.5f))
+            up()
+        }
+        compose.onNode(hasContentDescription("Orange")).performClick()
+        compose.onNode(hasTestTag("screenshot-width-slider")).performTouchInput {
+            down(Offset(width * 0.3f, height * 0.85f))
+            moveTo(Offset(width * 0.8f, height * 0.85f))
+            up()
+        }
+        compose.onNode(hasText("20")).assertExists()
+        compose.onNode(hasTestTag("screenshot-canvas")).performTouchInput {
+            down(Offset(width * 0.45f, height * 0.38f))
+            moveTo(Offset(width * 0.55f, height * 0.5f))
+            up()
+        }
+        device.pressBack()
+
+        compose.onNode(hasTestTag("screenshot-tool-row")).performTouchInput {
+            down(Offset(width * 0.9f, height / 2f))
+            moveTo(Offset(width * 0.1f, height / 2f))
+            up()
+        }
+        compose.onNode(hasTestTag("screenshot-tool-style")).performClick()
+        compose.onNode(hasContentDescription("Dusk")).performClick()
+        device.pressBack()
+
+        compose.onNode(hasTestTag("screenshot-done")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Upload to Cap and copy the link"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+        compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
+
+        val project = checkNotNull(app.services.screenshotProjects.load(id))
+        val arrow = checkNotNull(project.annotations.singleOrNull())
+        assertEquals(AnnotationType.ARROW, arrow.type)
+        assertEquals(Rgb(0xFF, 0x8A, 0x00), arrow.strokeColor)
+        assertTrue(arrow.strokeWidth > 10.0)
+        assertEquals(BackgroundSource.Wallpaper("design/dusk"), project.background.source)
     }
 
     @Test
@@ -265,9 +330,9 @@ class ScreenshotTest {
         awaitEditor()
         compose.onNode(hasTestTag("screenshot-done")).performClick()
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Copy")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("Copy image")).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(hasText("Copy")).performClick()
+        compose.onNode(hasText("Copy image")).performClick()
         val exports = File(app.cacheDir, "exports/screenshots")
         val export = exports.walk().single { it.isFile }
         val shared = FileProvider.getUriForFile(app, app.packageName + ".files", export)

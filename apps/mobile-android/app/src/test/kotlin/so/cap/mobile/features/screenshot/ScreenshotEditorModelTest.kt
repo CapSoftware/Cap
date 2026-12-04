@@ -8,6 +8,7 @@ import org.junit.Test
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.MaskType
+import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.ScreenshotRect
 import so.cap.kit.Screenshots
@@ -228,6 +229,66 @@ class ScreenshotEditorModelTest {
 
         assertEquals(listOf("a1"), model.project.annotations.map { it.id })
         assertNull(model.selected)
+    }
+
+    @Test
+    fun arrowsStartBlueAndOfferTheDesignedSwatches() {
+        assertEquals(Rgb(0x47, 0x85, 0xFF), Screenshots.DEFAULT_COLOR)
+        assertEquals(
+            listOf(
+                Rgb(0x47, 0x85, 0xFF),
+                Rgb(0x2E, 0xB4, 0xFF),
+                Rgb(0xFF, 0xD6, 0x0A),
+                Rgb(0xFF, 0x8A, 0x00),
+                Rgb(0x30, 0xA4, 0x6C),
+                Rgb(0xFF, 0xFF, 0xFF),
+                Rgb(0x11, 0x11, 0x11),
+            ),
+            Screenshots.COLORS,
+        )
+    }
+
+    @Test
+    fun anArrowHandleResizesItsOwnEnd() {
+        model.choose(ScreenshotEditorModel.Tool.ARROW)
+        stroke(AnnotationPoint(100.0, 100.0), AnnotationPoint(300.0, 250.0))
+
+        model.press(AnnotationPoint(300.0, 250.0), SLOP)
+        model.drag(AnnotationPoint(340.0, 280.0))
+        model.release()
+
+        val arrow = model.project.annotations.single()
+        assertEquals(100.0, arrow.x, 0.0)
+        assertEquals(100.0, arrow.y, 0.0)
+        assertEquals(240.0, arrow.width, 0.0)
+        assertEquals(180.0, arrow.height, 0.0)
+    }
+
+    @Test
+    fun draggingInsideASelectedArrowMovesIt() {
+        model.choose(ScreenshotEditorModel.Tool.ARROW)
+        stroke(AnnotationPoint(100.0, 100.0), AnnotationPoint(300.0, 250.0))
+
+        model.press(AnnotationPoint(200.0, 175.0), SLOP)
+        model.drag(AnnotationPoint(230.0, 205.0))
+        model.release()
+
+        val arrow = model.project.annotations.single()
+        assertEquals(130.0, arrow.x, 0.0)
+        assertEquals(130.0, arrow.y, 0.0)
+        assertEquals(200.0, arrow.width, 0.0)
+        assertEquals(150.0, arrow.height, 0.0)
+    }
+
+    @Test
+    fun choosingAToolOpensItsPanelAndDoneClosesIt() {
+        model.choose(ScreenshotEditorModel.Tool.ARROW)
+
+        assertEquals(ScreenshotEditorModel.Tool.ARROW, model.panel)
+
+        model.closePanel()
+
+        assertNull(model.panel)
     }
 
     private companion object {
