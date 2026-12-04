@@ -48,7 +48,9 @@ class RecordingCoordinatorTest {
             """"${it.value}":{"type":"put","url":"$origin/storage/${it.value}","headers":{}}"""
         }
 
-    private fun coordinator(): RecordingCoordinator {
+    private fun coordinator(
+        completion: () -> Reply = { json("{}", status = 403) }
+    ): RecordingCoordinator {
         val started = ApiServer { request ->
             when {
                 request.method == "POST" && request.path == "/api/mobile/recordings" ->
@@ -56,7 +58,7 @@ class RecordingCoordinatorTest {
                 request.path.endsWith("/segments/targets") ->
                     json("""{"uploads":{${targets(request.body)}}}""")
                 request.method == "PUT" -> Reply(200)
-                request.path.endsWith("/complete") -> json("{}", status = 403)
+                request.path.endsWith("/complete") -> completion()
                 request.method == "DELETE" -> {
                     deleted.complete(request.path)
                     json("{}")
@@ -141,11 +143,10 @@ class RecordingCoordinatorTest {
 
     @Test
     fun aStoppedRecordingsUploadIsFedToTheUploadNotification() {
-        val coordinator = coordinator()
+        val heldCompletion = HeldReply(json("{}", status = 403))
+        val coordinator = coordinator(completion = { heldCompletion.answer() })
         val job = job()
         coordinator.recordings.begin(job)
-        coordinator.cameraRecordingStopped(job.id)
-        runBlocking { copied.await() }
         for (segment in
             listOf(
                 RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
@@ -156,6 +157,9 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        heldCompletion.release.complete(Unit)
 
         val updates = runBlocking {
             coordinator
