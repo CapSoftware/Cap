@@ -36,6 +36,7 @@ import {
 	syncCustomerUsEin,
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
+import { parseCheckoutSource } from "@/lib/checkout/plans";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -814,6 +815,9 @@ export const POST = async (req: Request) => {
 
 				const isFirstPurchase = !dbUser.stripeSubscriptionId;
 				const isGuestCheckout = session.metadata?.guestCheckout === "true";
+				const checkoutSource = parseCheckoutSource(
+					session.metadata?.checkoutSource,
+				);
 				trackServerEvent(dbUser.id, "purchase_completed", {
 					subscription_id: subscription.id,
 					subscription_status: subscription.status,
@@ -829,6 +833,7 @@ export const POST = async (req: Request) => {
 							: "unknown",
 					is_first_purchase: isFirstPurchase,
 					is_guest_checkout: isGuestCheckout,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 					// Joins guest funnels: guest_checkout_started fires on a throwaway
 					// guest-<session id> profile, so this is the only shared key.
 					session_id: session.id,
