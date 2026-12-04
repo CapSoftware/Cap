@@ -24,7 +24,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -132,18 +131,11 @@ private fun StudioSession(
     LaunchedEffect(speech) { speech.follow() }
     val modelStatus by speechModels.status.collectAsState(SpeechModelStatus.Absent)
     val words = speech.analysis?.transcript?.words
+    val captionTimeline = model.project.timeline
     val captionTrack =
-        remember(words, model.project.timeline) {
-            words?.takeIf { it.isNotEmpty() }?.let { CaptionTrack(it, model.project.timeline) }
+        remember(words, captionTimeline.sourceDuration, captionTimeline.clips) {
+            words?.takeIf { it.isNotEmpty() }?.let { CaptionTrack(it, captionTimeline) }
         }
-    var reviewing by remember { mutableStateOf(false) }
-    var tidyAfterAnalysis by remember { mutableStateOf(false) }
-    LaunchedEffect(speech.state, speech.analysis) {
-        if (tidyAfterAnalysis && !speech.working) {
-            tidyAfterAnalysis = false
-            reviewing = speech.analysis != null
-        }
-    }
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {
         EditorPreview(
@@ -278,21 +270,47 @@ private fun StudioSession(
                 state = speech.state,
                 modelStatus = modelStatus,
                 modelBytes = speechModels.model.bytes,
-                findsFillers =
-                    speech.analysis?.transcript?.let { SpeechCatalogue.findsFillers(it.model) }
-                        ?: speechModels.findsFillers,
                 onTranscribe = speech::analyse,
                 onCancel = speech::cancel,
                 onDownloadModel = { scope.launch { speechModels.download() } },
                 onUseMobileData = { speechModels.allowMobileData(true) },
-                onTidy = {
-                    if (speech.analysis == null) {
-                        tidyAfterAnalysis = true
-                        speech.analyse()
-                    } else {
-                        reviewing = true
+                modifier = modifier,
+            )
+        },
+        cleanup = { modifier ->
+            val analysis = speech.analysis
+            val cutTimeline = model.timeline
+            val cuts =
+                remember(analysis, cutTimeline.sourceDuration, cutTimeline.clips) {
+                    analysis?.let {
+                        CutList.build(
+                            cutTimeline,
+                            it.silences,
+                            it.transcript
+                                ?.takeIf { transcript ->
+                                    SpeechCatalogue.findsFillers(transcript.model)
+                                }
+                                ?.words
+                                .orEmpty(),
+                            removeFillers = true,
+                        )
                     }
-                },
+                }
+            CleanupPanel(
+                cuts = cuts,
+                fillersUnavailable =
+                    analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
+                        ?: !speechModels.findsFillers,
+                state = speech.state,
+                modelStatus = modelStatus,
+                modelBytes = speechModels.model.bytes,
+                onTranscribe = speech::analyse,
+                onCancel = speech::cancel,
+                onDownloadModel = { scope.launch { speechModels.download() } },
+                onUseMobileData = { speechModels.allowMobileData(true) },
+                onSeek = { model.seekSource(it) },
+                onApply = model::applyCuts,
+                onClose = model::closePanel,
                 modifier = modifier,
             )
         },
@@ -309,45 +327,6 @@ private fun StudioSession(
             }
         },
     )
-    val analysis = speech.analysis
-    if (reviewing && analysis != null) {
-        val cuts =
-            remember(analysis, model.timeline) {
-                CutList.build(
-                    model.timeline,
-                    analysis.silences,
-                    analysis.transcript
-                        ?.takeIf { SpeechCatalogue.findsFillers(it.model) }
-                        ?.words
-                        .orEmpty(),
-                    removeFillers = false,
-                )
-            }
-        ModalBottomSheet(
-            onDismissRequest = { reviewing = false },
-            sheetState =
-                rememberBottomSheetState(
-                    SheetValue.Hidden,
-                    setOf(SheetValue.Hidden, SheetValue.Expanded),
-                ),
-            containerColor = Color(0xFF1C1C1E),
-        ) {
-            CutReview(
-                cuts = cuts,
-                fillersUnavailable =
-                    analysis.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
-                        ?: !speechModels.findsFillers,
-                onSeek = { model.seekSource(it) },
-                onApply = {
-                    model.applyCuts(it)
-                    reviewing = false
-                },
-                modifier =
-                    Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(bottom = 16.dp),
-            )
-        }
-    }
     if (exports.isOpen) {
         ModalBottomSheet(
             onDismissRequest = exports::dismiss,

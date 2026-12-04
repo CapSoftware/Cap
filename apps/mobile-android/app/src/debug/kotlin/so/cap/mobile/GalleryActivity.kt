@@ -301,11 +301,11 @@ enum class GallerySection(
         true,
         { StudioCaptionsSmallPhoneSample() },
     ),
-    StudioTidy("Studio tidy up", true, { StudioTidySample(fillersUnavailable = false) }),
+    StudioTidy("Studio clean up", true, { StudioCleanupSample(fillersUnavailable = false) }),
     StudioTidySmallPhone(
-        "Studio tidy up on a small phone",
+        "Studio clean up on a small phone",
         true,
-        { StudioTidySample(fillersUnavailable = true) },
+        { StudioCleanupSample(fillersUnavailable = true) },
     ),
     CaptionSettings(
         "Caption settings",

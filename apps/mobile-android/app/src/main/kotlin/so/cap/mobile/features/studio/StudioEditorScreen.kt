@@ -71,6 +71,7 @@ fun StudioEditorScreen(
     camera: (@Composable (Modifier) -> Unit)?,
     overlay: (@Composable (Modifier) -> Unit)?,
     captions: @Composable (Modifier) -> Unit,
+    cleanup: @Composable (Modifier) -> Unit,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val panelOpen = model.tool != null
@@ -156,7 +157,9 @@ fun StudioEditorScreen(
                         .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
                         .testTag("studio-panel")
                 ) {
-                    model.tool?.let { tool -> StudioPanel(model, tool, onSuggestZooms, captions) }
+                    model.tool?.let { tool ->
+                        StudioPanel(model, tool, onSuggestZooms, captions, cleanup)
+                    }
                 }
             } else if (clipSelected) {
                 ClipActions(
@@ -383,7 +386,12 @@ private fun StudioPanel(
     tool: StudioEditorModel.Tool,
     onSuggestZooms: () -> Unit,
     captions: @Composable (Modifier) -> Unit,
+    cleanup: @Composable (Modifier) -> Unit,
 ) {
+    if (tool == StudioEditorModel.Tool.CLEANUP) {
+        cleanup(Modifier.fillMaxWidth())
+        return
+    }
     CapPanelScaffold(title = toolLabel(tool), onDone = model::closePanel) {
         val project = model.shown
         when (tool) {
@@ -420,6 +428,7 @@ private fun StudioPanel(
                 )
             StudioEditorModel.Tool.REFRAME -> ReframePanel(model, Modifier.fillMaxWidth())
             StudioEditorModel.Tool.CAPTIONS -> captions(Modifier.fillMaxWidth())
+            StudioEditorModel.Tool.CLEANUP -> Unit
         }
     }
 }
@@ -433,4 +442,5 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
         StudioEditorModel.Tool.FRAME -> stringResource(R.string.studio_tool_frame)
         StudioEditorModel.Tool.REFRAME -> stringResource(R.string.studio_tool_reframe)
         StudioEditorModel.Tool.CAPTIONS -> stringResource(R.string.studio_tool_captions)
+        StudioEditorModel.Tool.CLEANUP -> stringResource(R.string.studio_tool_cleanup)
     }

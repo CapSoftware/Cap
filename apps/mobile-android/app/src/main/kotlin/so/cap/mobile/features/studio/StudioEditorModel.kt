@@ -39,6 +39,7 @@ class StudioEditorModel(
         FRAME,
         REFRAME,
         CAPTIONS,
+        CLEANUP,
     }
 
     sealed interface ZoomAnalysis {

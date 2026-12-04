@@ -41,7 +41,8 @@ import so.cap.kit.AspectRatio
 import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
-import so.cap.kit.CutList
+import so.cap.kit.Cut
+import so.cap.kit.CutKind
 import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
@@ -61,7 +62,7 @@ import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.features.settings.CaptionSettingsContent
 import so.cap.mobile.features.studio.CaptionPreview
 import so.cap.mobile.features.studio.CaptionsPanel
-import so.cap.mobile.features.studio.CutReview
+import so.cap.mobile.features.studio.CleanupPanel
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
 import so.cap.mobile.features.studio.StudioSpeech
@@ -100,6 +101,7 @@ fun StudioEditorSample(
     device: DeviceStyle = DeviceStyle(),
     overlay: (@Composable (Modifier) -> Unit)? = null,
     captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    cleanup: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -125,6 +127,7 @@ fun StudioEditorSample(
         camera = { SampleCamera(it) },
         overlay = overlay,
         captions = { captions(model, it) },
+        cleanup = { cleanup(model, it) },
         screen = { SampleScreen(it) },
     )
 }
@@ -278,24 +281,25 @@ private fun StatCard(title: String, value: String, accent: Color, modifier: Modi
 
 private val sampleWords =
     listOf(
-        SpokenWord("So", 6.0, 6.2, 0.95),
-        SpokenWord("today", 6.2, 6.6, 0.95),
-        SpokenWord("I", 6.7, 6.8, 0.95),
-        SpokenWord("want", 6.8, 7.0, 0.95),
-        SpokenWord("to", 7.0, 7.1, 0.95),
-        SpokenWord("show", 7.1, 7.4, 0.95),
-        SpokenWord("you", 7.4, 7.5, 0.95),
-        SpokenWord("um,", 7.9, 8.3, 0.6),
-        SpokenWord("the", 8.6, 8.7, 0.95),
-        SpokenWord("new", 8.7, 8.9, 0.95),
-        SpokenWord("captions.", 8.9, 9.6, 0.95),
-    )
-
-private val uncertainWords =
-    listOf(
-        SpokenWord("Right,", 20.0, 20.4, 0.95),
-        SpokenWord("uh,", 20.4, 20.4, 0.5),
-        SpokenWord("next", 20.4, 20.7, 0.95),
+        SpokenWord("So", 2.0, 2.2, 0.95),
+        SpokenWord("the", 2.2, 2.4, 0.95),
+        SpokenWord("basket", 2.4, 2.8, 0.95),
+        SpokenWord("loads", 2.8, 3.1, 0.95),
+        SpokenWord("fine.", 3.1, 3.4, 0.95),
+        SpokenWord("Then", 6.0, 6.2, 0.95),
+        SpokenWord("I", 6.2, 6.3, 0.95),
+        SpokenWord("tap", 6.3, 6.5, 0.95),
+        SpokenWord("pay", 6.5, 6.8, 0.95),
+        SpokenWord("and", 6.8, 7.0, 0.95),
+        SpokenWord("the", 7.0, 7.1, 0.95),
+        SpokenWord("button", 7.1, 7.4, 0.95),
+        SpokenWord("stops", 7.4, 7.7, 0.95),
+        SpokenWord("responding.", 7.7, 8.3, 0.95),
+        SpokenWord("Nothing", 11.0, 11.3, 0.95),
+        SpokenWord("in", 11.3, 11.4, 0.95),
+        SpokenWord("the", 11.4, 11.5, 0.95),
+        SpokenWord("log", 11.5, 11.8, 0.95),
+        SpokenWord("either.", 11.8, 12.2, 0.95),
     )
 
 private val sampleTranscript = Transcript("whisper.cpp", "base.en-q5_1", "en", sampleWords)
@@ -304,7 +308,6 @@ private val sampleTranscript = Transcript("whisper.cpp", "base.en-q5_1", "en", s
 fun StudioCaptionsSample(
     state: StudioSpeech.State,
     transcript: Transcript?,
-    findsFillers: Boolean = true,
 ) {
     StudioEditorSample(
         StudioEditorModel.Tool.CAPTIONS,
@@ -313,7 +316,7 @@ fun StudioCaptionsSample(
                 { modifier ->
                     CaptionPreview(
                         CaptionTrack(it.words, EditTimeline(42.0)),
-                        CaptionStyle.HIGHLIGHT,
+                        CaptionStyle.CLEAN,
                         7.2,
                         modifier,
                     )
@@ -326,12 +329,10 @@ fun StudioCaptionsSample(
                 state = state,
                 modelStatus = SpeechModelStatus.Ready,
                 modelBytes = SpeechCatalogue.BASE_EN.bytes,
-                findsFillers = findsFillers,
                 onTranscribe = {},
                 onCancel = {},
                 onDownloadModel = {},
                 onUseMobileData = {},
-                onTidy = {},
                 modifier = modifier,
             )
         },
@@ -340,7 +341,7 @@ fun StudioCaptionsSample(
             if (transcript != null) {
                 it.change(
                     it.project.copy(
-                        captions = CaptionSettings(enabled = true, style = CaptionStyle.HIGHLIGHT)
+                        captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN)
                     )
                 )
             }
@@ -360,25 +361,39 @@ fun StudioCaptionsSmallPhoneSample() =
     StudioCaptionsSample(
         StudioSpeech.State.Idle,
         sampleTranscript.copy(model = "tiny.en-q5_1"),
-        false,
+    )
+
+private val sampleCleanupCuts =
+    listOf(
+        Cut(4.0, 4.7, CutKind.FILLER, "um", remove = true),
+        Cut(11.0, 12.8, CutKind.SILENCE, "", remove = true),
+        Cut(19.0, 19.5, CutKind.FILLER, "um", remove = false),
     )
 
 @Composable
-fun StudioTidySample(fillersUnavailable: Boolean) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF1C1C1E)).padding(top = 48.dp)) {
-        CutReview(
-            cuts =
-                CutList.build(
-                    EditTimeline(42.0),
-                    listOf(EditRange(12.0, 14.4), EditRange(30.2, 31.6)),
-                    if (fillersUnavailable) emptyList() else sampleWords + uncertainWords,
-                    removeFillers = false,
-                ),
-            fillersUnavailable = fillersUnavailable,
-            onSeek = {},
-            onApply = {},
-        )
-    }
+fun StudioCleanupSample(fillersUnavailable: Boolean) {
+    StudioEditorSample(
+        StudioEditorModel.Tool.CLEANUP,
+        cleanup = { _, modifier ->
+            CleanupPanel(
+                cuts =
+                    if (fillersUnavailable) sampleCleanupCuts.filter { it.kind == CutKind.SILENCE }
+                    else sampleCleanupCuts,
+                fillersUnavailable = fillersUnavailable,
+                state = StudioSpeech.State.Idle,
+                modelStatus = SpeechModelStatus.Ready,
+                modelBytes = SpeechCatalogue.BASE_EN.bytes,
+                onTranscribe = {},
+                onCancel = {},
+                onDownloadModel = {},
+                onUseMobileData = {},
+                onSeek = {},
+                onApply = {},
+                onClose = {},
+                modifier = modifier,
+            )
+        },
+    )
 }
 
 @Composable
