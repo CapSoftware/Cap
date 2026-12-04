@@ -20,6 +20,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import type { VideoStatusResult } from "@/actions/videos/get-status";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
@@ -178,13 +179,6 @@ type AiGenerationStatus =
 	| "ERROR"
 	| "SKIPPED";
 
-type TranscriptionStatus =
-	| "PROCESSING"
-	| "COMPLETE"
-	| "ERROR"
-	| "SKIPPED"
-	| "NO_AUDIO";
-
 interface ShareProps {
 	data: VideoData;
 	upNext?: Promise<SpaceUpNext | null> | null;
@@ -225,100 +219,167 @@ interface ShareProps {
 	dashboardDestination?: ShareDashboardDestination | null;
 }
 
+type VideoStatusAvailability = {
+	aiGeneration: boolean;
+	transcriptionGeneration: boolean;
+};
+
+const shouldContinueVideoStatusPolling = (
+	data: Pick<
+		VideoStatusResult,
+		"transcriptionStatus" | "aiGenerationStatus" | "summary" | "chapters"
+	>,
+	availability: VideoStatusAvailability,
+) => {
+	if (!data.transcriptionStatus) {
+		return availability.transcriptionGeneration;
+	}
+
+	if (data.transcriptionStatus === "PROCESSING") {
+		return true;
+	}
+
+	if (
+		data.transcriptionStatus === "ERROR" ||
+		data.transcriptionStatus === "SKIPPED" ||
+		data.transcriptionStatus === "NO_AUDIO"
+	) {
+		return false;
+	}
+
+	if (data.transcriptionStatus === "COMPLETE") {
+		if (!availability.aiGeneration) {
+			return false;
+		}
+
+		if (
+			data.aiGenerationStatus === "SKIPPED" ||
+			data.aiGenerationStatus === "ERROR" ||
+			data.aiGenerationStatus === "COMPLETE"
+		) {
+			return false;
+		}
+
+		if (
+			data.aiGenerationStatus === "QUEUED" ||
+			data.aiGenerationStatus === "PROCESSING"
+		) {
+			return true;
+		}
+
+		if (!data.aiGenerationStatus && !data.summary && !data.chapters?.length) {
+			return true;
+		}
+	}
+
+	return false;
+};
+
+const videoStatusPollInterval = (elapsedMs: number) => {
+	if (elapsedMs < 30_000) return 2_000;
+	if (elapsedMs < 120_000) return 5_000;
+	return 10_000;
+};
+
+// Status polling waits for the player, but a stage that never gets a playable
+// video (still uploading, preload="none", a decode error) must not stall it.
+const PLAYER_INTERACTIVE_FALLBACK_MS = 5_000;
+
+const usePlayerInteractive = (
+	stageRef: React.RefObject<HTMLDivElement | null>,
+	enabled: boolean,
+) => {
+	const [playerInteractive, setPlayerInteractive] = useState(false);
+
+	useEffect(() => {
+		if (!enabled || playerInteractive) return;
+		const stage = stageRef.current;
+		if (!stage) return;
+
+		let done = false;
+		let video: HTMLVideoElement | null = null;
+		let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+		let removeListeners: (() => void) | null = null;
+		const detach = () => {
+			removeListeners?.();
+			removeListeners = null;
+		};
+		const markInteractive = () => {
+			if (done) return;
+			done = true;
+			detach();
+			observer.disconnect();
+			clearTimeout(fallbackTimer);
+			setPlayerInteractive(true);
+		};
+		const scanForVideo = () => {
+			if (done) return;
+			const nextVideo = stage.querySelector("video");
+			if (!nextVideo || nextVideo === video) return;
+			detach();
+			video = nextVideo;
+			if (video.readyState >= 3 || !video.paused) {
+				markInteractive();
+				return;
+			}
+			video.addEventListener("canplay", markInteractive, { once: true });
+			video.addEventListener("playing", markInteractive, { once: true });
+			removeListeners = () => {
+				video?.removeEventListener("canplay", markInteractive);
+				video?.removeEventListener("playing", markInteractive);
+			};
+		};
+		const observer = new MutationObserver(scanForVideo);
+		scanForVideo();
+		if (!done) {
+			observer.observe(stage, { childList: true, subtree: true });
+			fallbackTimer = setTimeout(
+				markInteractive,
+				PLAYER_INTERACTIVE_FALLBACK_MS,
+			);
+		}
+
+		return () => {
+			observer.disconnect();
+			clearTimeout(fallbackTimer);
+			detach();
+		};
+	}, [enabled, playerInteractive, stageRef]);
+
+	return playerInteractive;
+};
+
 const useVideoStatus = (
 	videoId: Video.VideoId,
-	availability: {
-		aiGeneration: boolean;
-		transcriptionGeneration: boolean;
-	},
-	initialData?: {
-		transcriptionStatus?: string | null;
-		name?: string | null;
-		aiData?: {
-			title?: string | null;
-			summary?: string | null;
-			chapters?: { title: string; start: number }[] | null;
-			aiGenerationStatus?: AiGenerationStatus | null;
-		} | null;
-	},
+	availability: VideoStatusAvailability,
+	initialData?: VideoStatusResult,
 	enabled: boolean = true,
 ) => {
+	// Back-off is measured from when polling starts, not from mount.
+	const pollingStartedAt = useRef<number | null>(null);
+	if (enabled && pollingStartedAt.current === null) {
+		pollingStartedAt.current = Date.now();
+	}
+
 	return useQuery({
 		...videoStatusQueryOptions(videoId),
-		initialData: initialData
-			? {
-					transcriptionStatus:
-						initialData.transcriptionStatus as TranscriptionStatus | null,
-					aiGenerationStatus:
-						(initialData.aiData?.aiGenerationStatus as AiGenerationStatus) ||
-						null,
-					name: initialData.name ?? null,
-					aiTitle: initialData.aiData?.title || null,
-					summary: initialData.aiData?.summary || null,
-					chapters: initialData.aiData?.chapters || null,
-				}
-			: undefined,
+		initialData,
+		initialDataUpdatedAt: initialData ? Date.now() : undefined,
 		enabled,
 		refetchInterval: (query) => {
 			if (query.state.error instanceof VideoStatusNotFoundError) return false;
 			const data = query.state.data;
 			if (!data) return 2000;
-
-			const shouldContinuePolling = () => {
-				if (!data.transcriptionStatus) {
-					return availability.transcriptionGeneration;
-				}
-
-				if (data.transcriptionStatus === "PROCESSING") {
-					return true;
-				}
-
-				if (
-					data.transcriptionStatus === "ERROR" ||
-					data.transcriptionStatus === "SKIPPED" ||
-					data.transcriptionStatus === "NO_AUDIO"
-				) {
-					return false;
-				}
-
-				if (data.transcriptionStatus === "COMPLETE") {
-					if (!availability.aiGeneration) {
-						return false;
-					}
-
-					if (
-						data.aiGenerationStatus === "SKIPPED" ||
-						data.aiGenerationStatus === "ERROR" ||
-						data.aiGenerationStatus === "COMPLETE"
-					) {
-						return false;
-					}
-
-					if (
-						data.aiGenerationStatus === "QUEUED" ||
-						data.aiGenerationStatus === "PROCESSING"
-					) {
-						return true;
-					}
-
-					if (
-						!data.aiGenerationStatus &&
-						!data.summary &&
-						!data.chapters?.length
-					) {
-						return true;
-					}
-
-					return false;
-				}
-
-				return false;
-			};
-
-			return shouldContinuePolling() ? 2000 : false;
+			if (!shouldContinueVideoStatusPolling(data, availability)) return false;
+			return videoStatusPollInterval(
+				Date.now() - (pollingStartedAt.current ?? Date.now()),
+			);
 		},
 		refetchIntervalInBackground: false,
-		staleTime: 1000,
+		// The server-rendered status counts as fresh, so enabling the query once
+		// the player is ready does not refetch a terminal status. Polling and
+		// invalidations (transcript retry, summary edits) ignore staleTime.
+		staleTime: 30_000,
 	});
 };
 
@@ -370,18 +431,31 @@ export const Share = ({
 		},
 	);
 
+	const playerInteractive = usePlayerInteractive(stageRef, !isScreenshot);
+	const videoStatusAvailability = {
+		aiGeneration: aiGenerationAvailable,
+		transcriptionGeneration: transcriptionGenerationAvailable,
+	};
+	const initialVideoStatus: VideoStatusResult = {
+		transcriptionStatus:
+			data.transcriptionStatus as VideoStatusResult["transcriptionStatus"],
+		aiGenerationStatus:
+			(initialAiData?.aiGenerationStatus as VideoStatusResult["aiGenerationStatus"]) ||
+			null,
+		name: data.name ?? null,
+		aiTitle: initialAiData?.title || null,
+		summary: initialAiData?.summary || null,
+		chapters: initialAiData?.chapters || null,
+	};
+	// Gated on the player only, not on the initial status: a terminal status
+	// still has to refetch when something invalidates it (e.g. a transcript
+	// retry), and a disabled query ignores invalidation.
+	const shouldPollVideoStatus = !isScreenshot && playerInteractive;
 	const { data: videoStatus, error: videoStatusError } = useVideoStatus(
 		data.id,
-		{
-			aiGeneration: aiGenerationAvailable,
-			transcriptionGeneration: transcriptionGenerationAvailable,
-		},
-		{
-			transcriptionStatus: data.transcriptionStatus,
-			name: data.name,
-			aiData: initialAiData,
-		},
-		!isScreenshot,
+		videoStatusAvailability,
+		initialVideoStatus,
+		shouldPollVideoStatus,
 	);
 	const router = useRouter();
 	const videoWasDeleted = videoStatusError instanceof VideoStatusNotFoundError;
