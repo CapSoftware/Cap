@@ -344,7 +344,7 @@ impl ScreenshotToolWindow {
         action: &'static str,
         on_action: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let theme = self.theme;
         let ticked = done == Some(true);
         let accent = Hsla::from(theme.blue_9);
@@ -418,6 +418,7 @@ impl ScreenshotToolWindow {
                     .into_any_element(),
                 None => div().into_any_element(),
             })
+            .into_any_element()
     }
 
     fn open_shortcuts_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) {
