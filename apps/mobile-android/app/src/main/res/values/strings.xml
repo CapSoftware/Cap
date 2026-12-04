@@ -127,7 +127,6 @@
     <string name="folder_name_label">Folder name</string>
     <string name="folder_new_title">New folder</string>
     <string name="home_bootstrap_failed">Couldn\'t load Cap</string>
-    <string name="home_caps_section">Caps</string>
     <string name="home_empty_personal">Press the shutter. Your first Cap lands here with its link already copied.</string>
     <string name="home_empty_space">Caps shared to this space will appear here.</string>
     <string name="home_empty_title">No Caps yet.</string>
@@ -136,7 +135,6 @@
     <string name="home_load_more_failed">Couldn\'t load more. Tap to retry.</string>
     <string name="home_loading">Loading Caps</string>
     <string name="home_title_personal">My Caps</string>
-    <string name="home_title_space">Space</string>
     <string name="home_try_again">Try again</string>
     <string name="image_picker_change">Change %1$s</string>
     <string name="image_picker_choose">Choose photo</string>
@@ -149,7 +147,6 @@
     <string name="library_sort_most_viewed">Most viewed</string>
     <string name="library_sort_longest">Longest</string>
     <string name="library_sort_name">Name, A to Z</string>
-    <string name="library_uploading">uploading</string>
     <string name="link_error">That doesn\'t look like a Cap link.</string>
     <string name="link_footer">Paste a Cap share link to watch it here.</string>
     <string name="link_open">Open</string>
@@ -189,8 +186,8 @@
     <string name="notifications_views">Views</string>
     <string name="notifications_views_detail">When a signed-in viewer watches one of your Caps.</string>
     <plurals name="library_offline_saved_caps">
-        <item quantity="one">%1$d Cap saved on this phone</item>
-        <item quantity="other">%1$d Caps saved on this phone</item>
+        <item quantity="one">Offline. Showing the %1$d Cap saved on this phone. Uploads carry on when you\'re back.</item>
+        <item quantity="other">Offline. Showing the %1$d Caps saved on this phone. Uploads carry on when you\'re back.</item>
     </plurals>
     <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_current">Current</string>
@@ -259,6 +256,7 @@
     <string name="settings_plan">Plan</string>
     <string name="settings_plan_free">Free</string>
     <string name="settings_plan_pro">Cap Pro</string>
+    <string name="settings_retry">Retry</string>
     <string name="settings_privacy">Privacy Policy</string>
     <string name="settings_save">Save</string>
     <string name="settings_sign_out">Sign out</string>
