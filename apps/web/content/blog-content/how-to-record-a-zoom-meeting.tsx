@@ -30,8 +30,8 @@ export const howToRecordAZoomMeetingContent = {
 					title: "Step 2: Choose Studio or Instant",
 					content: `
             <ul>
-              <li><strong>Studio</strong> records to your computer and opens the editor when you stop. Pick it for a full meeting you want to trim, caption or export as separate tracks.</li>
-              <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. Instant Mode records at up to 4K on Cap Pro, and Cap Pro has no limit on the number or length of shareable links.</li>
+              <li><strong>Studio</strong> records to your computer and opens the editor when you stop. Pick it for a full meeting you want to trim, caption or export as separate tracks. Studio Mode with the full editor is included on the free plan.</li>
+              <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. The free plan includes 25 shareable links a month, each up to 5 minutes long. Cap Pro has no limit on the number or length of shareable links, and Instant Mode records at up to 4K on Cap Pro.</li>
             </ul>
           `,
 				},
@@ -83,7 +83,7 @@ export const howToRecordAZoomMeetingContent = {
 		{
 			question: "How do I share a Zoom meeting recording?",
 			answer:
-				"Record the meeting in Studio Mode, then open Export and choose Export to File to save an MP4 you can send anywhere, or Create shareable link to share it as a link. Cap Pro has no limit on the number or length of shareable links.",
+				"Record the meeting in Studio Mode, then open Export and choose Export to File to save an MP4 you can send anywhere, or Create shareable link to share it as a link. The free plan includes 25 shareable links a month, each up to 5 minutes long, and Cap Pro has no limit on the number or length of shareable links.",
 		},
 		{
 			question: "Can I get a transcript of a recorded Zoom meeting?",
