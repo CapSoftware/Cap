@@ -38,6 +38,7 @@ jobs:
             mkdir -p $A/Contents/MacOS
             cp work/$v/bin/head/cap-gpui $A/Contents/MacOS/cap-gpui
             cp -R work/$v/Frameworks $A/Contents/Frameworks
+            python3 probe-rig/relink.py $A/Contents/Frameworks
             [ -d work/$v/onnxruntime ] && cp -R work/$v/onnxruntime $A/Contents/MacOS/onnxruntime
             /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string so.cap.ci.seam.$v" \
               -c "Add :CFBundleName string Cap" -c "Add :CFBundleExecutable string cap-gpui" \
