@@ -4852,6 +4852,17 @@ discard = "हटाएँ"
 label = "नाम"
 title = "स्क्रीनशॉट का नाम दें"
 
+[screenshot_output.after_capture]
+copy = "कॉपी करें"
+list = "{a}, {b}"
+open_editor = "एडिटर में खोलें"
+pair = "{a} और {b}"
+pin = "पिन करें"
+save = "सेव करें"
+show_card = "कार्ड दिखाएँ"
+summary = "स्क्रीनशॉट के बाद: {steps}"
+upload = "लिंक पाएँ"
+
 [capture_overlay.action]
 previous_area = "पिछला क्षेत्र कैप्चर करें"
 self_timer = "सेल्फ़-टाइमर"
@@ -4985,7 +4996,6 @@ keys_swipe = "छिपाने के लिए नीचे स्वाइ�
 
 [capture_output]
 background = "बैकग्राउंड"
-capture_title = "कैप्चर"
 choose_image = "चुनें…"
 color = "सादा रंग"
 desktop = "आपका वॉलपेपर"

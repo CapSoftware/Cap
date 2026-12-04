@@ -4852,6 +4852,17 @@ discard = "破棄"
 label = "名前"
 title = "スクリーンショットに名前を付ける"
 
+[screenshot_output.after_capture]
+copy = "コピー"
+list = "{a}、{b}"
+open_editor = "エディタで開く"
+pair = "{a}、{b}"
+pin = "ピン留め"
+save = "保存"
+show_card = "カードを表示"
+summary = "スクリーンショットの後：{steps}"
+upload = "リンクを取得"
+
 [capture_overlay.action]
 previous_area = "前回の範囲をキャプチャ"
 self_timer = "セルフタイマー"
@@ -4985,7 +4996,6 @@ keys_swipe = "下にスワイプで隠す"
 
 [capture_output]
 background = "背景"
-capture_title = "撮影"
 choose_image = "選択…"
 color = "単色"
 desktop = "現在の壁紙"

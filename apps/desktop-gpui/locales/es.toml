@@ -4852,6 +4852,17 @@ discard = "Descartar"
 label = "Nombre"
 title = "Nombrar captura"
 
+[screenshot_output.after_capture]
+copy = "copiarla"
+list = "{a}, {b}"
+open_editor = "abrirla en el editor"
+pair = "{a} y {b}"
+pin = "fijarla"
+save = "guardarla"
+show_card = "mostrar una tarjeta"
+summary = "Después de una captura: {steps}"
+upload = "obtener un enlace"
+
 [capture_overlay.action]
 previous_area = "Capturar área anterior"
 self_timer = "Temporizador"
@@ -4985,7 +4996,6 @@ keys_swipe = "desliza hacia abajo para ocultar"
 
 [capture_output]
 background = "Fondo"
-capture_title = "Captura"
 choose_image = "Elegir…"
 color = "Color sólido"
 desktop = "Tu fondo de pantalla"

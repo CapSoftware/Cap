@@ -148,7 +148,9 @@ impl SettingsWindow {
     }
 
     /// General › Capture: hide desktop icons while capturing.
-    pub(crate) fn render_general_capture(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Hide desktop icons: the last row of Window screenshots, so the
+    /// Wallpaper section its help points to is the next thing below it.
+    fn desktop_icons_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !desktop_icons::SUPPORTED {
             return None;
         }
@@ -163,22 +165,13 @@ impl SettingsWindow {
                 this.write(desktop_icons::WHILE_CAPTURING_KEY, Value::from(hide), cx);
             },
         );
-        let row = self.wallpaper_link_row(
+        Some(self.wallpaper_link_row(
             "hide-desktop-icons-help",
             tr::capture_output::hide_while_capturing(),
             tr::capture_output::hide_while_capturing_description(),
             toggle.into_any_element(),
             cx,
-        );
-        Some(
-            self.section(
-                tr::capture_output::capture_title(),
-                None,
-                None,
-                vec![self.rows(vec![row]).into_any_element()],
-            )
-            .into_any_element(),
-        )
+        ))
     }
 
     fn wallpaper_kind_label(kind: Kind) -> &'static str {
@@ -284,6 +277,7 @@ impl SettingsWindow {
             description,
             background.into_any_element(),
         );
+        let desktop_icons = self.desktop_icons_row(cx);
         self.section(
             tr::capture_output::window_title(),
             None,
@@ -304,7 +298,10 @@ impl SettingsWindow {
                 ])
                 .into_any_element(),
                 div().flex().justify_end().child(reset).into_any_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(desktop_icons.map(|row| self.rows(vec![row]).into_any_element()))
+            .collect(),
         )
     }
 

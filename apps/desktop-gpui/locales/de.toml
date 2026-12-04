@@ -4852,6 +4852,17 @@ discard = "Verwerfen"
 label = "Name"
 title = "Screenshot benennen"
 
+[screenshot_output.after_capture]
+copy = "kopieren"
+list = "{a}, {b}"
+open_editor = "im Editor öffnen"
+pair = "{a} und {b}"
+pin = "anheften"
+save = "speichern"
+show_card = "Karte zeigen"
+summary = "Nach einem Bildschirmfoto: {steps}"
+upload = "Link erstellen"
+
 [capture_overlay.action]
 previous_area = "Vorherigen Bereich aufnehmen"
 self_timer = "Selbstauslöser"
@@ -4985,7 +4996,6 @@ keys_swipe = "nach unten wischen zum Ausblenden"
 
 [capture_output]
 background = "Hintergrund"
-capture_title = "Aufnahme"
 choose_image = "Auswählen…"
 color = "Einfarbig"
 desktop = "Ihr Hintergrundbild"

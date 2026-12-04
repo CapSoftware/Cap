@@ -4852,6 +4852,17 @@ discard = "丢弃"
 label = "名称"
 title = "命名截图"
 
+[screenshot_output.after_capture]
+copy = "复制"
+list = "{a}、{b}"
+open_editor = "在编辑器中打开"
+pair = "{a}和{b}"
+pin = "固定"
+save = "保存"
+show_card = "显示卡片"
+summary = "截图之后：{steps}"
+upload = "获取链接"
+
 [capture_overlay.action]
 previous_area = "截取上次区域"
 self_timer = "自拍定时"
@@ -4985,7 +4996,6 @@ keys_swipe = "向下轻扫可隐藏"
 
 [capture_output]
 background = "背景"
-capture_title = "截图"
 choose_image = "选择…"
 color = "纯色"
 desktop = "你的壁纸"

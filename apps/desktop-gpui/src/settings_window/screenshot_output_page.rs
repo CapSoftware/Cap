@@ -1,5 +1,6 @@
-//! Settings › Screenshots: the Files and Sounds sections above the screenshot
-//! library. The settings themselves live in [`crate::screenshot_output`].
+//! Settings › Screenshots: the Files and Sounds sections. The page puts them
+//! in its order (`settings_window::render_screenshots`); the settings
+//! themselves live in [`crate::screenshot_output`].
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
@@ -600,13 +601,6 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn render_screenshot_output(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        vec![
-            self.render_files_section(cx).into_any_element(),
-            self.render_sounds_section(cx).into_any_element(),
-        ]
-    }
-
     fn output_toggle(
         &self,
         id: &'static str,
@@ -628,7 +622,7 @@ impl SettingsWindow {
 
     /// Files: where Save puts a screenshot, what it is called and its format
     /// come first. The settings people rarely change fold under More options.
-    fn render_files_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_files_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let mut rows = vec![
             self.save_to_row(cx),
@@ -1408,7 +1402,7 @@ impl SettingsWindow {
             .child(column(&TOKEN_COLUMNS.1, cx))
     }
 
-    fn render_sounds_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sounds_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let shutter = self
             .select(

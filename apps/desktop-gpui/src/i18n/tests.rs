@@ -543,7 +543,6 @@ fn english_matches_the_literals_it_replaced() {
             "Share anonymous telemetry".into(),
         ),
         (tr::capture_output::background(), "Background".into()),
-        (tr::capture_output::capture_title(), "Capture".into()),
         (tr::capture_output::choose_image(), "Choose…".into()),
         (tr::capture_output::color(), "Plain color".into()),
         (tr::capture_output::desktop(), "Your wallpaper".into()),

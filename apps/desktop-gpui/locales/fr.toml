@@ -4852,6 +4852,17 @@ discard = "Supprimer"
 label = "Nom"
 title = "Nommer la capture"
 
+[screenshot_output.after_capture]
+copy = "la copier"
+list = "{a}, {b}"
+open_editor = "l'ouvrir dans l'éditeur"
+pair = "{a} et {b}"
+pin = "l'épingler"
+save = "l'enregistrer"
+show_card = "afficher une carte"
+summary = "Après une capture : {steps}"
+upload = "obtenir un lien"
+
 [capture_overlay.action]
 previous_area = "Capturer la zone précédente"
 self_timer = "Retardateur"
@@ -4985,7 +4996,6 @@ keys_swipe = "balayez vers le bas pour masquer"
 
 [capture_output]
 background = "Arrière-plan"
-capture_title = "Capture"
 choose_image = "Choisir…"
 color = "Couleur unie"
 desktop = "Votre fond d'écran"

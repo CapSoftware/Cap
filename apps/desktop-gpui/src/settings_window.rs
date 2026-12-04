@@ -2793,9 +2793,19 @@ impl SettingsWindow {
             ]
         };
 
-        let mut sections = self.render_capture_settings(cx);
-        sections.extend(self.render_screenshot_output(cx));
+        // One page for screenshots, in the order people reach for things:
+        // what happens after a capture, the files it makes, the picker,
+        // window screenshots, text, pins and Recent, then the library.
+        let mut sections = vec![self.render_after_capture(cx)];
+        sections.extend(self.render_screenshot_card(cx));
+        sections.push(self.render_sounds_section(cx).into_any_element());
+        sections.push(self.render_files_section(cx).into_any_element());
+        sections.extend(self.render_capture_settings(cx));
+        sections.push(self.render_all_in_one_settings(cx));
         sections.extend(self.render_capture_output(cx));
+        sections.extend(self.render_text_recognition(cx));
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
+        sections.push(self.render_capture_history(cx).into_any_element());
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
@@ -3573,20 +3583,10 @@ impl SettingsWindow {
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
         sections.push(self.render_app_section(cx).into_any_element());
-        sections.extend(self.render_general_capture(cx));
+        // Screenshot settings live on the Screenshots page.
         sections.extend([
             self.render_recording(cx).into_any_element(),
-            self.render_after_capture(cx),
-        ]);
-        sections.extend(self.render_screenshot_card(cx));
-        // The reference's capture options follow Recording: Text Recognition,
-        // All-In-One, then Pinned Screenshots.
-        sections.extend(self.render_text_recognition(cx));
-        sections.push(self.render_all_in_one_settings(cx));
-        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
-        sections.extend([
             self.render_storage(cx).into_any_element(),
-            self.render_capture_history(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
             self.render_updates(cx).into_any_element(),

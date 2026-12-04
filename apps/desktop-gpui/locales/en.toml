@@ -4854,6 +4854,17 @@ discard = "Discard"
 label = "Name"
 title = "Name screenshot"
 
+[screenshot_output.after_capture]
+copy = "copy it"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
+
 [capture_overlay.action]
 previous_area = "Capture Previous Area"
 self_timer = "Self-Timer"
@@ -4987,7 +4998,6 @@ keys_swipe = { text = "swipe down to hide", context = "Last item in the row of k
 
 [capture_output]
 background = "Background"
-capture_title = "Capture"
 choose_image = "Choose…"
 color = "Plain color"
 desktop = "Your wallpaper"
