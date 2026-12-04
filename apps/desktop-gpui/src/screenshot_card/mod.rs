@@ -497,6 +497,8 @@ struct ShareSource {
     link: Option<String>,
     /// The saved record to upload into (its link stays the same).
     video_id: Option<String>,
+    /// The capture's saved record, whether or not its link is current.
+    saved_id: Option<String>,
     /// The edited image's fingerprint, saved with the link, so a later Get
     /// link knows whether the link still shows the current edit.
     content_hash: Option<String>,
@@ -506,11 +508,13 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
     let sharing = RecordingMeta::load_for_project(bundle)
         .ok()
         .and_then(|meta| meta.sharing);
+    let saved_id = sharing.as_ref().map(|sharing| sharing.id.clone());
     let Some(edited) = crate::screenshot_canvas::output::edited_image(bundle) else {
         return ShareSource {
             image: shown.to_path_buf(),
             link: sharing.map(|sharing| sharing.link),
             video_id: None,
+            saved_id,
             content_hash: None,
         };
     };
@@ -521,6 +525,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
                 image: edited,
                 link: Some(sharing.link),
                 video_id: None,
+                saved_id,
                 content_hash,
             }
         }
@@ -528,6 +533,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
             image: edited,
             link: None,
             video_id: sharing.map(|sharing| sharing.id),
+            saved_id,
             content_hash,
         },
     }
@@ -598,6 +604,9 @@ enum Shared {
 struct UploadSlot {
     latest: std::sync::atomic::AtomicU64,
     turn: futures_util::lock::Mutex<()>,
+    /// A record an overtaken request uploaded into without saving: the
+    /// request that takes over uploads into it rather than making another.
+    pending: std::sync::Mutex<Option<String>>,
 }
 
 impl UploadSlot {
@@ -605,7 +614,14 @@ impl UploadSlot {
         Self {
             latest: std::sync::atomic::AtomicU64::new(0),
             turn: futures_util::lock::Mutex::new(()),
+            pending: std::sync::Mutex::new(None),
         }
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn overtaken(&self, ticket: u64) -> bool {
@@ -696,16 +712,22 @@ async fn share_turn(
     use crate::recordings_overlay::ScreenshotUpload;
     let ticket = slot.latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let _turn = slot.turn.lock().await;
-    let mut record = None;
+    // A record uploaded into without saving: by this turn after its image went
+    // stale, or by an overtaken one. What it holds is unknown, so its saved
+    // link is never trusted and the next upload goes into it.
+    let mut record = slot.pending().take();
     for _ in 0..SHARE_ATTEMPTS {
         if slot.overtaken(ticket) {
+            *slot.pending() = record;
             return Ok(Shared::Superseded);
         }
         let source = ops.source(bundle, shown).await;
-        if let Some(link) = source.link {
+        if let Some(link) = source.link
+            && (record.is_none() || record != source.saved_id)
+        {
             return Ok(Shared::Link(link));
         }
-        let video_id = source.video_id.or(record.take());
+        let video_id = source.saved_id.or(record.take());
         let (id, link) = match ops.upload(source.image, video_id).await? {
             ScreenshotUpload::Uploaded { id, link } => (id, link),
             ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
@@ -4010,5 +4032,81 @@ mod share_turn_tests {
         assert_eq!(record.id, "shot1");
         assert_eq!(record.content_hash, edit_fingerprint(&edited));
         assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
+    }
+
+    /// Edit A has a saved link; edit B goes up into its record, and A is
+    /// restored while it does. The record now holds B, so A's saved link is
+    /// not trusted: A goes up into the record again before the link is
+    /// handed out.
+    #[tokio::test]
+    async fn a_saved_link_is_not_trusted_after_its_record_was_overwritten() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        let a_bytes = std::fs::read(&a).unwrap();
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 180);
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let request = share_turn(&slot, bundle, &b, &ops);
+        let restore = async {
+            ops.started.notified().await;
+            std::fs::write(&a, &a_bytes).unwrap();
+            ops.release.notify_one();
+        };
+        let (result, ()) = tokio::join!(request, restore);
+
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 2, "{uploads:?}");
+        assert_eq!(uploads[0].1.as_deref(), Some("saved"));
+        assert_eq!(uploads[1], (sha(&a_bytes), Some("saved".into())), "A goes up again");
+        let record = saved(bundle);
+        assert_eq!(record.id, "saved");
+        assert_eq!(record.content_hash, edit_fingerprint(&a));
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+    }
+
+    /// An upload goes stale (the edit changed) and a newer request takes
+    /// over: the newer one uploads into the record the first one made, so
+    /// the capture never gets a second cloud record.
+    #[tokio::test]
+    async fn a_takeover_reuses_the_record_the_stale_upload_made() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let first = edit(bundle, 90);
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let older = share_turn(&slot, bundle, &first, &ops);
+        let newer = async {
+            ops.started.notified().await;
+            let second = edit(bundle, 240);
+            share_turn(&slot, bundle, &second, &ops).await
+        };
+        let release = async {
+            while slot.latest.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+            ops.release.notify_one();
+        };
+        let (older, newer, ()) = tokio::join!(older, newer, release);
+
+        assert_eq!(older, Ok(Shared::Superseded));
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 2, "{uploads:?}");
+        assert_eq!(uploads[1].1.as_deref(), Some("shot1"), "into the first upload's record");
+        let record = saved(bundle);
+        assert_eq!(record.id, "shot1");
+        assert_eq!(newer, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(
+            record.content_hash,
+            edit_fingerprint(&crate::screenshot_canvas::output::edited_path(bundle))
+        );
     }
 }
