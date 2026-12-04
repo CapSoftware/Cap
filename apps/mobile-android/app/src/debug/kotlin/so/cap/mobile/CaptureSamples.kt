@@ -31,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -194,7 +193,6 @@ fun sampleScreenshotProject(): ScreenshotProject =
         barColor = SampleBarColor,
         annotations =
             listOf(
-                Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
                 Annotation("b", AnnotationType.RECTANGLE, 70.0, 640.0, 940.0, 400.0),
                 Annotation(
                     "c",
@@ -221,7 +219,7 @@ fun sampleScreenshotProject(): ScreenshotProject =
                     1060.0,
                     0.0,
                     0.0,
-                    strokeColor = Rgb(0xFF, 0x3B, 0x30),
+                    strokeColor = Rgb(0xFF, 0x8A, 0x00),
                     strokeWidth = 12.0,
                     text = "Up 18% this week",
                 ),
@@ -232,7 +230,7 @@ fun sampleScreenshotProject(): ScreenshotProject =
                     0.0,
                     0.0,
                     0.0,
-                    strokeColor = Rgb(0x34, 0xC7, 0x59),
+                    strokeColor = Rgb(0x30, 0xA4, 0x6C),
                     points =
                         (0..20).map {
                             AnnotationPoint(
@@ -241,6 +239,7 @@ fun sampleScreenshotProject(): ScreenshotProject =
                             )
                         },
                 ),
+                Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
             ),
     )
 
@@ -268,26 +267,29 @@ fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool, device: DeviceStyle
 
 @Composable
 fun ScreenshotShareSample() {
-    val bitmap = remember { sampleScreenshotBitmap().asImageBitmap() }
-    CapTheme(darkTheme = true) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
+    val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
+    val text = rememberTextMeasurer()
+    val model = remember {
+        ScreenshotEditorModel(sampleScreenshotProject(), {}, { textSize(text, it) }).also {
+            it.choose(ScreenshotEditorModel.Tool.SELECT)
+        }
+    }
+    ScreenshotEditorScreen(
+        model,
+        images,
+        onClose = {},
+        onDone = {},
+        sharePanel = {
             ScreenshotShareContent(
-                bitmap,
+                width = 1080,
+                height = 2340,
                 onCopy = {},
                 onShare = {},
                 onSave = {},
                 onUpload = {},
-                modifier =
-                    Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                        .background(Color(0xFF1C1C1E))
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(top = 16.dp, bottom = 16.dp),
             )
-        }
-    }
+        },
+    )
 }
 
 @Composable

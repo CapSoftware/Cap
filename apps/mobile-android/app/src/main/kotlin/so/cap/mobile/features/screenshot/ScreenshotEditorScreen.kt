@@ -1,12 +1,7 @@
 package so.cap.mobile.features.screenshot
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,49 +14,43 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
@@ -70,20 +59,48 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import kotlin.math.min
+import kotlin.math.roundToInt
+import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
+import so.cap.kit.AnnotationType
 import so.cap.kit.BackgroundSource
 import so.cap.kit.Screenshots
+import so.cap.kit.Studio
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapEditorToolItem
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPanelScaffold
+import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.features.studio.BackgroundPanel
-import so.cap.mobile.features.studio.LabeledSlider
+import so.cap.mobile.designsystem.CapTickSlider
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.features.studio.DesignWallpaper
 import so.cap.mobile.features.studio.Wallpaper
+import so.cap.mobile.features.studio.drawDesignWallpaperSwatch
+import so.cap.mobile.features.studio.gradientBrush
 
-private val Rail = Color(0xFF101012)
-private val Glass = Color.White.copy(alpha = 0.12f)
+private val ROOT_TOOLS =
+    listOf(
+        ScreenshotEditorModel.Tool.ARROW,
+        ScreenshotEditorModel.Tool.RECTANGLE,
+        ScreenshotEditorModel.Tool.CIRCLE,
+        ScreenshotEditorModel.Tool.TEXT,
+        ScreenshotEditorModel.Tool.DRAW,
+        ScreenshotEditorModel.Tool.BLUR,
+        ScreenshotEditorModel.Tool.HIGHLIGHT,
+        ScreenshotEditorModel.Tool.CROP,
+        ScreenshotEditorModel.Tool.STYLE,
+        ScreenshotEditorModel.Tool.PIXELATE,
+    )
+
+private const val ROOT_PREVIEW_SCALE = 1.9f
+private const val PANEL_PREVIEW_SCALE = 1.1f
+private const val PREVIEW_TOP_FRACTION = 96f / 915f
+private const val PANEL_TOP_FRACTION = 500f / 915f
 
 @Composable
 fun ScreenshotEditorScreen(
@@ -91,21 +108,45 @@ fun ScreenshotEditorScreen(
     images: ScreenshotImages,
     onClose: () -> Unit,
     onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    sharePanel: (@Composable () -> Unit)? = null,
+    onKeepEditing: () -> Unit = {},
 ) {
-    BackHandler(onBack = onClose)
+    val sharing = sharePanel != null
+    BackHandler {
+        when {
+            sharing -> onKeepEditing()
+            model.panel != null -> model.closePanel()
+            else -> onClose()
+        }
+    }
     CapTheme(darkTheme = true) {
-        Column(
-            Modifier.fillMaxSize()
-                .background(Color.Black)
+        BoxWithConstraints(
+            modifier
+                .fillMaxSize()
+                .background(Color(0xFF111111))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .imePadding()
                 .testTag("screenshot-editor")
         ) {
-            TopBar(model, onClose, onDone)
-            ScreenshotCanvas(
-                model,
-                images,
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            val panelOpen = sharing || model.panel != null
+            val motionScale by
+                animateFloatAsState(
+                    targetValue = if (panelOpen) PANEL_PREVIEW_SCALE else ROOT_PREVIEW_SCALE,
+                    animationSpec = CapMotion.panel(),
+                    label = "screenshot preview panel scale",
+                )
+            EditorTopBar(
+                canUndo = model.canUndo,
+                canRedo = model.canRedo,
+                sharing = sharing,
+                onClose = onClose,
+                onUndo = model::undo,
+                onRedo = model::redo,
+                onDone = {
+                    model.finishText()
+                    onDone()
+                },
+                modifier = Modifier.align(Alignment.TopCenter),
             )
             AnimatedContent(
                 targetState = model.tool == ScreenshotEditorModel.Tool.STYLE,
@@ -129,60 +170,125 @@ fun ScreenshotEditorScreen(
                 } else {
                     ContextStrip(model)
                 }
+            } else {
+                RootToolRow(
+                    selected = model.tool,
+                    onChoose = model::choose,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                )
             }
-            ToolRail(model)
         }
     }
 }
 
 @Composable
-private fun TopBar(model: ScreenshotEditorModel, onClose: () -> Unit, onDone: () -> Unit) {
+private fun EditorTopBar(
+    canUndo: Boolean,
+    canRedo: Boolean,
+    sharing: Boolean,
+    onClose: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+        modifier = modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BarIcon(R.drawable.ic_close, R.string.screenshot_close, true, onClose)
-        Text(
-            stringResource(R.string.screenshot_title),
-            Modifier.weight(1f).padding(start = 4.dp),
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
-        )
-        BarIcon(R.drawable.ic_undo, R.string.studio_undo, model.canUndo, model::undo)
-        BarIcon(R.drawable.ic_redo, R.string.studio_redo, model.canRedo, model::redo)
-        Button(
-            onClick = {
-                model.finishText()
-                onDone()
-            },
-            modifier = Modifier.padding(start = 6.dp).testTag("screenshot-done"),
-            colors =
-                ButtonDefaults.buttonColors(
-                    containerColor = CapTheme.colors.blue,
-                    contentColor = Color.White,
-                ),
-        ) {
-            Text(stringResource(R.string.screenshot_done), fontWeight = FontWeight.SemiBold)
+        IconButton(onClick = onClose) {
+            Icon(
+                painter = painterResource(R.drawable.ic_cap_close),
+                contentDescription = stringResource(R.string.screenshot_close),
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!sharing) {
+                IconButton(onClick = onUndo, enabled = canUndo) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_cap_undo),
+                        contentDescription = stringResource(R.string.screenshot_undo),
+                        modifier = Modifier.size(22.dp),
+                        tint =
+                            if (canUndo) MaterialTheme.colorScheme.onSurface
+                            else CapTheme.colors.mutedControl,
+                    )
+                }
+                IconButton(onClick = onRedo, enabled = canRedo) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_cap_redo),
+                        contentDescription = stringResource(R.string.screenshot_redo),
+                        modifier = Modifier.size(22.dp),
+                        tint =
+                            if (canRedo) MaterialTheme.colorScheme.onSurface
+                            else CapTheme.colors.mutedControl,
+                    )
+                }
+                CapPrimaryButton(
+                    onClick = onDone,
+                    modifier = Modifier.padding(start = 8.dp).testTag("screenshot-done"),
+                    height = 44.dp,
+                ) {
+                    Text(stringResource(R.string.screenshot_done), style = CapType.bodyStrong)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun BarIcon(icon: Int, label: Int, enabled: Boolean, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        colors =
-            IconButtonDefaults.iconButtonColors(
-                contentColor = Color.White,
-                disabledContentColor = Color.White.copy(alpha = 0.3f),
-            ),
+private fun PreviewStage(
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
+    scale: Float,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    gesturesEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.requiredSize(width = width, height = height),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = stringResource(label),
-            modifier = Modifier.size(22.dp),
-        )
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0.5f, 0f)
+            }
+        ) {
+            ScreenshotCanvas(model = model, images = images, gesturesEnabled = gesturesEnabled)
+        }
+    }
+}
+
+@Composable
+private fun RootToolRow(
+    selected: ScreenshotEditorModel.Tool,
+    onChoose: (ScreenshotEditorModel.Tool) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .testTag("screenshot-tool-row"),
+        horizontalArrangement = Arrangement.spacedBy(26.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ROOT_TOOLS.forEach { tool ->
+            CapEditorToolItem(
+                label = stringResource(tool.label),
+                selected = tool == selected,
+                onClick = { onChoose(tool) },
+                modifier = Modifier.testTag("screenshot-tool-${tool.name.lowercase()}"),
+            )
+        }
     }
 }
 
@@ -190,7 +296,7 @@ private fun BarIcon(icon: Int, label: Int, enabled: Boolean, onClick: () -> Unit
 private fun ScreenshotCanvas(
     model: ScreenshotEditorModel,
     images: ScreenshotImages,
-    modifier: Modifier,
+    gesturesEnabled: Boolean,
 ) {
     val text = rememberTextMeasurer()
     val project = model.shown
@@ -198,7 +304,7 @@ private fun ScreenshotCanvas(
         (project.background.source as? BackgroundSource.Wallpaper)?.let { source ->
             Wallpaper.of(source.id)?.let { ImageBitmap.imageResource(it.image) }
         }
-    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
         val output =
             ScreenshotGeometry.fit(
@@ -209,49 +315,32 @@ private fun ScreenshotCanvas(
         val slop = with(density) { 16.dp.toPx() } / geometry.scale
         fun image(offset: Offset): AnnotationPoint =
             geometry.toImage(offset).let { (x, y) -> AnnotationPoint(x, y) }
+        val gestures =
+            if (gesturesEnabled) {
+                Modifier.pointerInput(model.tool, geometry.display) {
+                        detectTapGestures { model.tap(image(it), slop) }
+                    }
+                    .pointerInput(model.tool, geometry.display) {
+                        detectDragGestures(
+                            onDragStart = { model.press(image(it), slop) },
+                            onDragEnd = model::release,
+                            onDragCancel = model::release,
+                        ) { change, _ ->
+                            change.consume()
+                            model.drag(image(change.position))
+                        }
+                    }
+            } else Modifier
         Canvas(
             Modifier.requiredSize(
                     with(density) { output.width.toFloat().toDp() },
                     with(density) { output.height.toFloat().toDp() },
                 )
-                .clip(RoundedCornerShape(10.dp))
                 .testTag("screenshot-canvas")
-                .pointerInput(model.tool, geometry.display) {
-                    detectTapGestures { model.tap(image(it), slop) }
-                }
-                .pointerInput(model.tool, geometry.display) {
-                    detectDragGestures(
-                        onDragStart = { model.press(image(it), slop) },
-                        onDragEnd = model::release,
-                        onDragCancel = model::release,
-                    ) { change, _ ->
-                        change.consume()
-                        model.drag(image(change.position))
-                    }
-                }
+                .then(gestures)
         ) {
             drawScreenshot(project, images, wallpaper, text, geometry)
-            val chosen = model.selectedAnnotation
-            if (chosen != null) {
-                val box = chosen.bounds
-                val pad = 6.dp.toPx()
-                val topLeft = geometry.toCanvas(box.x, box.y)
-                drawRoundRect(
-                    Color.White,
-                    topLeft = Offset(topLeft.x - pad, topLeft.y - pad),
-                    size =
-                        Size(
-                            (box.width * geometry.scale).toFloat() + 2 * pad,
-                            (box.height * geometry.scale).toFloat() + 2 * pad,
-                        ),
-                    cornerRadius = CornerRadius(6.dp.toPx()),
-                    style =
-                        Stroke(
-                            1.5.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
-                        ),
-                )
-            }
+            model.selectedAnnotation?.let { drawSelectionHandles(it, geometry) }
             if (model.tool == ScreenshotEditorModel.Tool.CROP) {
                 val visible = model.project.visible
                 val topLeft = geometry.toCanvas(visible.x, visible.y)
@@ -265,197 +354,443 @@ private fun ScreenshotCanvas(
                         ),
                     style = Stroke(2.dp.toPx()),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContextStrip(model: ScreenshotEditorModel) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val editing = model.editingText
-        if (editing != null) {
-            val current = model.project.annotations.firstOrNull { it.id == editing }?.text.orEmpty()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = current,
-                    onValueChange = model::type,
-                    modifier = Modifier.weight(1f).testTag("screenshot-text"),
-                    placeholder = { Text(stringResource(R.string.screenshot_text_placeholder)) },
-                    singleLine = true,
-                    colors =
-                        OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color.White,
-                        ),
+                drawHandle(topLeft)
+                drawHandle(
+                    Offset(topLeft.x + (visible.width * geometry.scale).toFloat(), topLeft.y)
                 )
-                TextButton(onClick = model::finishText) {
-                    Text(stringResource(R.string.screenshot_done))
-                }
-            }
-            return@Column
-        }
-        when (model.tool) {
-            ScreenshotEditorModel.Tool.CROP ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Hint(R.string.screenshot_crop_hint, Modifier.weight(1f))
-                    TextButton(onClick = model::resetCrop, enabled = model.project.crop != null) {
-                        Text(stringResource(R.string.screenshot_crop_reset))
-                    }
-                }
-            ScreenshotEditorModel.Tool.BLUR,
-            ScreenshotEditorModel.Tool.PIXELATE -> Hint(R.string.screenshot_mask_hint)
-            else -> {
-                Palette(model)
-                if (model.tool != ScreenshotEditorModel.Tool.HIGHLIGHT) {
-                    LabeledSlider(
-                        R.string.screenshot_stroke,
-                        model.strokeWidth,
-                        2f..24f,
-                        onFinished = {},
-                    ) {
-                        model.stroke(it)
-                    }
-                }
-                if (model.selected != null) {
-                    TextButton(onClick = model::deleteSelected) {
-                        Icon(
-                            painterResource(R.drawable.ic_delete),
-                            contentDescription = null,
-                            Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.screenshot_delete))
-                    }
-                }
+                drawHandle(
+                    Offset(topLeft.x, topLeft.y + (visible.height * geometry.scale).toFloat())
+                )
+                drawHandle(
+                    Offset(
+                        topLeft.x + (visible.width * geometry.scale).toFloat(),
+                        topLeft.y + (visible.height * geometry.scale).toFloat(),
+                    )
+                )
             }
         }
     }
 }
 
-@Composable
-private fun Hint(label: Int, modifier: Modifier = Modifier) {
-    Text(
-        stringResource(label),
-        modifier.padding(vertical = 8.dp),
-        style = MaterialTheme.typography.bodySmall,
-        color = Color.White.copy(alpha = 0.6f),
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSelectionHandles(
+    annotation: Annotation,
+    geometry: ScreenshotGeometry,
+) {
+    if (annotation.type == AnnotationType.ARROW) {
+        drawHandle(geometry.toCanvas(annotation.x, annotation.y))
+        drawHandle(
+            geometry.toCanvas(annotation.x + annotation.width, annotation.y + annotation.height)
+        )
+        return
+    }
+    val box = annotation.bounds
+    val right = box.x + box.width
+    val bottom = box.y + box.height
+    drawHandle(geometry.toCanvas(box.x, box.y))
+    drawHandle(geometry.toCanvas(right, box.y))
+    drawHandle(geometry.toCanvas(box.x, bottom))
+    drawHandle(geometry.toCanvas(right, bottom))
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHandle(centre: Offset) {
+    val radius = 4.dp.toPx()
+    drawCircle(Color.White, radius = radius, center = centre)
+    drawCircle(
+        Color(0xFF4785FF),
+        radius = radius,
+        center = centre,
+        style = Stroke(1.5.dp.toPx()),
     )
 }
 
 @Composable
-private fun Palette(model: ScreenshotEditorModel) {
-    val haptics = LocalHapticFeedback.current
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+private fun EditorToolPanel(model: ScreenshotEditorModel, tool: ScreenshotEditorModel.Tool) {
+    if (tool == ScreenshotEditorModel.Tool.STYLE) {
+        StylePanel(model)
+        return
+    }
+    CapPanelScaffold(
+        title = stringResource(tool.label),
+        onDone = model::closePanel,
+        doneLabel = stringResource(R.string.screenshot_done),
     ) {
-        Screenshots.COLORS.forEachIndexed { index, color ->
-            val chosen = color == model.color
-            val scale by animateFloatAsState(if (chosen) 1.15f else 1f, label = "colour")
-            val label =
-                stringResource(R.string.screenshot_colour, index + 1, Screenshots.COLORS.size)
-            Box(
-                Modifier.size(30.dp)
-                    .scale(scale)
-                    .border(
-                        2.dp,
-                        if (chosen) Color.White else Color.White.copy(alpha = 0.2f),
-                        CircleShape,
+        if (usesColours(tool)) AnnotationColours(model)
+        if (usesWidth(tool)) {
+            CapTickSlider(
+                label = stringResource(R.string.screenshot_stroke),
+                value = (model.selectedAnnotation?.strokeWidth ?: model.strokeWidth).roundToInt(),
+                range = 2..24,
+                onValueChange = { model.stroke(it.toDouble()) },
+                modifier = Modifier.padding(top = 4.dp).testTag("screenshot-width-slider"),
+            )
+        }
+        when (tool) {
+            ScreenshotEditorModel.Tool.TEXT -> TextControls(model)
+            ScreenshotEditorModel.Tool.CROP -> CropControls(model)
+            ScreenshotEditorModel.Tool.BLUR,
+            ScreenshotEditorModel.Tool.PIXELATE ->
+                Text(
+                    text = stringResource(R.string.screenshot_mask_hint),
+                    color = CapTheme.colors.textSecondary,
+                    style = CapType.body,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            else -> Unit
+        }
+        val selected = model.selectedAnnotation
+        if (selected != null && edits(tool, selected)) {
+            DeleteAnnotationButton(model = model, tool = tool)
+        }
+    }
+}
+
+private fun usesColours(tool: ScreenshotEditorModel.Tool): Boolean =
+    tool in
+        setOf(
+            ScreenshotEditorModel.Tool.ARROW,
+            ScreenshotEditorModel.Tool.RECTANGLE,
+            ScreenshotEditorModel.Tool.CIRCLE,
+            ScreenshotEditorModel.Tool.TEXT,
+            ScreenshotEditorModel.Tool.DRAW,
+            ScreenshotEditorModel.Tool.HIGHLIGHT,
+        )
+
+private fun usesWidth(tool: ScreenshotEditorModel.Tool): Boolean =
+    tool in
+        setOf(
+            ScreenshotEditorModel.Tool.ARROW,
+            ScreenshotEditorModel.Tool.RECTANGLE,
+            ScreenshotEditorModel.Tool.CIRCLE,
+            ScreenshotEditorModel.Tool.TEXT,
+            ScreenshotEditorModel.Tool.DRAW,
+        )
+
+private fun edits(tool: ScreenshotEditorModel.Tool, annotation: Annotation): Boolean =
+    when (tool) {
+        ScreenshotEditorModel.Tool.SELECT -> true
+        ScreenshotEditorModel.Tool.BLUR,
+        ScreenshotEditorModel.Tool.PIXELATE -> annotation.type == AnnotationType.MASK
+        else -> annotation.type == tool.type
+    }
+
+@Composable
+private fun AnnotationColours(model: ScreenshotEditorModel) {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 2.dp, bottom = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Screenshots.COLORS.forEachIndexed { index, rgb ->
+            CapColorSwatch(
+                label = stringResource(colourName(index)),
+                selected = (model.selectedAnnotation?.strokeColor ?: model.color) == rgb,
+                onClick = { model.pick(rgb) },
+                color = Color(rgb.argb),
+                size = 40,
+                borderColor =
+                    if (index == Screenshots.COLORS.lastIndex) Color(0xFF606060)
+                    else Color.Unspecified,
+            )
+        }
+    }
+}
+
+private fun colourName(index: Int): Int =
+    when (index) {
+        0 -> R.string.screenshot_colour_blue
+        1 -> R.string.screenshot_colour_sky
+        2 -> R.string.screenshot_colour_yellow
+        3 -> R.string.screenshot_colour_orange
+        4 -> R.string.screenshot_colour_green
+        5 -> R.string.screenshot_colour_white
+        else -> R.string.screenshot_colour_black
+    }
+
+@Composable
+private fun TextControls(model: ScreenshotEditorModel) {
+    val editing =
+        model.editingText?.let { id ->
+            model.project.annotations.firstOrNull { annotation -> annotation.id == id }
+        }
+    if (editing != null) {
+        OutlinedTextField(
+            value = editing.text.orEmpty(),
+            onValueChange = model::type,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            placeholder = { Text(stringResource(R.string.screenshot_text_placeholder)) },
+            textStyle = CapType.body,
+        )
+    } else {
+        Text(
+            text = stringResource(R.string.screenshot_text_hint),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.body,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun CropControls(model: ScreenshotEditorModel) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.screenshot_crop_hint),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.body,
+            modifier = Modifier.widthIn(max = 240.dp),
+        )
+        PanelTextButton(
+            text = stringResource(R.string.screenshot_crop_reset),
+            onClick = model::resetCrop,
+            tag = "screenshot-crop-reset",
+        )
+    }
+}
+
+@Composable
+private fun DeleteAnnotationButton(model: ScreenshotEditorModel, tool: ScreenshotEditorModel.Tool) {
+    PanelTextButton(
+        text =
+            stringResource(
+                R.string.screenshot_delete_annotation,
+                stringResource(tool.label).lowercase(),
+            ),
+        onClick = model::deleteSelected,
+        tag = "screenshot-delete-annotation",
+        modifier = Modifier.padding(top = 8.dp),
+    )
+}
+
+@Composable
+private fun PanelTextButton(
+    text: String,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.height(56.dp).clickable(onClick = onClick).testTag(tag),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text = text, color = MaterialTheme.colorScheme.onSurface, style = CapType.bodyStrong)
+    }
+}
+
+private enum class StyleSource(val label: Int) {
+    Wallpaper(R.string.screenshot_style_wallpaper),
+    Gradient(R.string.screenshot_style_gradient),
+    Colour(R.string.screenshot_style_colour),
+    None(R.string.screenshot_style_none),
+}
+
+@Composable
+private fun StylePanel(model: ScreenshotEditorModel) {
+    val source = model.project.background.source
+    var browsing by
+        remember(source) {
+            mutableStateOf(
+                when (source) {
+                    BackgroundSource.None -> StyleSource.None
+                    is BackgroundSource.Wallpaper -> StyleSource.Wallpaper
+                    is BackgroundSource.Gradient -> StyleSource.Gradient
+                    is BackgroundSource.Color -> StyleSource.Colour
+                }
+            )
+        }
+    CapPanelScaffold(
+        title = stringResource(R.string.screenshot_tool_style),
+        onDone = model::closePanel,
+        doneLabel = stringResource(R.string.screenshot_done),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            StyleSource.entries.forEach { mode ->
+                CapEditorToolItem(
+                    label = stringResource(mode.label),
+                    selected = browsing == mode,
+                    onClick = {
+                        browsing = mode
+                        if (mode == StyleSource.None) {
+                            model.change(
+                                model.project.copy(
+                                    background =
+                                        model.project.background.copy(
+                                            source = BackgroundSource.None
+                                        )
+                                )
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        when (browsing) {
+            StyleSource.Wallpaper -> WallpaperSwatches(model)
+            StyleSource.Gradient -> GradientSwatches(model)
+            StyleSource.Colour -> ColourSwatches(model)
+            StyleSource.None -> Box(Modifier.height(18.dp))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            CapTickSlider(
+                label = stringResource(R.string.screenshot_padding),
+                value = model.project.background.padding.roundToInt(),
+                range = 0..40,
+                onValueChange = { value ->
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(padding = value.toDouble())
+                        )
                     )
-                    .padding(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(color.argb))
-                    .clickable(role = Role.RadioButton) {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        model.pick(color)
-                    }
-                    .semantics {
-                        contentDescription = label
-                        selected = chosen
-                    }
+                },
+            )
+            CapTickSlider(
+                label = stringResource(R.string.screenshot_rounding),
+                value = model.project.background.rounding.roundToInt(),
+                range = 0..100,
+                onValueChange = { value ->
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(rounding = value.toDouble())
+                        )
+                    )
+                },
+            )
+            CapTickSlider(
+                label = stringResource(R.string.screenshot_shadow),
+                value = model.project.background.shadow.roundToInt(),
+                range = 0..100,
+                onValueChange = { value ->
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(shadow = value.toDouble())
+                        )
+                    )
+                },
             )
         }
     }
 }
 
 @Composable
-private fun ToolRail(model: ScreenshotEditorModel) {
-    val haptics = LocalHapticFeedback.current
+private fun WallpaperSwatches(model: ScreenshotEditorModel) {
     Row(
-        Modifier.fillMaxWidth()
-            .background(Rail)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 6.dp, bottom = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ScreenshotEditorModel.Tool.entries.forEach { tool ->
-            val chosen = tool == model.tool
-            val fill by
-                animateColorAsState(if (chosen) Color.White else Color.Transparent, label = "tool")
-            val ink by
-                animateColorAsState(if (chosen) Color.Black else Color.White, label = "tool-ink")
-            val label = stringResource(tool.label)
-            Column(
-                Modifier.width(60.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(role = Role.Tab) {
-                        if (!chosen) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        model.choose(tool)
-                    }
-                    .padding(vertical = 4.dp)
-                    .semantics(mergeDescendants = true) { selected = chosen }
-                    .testTag("screenshot-tool-" + tool.name.lowercase()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    Modifier.size(width = 48.dp, height = 32.dp).clip(CircleShape).background(fill),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(tool.icon),
-                        contentDescription = null,
-                        Modifier.size(20.dp),
-                        tint = ink,
+        DesignWallpaper.entries.forEach { wallpaper ->
+            val source = BackgroundSource.Wallpaper(wallpaper.id)
+            WallpaperSwatch(
+                wallpaper = wallpaper,
+                selected = model.project.background.source == source,
+                onClick = {
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(source = source)
+                        )
                     )
-                }
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = if (chosen) 1f else 0.7f),
-                    maxLines = 1,
-                )
-            }
+                },
+            )
         }
     }
 }
 
 @Composable
-fun GlassAction(icon: Int, label: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Glass)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+private fun WallpaperSwatch(
+    wallpaper: DesignWallpaper,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val label =
+        stringResource(
+            when (wallpaper) {
+                DesignWallpaper.Sky -> R.string.screenshot_wallpaper_sky
+                DesignWallpaper.Dusk -> R.string.screenshot_wallpaper_dusk
+                DesignWallpaper.Paper -> R.string.screenshot_wallpaper_paper
+                DesignWallpaper.Ink -> R.string.screenshot_wallpaper_ink
+                DesignWallpaper.Mint -> R.string.screenshot_wallpaper_mint
+                DesignWallpaper.Sand -> R.string.screenshot_wallpaper_sand
+            }
+        )
+    Box(
+        modifier =
+            Modifier.size(52.dp)
+                .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+                .semantics {
+                    contentDescription = label
+                    this.selected = selected
+                },
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = null,
-            Modifier.size(22.dp),
-            tint = Color.White,
-        )
-        Text(
-            stringResource(label),
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
-        )
+        val shape = RoundedCornerShape(12.dp)
+        Box(Modifier.size(48.dp).clip(shape)) {
+            Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(wallpaper) }
+        }
+        if (selected) Box(Modifier.size(48.dp).border(2.dp, CapTheme.colors.editorText, shape))
+    }
+}
+
+@Composable
+private fun GradientSwatches(model: ScreenshotEditorModel) {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 6.dp, bottom = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Studio.GRADIENT_PRESETS.forEachIndexed { index, gradient ->
+            CapColorSwatch(
+                label = stringResource(R.string.screenshot_gradient_name, index + 1),
+                selected = model.project.background.source == gradient,
+                onClick = {
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(source = gradient)
+                        )
+                    )
+                },
+                brush = gradientBrush(gradient, Size(48f, 48f)),
+                size = 48,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColourSwatches(model: ScreenshotEditorModel) {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 6.dp, bottom = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Studio.COLORS.forEachIndexed { index, rgb ->
+            val source = BackgroundSource.Color(rgb)
+            CapColorSwatch(
+                label = stringResource(R.string.screenshot_colour_name, index + 1),
+                selected = model.project.background.source == source,
+                onClick = {
+                    model.change(
+                        model.project.copy(
+                            background = model.project.background.copy(source = source)
+                        )
+                    )
+                },
+                color = Color(rgb.argb),
+                size = 48,
+            )
+        }
     }
 }

@@ -15,16 +15,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,21 +24,20 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotProject
@@ -56,12 +47,13 @@ import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 
 private class Opened(val project: ScreenshotProject, val images: ScreenshotImages)
 
-private class Rendered(val file: File, val preview: ImageBitmap)
+private class Rendered(val file: File, val width: Int, val height: Int)
 
 @Composable
 fun ScreenshotRoute(
@@ -98,7 +90,6 @@ fun ScreenshotRoute(
     ScreenshotSession(loaded, projects, uploads, toasts, onClose)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScreenshotSession(
     opened: Opened,
@@ -128,6 +119,7 @@ private fun ScreenshotSession(
     }
     var rendering by remember { mutableStateOf(false) }
     var rendered by remember { mutableStateOf<Rendered?>(null) }
+    val sheet = rendered
     ScreenshotEditorScreen(
         model = model,
         images = opened.images,
@@ -145,7 +137,7 @@ private fun ScreenshotSession(
                                 file.outputStream().use {
                                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                                 }
-                                Rendered(file, bitmap.asImageBitmap())
+                                Rendered(file, bitmap.width, bitmap.height)
                             } catch (_: IOException) {
                                 null
                             }
@@ -162,48 +154,64 @@ private fun ScreenshotSession(
                 }
             }
         },
-    )
-    val sheet = rendered ?: return
-    ModalBottomSheet(
-        onDismissRequest = { rendered = null },
-        sheetState =
-            rememberBottomSheetState(
-                SheetValue.Hidden,
-                setOf(SheetValue.Hidden, SheetValue.Expanded),
-            ),
-        containerColor = Color(0xFF1C1C1E),
-    ) {
-        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", sheet.file)
-        ScreenshotShareContent(
-            sheet.preview,
-            onCopy = { copy(context, uri, toasts) },
-            onShare = { share(context, uri) },
-            onSave = {
-                scope.launch {
-                    val saved = withContext(Dispatchers.IO) { saveToPictures(context, sheet.file) }
-                    if (saved) {
-                        toasts.show(resources.getString(R.string.screenshot_saved))
-                    } else {
-                        toasts.show(
-                            resources.getString(R.string.screenshot_save_failed),
-                            R.drawable.ic_warning,
-                            Toast.Style.Error,
+        sharePanel =
+            sheet?.let { current ->
+                {
+                    val uri =
+                        FileProvider.getUriForFile(
+                            context,
+                            context.packageName + ".files",
+                            current.file,
                         )
-                    }
+                    ScreenshotShareContent(
+                        width = current.width,
+                        height = current.height,
+                        onCopy = { copy(context, uri, toasts) },
+                        onShare = { share(context, uri) },
+                        onSave = {
+                            scope.launch {
+                                val saved =
+                                    withContext(Dispatchers.IO) {
+                                        saveToPictures(context, current.file)
+                                    }
+                                if (saved) {
+                                    toasts.show(resources.getString(R.string.screenshot_saved))
+                                } else {
+                                    toasts.show(
+                                        resources.getString(R.string.screenshot_save_failed),
+                                        R.drawable.ic_warning,
+                                        Toast.Style.Error,
+                                    )
+                                }
+                            }
+                        },
+                        onUpload = {
+                            val before = uploads.jobs.toSet()
+                            uploads.enqueue(uri, UploadSource.Files, null)
+                            val job = uploads.jobs.firstOrNull { it !in before }
+                            if (job != null) {
+                                scope.launch {
+                                    val outcome = snapshotFlow {
+                                        job.shareUrl to job.phase
+                                    }
+                                        .first { (link, phase) ->
+                                            !link.isNullOrBlank() || phase is UploadPhase.Failed
+                                        }
+                                    val link = outcome.first
+                                    if (!link.isNullOrBlank()) copyLink(context, link, toasts)
+                                }
+                            }
+                            toasts.show(
+                                resources.getString(R.string.screenshot_uploading),
+                                R.drawable.ic_arrow_upward,
+                            )
+                            rendered = null
+                        },
+                    )
                 }
             },
-            onUpload = {
-                uploads.enqueue(uri, UploadSource.Files, null)
-                toasts.show(
-                    resources.getString(R.string.screenshot_uploading),
-                    R.drawable.ic_arrow_upward,
-                )
-                rendered = null
-            },
-            modifier =
-                Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 16.dp),
-        )
-    }
+        onKeepEditing = { rendered = null },
+    )
 }
 
 fun importScreenshot(resolver: ContentResolver, projects: ScreenshotProjects, uri: Uri): String? {
@@ -249,6 +257,15 @@ private fun copy(context: Context, uri: Uri, toasts: ToastCenter) {
         )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         toasts.show(context.getString(R.string.screenshot_copied), R.drawable.ic_content_copy)
+    }
+}
+
+private fun copyLink(context: Context, link: String, toasts: ToastCenter) {
+    context
+        .getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.screenshot_title), link))
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        toasts.show(context.getString(R.string.cap_link_copied), R.drawable.ic_link)
     }
 }
 

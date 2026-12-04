@@ -50,10 +50,17 @@ class ScreenshotEditorModel(
         STYLE(R.drawable.ic_palette, R.string.screenshot_tool_style, null),
     }
 
+    private enum class ArrowEnd {
+        START,
+        END,
+    }
+
     private sealed interface Gesture {
         data class Creating(val id: String) : Gesture
 
         data class Moving(val id: String, val last: AnnotationPoint) : Gesture
+
+        data class ResizingArrow(val id: String, val end: ArrowEnd) : Gesture
 
         data class Cropping(val anchor: AnnotationPoint) : Gesture
     }
@@ -70,6 +77,9 @@ class ScreenshotEditorModel(
         get() = if (gesture is Gesture.Cropping) history.current else project
 
     var tool by mutableStateOf(Tool.ARROW)
+        private set
+
+    var panel: Tool? by mutableStateOf(null)
         private set
 
     var color by mutableStateOf(Screenshots.DEFAULT_COLOR)
@@ -98,10 +108,17 @@ class ScreenshotEditorModel(
     fun choose(tool: Tool) {
         finishText()
         this.tool = tool
-        if (tool != Tool.SELECT) selected = null
+        panel = tool.takeUnless { it == Tool.SELECT }
+        val chosen = selectedAnnotation
+        if (chosen != null && !tool.manipulates(chosen)) selected = null
         if (tool == Tool.HIGHLIGHT) color = Screenshots.HIGHLIGHT_COLOR
         else if (color == Screenshots.HIGHLIGHT_COLOR && tool.type != null)
             color = Screenshots.DEFAULT_COLOR
+    }
+
+    fun closePanel() {
+        finishText()
+        panel = null
     }
 
     fun pick(color: Rgb) {
@@ -119,39 +136,52 @@ class ScreenshotEditorModel(
     fun press(point: AnnotationPoint, slop: Double) {
         finishText()
         val current = project
-        when (tool) {
-            Tool.SELECT -> {
-                val hit = current.topmost(point, slop)
-                selected = hit?.id
-                gesture = hit?.let { Gesture.Moving(it.id, point) }
-            }
-            Tool.CROP -> gesture = Gesture.Cropping(point)
-            Tool.STYLE -> Unit
-            Tool.TEXT -> Unit
-            else -> {
-                val type = tool.type ?: return
-                val annotation =
-                    Annotation(
-                        id = newId(),
-                        type = type,
-                        x = point.x,
-                        y = point.y,
-                        width = 0.0,
-                        height = 0.0,
-                        strokeColor = color,
-                        strokeWidth = strokeWidth,
-                        maskType =
-                            when (tool) {
-                                Tool.BLUR -> MaskType.BLUR
-                                Tool.PIXELATE -> MaskType.PIXELATE
-                                else -> null
-                            },
-                        points = if (type == AnnotationType.DRAW) listOf(point) else emptyList(),
-                    )
-                draft = current.adding(annotation)
-                gesture = Gesture.Creating(annotation.id)
+        if (tool == Tool.CROP) {
+            gesture = Gesture.Cropping(point)
+            return
+        }
+        if (tool == Tool.STYLE) return
+        val arrow = selectedAnnotation?.takeIf { it.type == AnnotationType.ARROW }
+        if (arrow != null && tool.manipulates(arrow)) {
+            val end = arrowEndAt(arrow, point, slop * 1.5)
+            if (end != null) {
+                gesture = Gesture.ResizingArrow(arrow.id, end)
+                return
             }
         }
+        val chosen = selectedAnnotation
+        if (chosen != null && tool.manipulates(chosen) && chosen.hit(point, slop)) {
+            gesture = Gesture.Moving(chosen.id, point)
+            return
+        }
+        val hit = current.topmost(point, slop)
+        if (hit != null && tool.manipulates(hit)) {
+            selected = hit.id
+            gesture = Gesture.Moving(hit.id, point)
+            return
+        }
+        if (tool == Tool.SELECT || tool == Tool.TEXT) return
+        val type = tool.type ?: return
+        val annotation =
+            Annotation(
+                id = newId(),
+                type = type,
+                x = point.x,
+                y = point.y,
+                width = 0.0,
+                height = 0.0,
+                strokeColor = color,
+                strokeWidth = strokeWidth,
+                maskType =
+                    when (tool) {
+                        Tool.BLUR -> MaskType.BLUR
+                        Tool.PIXELATE -> MaskType.PIXELATE
+                        else -> null
+                    },
+                points = if (type == AnnotationType.DRAW) listOf(point) else emptyList(),
+            )
+        draft = current.adding(annotation)
+        gesture = Gesture.Creating(annotation.id)
     }
 
     fun drag(point: AnnotationPoint) {
@@ -177,6 +207,29 @@ class ScreenshotEditorModel(
                         annotation.moved(point.x - active.last.x, point.y - active.last.y)
                     )
                 gesture = active.copy(last = point)
+            }
+            is Gesture.ResizingArrow -> {
+                val annotation = current.annotations.firstOrNull { it.id == active.id } ?: return
+                draft =
+                    current.replacing(
+                        when (active.end) {
+                            ArrowEnd.START -> {
+                                val endX = annotation.x + annotation.width
+                                val endY = annotation.y + annotation.height
+                                annotation.copy(
+                                    x = point.x,
+                                    y = point.y,
+                                    width = endX - point.x,
+                                    height = endY - point.y,
+                                )
+                            }
+                            ArrowEnd.END ->
+                                annotation.copy(
+                                    width = point.x - annotation.x,
+                                    height = point.y - annotation.y,
+                                )
+                        }
+                    )
             }
             is Gesture.Cropping -> {
                 val width = abs(point.x - active.anchor.x)
@@ -238,7 +291,43 @@ class ScreenshotEditorModel(
             editingText = annotation.id
             return
         }
-        if (tool == Tool.SELECT) selected = project.topmost(point, slop)?.id
+        val hit = project.topmost(point, slop)
+        selected =
+            when {
+                hit != null && tool.manipulates(hit) -> hit.id
+                tool == Tool.SELECT -> hit?.id
+                else -> null
+            }
+    }
+
+    private fun Tool.manipulates(annotation: Annotation): Boolean =
+        when (this) {
+            Tool.SELECT -> true
+            Tool.BLUR,
+            Tool.PIXELATE -> annotation.type == AnnotationType.MASK
+            else -> annotation.type == type
+        }
+
+    private fun arrowEndAt(
+        annotation: Annotation,
+        point: AnnotationPoint,
+        slop: Double,
+    ): ArrowEnd? {
+        val endX = annotation.x + annotation.width
+        val endY = annotation.y + annotation.height
+        val startDistance = distance(point.x, point.y, annotation.x, annotation.y)
+        val endDistance = distance(point.x, point.y, endX, endY)
+        return when {
+            endDistance <= slop && endDistance <= startDistance -> ArrowEnd.END
+            startDistance <= slop -> ArrowEnd.START
+            else -> null
+        }
+    }
+
+    private fun distance(x1: Double, y1: Double, x2: Double, y2: Double): Double {
+        val dx = x1 - x2
+        val dy = y1 - y2
+        return dx * dx + dy * dy
     }
 
     fun type(text: String) {
