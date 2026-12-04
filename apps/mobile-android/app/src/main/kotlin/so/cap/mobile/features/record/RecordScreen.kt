@@ -371,24 +371,6 @@ fun RecordScreen(
                 .then(if (recording) Modifier.keepScreenOn() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            when (val phase = model.phase) {
-                RecordPhase.CameraDenied ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam,
-                        title = stringResource(R.string.recorder_camera_denied_title),
-                        message = stringResource(R.string.recorder_camera_denied_message),
-                        action = R.string.recorder_open_settings to { openSettings(context) },
-                    )
-                is RecordPhase.Unavailable ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam_off,
-                        title = stringResource(R.string.recorder_camera_unavailable),
-                        message = phase.message,
-                        action = null,
-                    )
-                RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                else -> Unit
-            }
             Controls(
                 model,
                 coordinator,
@@ -415,6 +397,24 @@ fun RecordScreen(
                 cancelCountdown,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
+            when (val phase = model.phase) {
+                RecordPhase.CameraDenied ->
+                    Blocked(
+                        icon = R.drawable.ic_videocam,
+                        title = stringResource(R.string.recorder_camera_denied_title),
+                        message = stringResource(R.string.recorder_camera_denied_message),
+                        action = R.string.recorder_open_settings to { openSettings(context) },
+                    )
+                is RecordPhase.Unavailable ->
+                    Blocked(
+                        icon = R.drawable.ic_videocam_off,
+                        title = stringResource(R.string.recorder_camera_unavailable),
+                        message = phase.message,
+                        action = null,
+                    )
+                RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                else -> Unit
+            }
         }
     }
 }
@@ -458,6 +458,10 @@ private fun Controls(
         countdown.remaining != null ||
             model.screen is ScreenRecordingState.Counting ||
             studio is StudioRecordingState.Counting
+    val serviceCountdown =
+        (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+            ?: (studio as? StudioRecordingState.Counting)?.recordingAt
+    val serviceCountdownRemaining = serviceCountdownSeconds(serviceCountdown)
     val instant = captureMode == CaptureMode.INSTANT
     val screenshotMode = captureMode == CaptureMode.SCREENSHOT
     val cameraMode = instant && model.mode == RecordMode.CAMERA
@@ -491,6 +495,7 @@ private fun Controls(
         }
     val liveSeconds = ticking.let {
         when {
+            studioRecording != null -> studioRecording.elapsed(System.currentTimeMillis()) / 1000
             screenRecording != null -> screenRecording.elapsed(System.currentTimeMillis()) / 1000
             else -> cameraRecording?.elapsedNow()?.inWholeSeconds ?: 0L
         }
@@ -501,7 +506,8 @@ private fun Controls(
         stringResource(R.string.screenshot_dimensions, metrics.widthPixels, metrics.heightPixels)
     val readout =
         when (visualPhase) {
-            RecorderVisualPhase.Countdown -> (countdown.remaining ?: countdownSeconds).toString()
+            RecorderVisualPhase.Countdown ->
+                (countdown.remaining ?: serviceCountdownRemaining ?: countdownSeconds).toString()
             RecorderVisualPhase.Saved -> recordingClock(savedCapture?.seconds ?: liveSeconds)
             else -> if (screenshotMode) frame else recordingClock(0)
         }
@@ -622,13 +628,14 @@ private fun Controls(
                 else -> model.screenMicrophone
             },
         cameraOn = if (captureMode == CaptureMode.STUDIO) studioCamera else cameraOn,
-        cameraVisible = false,
+        cameraVisible = true,
         shutterEnabled =
             counting ||
                 model.screen is ScreenRecordingState.Counting ||
                 studio is StudioRecordingState.Counting ||
                 captureMode == CaptureMode.STUDIO ||
                 (screenshotMode && screenshot == ScreenshotState.Idle) ||
+                (screenMode && model.screen == ScreenRecordingState.Idle) ||
                 (cameraMode && phase == RecordPhase.Ready) ||
                 model.isRecording ||
                 screenRecording != null,
@@ -636,14 +643,24 @@ private fun Controls(
         saved = savedCapture != null,
         onShutter = shutter,
         onPause = {
-            if (screenRecording != null) ScreenRecordingService.togglePause(context)
-            else model.toggleRecordingPause()
+            when {
+                studioRecording != null -> StudioRecordingService.togglePause(context)
+                screenRecording != null -> ScreenRecordingService.togglePause(context)
+                else -> model.toggleRecordingPause()
+            }
         },
         onMicrophone = {
-            if (screenRecording != null) ScreenRecordingService.toggleMicrophone(context)
-            else if (model.hasMicrophone) model.toggleScreenMicrophone() else openSettings(context)
+            when {
+                studioRecording != null -> StudioRecordingService.toggleMicrophone(context)
+                screenRecording != null -> ScreenRecordingService.toggleMicrophone(context)
+                captureMode == CaptureMode.STUDIO -> onToggleStudioMicrophone()
+                model.hasMicrophone -> model.toggleScreenMicrophone()
+                else -> openSettings(context)
+            }
         },
-        onCamera = {},
+        onCamera = {
+            if (captureMode == CaptureMode.STUDIO) onToggleStudioCamera()
+        },
         onLibrary = {
             if (captureMode == CaptureMode.STUDIO) {
                 onCancelCountdown()
@@ -780,6 +797,34 @@ private fun GlassIconButton(
             tint = Color.White,
         )
     }
+}
+
+@Composable
+private fun serviceCountdownSeconds(recordingAt: Long?): Int? {
+    val remaining by
+        produceState(initialValue = recordingAt?.let(::secondsUntil), recordingAt) {
+            val target = recordingAt
+            if (target == null) {
+                value = null
+                return@produceState
+            }
+            while (true) {
+                val left = target - System.currentTimeMillis()
+                if (left <= 0) {
+                    value = null
+                    break
+                }
+                value = ((left + 999) / 1000).toInt()
+                val nextSecond = left % 1000
+                delay(if (nextSecond == 0L) 1000 else nextSecond)
+            }
+        }
+    return remaining
+}
+
+private fun secondsUntil(target: Long): Int? {
+    val left = target - System.currentTimeMillis()
+    return if (left <= 0) null else ((left + 999) / 1000).toInt()
 }
 
 @Composable
