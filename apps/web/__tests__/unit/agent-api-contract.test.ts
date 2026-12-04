@@ -273,7 +273,7 @@ describe("agent API contract", () => {
 		expect(memberSource).toContain("Db.spaceMembers");
 	});
 
-	it("ignores tombstones during organization creation", () => {
+	it("ignores tombstones and other owners during organization creation", () => {
 		const source = readFileSync(
 			join(process.cwd(), "app/api/v1/[...route]/route.ts"),
 			"utf8",
@@ -291,6 +291,9 @@ describe("agent API contract", () => {
 			/deterministicAgentId\(\s*"organization",\s*principal\.id,\s*idempotencyKey,/,
 		);
 		expect(organizationSource).toContain("organization.tombstoneAt !== null");
+		expect(organizationSource).toContain(
+			"eq(Db.organizations.ownerId, principal.id)",
+		);
 	});
 
 	it("stores only developer key identifiers in idempotency responses", () => {

@@ -60,15 +60,16 @@ export const NewOrganization: React.FC<NewOrganizationProps> = (props) => {
 						}
 
 						const result = await createOrganization(formData);
-						if (!result.success) throw new Error(result.error);
+						if (!result.success) {
+							toast.error(result.error);
+							return;
+						}
 						toast.success("Organization created successfully");
 						router.push(`/dashboard/caps`);
 						props.onOrganizationCreated();
 					} catch (error) {
 						console.error("Error creating organization:", error);
-						error instanceof Error
-							? toast.error(error.message)
-							: toast.error("Failed to create organization");
+						toast.error("Failed to create organization. Please try again.");
 					} finally {
 						setIsUploading(false);
 						props.setCreateLoading?.(false);

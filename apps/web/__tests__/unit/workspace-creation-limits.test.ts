@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
 	ownedOrganizations: 0,
+	sameNameFromCheck: 0,
+	nameChecks: 0,
+	insertedOrganizationNames: [] as string[],
 	spacesInOrganization: 0,
 	locks: new Map<string, Promise<void>>(),
 	lockRows: true,
@@ -47,6 +50,16 @@ function makeClient(releases: (() => void)[]) {
 						},
 					];
 				}
+				if (table === "organizations") {
+					state.nameChecks++;
+					if (
+						state.sameNameFromCheck > 0 &&
+						state.nameChecks >= state.sameNameFromCheck
+					) {
+						state.events.push("name:organizations");
+						return [{ id: "existing-org" }];
+					}
+				}
 				return [];
 			};
 			const query = {
@@ -70,11 +83,14 @@ function makeClient(releases: (() => void)[]) {
 			return query;
 		},
 		insert: (value: MySqlTable) => ({
-			values: async () => {
+			values: async (row: { name?: string }) => {
 				const table = getTableName(value);
 				state.events.push(`insert:${table}`);
 				await pause();
-				if (table === "organizations") state.ownedOrganizations++;
+				if (table === "organizations") {
+					state.ownedOrganizations++;
+					if (row.name) state.insertedOrganizationNames.push(row.name);
+				}
 				if (table === "spaces") state.spacesInOrganization++;
 			},
 		}),
@@ -146,6 +162,8 @@ import { createOrganization } from "@/components/forms/server";
 import {
 	ORGANIZATION_LIMIT,
 	ORGANIZATION_LIMIT_MESSAGE,
+	ORGANIZATION_NAME_MAX_LENGTH,
+	ORGANIZATION_NAME_TAKEN_MESSAGE,
 	ORGANIZATION_RATE_MESSAGE,
 	SPACE_LIMIT,
 	SPACE_LIMIT_MESSAGE,
@@ -163,6 +181,9 @@ const icon = () =>
 
 beforeEach(() => {
 	state.ownedOrganizations = 0;
+	state.sameNameFromCheck = 0;
+	state.nameChecks = 0;
+	state.insertedOrganizationNames.length = 0;
 	state.spacesInOrganization = 0;
 	state.locks.clear();
 	state.lockRows = true;
@@ -254,6 +275,68 @@ describe("organization creation limits", () => {
 				(key) => !state.deleteObject.mock.calls.some(([gone]) => gone === key),
 			);
 		expect(kept).toHaveLength(1);
+	});
+
+	it("refuses a name the user already owns before any upload", async () => {
+		state.sameNameFromCheck = 1;
+
+		const result = await createOrganization(
+			form({ name: "Acme", icon: icon() }),
+		);
+
+		expect(result).toEqual({
+			success: false,
+			error: ORGANIZATION_NAME_TAKEN_MESSAGE,
+		});
+		expect(state.putObject).not.toHaveBeenCalled();
+		expect(state.events).not.toContain("insert:organizations");
+	});
+
+	it("removes the icon of a name the user took while it uploaded", async () => {
+		state.sameNameFromCheck = 2;
+
+		const result = await createOrganization(
+			form({ name: "Acme", icon: icon() }),
+		);
+
+		expect(result).toEqual({
+			success: false,
+			error: ORGANIZATION_NAME_TAKEN_MESSAGE,
+		});
+		expect(state.events).toContain("name:organizations");
+		expect(state.events).not.toContain("insert:organizations");
+		expect(state.deleteObject).toHaveBeenCalledWith(
+			state.putObject.mock.calls[0]?.[0],
+		);
+	});
+
+	it("returns refusals the form can show instead of throwing", async () => {
+		await expect(createOrganization(form({ name: "   " }))).resolves.toEqual({
+			success: false,
+			error: "Organization name is required",
+		});
+		await expect(
+			createOrganization(
+				form({ name: "a".repeat(ORGANIZATION_NAME_MAX_LENGTH + 1) }),
+			),
+		).resolves.toMatchObject({ success: false });
+		await expect(
+			createOrganization(
+				form({
+					name: "Acme",
+					icon: new File(["text"], "notes.txt", { type: "text/plain" }),
+				}),
+			),
+		).resolves.toEqual({ success: false, error: "File must be an image" });
+		expect(state.putObject).not.toHaveBeenCalled();
+		expect(state.events).not.toContain("insert:organizations");
+	});
+
+	it("stores the trimmed name", async () => {
+		const result = await createOrganization(form({ name: "  Acme  " }));
+
+		expect(result).toMatchObject({ success: true });
+		expect(state.insertedOrganizationNames).toEqual(["Acme"]);
 	});
 
 	it("needs the row lock to hold the cap", async () => {

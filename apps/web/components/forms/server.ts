@@ -17,36 +17,63 @@ import { runPromise } from "@/lib/server";
 import {
 	hasOrganizationSlot,
 	ORGANIZATION_LIMIT_MESSAGE,
+	ORGANIZATION_NAME_MAX_LENGTH,
+	ORGANIZATION_NAME_TAKEN_MESSAGE,
 	ORGANIZATION_RATE_MESSAGE,
 	organizationCreationLimited,
+	ownsOrganizationNamed,
 	reserveOrganizationSlot,
 } from "@/lib/workspace-creation-limits";
 
-export async function createOrganization(formData: FormData) {
+type CreateOrganizationResult =
+	| { success: true; organizationId: Organisation.OrganisationId }
+	| { success: false; error: string };
+
+const refused = (error: string): CreateOrganizationResult => ({
+	success: false,
+	error,
+});
+
+async function removeOrganizationIcon(
+	iconKey: ImageUpload.ImageUrlOrKey | undefined,
+) {
+	if (!iconKey) return;
+	await Effect.gen(function* () {
+		const [bucket] = yield* S3Buckets.getBucketAccess(Option.none());
+		yield* bucket.deleteObject(iconKey);
+	})
+		.pipe(runPromise)
+		.catch((error: unknown) => {
+			console.error("Error removing refused organization icon:", error);
+		});
+}
+
+// Thrown errors reach the browser as a redacted React error in production
+// builds, so every refusal the person can act on is returned instead.
+export async function createOrganization(
+	formData: FormData,
+): Promise<CreateOrganizationResult> {
 	const user = await getCurrentUser();
-	if (!user) throw new Error("Unauthorized");
+	if (!user) return refused("Sign in again to create an organization.");
 
-	// Extract the name from the FormData
-	const name = formData.get("name") as string;
-	if (!name) throw new Error("Organization name is required");
-
-	if (await organizationCreationLimited(user.id)) {
-		return { success: false as const, error: ORGANIZATION_RATE_MESSAGE };
+	const rawName = formData.get("name");
+	const name = typeof rawName === "string" ? rawName.trim() : "";
+	if (!name) return refused("Organization name is required");
+	if (name.length > ORGANIZATION_NAME_MAX_LENGTH) {
+		return refused(
+			`Organization name must be ${ORGANIZATION_NAME_MAX_LENGTH} characters or fewer`,
+		);
 	}
 
-	// Check if organization with the same name already exists
-	const existingOrg = await db()
-		.select({ id: organizations.id })
-		.from(organizations)
-		.where(eq(organizations.name, name))
-		.limit(1);
-
-	if (existingOrg.length > 0) {
-		throw new Error("Organization with this name already exists");
+	if (await organizationCreationLimited(user.id)) {
+		return refused(ORGANIZATION_RATE_MESSAGE);
 	}
 
 	if (!(await hasOrganizationSlot(db(), user.id))) {
-		return { success: false as const, error: ORGANIZATION_LIMIT_MESSAGE };
+		return refused(ORGANIZATION_LIMIT_MESSAGE);
+	}
+	if (await ownsOrganizationNamed(db(), user.id, name)) {
+		return refused(ORGANIZATION_NAME_TAKEN_MESSAGE);
 	}
 
 	const organizationId = Organisation.OrganisationId.make(nanoId());
@@ -64,16 +91,16 @@ export async function createOrganization(formData: FormData) {
 	};
 
 	// Check if an icon file was uploaded
-	const iconFile = formData.get("icon") as File;
-	if (iconFile) {
+	const iconFile = formData.get("icon");
+	if (iconFile && typeof iconFile !== "string") {
 		// Validate file type
 		if (!iconFile.type.startsWith("image/")) {
-			throw new Error("File must be an image");
+			return refused("File must be an image");
 		}
 
 		// Validate file size (limit to 2MB)
 		if (iconFile.size > 2 * 1024 * 1024) {
-			throw new Error("File size must be less than 2MB");
+			return refused("File size must be less than 2MB");
 		}
 
 		// Create a unique file key
@@ -96,46 +123,47 @@ export async function createOrganization(formData: FormData) {
 			orgValues.iconUrl = fileKey;
 		} catch (error) {
 			console.error("Error uploading organization icon:", error);
-			throw new Error(error instanceof Error ? error.message : "Upload failed");
+			return refused("Could not upload the organization icon. Try again.");
 		}
 	}
 
-	const created = await db().transaction(async (tx) => {
-		if (!(await reserveOrganizationSlot(tx, user.id))) return false;
+	let outcome: "created" | "limit" | "duplicate";
+	try {
+		outcome = await db().transaction(async (tx) => {
+			if (!(await reserveOrganizationSlot(tx, user.id))) return "limit";
+			if (await ownsOrganizationNamed(tx, user.id, name)) return "duplicate";
 
-		// Insert the organization with or without the icon URL
-		await tx.insert(organizations).values(orgValues);
+			// Insert the organization with or without the icon URL
+			await tx.insert(organizations).values(orgValues);
 
-		// Add the user as an owner of the organization
-		await tx.insert(organizationMembers).values({
-			id: nanoId(),
-			userId: user.id,
-			role: "owner",
-			organizationId,
+			// Add the user as an owner of the organization
+			await tx.insert(organizationMembers).values({
+				id: nanoId(),
+				userId: user.id,
+				role: "owner",
+				organizationId,
+			});
+
+			// Set this as the active organization for the user
+			await tx
+				.update(users)
+				.set({ activeOrganizationId: organizationId })
+				.where(eq(users.id, user.id));
+			return "created";
 		});
-
-		// Set this as the active organization for the user
-		await tx
-			.update(users)
-			.set({ activeOrganizationId: organizationId })
-			.where(eq(users.id, user.id));
-		return true;
-	});
-	if (!created) {
-		const iconKey = orgValues.iconUrl;
-		if (iconKey) {
-			await Effect.gen(function* () {
-				const [bucket] = yield* S3Buckets.getBucketAccess(Option.none());
-				yield* bucket.deleteObject(iconKey);
-			})
-				.pipe(runPromise)
-				.catch((error: unknown) => {
-					console.error("Error removing refused organization icon:", error);
-				});
-		}
-		return { success: false as const, error: ORGANIZATION_LIMIT_MESSAGE };
+	} catch (error) {
+		await removeOrganizationIcon(orgValues.iconUrl);
+		throw error;
+	}
+	if (outcome !== "created") {
+		await removeOrganizationIcon(orgValues.iconUrl);
+		return refused(
+			outcome === "limit"
+				? ORGANIZATION_LIMIT_MESSAGE
+				: ORGANIZATION_NAME_TAKEN_MESSAGE,
+		);
 	}
 
 	revalidatePath("/dashboard");
-	return { success: true as const, organizationId };
+	return { success: true, organizationId };
 }

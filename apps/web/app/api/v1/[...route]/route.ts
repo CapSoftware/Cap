@@ -217,6 +217,7 @@ import { transcribeVideo } from "@/lib/transcribe";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
+import { ORGANIZATION_NAME_TAKEN_MESSAGE } from "@/lib/workspace-creation-limits";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	calculateProSeats,
@@ -6368,13 +6369,17 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.from(Db.organizations)
 									.where(
 										and(
+											eq(Db.organizations.ownerId, principal.id),
 											sql`LOWER(${Db.organizations.name}) = ${name.toLowerCase()}`,
 											isNull(Db.organizations.tombstoneAt),
 										),
 									)
 									.limit(1);
 								if (existingName && existingName.id !== organizationId) {
-									return { state: "conflict" };
+									return {
+										state: "conflict",
+										message: ORGANIZATION_NAME_TAKEN_MESSAGE,
+									};
 								}
 								await tx
 									.insert(Db.organizations)
