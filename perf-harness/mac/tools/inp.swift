@@ -50,8 +50,8 @@ case "dclick":
   let p = pt(2); post(.mouseMoved, p); us(30000); log(label)
   post(.leftMouseDown, p); post(.leftMouseUp, p); us(80000)
   post(.leftMouseDown, p, .left, [], clicks: 2); post(.leftMouseUp, p, .left, [], clicks: 2)
-case "down": let p = pt(2); post(.mouseMoved, p); us(30000); log(label); post(.leftMouseDown, p, .left, flags(a.count > 4 ? a[4] : nil))
-case "up": log(label); post(.leftMouseUp, pt(2), .left, flags(a.count > 4 ? a[4] : nil))
+case "down": let p = pt(2); post(.mouseMoved, p); us(30000); log(label); post(.leftMouseDown, p, .left, flags(a.count > 4 ? a[4] : nil)); us(50000)
+case "up": log(label); post(.leftMouseUp, pt(2), .left, flags(a.count > 4 ? a[4] : nil)); us(50000)
 case "dragto":
   let cur = CGEvent(source: nil)!.location; let to = pt(2)
   let n = a.count > 4 ? Int(a[4])! : 30; let ms = a.count > 5 ? UInt32(a[5])! : 16
