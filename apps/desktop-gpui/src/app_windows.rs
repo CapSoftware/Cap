@@ -7516,6 +7516,22 @@ fn reveal_main_after_editor_close(
     editors_left == 0 && !settings_open && idle && !main_closed_by_user && !keep_hidden
 }
 
+thread_local! {
+    /// The app that was in front when the first screenshot editor opened.
+    static EDITOR_RETURN_APP: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The app to hand focus back to as a screenshot editor closes: the one the
+/// user was in when the editors opened, once none is left, unless Settings
+/// is open (the user is in Cap).
+fn focus_after_editor_close(
+    screenshot_editors_left: usize,
+    settings_open: bool,
+    return_app: Option<i32>,
+) -> Option<i32> {
+    return_app.filter(|_| screenshot_editors_left == 0 && !settings_open)
+}
+
 /// Whether `keepMainHiddenAfterEditor` is the only thing keeping the main
 /// window away. Nothing of Cap is on screen then, so the idle camera and
 /// microphone are released, as they are when the video editor opens; the
@@ -8817,6 +8833,12 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
 
     cx.add_recent_document(&bundle);
 
+    // The app the user was in when the first editor opens gets focus back
+    // when the last one closes.
+    if cx.global::<AppWindows>().screenshot_editors.is_empty() {
+        EDITOR_RETURN_APP.set(platform::frontmost_other_app());
+    }
+
     if let Some(handle) = cx
         .global::<AppWindows>()
         .screenshot_editors
@@ -9106,6 +9128,22 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
         "screenshot editor window closed"
     );
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
+    let return_app = focus_after_editor_close(
+        windows.screenshot_editors.len(),
+        settings_open,
+        EDITOR_RETURN_APP.get(),
+    );
+    if windows.screenshot_editors.is_empty() {
+        EDITOR_RETURN_APP.set(None);
+    }
+    if let Some(pid) = return_app {
+        // After the main window's reveal below, from a fresh run-loop turn:
+        // activating another app must not happen inside a gpui update.
+        cx.spawn(async move |_| {
+            platform::return_focus_to(pid);
+        })
+        .detach();
+    }
     if reveal_main_after_editor_close(
         editors_left,
         settings_open,
@@ -10519,6 +10557,11 @@ mod tests {
     fn main_window_never_returns_over_an_open_settings_window() {
         // The reported flow: last editor closes while Settings is open.
         assert!(!reveal_main_after_editor_close(0, true, true, false, false));
+        // Focus goes back to the user's app once the last editor closes.
+        assert_eq!(focus_after_editor_close(0, false, Some(42)), Some(42));
+        assert_eq!(focus_after_editor_close(1, false, Some(42)), None);
+        assert_eq!(focus_after_editor_close(0, true, Some(42)), None);
+        assert_eq!(focus_after_editor_close(0, false, None), None);
         // No Settings: the last editor closing reveals main.
         assert!(reveal_main_after_editor_close(0, false, true, false, false));
         // Other editors still open keep main hidden either way.
