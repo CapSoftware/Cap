@@ -28,6 +28,8 @@ import java.util.regex.Pattern
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -45,6 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
+import so.cap.kit.RecordingUploadEvent
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
@@ -367,6 +370,11 @@ class ScreenRecordingTest {
             checkNotNull(
                 app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }?.id
             )
+        val uploadEvents = Channel<RecordingUploadEvent>(Channel.UNLIMITED)
+        val collectingEvents =
+            MainScope().launch {
+                app.services.recordingUploads.events.collect { uploadEvents.send(it) }
+            }
         val displays = app.getSystemService(DisplayManager::class.java)
         val cutout = CompletableDeferred<Unit>()
         val listener =
@@ -407,10 +415,26 @@ class ScreenRecordingTest {
             }
 
             assertNotNull(idle)
-            val saved = app.services.recordingUploads.job(jobId)
+            val saved = runBlocking {
+                withTimeoutOrNull(WAIT_MILLIS) {
+                    for (event in uploadEvents) {
+                        when (event) {
+                            is RecordingUploadEvent.Completed ->
+                                if (event.job.id == jobId) return@withTimeoutOrNull event.job
+                            is RecordingUploadEvent.Discarded ->
+                                if (event.jobId == jobId) return@withTimeoutOrNull null
+                            is RecordingUploadEvent.Failed ->
+                                if (event.job.id == jobId) return@withTimeoutOrNull null
+                            else -> Unit
+                        }
+                    }
+                    null
+                }
+            }
             assertNotNull(saved)
             assertTrue((saved?.durationSeconds ?: 0.0) > 0.0)
         } finally {
+            collectingEvents.cancel()
             displays.unregisterDisplayListener(listener)
             shell("cmd overlay disable $TALL_CUTOUT")
         }
