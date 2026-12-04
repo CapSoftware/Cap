@@ -10,7 +10,7 @@ DIR=$(cd "$(dirname "$0")" && pwd); . "$DIR/lib.sh"
 CARDS=${1:-5}; PINS=${2:-3}; SECS=${3:-60}; VARIANTS=${4:-base all}
 export EVLOG=$WORK/ev-idle.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW
-"$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
+"$TOOLS/pw" fixture --front > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 
 cputime() { ps -o time= -p "$APP_PID" | awk -F: '{ if (NF==3) print $1*3600+$2*60+$3; else print $1*60+$2 }'; }
 measure() { # measure <state>

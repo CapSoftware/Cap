@@ -12,7 +12,7 @@ MODES=${*:-area window full prev timer aio text editor}
 export EVLOG=$WORK/ev.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW
 echo "display ${DW}x${DH} scale $SCALE; rounds $ROUNDS x $PER; modes $MODES" | tee "$WORK/README.txt"
-"$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
+"$TOOLS/pw" fixture --front > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 
 cal() { echo "$("$TOOLS/pw" wall | awk '{print $1" CAL "$2}')" >> "$EVLOG"; }
 mark() { I mark "$@" >/dev/null; }

@@ -11,7 +11,7 @@ MODES=${*:-area full prev window aio text}
 SEED=${SEED:-1}; EVERY=${SAMPLE_EVERY:-25}; SCEN=${SCEN:-copysave}
 export EVLOG=$WORK/ev-reliab.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW PTS_H=$DH
-"$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
+"$TOOLS/pw" fixture --front > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 [ -f "$WORK/results.tsv" ] || printf 'variant\tmode\tn\tx\ty\tw\th\tverdict\tow\toh\tox\toy\tmatch\tclip\tfaillog\tms\n' > "$WORK/results.tsv"
 [ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\tfootprint_mb\n' > "$WORK/samples.tsv"
 

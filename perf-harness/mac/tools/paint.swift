@@ -55,11 +55,19 @@ final class Watch: NSObject, SCStreamOutput, SCStreamDelegate {
 let w = Watch()
 Task {
   do {
-    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    guard let display = content.displays.first else { line("\(now()) PAINT_ERR no display"); exit(1) }
-    guard let app = content.applications.first(where: { $0.processID == pid }) else {
-      line("\(now()) PAINT_ERR no app with pid \(pid)"); exit(1)
+    // All apps, not only those with a window on screen: the harness closes the app's main window, so a
+    // freshly launched app has none yet. It can also take a moment to register: retry for 5 s.
+    var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+    var app = content.applications.first(where: { $0.processID == pid })
+    var tries = 0
+    while app == nil && tries < 50 {
+      try await Task.sleep(nanoseconds: 100_000_000)
+      content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+      app = content.applications.first(where: { $0.processID == pid })
+      tries += 1
     }
+    guard let display = content.displays.first else { line("\(now()) PAINT_ERR no display"); exit(1) }
+    guard let app else { line("\(now()) PAINT_ERR no app with pid \(pid)"); exit(1) }
     let cfg = SCStreamConfiguration()
     cfg.width = 64; cfg.height = 40
     cfg.pixelFormat = kCVPixelFormatType_32BGRA

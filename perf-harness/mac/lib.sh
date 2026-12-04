@@ -104,7 +104,11 @@ footprint_mb() {
 }
 # quiet_screen: close apps that pop up over the fixture on hosted VMs (App Store "What's New", Tips).
 quiet_screen() {
-  for a in "App Store" "Tips"; do pgrep -xq "$a" && { osascript -e "quit app \"$a\"" >/dev/null 2>&1; killall "$a" 2>/dev/null; }; done
+  # killall, not osascript: an Apple Event can raise an Automation prompt that hangs a run over SSH.
+  for a in "App Store" "Tips"; do pgrep -xq "$a" && killall "$a" 2>/dev/null; done
+  # Then hide every other app's windows (Finder's included) so nothing that opened since sits over the
+  # fixture; the fixture and the app under test stay.
+  "$TOOLS/pw" hideothers $(cat "$WORK/fixture.pid" 2>/dev/null) ${APP_PID:-} >/dev/null 2>&1
   return 0
 }
 

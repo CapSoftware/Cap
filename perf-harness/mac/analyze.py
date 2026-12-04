@@ -171,17 +171,25 @@ def frame_before(paint, t):
     return last
 
 
+BLANK = bytes(160)  # nothing of the app on screen yet: ScreenCaptureKit sends no frame until it paints
+
+
+def risen_blocks(g, ref):
+    """Blocks that got brighter: new pixels from the app (windows hiding only get darker)."""
+    return sum(1 for x, y in zip(g, ref) if x - y > PAINT_BLOCK)
+
+
 def picker_first_paint(paint, trig, before):
-    """First frame after the shortcut where at least half the display changed: a display-sized picker drew."""
-    base = frame_before(paint, trig - 0.001)
-    if base is None:
-        return None
+    """First frame after the shortcut where the app drew something new (at least 2 blocks brighter than the
+    screen before it). A frozen still lights the whole display; a clear picker only its toolbar, so a share
+    of the display would miss it. Cards stepping away only darken blocks, so they don't count."""
+    base = frame_before(paint, trig - 0.001) or BLANK
     for ft, g in paint:
         if ft < trig:
             continue
         if ft >= before:
             return None
-        if changed_share(g, base) >= 0.5:
+        if risen_blocks(g, base) >= 2:
             return ft
     return None
 
@@ -189,9 +197,7 @@ def picker_first_paint(paint, trig, before):
 def editor_first_paint(paint, trig, taking, captured, before):
     """After the capture: once the picker is gone (under 40% of the display lit), the first frame where at
     least 15% of the display changed from the screen before the shortcut: the editor drew."""
-    base = frame_before(paint, trig - 0.001)
-    if base is None:
-        return None
+    base = frame_before(paint, trig - 0.001) or BLANK
     gone = False
     for ft, g in paint:
         if ft < (taking or captured):

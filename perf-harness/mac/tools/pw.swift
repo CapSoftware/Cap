@@ -155,7 +155,31 @@ case "fixture":
   print("fixture up on \(NSScreen.screens.count) display(s)"); fflush(stdout)
   app.run()
 
+case "hideothers":
+  // Hide every regular app's windows (Finder included) except the pids given and Cap itself, so nothing
+  // that opened later sits over the fixture. NSRunningApplication.hide needs no extra permission.
+  // hide() is refused for processes started over SSH, so each window is also minimized through the
+  // Accessibility API (the SSH chain holds Accessibility on the boxes): reversible, and no Apple Events.
+  let keep = Set(args.dropFirst(2).compactMap { Int32($0) })
+  var hidden: [String] = []
+  for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+    let pid = running.processIdentifier
+    let name = running.localizedName ?? ""
+    if keep.contains(pid) || pid == getpid() || name == "Cap" || running.isHidden { continue }
+    if running.hide() { hidden.append(name); continue }
+    let ax = AXUIElementCreateApplication(pid)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &value) == .success,
+          let windows = value as? [AXUIElement], !windows.isEmpty else { continue }
+    var minimized = 0
+    for window in windows where AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+      minimized += 1
+    }
+    if minimized > 0 { hidden.append("\(name) (\(minimized) minimized)") }
+  }
+  print("hidden: \(hidden.joined(separator: ", "))")
+
 default:
-  print("usage: pw wall | clip <log> [ms] | winwatch <pid> <log> [ms] | wins <pid> | displays | fixture [--front]")
+  print("usage: pw wall | clip <log> [ms] | winwatch <pid> <log> [ms] | wins <pid> | displays | fixture [--front] | hideothers [keep pids]")
   exit(2)
 }

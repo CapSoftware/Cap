@@ -57,11 +57,12 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
 ## Metrics we judge (12-04)
 
 - **Speed = first painted frame.** `shortcut_to_picker_first_paint`: the first frame after the
-  shortcut where at least half the display changed in the app's own windows. `captured_to_editor_first_paint`:
+  shortcut where the app's own windows show something new (at least 2 of 160 blocks brighter; a clear
+  picker lights only its toolbar, a frozen still the whole display; windows hiding only darken). `captured_to_editor_first_paint`:
   after the picker has gone, the first frame where at least 15% changed. `*_window` (window on screen)
   stays in the table, but an empty window counts there (base shows one before it paints), so it is
-  not the number we judge. Checked on rmac6: picker first paint 40-70 ms after the app's
-  `overlays opened` line.
+  not the number we judge. Checked on rmac6 (picker first paint 40-70 ms after the app's
+  `overlays opened` line) and rmini2 (base Area: window 45-59 ms, first paint 92-119 ms).
 - **Memory = phys_footprint** (what Activity Monitor shows), sampled next to RSS. RSS on the CI VM keeps
   freed allocator pages resident with no memory pressure, so RSS growth there is not a leak. The bar:
   footprint plateaus (reliab's "last quarter vs third quarter" column near 0) and sits at or near
