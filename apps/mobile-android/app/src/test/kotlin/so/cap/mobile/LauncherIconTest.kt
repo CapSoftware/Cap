@@ -36,6 +36,19 @@ class LauncherIconTest {
     }
 
     @Test
+    fun launcherVectorsUseTheDesignViewportInsideTheAdaptiveIconCanvas() {
+        for (path in
+            listOf("drawable/ic_launcher_foreground.xml", "drawable/ic_launcher_monochrome.xml")) {
+            val vector = resource(path).documentElement
+
+            assertEquals("108dp", vector.androidAttribute("width"))
+            assertEquals("108dp", vector.androidAttribute("height"))
+            assertEquals("104", vector.androidAttribute("viewportWidth"))
+            assertEquals("104", vector.androidAttribute("viewportHeight"))
+        }
+    }
+
+    @Test
     fun adaptiveIconUsesAWhiteBackgroundAndTheVectorLayers() {
         val icon = resource("mipmap-anydpi/ic_launcher.xml").documentElement
 
