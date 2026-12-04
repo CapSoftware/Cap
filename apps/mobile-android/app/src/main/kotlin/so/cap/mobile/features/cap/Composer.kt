@@ -93,7 +93,7 @@ internal fun CommentComposer(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    stringResource(R.string.composer_replying_to, reply?.author?.name ?: fallback),
+                    stringResource(R.string.composer_replying_to, reply.author.name ?: fallback),
                     modifier = Modifier.weight(1f),
                     color = secondary,
                     style = CapType.footnote.copy(fontWeight = FontWeight.Medium),
