@@ -508,11 +508,11 @@ pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
 /// link settings, as a live capture's `Found`.
 fn found_from_file(path: &Path) -> Result<Found, String> {
     let settings = Settings::load();
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
         let recognized = recognize_path(path, settings.language.as_deref(), false)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let recognized = engine::recognize_file(path, settings.language.as_deref())?;
         Ok(Found {
             recognized,
@@ -520,7 +520,7 @@ fn found_from_file(path: &Path) -> Result<Found, String> {
             detect_links: settings.detect_links,
         })
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
         let _ = (path, settings);
         Err(unsupported())
