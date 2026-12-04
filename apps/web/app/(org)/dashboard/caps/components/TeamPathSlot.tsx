@@ -23,6 +23,5 @@ export async function TeamPathSlot() {
 	const workspaces = await discoverableWorkspaces(user);
 	if (workspaces.length > 0)
 		return <WorkspaceDiscoveryCard workspaces={workspaces} />;
-	const offer = await findTeamPathOffer(user);
-	return offer ? <TeamPathCard offer={offer} /> : null;
+	return <TeamPathCard offer={await findTeamPathOffer(user)} />;
 }
