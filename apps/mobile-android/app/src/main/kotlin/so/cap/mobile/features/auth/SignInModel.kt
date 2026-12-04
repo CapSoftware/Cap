@@ -37,7 +37,13 @@ class SignInModel(
     sealed interface Step {
         data object Start : Step
 
+        data object Email : Step
+
         data class Code(val email: String) : Step
+    }
+
+    enum class CodeNotice {
+        Resent
     }
 
     sealed interface Activity {
@@ -70,6 +76,10 @@ class SignInModel(
     var resendRemaining: Int by mutableIntStateOf(0)
         private set
 
+    var codeNotice: CodeNotice? by mutableStateOf(null)
+        private set
+
+    private var rejectedCode: String? by mutableStateOf(null)
     private var cooldown: Job? = null
 
     private var pendingState: String? = pending?.state
@@ -78,7 +88,34 @@ class SignInModel(
         get() = EmailValidator.isValid(email.text.toString()) && activity == null
 
     val canVerify: Boolean
-        get() = VerificationCode.isComplete(code.text.toString()) && activity == null
+        get() =
+            VerificationCode.isComplete(code.text.toString()) &&
+                activity == null &&
+                code.text.toString() != rejectedCode
+
+    val isWrongCodeError: Boolean
+        get() = errorMessage == WRONG_CODE
+
+    fun showEmail() {
+        if (activity != null) return
+        step = Step.Email
+        errorMessage = null
+        codeNotice = null
+        rejectedCode = null
+    }
+
+    fun showSignInOptions() {
+        if (activity != null) return
+        step = Step.Start
+        errorMessage = null
+        codeNotice = null
+        rejectedCode = null
+    }
+
+    fun noteCodeEdited() {
+        rejectedCode = null
+        codeNotice = null
+    }
 
     fun loadConfig(): Job = scope.launch {
         try {
@@ -97,6 +134,8 @@ class SignInModel(
         return run(Activity.Email, Context.REQUEST) {
             api.requestEmailCode(normalized)
             code.clearText()
+            rejectedCode = null
+            codeNotice = null
             startCooldown()
             step = Step.Code(normalized)
         }
@@ -108,6 +147,8 @@ class SignInModel(
         return run(Activity.Resending, Context.REQUEST) {
             api.requestEmailCode(current.email)
             code.clearText()
+            rejectedCode = null
+            codeNotice = CodeNotice.Resent
             startCooldown()
         }
     }
@@ -119,8 +160,17 @@ class SignInModel(
         return run(
             Activity.Verifying,
             Context.VERIFY,
-            onFailure = {
-                code.clearText()
+            onFailure = { error ->
+                if (
+                    error == CapApiError.Forbidden ||
+                        error == CapApiError.BadRequest ||
+                        error == CapApiError.NotFound
+                ) {
+                    rejectedCode = typed
+                } else {
+                    code.clearText()
+                }
+                codeNotice = null
                 stopCooldown()
             },
         ) {
@@ -134,8 +184,10 @@ class SignInModel(
     }
 
     fun useDifferentEmail() {
-        step = Step.Start
+        step = Step.Email
         code.clearText()
+        rejectedCode = null
+        codeNotice = null
         errorMessage = null
     }
 
@@ -215,7 +267,7 @@ class SignInModel(
     private fun run(
         activity: Activity,
         context: Context,
-        onFailure: () -> Unit = {},
+        onFailure: (CapApiError) -> Unit = {},
         request: suspend () -> Unit,
     ): Job {
         this.activity = activity
@@ -224,7 +276,7 @@ class SignInModel(
             try {
                 request()
             } catch (error: CapApiException) {
-                onFailure()
+                onFailure(error.error)
                 errorMessage = message(error.error, context)
             } finally {
                 this@SignInModel.activity = null
@@ -257,9 +309,7 @@ class SignInModel(
         val RESEND_COOLDOWN = 30.seconds
         const val INVALID_EMAIL = "Enter a valid email address."
         const val TOO_MANY_ATTEMPTS = "Too many attempts. Wait a few minutes and try again."
-        const val WRONG_CODE =
-            "That code didn't work. Codes can be used once and expire after a few minutes, " +
-                "so request a new one."
+        const val WRONG_CODE = "That code didn't match. Check the email and enter it again."
         const val NO_CODE_SIGN_IN =
             "This email can't sign in with a code. Try another sign in option."
         const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."

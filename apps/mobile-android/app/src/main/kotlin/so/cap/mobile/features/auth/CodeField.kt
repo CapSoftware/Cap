@@ -1,17 +1,15 @@
 package so.cap.mobile.features.auth
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -30,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,22 +39,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
-private val boxShape = RoundedCornerShape(14.dp)
-
-private val digitsOnly = InputTransformation {
-    val typed = asCharSequence().toString()
-    val sanitized = VerificationCode.sanitize(typed)
-    if (sanitized != typed) replace(0, length, sanitized)
-}
-
 @Composable
-fun OneTimeCodeField(state: TextFieldState, enabled: Boolean, modifier: Modifier = Modifier) {
+fun OneTimeCodeField(
+    state: TextFieldState,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    wrong: Boolean = false,
+    onEdited: () -> Unit = {},
+) {
     val label = stringResource(R.string.sign_in_code_label)
     val empty = stringResource(R.string.sign_in_code_empty)
     val code = state.text.toString()
@@ -63,6 +62,15 @@ fun OneTimeCodeField(state: TextFieldState, enabled: Boolean, modifier: Modifier
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     val hidden = TextSelectionColors(Color.Transparent, Color.Transparent)
+    val transformation =
+        remember(onEdited) {
+            InputTransformation {
+                onEdited()
+                val typed = asCharSequence().toString()
+                val sanitized = VerificationCode.sanitize(typed)
+                if (sanitized != typed) replace(0, length, sanitized)
+            }
+        }
     CompositionLocalProvider(LocalTextSelectionColors provides hidden) {
         BasicTextField(
             state = state,
@@ -73,8 +81,8 @@ fun OneTimeCodeField(state: TextFieldState, enabled: Boolean, modifier: Modifier
                     contentType = ContentType.SmsOtpCode
                 },
             enabled = enabled,
-            inputTransformation = digitsOnly,
-            textStyle = CapType.title.copy(color = Color.Transparent),
+            inputTransformation = transformation,
+            textStyle = CapType.body.copy(color = Color.Transparent),
             keyboardOptions =
                 KeyboardOptions(
                     autoCorrectEnabled = false,
@@ -85,17 +93,19 @@ fun OneTimeCodeField(state: TextFieldState, enabled: Boolean, modifier: Modifier
             interactionSource = interactions,
             cursorBrush = SolidColor(Color.Transparent),
             decorator = { field ->
-                Box(contentAlignment = Alignment.Center) {
+                Box {
                     field()
                     Row(
                         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         repeat(VerificationCode.LENGTH) { index ->
-                            val last = VerificationCode.LENGTH - 1
-                            CodeBox(
+                            CodeSlot(
                                 digit = code.getOrNull(index)?.toString().orEmpty(),
-                                active = focused && index == minOf(code.length, last),
+                                current =
+                                    code.length < VerificationCode.LENGTH && index == code.length,
+                                focused = focused,
+                                wrong = wrong,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -107,31 +117,58 @@ fun OneTimeCodeField(state: TextFieldState, enabled: Boolean, modifier: Modifier
 }
 
 @Composable
-private fun CodeBox(digit: String, active: Boolean, modifier: Modifier) {
-    val ink = MaterialTheme.colorScheme.onSurface
-    val outline by
-        animateColorAsState(
-            targetValue =
-                if (active) MaterialTheme.colorScheme.primary else ink.copy(alpha = 0.08f),
-            animationSpec = CapMotion.focus(),
-        )
-    val width by
-        animateDpAsState(
-            targetValue = if (active) 2.dp else 1.dp,
-            animationSpec = CapMotion.focus(),
-        )
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minHeight = 58.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, boxShape)
-                .border(width, outline, boxShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = digit,
-            color = ink,
-            style = CapType.title.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+private fun CodeSlot(
+    digit: String,
+    current: Boolean,
+    focused: Boolean,
+    wrong: Boolean,
+    modifier: Modifier,
+) {
+    val density = LocalDensity.current
+    val fontScale = if (density.fontScale > 1.15f) 1.15f / density.fontScale else 1f
+    val digitStyle =
+        CapType.body
+            .copy(
+                fontSize = (56f * fontScale).sp,
+                lineHeight = (64f * fontScale).sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.03f).em,
+            )
+            .monospacedDigit()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
+            if (digit.isNotEmpty()) {
+                Text(
+                    text = digit,
+                    color =
+                        if (wrong) CapTheme.colors.textSecondary
+                        else MaterialTheme.colorScheme.onSurface,
+                    style = digitStyle,
+                )
+            }
+            if (focused && current) {
+                Box(
+                    modifier =
+                        Modifier.width(2.dp)
+                            .height(46.dp)
+                            .background(
+                                CapTheme.colors.blue,
+                                androidx.compose.foundation.shape.CircleShape,
+                            )
+                )
+            }
+        }
+        Box(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .height(2.dp)
+                    .background(
+                        when {
+                            current -> CapTheme.colors.blue
+                            digit.isNotEmpty() -> MaterialTheme.colorScheme.onSurface
+                            else -> CapTheme.colors.dialRim
+                        }
+                    )
         )
     }
 }
