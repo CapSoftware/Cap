@@ -279,6 +279,8 @@ class ScreenRecordingService : Service() {
                 writer.cancel {
                     main.post {
                         releaseProjection()
+                        state.value = ScreenRecordingState.Idle
+                        microphoneOn.value = true
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         notifications.post(
                             SAVED_NOTIFICATION_ID,

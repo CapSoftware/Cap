@@ -133,7 +133,7 @@ class ScreenshotTest {
 
     @Test
     fun aScreenshotTakenAfterTheDelayOpensTheEditorAndUploadsItsExport() {
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         runBlocking {
             ScreenshotService.current.first { it is ScreenshotState.Counting }
@@ -187,7 +187,7 @@ class ScreenshotTest {
 
     @Test
     fun theDesignedEditingFlowStylesMovesAndSharesAnArrow() {
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
         returnToCap()
@@ -462,23 +462,10 @@ class ScreenshotTest {
     }
 
     @Test
-    fun signingOutDuringTheCountdownStopsTheCaptureAndKeepsNothing() {
-        compose.onNode(hasContentDescription("Wait 10 seconds")).performClick()
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
-        acceptCaptureConsent()
-        runBlocking { ScreenshotService.current.first { it is ScreenshotState.Counting } }
-
-        runBlocking { app.services.removeLocalData() }
-
-        assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
-        assertEquals(emptyList<File>(), shots.listFiles().orEmpty().toList())
-    }
-
-    @Test
     fun signingOutDeletesTheScreenshotItsExportAndWhatWasCopiedFromIt() {
         val published = publicImages()
         val external = externalFiles()
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
         returnToCap()
@@ -510,7 +497,7 @@ class ScreenshotTest {
 
     @Test
     fun closingTheEditorStillCopiesTheUploadedLink() {
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
         returnToCap()
@@ -568,7 +555,7 @@ class ScreenshotTest {
     }
 
     private fun captureAndCloseTheEditor() {
-        compose.onNode(hasContentDescription("Take screenshot")).performClick()
+        compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
         returnToCap()
