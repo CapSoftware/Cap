@@ -3321,8 +3321,6 @@ fn forget_thumbnails(card: &Card, cx: &mut App) {
     remove_later(card.thumbnail_dir(), cx.background_executor());
 }
 
-/// Removes `dir` after [`THUMBNAILS_LINGER`] on a timer task, so a closed
-/// card holds no thread of its own while it waits.
 fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
     let linger = executor.timer(THUMBNAILS_LINGER);
     executor
@@ -3358,8 +3356,6 @@ mod level_tests {
 mod thumbnail_tests {
     use super::*;
 
-    /// A closed card's thumbnail folder stays for the drag's sake, then goes,
-    /// with no thread parked for it in between.
     #[gpui::test]
     fn a_closed_cards_thumbnails_go_after_the_delay(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
