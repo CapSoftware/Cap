@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
@@ -70,18 +68,18 @@ internal fun CommentComposer(
             reply != null ->
                 stringResource(R.string.composer_reply, reply.author.name.firstWord() ?: fallback)
             else ->
-                ownerName.firstWord()?.let { stringResource(R.string.composer_respond, it) }
-                    ?: stringResource(R.string.composer_add)
+                stringResource(
+                    R.string.composer_comment_at,
+                    CapFormat.timestamp(model.feedbackTimestamp(player?.currentTime ?: 0.0) ?: 0.0),
+                )
         }
     val pins = reply == null && !model.isScreenshot
     LaunchedEffect(reply?.id) { if (reply != null) focus.requestFocus() }
     Column(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = CapTheme.spacing)
-            .padding(top = 6.dp, bottom = 8.dp),
+        modifier.fillMaxWidth().padding(bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        so.cap.mobile.designsystem.CapHairline()
         AnimatedVisibility(reply != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -135,11 +133,11 @@ internal fun CommentComposer(
                     } else {
                         null
                     },
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(0.dp),
                 colors =
                     TextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
                         disabledIndicatorColor = Color.Transparent,
@@ -147,7 +145,7 @@ internal fun CommentComposer(
                 minLines = 1,
                 maxLines = 5,
             )
-            FilledIconButton(
+            IconButton(
                 onClick = {
                     focusManager.clearFocus()
                     model.sendComment()
@@ -162,7 +160,7 @@ internal fun CommentComposer(
                     )
                 } else {
                     Icon(
-                        painterResource(R.drawable.ic_arrow_upward),
+                        painterResource(R.drawable.ic_cap_send),
                         contentDescription =
                             stringResource(
                                 if (reply == null) R.string.composer_send
