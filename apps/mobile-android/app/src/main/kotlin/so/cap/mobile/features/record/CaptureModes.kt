@@ -149,6 +149,7 @@ fun StudioModePanel(
     onToggleCamera: () -> Unit,
     onToggleMicrophone: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onResume: (() -> Unit)? = null,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
 ) {
@@ -177,6 +178,7 @@ fun StudioModePanel(
                 offIcon = R.drawable.ic_videocam_off,
                 onLabel = R.string.studio_panel_camera_on,
                 offLabel = R.string.studio_panel_camera_off,
+                enabled = enabled,
                 onClick = onToggleCamera,
             )
             ToggleChip(
@@ -185,6 +187,7 @@ fun StudioModePanel(
                 offIcon = R.drawable.ic_mic_off,
                 onLabel = R.string.recorder_microphone_on,
                 offLabel = R.string.recorder_microphone_off,
+                enabled = enabled,
                 onClick = onToggleMicrophone,
             )
         }
@@ -258,6 +261,7 @@ fun ToggleChip(
     @DrawableRes offIcon: Int,
     @StringRes onLabel: Int,
     @StringRes offLabel: Int,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -266,7 +270,7 @@ fun ToggleChip(
     Row(
         Modifier.clip(CircleShape)
             .background(fill)
-            .clickable(role = Role.Switch) {
+            .clickable(enabled = enabled, role = Role.Switch) {
                 haptics.performHapticFeedback(
                     if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn
                 )
