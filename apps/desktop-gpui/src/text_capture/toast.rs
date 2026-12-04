@@ -659,7 +659,7 @@ fn close_generation(generation: u64, cx: &mut App) {
     }
 }
 
-fn close(cx: &mut App) {
+pub(super) fn close(cx: &mut App) {
     if let Some(toast) = cx.try_global::<ToastWindow>() {
         let handle = toast.handle;
         cx.remove_global::<ToastWindow>();

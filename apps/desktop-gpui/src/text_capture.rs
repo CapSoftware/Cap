@@ -138,6 +138,8 @@ pub fn start(line_breaks: LineBreaks, cx: &mut App) {
         return;
     }
     tracing::info!(?line_breaks, "capture text");
+    // The last result's bubble would sit over the new picker.
+    toast::close(cx);
     #[cfg(target_os = "macos")]
     warm_up_if_cold();
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
