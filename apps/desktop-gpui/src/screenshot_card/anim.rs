@@ -143,31 +143,36 @@ pub const TOOLTIP_IN: Duration = Duration::from_millis(130);
 /// window's own opening never delays the fade.
 pub const TOOLTIP_OPEN_EARLY: Duration = Duration::from_millis(500);
 
-/// Keeps a view that is animating drawing at the display's rate. gpui draws
-/// a window that is not key (the card, tooltip and preview windows never
-/// are) at about 30 fps when its next frame comes only from
-/// `request_animation_frame`; marking the view for redraw from outside the
-/// frame lets the window draw every refresh. Stops once `moving` is false.
-pub fn tick_while<V: 'static>(
+/// Keeps a view that is animating drawing once per display refresh, and
+/// idle otherwise. While `moving`, every draw marks the view dirty again
+/// right after it (a deferred notify runs once the frame is drawn), so the
+/// display link draws the next frame: one render per vsync, no timer, and
+/// none of the ~30 fps cap gpui puts on `request_animation_frame` for
+/// windows that are not key (the card, tooltip and preview windows never
+/// are). When nothing moves but something will start changing at
+/// `wake_at` (the end of the outline's hold), one timer wakes it then.
+pub fn redraw_while<V: 'static>(
     moving: bool,
+    wake_at: Option<Instant>,
     ticker: &mut Option<gpui::Task<()>>,
     cx: &mut gpui::Context<V>,
 ) {
-    if !moving {
+    if moving {
         *ticker = None;
+        let view = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            view.update(cx, |_, cx| cx.notify()).ok();
+        });
         return;
     }
-    if ticker.is_some() {
-        return;
-    }
-    *ticker = Some(cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor().timer(Duration::from_millis(4)).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
-                break;
-            }
-        }
-    }));
+    *ticker = wake_at.map(|at| {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+    });
 }
 
 /// How far through `length` the time since `since` is, 0..=1.
@@ -218,6 +223,18 @@ pub fn outline(elapsed: Duration) -> f32 {
 
 pub fn outline_done(elapsed: Duration) -> bool {
     elapsed >= OUTLINE_IN + OUTLINE_HOLD + OUTLINE_OUT
+}
+
+/// Whether the outline is fading in or out at `elapsed` (not holding, not
+/// gone): only then does it need a new frame.
+pub fn outline_changing(elapsed: Duration) -> bool {
+    !outline_done(elapsed) && outline_hold_left(elapsed).is_none()
+}
+
+/// How long the outline still holds steady at `elapsed`, if it is holding.
+pub fn outline_hold_left(elapsed: Duration) -> Option<Duration> {
+    let hold_ends = OUTLINE_IN + OUTLINE_HOLD;
+    (elapsed >= OUTLINE_IN && elapsed < hold_ends).then(|| hold_ends - elapsed)
 }
 
 /// A value that eases between 0 (off) and 1 (on) when it flips, starting
@@ -295,6 +312,26 @@ mod tests {
         assert!(Exit::Close.length() < Exit::Copied.length());
         // Save leaves exactly as Copy does.
         assert_eq!(Exit::Copied.length(), Exit::Saved.length());
+    }
+
+    /// The outline only needs frames while it fades in or out; its hold is
+    /// steady and ends exactly when the fade-out starts.
+    #[test]
+    fn the_outline_rests_while_it_holds() {
+        let ms = Duration::from_millis;
+        assert!(outline_changing(ms(0)) && outline_changing(OUTLINE_IN - ms(1)));
+        assert!(!outline_changing(OUTLINE_IN));
+        assert_eq!(outline_hold_left(OUTLINE_IN), Some(OUTLINE_HOLD));
+        assert_eq!(
+            outline_hold_left(OUTLINE_IN + ms(100)),
+            Some(OUTLINE_HOLD - ms(100))
+        );
+        let fade = OUTLINE_IN + OUTLINE_HOLD;
+        assert_eq!(outline_hold_left(fade), None);
+        assert!(outline_changing(fade) && outline_changing(fade + OUTLINE_OUT - ms(1)));
+        assert!(!outline_changing(fade + OUTLINE_OUT));
+        // Steady: the same level all through the hold.
+        assert_eq!(outline(OUTLINE_IN), outline(fade - ms(1)));
     }
 
     #[test]
