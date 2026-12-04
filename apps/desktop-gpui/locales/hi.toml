@@ -1220,6 +1220,9 @@ no_matching_displays = "कोई मिलता-जुलता डिस्�
 no_matching_windows = "कोई मिलती-जुलती विंडो नहीं"
 no_windows = "कोई विंडो नहीं मिली"
 notes = "नोट्स"
+read_text = "टेक्स्ट"
+scrolling = "स्क्रॉलिंग"
+timer = "टाइमर"
 window = "विंडो"
 
 [recordings_overlay]
@@ -5419,3 +5422,19 @@ keys = "कॉपी के लिए Ctrl दबाए रखें · Shift �
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C से कॉपी करें"
 hex_copied = "{hex} कॉपी हुआ"
+
+[main.after_capture]
+change = "बदलें"
+copy = "कॉपी करें"
+freeze = "स्क्रीन फ़्रीज़ करें"
+keep = "हाल के कैप्चर में रखें"
+list = "{a}, {b}"
+open = "खोलें"
+open_editor = "एडिटर में खोलें"
+pair = "{a} और {b}"
+pin = "पिन करें"
+recent = "हाल के कैप्चर"
+save = "सेव करें"
+show_card = "कार्ड दिखाएँ"
+summary = "स्क्रीनशॉट के बाद: {steps}"
+upload = "लिंक पाएँ"

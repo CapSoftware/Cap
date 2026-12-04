@@ -1220,6 +1220,9 @@ no_matching_displays = "一致するディスプレイはありません"
 no_matching_windows = "一致するウィンドウはありません"
 no_windows = "ウィンドウが見つかりません"
 notes = "メモ"
+read_text = "テキスト"
+scrolling = "スクロール"
+timer = "タイマー"
 window = "ウィンドウ"
 
 [recordings_overlay]
@@ -5419,3 +5422,19 @@ keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キ�
 [capture_overlay.magnifier]
 hex_hint = "{hex} · Cでコピー"
 hex_copied = "{hex}をコピーしました"
+
+[main.after_capture]
+change = "変更"
+copy = "コピー"
+freeze = "画面をフリーズ"
+keep = "最近の項目に残す"
+list = "{a}、{b}"
+open = "開く"
+open_editor = "エディタで開く"
+pair = "{a}、{b}"
+pin = "ピン留め"
+recent = "最近のキャプチャ"
+save = "保存"
+show_card = "カードを表示"
+summary = "スクリーンショットの後：{steps}"
+upload = "リンクを取得"

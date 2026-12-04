@@ -1220,6 +1220,9 @@ no_matching_displays = "Aucun écran correspondant"
 no_matching_windows = "Aucune fenêtre correspondante"
 no_windows = "Aucune fenêtre trouvée"
 notes = "Notes"
+read_text = "Texte"
+scrolling = "Défilement"
+timer = "Minuteur"
 window = "Fenêtre"
 
 [recordings_overlay]
@@ -5419,3 +5422,19 @@ keys = "Maintenez Ctrl pour copier · Maj sans arrière-plan · les flèches dé
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C copie"
 hex_copied = "{hex} copié"
+
+[main.after_capture]
+change = "Modifier"
+copy = "la copier"
+freeze = "Figer l'écran"
+keep = "la garder dans Récents"
+list = "{a}, {b}"
+open = "Ouvrir"
+open_editor = "l'ouvrir dans l'éditeur"
+pair = "{a} et {b}"
+pin = "l'épingler"
+recent = "Captures récentes"
+save = "l'enregistrer"
+show_card = "afficher une carte"
+summary = "Après une capture : {steps}"
+upload = "obtenir un lien"
