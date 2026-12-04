@@ -8517,10 +8517,14 @@ fn open_controls(
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     let overlay_was_visible =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
-    let overlay_was_visible = crate::screenshot_card::hide_for(
-        crate::screenshot_card::Capture::Screenshot,
-        cx,
-    ) || overlay_was_visible;
+    // Where captures leave the cards out on their own they stay up: nothing
+    // to take down and nothing to wait for.
+    let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
+        overlay_was_visible
+    } else {
+        crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
+            || overlay_was_visible
+    };
     if cx.global::<AppWindows>().overlays.is_empty() {
         return overlay_was_visible;
     }
