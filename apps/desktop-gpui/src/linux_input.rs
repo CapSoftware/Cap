@@ -2,7 +2,7 @@
 //! (`platform::set_x11_click_through`), or on Wayland an empty input region
 //! on the window's surface. What the window draws is unchanged either way.
 
-use gpui::Window;
+use gpui::{AppContext as _, Window};
 
 /// Lets the pointer through `window`, or gives it back its input. False where
 /// the window takes the pointer as before.
