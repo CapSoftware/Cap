@@ -96,6 +96,12 @@ pub fn run_from_args() -> Option<i32> {
 const WIDTH: f32 = 460.;
 const HEIGHT: f32 = 240.;
 
+/// Tall enough for every line of the message, one wrapped line spare: the
+/// URL prompt's question is its last line. One-line messages keep 240.
+fn height(message: &str) -> f32 {
+    HEIGHT.max(160. + 24. * (message.lines().count() + 1) as f32)
+}
+
 struct DialogWindow {
     theme: crate::theme::Theme,
 }
@@ -112,7 +118,7 @@ fn open(request: Request, cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
-                size: size(px(WIDTH), px(HEIGHT)),
+                size: size(px(WIDTH), px(height(&request.message))),
             })),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.into()),
@@ -177,6 +183,13 @@ fn open(request: Request, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_messages_get_a_taller_window() {
+        assert_eq!(height("Delete this recording?"), HEIGHT);
+        let prompt = "Another app asked Cap to run:\n\n“cap-desktop://screenshot/area”\n\nAllow other apps to control Cap and capture your screen?";
+        assert!(height(prompt) >= 300.);
+    }
 
     #[test]
     fn requests_round_trip_through_the_command_line() {

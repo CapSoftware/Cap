@@ -8645,6 +8645,19 @@ pub fn screenshot_finished(
     if let Some(after) = after_capture {
         card_settings.after = after.card_actions(card_settings.after);
     }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says. First, so the clipboard does not wait on the card and the
+    // other follow-up work below.
+    if card_settings.after.copy || options.copy_to_clipboard {
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = copied.await {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
+    }
     // With its own card on, a screenshot no longer joins the Studio stack.
     let studio_card = !rule_deletes && !card_settings.after.show_card;
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
@@ -8667,18 +8680,6 @@ pub fn screenshot_finished(
     }
     if !rule_deletes {
         crate::screenshot_card::captured(&png, &card_settings, cx);
-    }
-    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
-    // setting says.
-    if card_settings.after.copy || options.copy_to_clipboard {
-        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = copied.await {
-                tracing::error!("copying the screenshot to the clipboard failed: {error}");
-            }
-        })
-        .detach();
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
@@ -8814,7 +8815,56 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         return;
     }
 
+    if !OPENING_EDITORS.with(|opening| opening.borrow_mut().insert(key.clone())) {
+        return;
+    }
     let source = screenshot_editor::start_source_load(key.clone(), cx);
+    cx.spawn(async move |cx| {
+        let source = source.await;
+        // A capture whose render is its own image opens with that image in
+        // its first frame: no hidden window, no "Loading" frame.
+        let primed = match &source {
+            Ok(source) => {
+                let prepared = screenshot_editor::first_frame_source(source);
+                match prepared {
+                    Some((rgba, size)) => cx
+                        .background_executor()
+                        .spawn(async move { screenshot_editor::first_frame_image(rgba, size) })
+                        .await
+                        .map(|image| (image, size)),
+                    None => None,
+                }
+            }
+            Err(_) => None,
+        };
+        cx.update(|cx| {
+            OPENING_EDITORS.with(|opening| opening.borrow_mut().remove(&key));
+            open_screenshot_editor_window(key, done, source, primed, cx);
+        });
+    })
+    .detach();
+}
+
+thread_local! {
+    /// Editors whose image is still being read, so a second open of the same
+    /// capture in that time does not open a second window.
+    static OPENING_EDITORS: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn open_screenshot_editor_window(
+    key: PathBuf,
+    done: bool,
+    source: Result<screenshot_editor::LoadedSource, String>,
+    primed: Option<(std::sync::Arc<gpui::RenderImage>, (u32, u32))>,
+    cx: &mut App,
+) {
+    let primed_config = match (&primed, &source) {
+        (Some(_), Ok(source)) => Some(source.config.clone()),
+        _ => None,
+    };
+    let primed = primed.zip(primed_config);
+    let is_primed = primed.is_some();
     let (bounds, display_id) = screenshot_editor_placement(
         crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
             size(
@@ -8842,9 +8892,9 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
             app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             focus: true,
-            // macOS: opened hidden, so it is transparent before it is first
-            // on screen (shown below).
-            show: !cfg!(target_os = "macos"),
+            // macOS: a window without its image yet opens hidden, so it is
+            // transparent before it is first on screen (shown below).
+            show: is_primed || !cfg!(target_os = "macos"),
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(fitted_window_min_size(
@@ -8858,7 +8908,15 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         },
         {
             let key = key.clone();
-            move |window, cx| cx.new(|cx| ScreenshotEditorWindow::new(key, window, cx))
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ScreenshotEditorWindow::new(key, window, cx);
+                    if let Some(((image, size), config)) = primed {
+                        view.prime_first_frame(image, size, config);
+                    }
+                    view
+                })
+            }
         },
     );
 
@@ -8876,7 +8934,8 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     let (native, hidden) = handle
         .update(cx, |view, window, cx| {
             view.canvas.save_in_place = done;
-            let hidden = crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
+            let hidden = !is_primed
+                && crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),
@@ -8898,6 +8957,7 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     // callbacks, so it runs from a fresh runloop turn.
     cx.spawn(async move |cx| {
         if cfg!(target_os = "macos")
+            && hidden
             && let Some(native) = &native
         {
             platform::show_native(native);

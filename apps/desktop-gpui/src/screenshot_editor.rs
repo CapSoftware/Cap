@@ -980,7 +980,20 @@ impl ScreenshotEditorWindow {
 
     pub fn new(bundle: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let close_bundle = bundle.clone();
-        window.on_window_should_close(cx, move |_window, cx| {
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // Edits save as the window closes ([`Self::close_saving_edits`]).
+            let saves = close_view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).closing_saves_edits());
+            if saves && let Some(handle) = window.window_handle().downcast::<Self>() {
+                cx.defer(move |cx| {
+                    handle
+                        .update(cx, |view, window, cx| view.close_saving_edits(window, cx))
+                        .ok();
+                });
+                return false;
+            }
             let bundle = close_bundle.clone();
             cx.defer(move |cx| crate::app_windows::screenshot_editor_closed(&bundle, cx));
             true
@@ -1159,7 +1172,25 @@ impl ScreenshotEditorWindow {
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
         }
+        if std::mem::take(&mut self.canvas.close_after_reload) {
+            self.close_saving_edits(window, cx);
+        }
         cx.notify();
+    }
+
+    /// A new editor that already has its image: its first frame is drawn
+    /// with it, so the window opens complete.
+    pub(crate) fn prime_first_frame(
+        &mut self,
+        image: Arc<RenderImage>,
+        size: (u32, u32),
+        config: ProjectConfiguration,
+    ) {
+        self.project = config;
+        self.image_size = Some(size);
+        self.frame_size = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.frame = Some(image);
+        self.ready = true;
     }
 
     pub fn frame_arrived(
@@ -2739,7 +2770,6 @@ impl ScreenshotEditorWindow {
             .items_center()
             .gap(px(4.))
             .child(self.render_tool_group(cx))
-            .children(self.render_tool_controls(cx))
     }
 
     /// `Header.tsx:109-216`.
@@ -2937,6 +2967,14 @@ impl ScreenshotEditorWindow {
             )
     }
 
+    fn chrome_top(&self) -> f32 {
+        if self.properties_row_visible() {
+            HEADER_HEIGHT + crate::screenshot_annotations::PROPERTIES_ROW_HEIGHT
+        } else {
+            HEADER_HEIGHT
+        }
+    }
+
     /// `AnnotationConfig.tsx:38-168` -- Phase 1 draws the bar and its Done
     /// button; the per-type controls come with the engine.
     fn render_annotation_config_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2951,7 +2989,7 @@ impl ScreenshotEditorWindow {
                 // also land on the annotation underneath it.
                 .occlude()
                 .absolute()
-                .top(px(HEADER_HEIGHT))
+                .top(px(self.chrome_top()))
                 .left(px(if self.layers_panel_open {
                     LAYERS_PANEL_WIDTH
                 } else {
@@ -4419,6 +4457,8 @@ impl Render for ScreenshotEditorWindow {
         } else {
             self.render_header(window, cx).into_any_element()
         })
+        // The crop toolbar replaces the header and its properties row.
+        .children((!crop_mode).then(|| self.render_properties_row(cx)).flatten())
             .child(
                 div()
                     .flex()
@@ -4719,13 +4759,23 @@ pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedS
     cx.background_executor().spawn(async move { load_source(&bundle) })
 }
 
+/// The decoded source to show as a new editor's first frame, when the
+/// still's render is that image itself.
+pub fn first_frame_source(source: &LoadedSource) -> Option<(Vec<u8>, (u32, u32))> {
+    renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
+}
+
+/// [`first_frame_source`] as a displayable image (BGRA, as frames are).
+pub fn first_frame_image(rgba: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    source_image(rgba, size.0, size.1)
+}
+
 pub fn load_screenshot_project(
-    source: gpui::Task<Result<LoadedSource, String>>,
+    source: Result<LoadedSource, String>,
     handle: WindowHandle<ScreenshotEditorWindow>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let source = source.await;
         tracing::info!("screenshot editor source ready");
         let source = match source {
             Ok(source) => source,
@@ -4775,9 +4825,9 @@ pub(crate) async fn run_renderer(
     restart: bool,
     cx: &mut gpui::AsyncApp,
 ) {
-    let Ok((generation, project)) = handle.update(cx, |view, _window, _cx| {
+    let Ok((generation, project, has_frame)) = handle.update(cx, |view, _window, _cx| {
         view.canvas.renderer_generation += 1;
-        (view.canvas.renderer_generation, view.project.clone())
+        (view.canvas.renderer_generation, view.project.clone(), view.frame.is_some())
     }) else {
         return;
     };
@@ -4815,7 +4865,7 @@ pub(crate) async fn run_renderer(
         return;
     }
 
-    let placeholder = (!restart && renders_as_source(&source.config))
+    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
         .then(|| (source.rgba.clone(), source.width, source.height));
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(

@@ -19,11 +19,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// Reset All Warning Dialogs: every screenshot confirm with a "Don't ask"
-/// box asks again: History's remove and the cards' Close All.
+/// box asks again. Closing all cards no longer asks, so History's remove is
+/// the only one.
 pub fn reset_warning_dialogs() -> bool {
-    let history = crate::capture_history::reset_warning_dialogs();
-    let cards = crate::screenshot_card::settings::set_skip_close_all_confirm(false);
-    history && cards
+    crate::capture_history::reset_warning_dialogs()
 }
 
 /// Where Save As starts and the name it suggests for a capture's bundle:
@@ -67,6 +66,22 @@ fn register_card_hooks(cx: &mut App) {
                     }))
                 }
             }),
+        },
+        cx,
+    );
+    // Recent Captures' Get link (L): a screenshot goes to its card for the
+    // one-click upload with the ring; recordings keep their own share paths.
+    crate::capture_history::set_link_handler(
+        |item, cx| match item.kind {
+            crate::capture_history::Kind::Screenshot => {
+                crate::screenshot_card::get_link(item.path.clone(), cx)
+            }
+            crate::capture_history::Kind::Studio => {
+                crate::recordings_overlay::share_recording_from(item.bundle.clone(), cx)
+            }
+            crate::capture_history::Kind::Instant => {
+                crate::tray::open_previous_item(item.bundle.clone(), cx)
+            }
         },
         cx,
     );

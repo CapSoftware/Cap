@@ -325,6 +325,9 @@ impl ScreenshotEditorWindow {
                         tracing::error!("applying the canvas edit failed: {error}");
                         let _ = info.edit.save(&this.bundle);
                         this.toast_error(error, window, cx);
+                        if std::mem::take(&mut this.canvas.close_after_reload) {
+                            this.close_saving_edits(window, cx);
+                        }
                     }
                 }
                 cx.notify();
