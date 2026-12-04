@@ -22,6 +22,7 @@ pub mod settings;
 mod tips;
 mod tooltip;
 pub(crate) mod settings_ui;
+mod typing;
 mod view;
 
 use std::{
@@ -269,6 +270,9 @@ pub(crate) struct Stack {
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
     /// The window is watching which display the pointer is on.
     following: bool,
+    /// While a card is hovered: whether the person has typed since the
+    /// pointer arrived, which hands Space back to their app.
+    typing: Option<(std::sync::Arc<typing::Typing>, Task<()>)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1484,6 +1488,9 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
     let (Some(key), Some(card)) = (Key::from_id(id), hovered) else {
         return true;
     };
+    if !model.update(cx, |stack, cx| stack.card_key_down(key, cx)) {
+        return true;
+    }
     tracing::info!(?key, "screenshot card key");
     match key {
         Key::Save => {
@@ -2106,6 +2113,7 @@ impl Stack {
     /// once (the callers that let it fade hide it first).
     fn release_keys(&mut self, cx: &mut App) {
         self.keys.release(cx);
+        self.typing = None;
         self.hovered = None;
         self.key_row_pending = None;
         if let Some((_, handle)) = self.key_row.take() {
@@ -2581,11 +2589,13 @@ impl Stack {
             self.hovered = Some(id);
             self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
+            self.watch_typing(cx);
             self.schedule_key_row(id, cx);
             self.take_open_edits_for_drag(id, cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
             self.keys.release(cx);
+            self.typing = None;
             self.hide_key_row(cx);
             self.schedule_auto_close(id, cx);
         }
@@ -3339,6 +3349,51 @@ impl Stack {
         if let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
+    }
+
+    /// Space goes back to the app being typed in once another key has gone
+    /// down during this hover (see [`typing`]).
+    fn watch_typing(&mut self, cx: &mut Context<Self>) {
+        if self.typing.is_some() || !self.keys.owns(Key::QuickLook.hotkey().id()) {
+            return;
+        }
+        let typing = std::sync::Arc::new(typing::Typing::default());
+        let watch = typing.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let timers = cx.background_executor().clone();
+            let typed = cx
+                .background_executor()
+                .spawn(async move {
+                    if !watch.begin() {
+                        return false;
+                    }
+                    while !watch.typed(false) {
+                        timers.timer(typing::EVERY).await;
+                    }
+                    true
+                })
+                .await;
+            if typed {
+                this.update(cx, |stack, cx| stack.keys.release_space(cx))
+                    .ok();
+            }
+        });
+        self.typing = Some((typing, task));
+    }
+
+    /// A card key went down. False for a Space that comes after typing: the
+    /// card lets go of Space and types the one it took into the app.
+    fn card_key_down(&mut self, key: Key, cx: &mut Context<Self>) -> bool {
+        let Some((typing, _)) = &self.typing else {
+            return true;
+        };
+        typing.card_key();
+        if key != Key::QuickLook || !typing.typed(true) {
+            return true;
+        }
+        self.keys.release_space(cx);
+        typing::give_back_space();
+        false
     }
 
     fn key(&mut self, id: u64, key: Key, cx: &mut Context<Self>) {
