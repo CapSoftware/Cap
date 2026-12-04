@@ -282,6 +282,7 @@ impl H264EncoderBuilder {
 
         for (codec, mut encoder_options) in candidates {
             let codec_name = codec.name().to_string();
+            self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
             if let Some(tuning) = &self.software_tuning {
                 tuning.apply(
                     &codec,
@@ -514,6 +515,7 @@ impl H264EncoderBuilder {
         .into_iter()
         .next()
         .ok_or(H264EncoderError::CodecNotFound)?;
+        self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
         if let Some(tuning) = &self.software_tuning {
             tuning.apply(
                 &codec,
@@ -615,7 +617,11 @@ impl H264EncoderBuilder {
                 self.bpp,
             );
             encoder.set_bit_rate(bitrate);
-            apply_streaming_rate_control(&mut encoder, bitrate);
+            if !self.is_export {
+                apply_streaming_rate_control(&mut encoder, bitrate);
+            } else if session == VideoToolboxHwInputSession::Realtime {
+                encoder.set_max_bit_rate(bitrate * 3 / 2);
+            }
 
             unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) };
 
@@ -722,6 +728,29 @@ impl H264EncoderBuilder {
         }
     }
 
+    /// Recordings get a VBV peak cap so share links can stream them.
+    /// Exports keep their previous rate control: libx264's VBV with frame
+    /// threads is not bit-exact between runs, and exports must be.
+    fn apply_recording_rate_control(
+        &self,
+        options: &mut Dictionary<'static>,
+        output_width: u32,
+        output_height: u32,
+    ) {
+        if self.is_export || self.crf.is_some() {
+            return;
+        }
+        let bitrate = get_bitrate(
+            output_width,
+            output_height,
+            self.input_config.frame_rate.0 as f32 / self.input_config.frame_rate.1.max(1) as f32,
+            self.bpp,
+        );
+        let (maxrate, bufsize) = streaming_rate_control(bitrate);
+        options.set("maxrate", &maxrate.to_string());
+        options.set("bufsize", &bufsize.to_string());
+    }
+
     pub fn build_standalone(self) -> Result<H264PacketEncoder, H264EncoderError> {
         let input_config = self.input_config;
         let (raw_width, raw_height) = self
@@ -754,8 +783,9 @@ impl H264EncoderBuilder {
 
         let mut last_error = None;
 
-        for (codec, encoder_options) in candidates {
+        for (codec, mut encoder_options) in candidates {
             let codec_name = codec.name().to_string();
+            self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
 
             if let Some(reason) = unsupported_frame_size(&codec_name, output_width, output_height) {
                 info!(
@@ -1091,17 +1121,17 @@ fn open_video_encoder_inner(
             }
         }
 
-        let bitrate = get_bitrate(
-            output_width,
-            output_height,
-            input_config.frame_rate.0 as f32 / input_config.frame_rate.1 as f32,
-            bpp,
-        );
         if crf.is_some() {
             encoder.set_bit_rate(0);
         } else {
+            let bitrate = get_bitrate(
+                output_width,
+                output_height,
+                input_config.frame_rate.0 as f32 / input_config.frame_rate.1 as f32,
+                bpp,
+            );
             encoder.set_bit_rate(bitrate);
-            apply_streaming_rate_control(&mut encoder, bitrate);
+            encoder.set_max_bit_rate(bitrate * 3 / 2);
         }
 
         encoder.open_as_with(codec, encoder_options)
@@ -3643,6 +3673,33 @@ mod video_bitrate_tests {
                 encoder.bit_rate()
             );
         }
+    }
+
+    #[test]
+    fn only_recordings_get_the_streaming_vbv_cap() {
+        ffmpeg::init().ok();
+        let config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 1280, 720, 30);
+        let rate_control = |encoder: &H264Encoder| unsafe {
+            let context = encoder.encoder.as_ptr();
+            ((*context).rc_max_rate as usize, (*context).rc_buffer_size)
+        };
+
+        let recording = H264EncoderBuilder::new(config)
+            .build_software_detached()
+            .expect("libx264 opens");
+        let bitrate = get_bitrate(1280, 720, 30.0, H264EncoderBuilder::QUALITY_BPP);
+        let (maxrate, bufsize) = rate_control(&recording);
+        let (expected_maxrate, expected_bufsize) = streaming_rate_control(bitrate);
+        assert_eq!(maxrate, expected_maxrate);
+        assert_eq!(bufsize, expected_bufsize as i32);
+
+        let export = H264EncoderBuilder::new(config)
+            .with_export_settings()
+            .build_software_detached()
+            .expect("libx264 opens");
+        let (maxrate, bufsize) = rate_control(&export);
+        assert_eq!(maxrate, bitrate * 3 / 2);
+        assert_eq!(bufsize, 0);
     }
 
     #[test]
