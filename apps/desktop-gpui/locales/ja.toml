@@ -4664,3 +4664,53 @@ editor = "エディタで開く"
 heading = "スクリーンショットの後"
 set_up = "設定"
 shortcuts = "キーボードショートカット"
+
+[pinned_screenshots]
+drag_me = "ドラッグ"
+error_no_screenshot = "先にスクリーンショットを撮ってから固定してください。"
+error_save = "Capはこのスクリーンショットを保存できませんでした。"
+error_title = "スクリーンショットを固定できませんでした"
+error_unreadable = "Capはこの画像を開けませんでした。"
+zoom_badge = "{percent}%"
+tooltip_lock = "クリックスルー"
+
+[pinned_screenshots.menu]
+close = "閉じる"
+copy = "コピー"
+lock = "クリックスルー"
+open_annotation_tool = "編集"
+save = "別名で保存..."
+border = "枠線"
+opacity = "不透明度"
+rounded_corners = "角を丸くする"
+shadow = "影"
+zoom = "ズーム"
+
+[pinned_screenshots.settings]
+border = "枠線"
+description = "画面に固定したスクリーンショットの見た目です。"
+rounded_corners = "角を丸くする"
+shadow = "影"
+title = "固定したスクリーンショット"
+
+[pinned_screenshots.shortcuts]
+close_all = "すべての固定を閉じる"
+close_all_effect = "固定したスクリーンショットをすべて閉じます"
+close_all_sentence = "固定したスクリーンショットをすべて閉じます。"
+pin_image = "画像を固定"
+pin_image_effect = "画像を選んで画面に固定します"
+pin_image_sentence = "画像を選んで画面に固定します。"
+pin_last = "最後のスクリーンショットを固定"
+pin_last_effect = "最後のスクリーンショットを画面に固定します"
+pin_last_sentence = "最後のスクリーンショットを画面に固定します。"
+toggle = "固定の表示/非表示"
+toggle_effect = "固定したスクリーンショットを表示または非表示にします"
+toggle_sentence = "固定したスクリーンショットを表示または非表示にします。"
+
+[pinned_screenshots.tray]
+close_all = "すべての固定を閉じる"
+hide_pins = "固定を非表示"
+pin_image = "画像を固定..."
+pin_last = "最後のスクリーンショットを固定"
+show_pins = "固定を表示"
+unlock_pins = "固定のロックを解除"

@@ -3502,6 +3502,11 @@ impl SettingsWindow {
         sections.extend([
             self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
+        ]);
+        // The reference's capture options follow Recording: Text Recognition,
+        // All-In-One, then Pinned Screenshots.
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),

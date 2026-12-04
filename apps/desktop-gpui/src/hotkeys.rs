@@ -56,13 +56,17 @@ pub enum HotkeyAction {
     ToggleMeetingNotes,
     OpenMeetingNotes,
     NewNote,
+    PinImage,
+    PinLastScreenshot,
+    TogglePinsVisibility,
+    CloseAllPins,
 }
 
 pub const MEETING_TOGGLE_HOTKEY: &str = "toggleMeetingNotes";
 pub const MEETING_OPEN_HOTKEY: &str = "openMeetingNotes";
 pub const NEW_NOTE_HOTKEY: &str = "newNote";
 
-const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
+const ACTION_KEYS: [(&str, HotkeyAction); 23] = [
     ("startRecording", HotkeyAction::StartRecording),
     ("startStudioRecording", HotkeyAction::StartStudioRecording),
     ("startInstantRecording", HotkeyAction::StartInstantRecording),
@@ -94,6 +98,22 @@ const ACTION_KEYS: [(&str, HotkeyAction); 19] = [
     (MEETING_TOGGLE_HOTKEY, HotkeyAction::ToggleMeetingNotes),
     (MEETING_OPEN_HOTKEY, HotkeyAction::OpenMeetingNotes),
     (NEW_NOTE_HOTKEY, HotkeyAction::NewNote),
+    (
+        crate::pinned_screenshots::PIN_IMAGE_HOTKEY,
+        HotkeyAction::PinImage,
+    ),
+    (
+        crate::pinned_screenshots::PIN_LAST_HOTKEY,
+        HotkeyAction::PinLastScreenshot,
+    ),
+    (
+        crate::pinned_screenshots::TOGGLE_PINS_HOTKEY,
+        HotkeyAction::TogglePinsVisibility,
+    ),
+    (
+        crate::pinned_screenshots::CLOSE_ALL_PINS_HOTKEY,
+        HotkeyAction::CloseAllPins,
+    ),
 ];
 
 impl HotkeyAction {
@@ -164,7 +184,11 @@ pub(crate) fn mode_plan(action: HotkeyAction, selected: Mode) -> ModePlan {
         | HotkeyAction::ToggleDrawing
         | HotkeyAction::ToggleMeetingNotes
         | HotkeyAction::OpenMeetingNotes
-        | HotkeyAction::NewNote => ModePlan::Unrelated,
+        | HotkeyAction::NewNote
+        | HotkeyAction::PinImage
+        | HotkeyAction::PinLastScreenshot
+        | HotkeyAction::TogglePinsVisibility
+        | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
     }
 }
 
@@ -1152,6 +1176,10 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
             crate::meetings_ui::documents::new_note(cx);
             cx.activate(true);
         }
+        HotkeyAction::PinImage => crate::pinned_screenshots::choose_and_pin(cx),
+        HotkeyAction::PinLastScreenshot => crate::pinned_screenshots::pin_last_screenshot(cx),
+        HotkeyAction::TogglePinsVisibility => crate::pinned_screenshots::toggle_visibility(cx),
+        HotkeyAction::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
 }
 
@@ -1560,7 +1588,11 @@ mod tests {
                     | HotkeyAction::ToggleDrawing
                     | HotkeyAction::ToggleMeetingNotes
                     | HotkeyAction::OpenMeetingNotes
-                    | HotkeyAction::NewNote => ModePlan::Unrelated,
+                    | HotkeyAction::NewNote
+                    | HotkeyAction::PinImage
+                    | HotkeyAction::PinLastScreenshot
+                    | HotkeyAction::TogglePinsVisibility
+                    | HotkeyAction::CloseAllPins => ModePlan::Unrelated,
                 };
                 assert_eq!(
                     mode_plan(action, selected),

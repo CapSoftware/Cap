@@ -83,6 +83,8 @@ mod meetings;
 mod meetings_ui;
 mod menus;
 mod mode_select_window;
+#[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
+mod motion;
 mod notifications;
 mod onboarding_audio;
 mod onboarding_doodles;
@@ -98,6 +100,7 @@ mod picker_benchmark;
 mod picker_probe;
 #[cfg(debug_assertions)]
 mod picker_ui_benchmark;
+mod pinned_screenshots;
 mod platform;
 mod power;
 mod presets;
@@ -610,6 +613,8 @@ fn main() {
         }
         // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
         tray::drive_from_env(cx);
+        // `CAP_GPUI_AUTO_PIN` / `CAP_GPUI_AUTO_PIN_STEPS`: pinned screenshots.
+        pinned_screenshots::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has
