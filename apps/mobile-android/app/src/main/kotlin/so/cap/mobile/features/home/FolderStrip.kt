@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -29,9 +31,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import so.cap.kit.CapFormat
 import so.cap.kit.Folder
 import so.cap.kit.FolderColor
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -97,6 +101,52 @@ fun FolderStrip(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun LibraryFolderRow(
+    folder: Folder,
+    onOpen: (Folder) -> Unit,
+    modifier: Modifier = Modifier,
+    bottomHairline: Boolean = true,
+) {
+    val count =
+        pluralStringResource(R.plurals.folder_cap_count, folder.videoCount, folder.videoCount)
+    val label = stringResource(R.string.folder_label, folder.name, count)
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .height(52.dp)
+                    .clickable(role = Role.Button, onClick = { onOpen(folder) })
+                    .padding(horizontal = CapTheme.pageMargin)
+                    .clearAndSetSemantics { contentDescription = label },
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_cap_folder),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = folder.name,
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = CapType.rowTitle.copy(fontWeight = FontWeight.Medium),
+            )
+            Text(
+                text = CapFormat.count(folder.videoCount),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                style = CapType.detailTitle,
+            )
+        }
+        if (bottomHairline) CapHairline(Modifier.padding(start = CapTheme.pageMargin + 36.dp))
     }
 }
 
