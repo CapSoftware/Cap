@@ -60,6 +60,7 @@ const FRAME_PROTECTED_PATHS = [
 	"/signup",
 	"/verify-otp",
 	"/checkout",
+	"/email",
 ];
 
 const isFrameProtectedPath = (path: string) =>
