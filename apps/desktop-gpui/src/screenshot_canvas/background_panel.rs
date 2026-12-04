@@ -1582,9 +1582,12 @@ impl ScreenshotEditorWindow {
                 .map(|item| ui::SegmentOption::new(item.label(), tab == item))
                 .collect(),
         )
+        // Four labels share the 221 pt panel: 11 pt text and 2 pt sides keep
+        // "Wallpaper" whole (the video editor's sidebar is wider).
         .fill()
+        .text_size(px(11.))
         .item_height(px(28.))
-        .item_padding(px(8.), px(0.))
+        .item_padding(px(2.), px(0.))
         .tab_stops()
         .on_select(cx.listener(|this, index: &usize, _window, cx| {
             if let Some(item) = ui::option_at(&PanelTab::ALL, *index) {
