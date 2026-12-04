@@ -34,7 +34,11 @@ import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
-import { MergedComments } from "./_components/resolve-comments";
+import {
+	applyCommentsUpdate,
+	type CommentEdits,
+	MergedComments,
+} from "./_components/resolve-comments";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
@@ -420,10 +424,12 @@ export const Share = ({
 	const playerRef = useRef<HTMLVideoElement | null>(null);
 	const stageRef = useRef<HTMLDivElement | null>(null);
 	const activityRef = useRef<{ scrollToBottom: () => void }>(null);
-	const [addedComments, setAddedComments] = useState<CommentType[]>([]);
-	const [deletedCommentIds, setDeletedCommentIds] = useState<
-		CommentType["id"][]
-	>([]);
+	const [commentEdits, setCommentEdits] = useState<CommentEdits<CommentType>>({
+		added: [],
+		deleted: [],
+	});
+	const addedComments = commentEdits.added;
+	const deletedCommentIds = commentEdits.deleted;
 	const [optimisticAddedComments, setOptimisticComments] = useOptimistic(
 		addedComments,
 		(state, newComment: CommentType) => {
@@ -658,7 +664,10 @@ export const Share = ({
 
 	const handleCommentSuccess = useCallback((realComment: CommentType) => {
 		startTransition(() => {
-			setAddedComments((prev) => [...prev, realComment]);
+			setCommentEdits((prev) => ({
+				...prev,
+				added: [...prev.added, realComment],
+			}));
 		});
 		setTimeout(() => {
 			activityRef.current?.scrollToBottom();
@@ -666,16 +675,12 @@ export const Share = ({
 	}, []);
 
 	const handleCommentsChange = useCallback(
-		(initialComments: CommentType[], nextComments: CommentType[]) => {
-			const initialIds = new Set(initialComments.map((comment) => comment.id));
-			const nextIds = new Set(nextComments.map((comment) => comment.id));
-			setDeletedCommentIds(
-				initialComments.flatMap((comment) =>
-					nextIds.has(comment.id) ? [] : [comment.id],
-				),
-			);
-			setAddedComments(
-				nextComments.filter((comment) => !initialIds.has(comment.id)),
+		(
+			initialComments: CommentType[],
+			update: React.SetStateAction<CommentType[]>,
+		) => {
+			setCommentEdits((prev) =>
+				applyCommentsUpdate(initialComments, prev, update),
 			);
 		},
 		[],

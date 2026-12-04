@@ -53,7 +53,7 @@ interface SidebarProps {
 	deletedCommentIds: CommentType["id"][];
 	onCommentsChange: (
 		initialComments: CommentType[],
-		nextComments: CommentType[],
+		update: React.SetStateAction<CommentType[]>,
 	) => void;
 	handleCommentSuccess: (comment: CommentType) => void;
 	setOptimisticComments: (newComment: CommentType) => void;
@@ -113,7 +113,7 @@ type ActivityCommentsProps = Omit<
 	deletedCommentIds: CommentType["id"][];
 	onCommentsChange: (
 		initialComments: CommentType[],
-		nextComments: CommentType[],
+		update: React.SetStateAction<CommentType[]>,
 	) => void;
 };
 
@@ -143,15 +143,13 @@ const ActivityComments = forwardRef<
 			),
 		[initialComments, optimisticAddedComments, deletedCommentIds],
 	);
+	// The parent applies the update to its latest state, so overlapping
+	// deletes never work from a stale list.
 	const setComments = useCallback<
 		React.Dispatch<React.SetStateAction<CommentType[]>>
 	>(
-		(update) => {
-			const nextComments =
-				typeof update === "function" ? update(settledComments) : update;
-			onCommentsChange(initialComments, nextComments);
-		},
-		[initialComments, onCommentsChange, settledComments],
+		(update) => onCommentsChange(initialComments, update),
+		[initialComments, onCommentsChange],
 	);
 
 	return (

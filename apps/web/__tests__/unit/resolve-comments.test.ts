@@ -4,6 +4,8 @@ import { act, createElement, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	applyCommentsUpdate,
+	type CommentEdits,
 	mergeVisibleComments,
 	ResolveComments,
 } from "@/app/s/[videoId]/_components/resolve-comments";
@@ -77,5 +79,47 @@ describe("ResolveComments", () => {
 		expect(container.textContent).not.toContain("comments loading");
 
 		await act(async () => root.unmount());
+	});
+});
+
+describe("applyCommentsUpdate", () => {
+	const initial = [
+		{ id: "one", content: "one" },
+		{ id: "two", content: "two" },
+	];
+
+	it("keeps both deletes when two overlap", () => {
+		let edits = { added: [], deleted: [] } as CommentEdits<
+			(typeof initial)[number]
+		>;
+		const deleteOne = (list: typeof initial) =>
+			list.filter((comment) => comment.id !== "one");
+		const deleteTwo = (list: typeof initial) =>
+			list.filter((comment) => comment.id !== "two");
+
+		edits = applyCommentsUpdate(initial, edits, deleteOne);
+		edits = applyCommentsUpdate(initial, edits, deleteTwo);
+
+		expect(edits.deleted).toEqual(["one", "two"]);
+		expect(mergeVisibleComments(initial, edits.added, edits.deleted)).toEqual(
+			[],
+		);
+	});
+
+	it("keeps a comment saved while a delete was pending", () => {
+		let edits = applyCommentsUpdate(
+			initial,
+			{ added: [], deleted: [] },
+			(list) => list,
+		);
+		edits = { ...edits, added: [{ id: "three", content: "three" }] };
+		edits = applyCommentsUpdate(initial, edits, (list) =>
+			list.filter((comment) => comment.id !== "one"),
+		);
+
+		expect(mergeVisibleComments(initial, edits.added, edits.deleted)).toEqual([
+			{ id: "two", content: "two" },
+			{ id: "three", content: "three" },
+		]);
 	});
 });
