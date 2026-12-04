@@ -259,6 +259,20 @@ if want timer && [[ $kde == no ]]; then
     result timer_fired "no-picker"
   fi
   stop
+  launch timer-cancel CAP_GPUI_AUTO_HOTKEY=wait,screenshotSelfTimer
+  if wait_log "overlays opened" 30; then
+    sleep 1.5
+    pointer "drag $((tx - 20)) $((ty - 20)) $((tx + tw + 20)) $((ty + th + 20))"
+    sleep 1
+    # The capsule sits centred above the selection.
+    pointer "click-at $((tx + tw / 2)) $((ty - 20 - 24 - 32))"
+    result timer_capsule_cancel "$(wait_log "self-timer cancelled from its capsule" 5 && echo yes || echo no)"
+    sleep 6
+    result timer_cancel_took_nothing "$([[ $(count "screenshot captured") == 0 ]] && echo yes || echo no)"
+  else
+    result timer_capsule_cancel no-picker
+  fi
+  stop
   kill "$target" 2>/dev/null
 fi
 if want pin; then
@@ -266,7 +280,7 @@ if want pin; then
   settle
   python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
   launch pin CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
-    "CAP_GPUI_AUTO_PIN_STEPS=wait:4000;nudge:right:fast;nudge:right:fast;wait:60000"
+    "CAP_GPUI_AUTO_PIN_STEPS=wait:4000;nudge:right:fast;nudge:right:fast;wait:14000;toggle;wait:8000;toggle;wait:60000"
   if wait_log "screenshot pinned" 30; then
     sleep 2
     reference "$out/shots/pin-opened.png"
@@ -291,11 +305,48 @@ else:
     reference "$out/shots/pin-covered.png"
     result pin_above_new_window "$(python3 "$here/find-pin.py" "$out/shots/pin-covered.png" "$HOME/pin.png")"
     kill "$target" 2>/dev/null
+    # Hide Pins, then Show Pins.
+    sleep 6
+    reference "$out/shots/pin-hidden.png"
+    hidden=$(python3 "$here/find-pin.py" "$out/shots/pin-hidden.png" "$HOME/pin.png")
+    result pin_hidden "$([[ $hidden == at=none ]] && echo yes || echo "no ($hidden)")"
+    sleep 8
+    reference "$out/shots/pin-shown-again.png"
+    result pin_shown_again "$(python3 "$here/find-pin.py" "$out/shots/pin-shown-again.png" "$HOME/pin.png")"
   else
     result pin_shown "not-pinned ($(grep -a 'pinned screenshot\|pins open' "$log" | tail -1 | cut -c1-160))"
   fi
   result pin_layer "$(grep -ac 'pins open as normal windows' "$log")"
   stop
+  # A locked pin lets clicks through to the window beneath it (GNOME).
+  if [[ $kde == no ]]; then
+    GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-lock.log" 2>&1 &
+    target=$!
+    sleep 3
+    launch pin-lock CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
+      "CAP_GPUI_AUTO_PIN_STEPS=wait:3000;lock;wait:60000"
+    if wait_log "screenshot pinned" 30; then
+      # Cap's main window out of the way: the target is under the pin.
+      shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.get_frame_rect().width > 600).forEach(w => w.minimize())" >/dev/null
+      wait_log "pin lock changed" 15
+      sleep 1.5
+      reference "$out/shots/pin-locked.png"
+      at=$(python3 "$here/find-pin.py" "$out/shots/pin-locked.png" "$HOME/pin.png" | sed -n 's/^at=\([0-9]*\),\([0-9]*\).*/\1 \2/p')
+      if [[ -n $at ]]; then
+        read -r px py <<<"$at"
+        note "locked pin pick: $(picked_at $((px + 150)) $((py + 100)))"
+        pointer "click-at $((px + 150)) $((py + 100))"
+        sleep 1
+        result pin_locked_click_through "$(grep -c 'target window clicked' "$out/target-lock.log")"
+      else
+        result pin_locked_click_through no-pin
+      fi
+    else
+      result pin_locked_click_through not-pinned
+    fi
+    stop
+    kill "$target" 2>/dev/null
+  fi
 fi
 
 if want scroll && [[ $kde == no ]]; then
