@@ -41,13 +41,10 @@
     <string name="screenshot_padding">Padding</string>
     <string name="screenshot_rounding">Rounding</string>
     <string name="screenshot_shadow">Shadow</string>
-    <string name="screenshot_delete">Delete</string>
-    <string name="screenshot_colour">Color %1$d of %2$d</string>
     <string name="screenshot_text_placeholder">Type your text</string>
     <string name="screenshot_crop_hint">Drag across the screenshot to crop it.</string>
     <string name="screenshot_crop_reset">Reset</string>
     <string name="screenshot_mask_hint">Drag over anything private to hide it.</string>
-    <string name="screenshot_share_title">Your screenshot is ready</string>
     <string name="screenshot_dimensions">%1$d × %2$d</string>
     <string name="screenshot_copy">Copy image</string>
     <string name="screenshot_share">Share</string>
