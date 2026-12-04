@@ -334,22 +334,27 @@ fn english_matches_the_literals_it_replaced() {
             tr::streaming_mode::rename_blocked(),
             "Turn off streaming mode to rename.".into(),
         ),
+        (
+            tr::all_in_one::help(),
+            "Drag for an area · click a window · R records · Esc".into(),
+        ),
+        (tr::all_in_one::capture(), "Capture".into()),
         (tr::all_in_one::mode::area(), "Area".into()),
-        (tr::all_in_one::mode::fullscreen(), "Fullscreen".into()),
+        (tr::all_in_one::mode::fullscreen(), "Display".into()),
         (tr::all_in_one::mode::record(), "Record".into()),
         (tr::all_in_one::mode::scrolling(), "Scrolling".into()),
         (tr::all_in_one::mode::text_capture(), "Text".into()),
         (tr::all_in_one::mode::timer(), "Timer".into()),
         (tr::all_in_one::mode::window(), "Window".into()),
-        (tr::all_in_one::hint::area(), "Capture Area".into()),
-        (tr::all_in_one::hint::fullscreen(), "Capture Fullscreen".into()),
-        (tr::all_in_one::hint::toggle_fullscreen(), "Toggle fullscreen".into()),
+        (tr::all_in_one::hint::area(), "Area".into()),
+        (tr::all_in_one::hint::fullscreen(), "Whole display".into()),
+        (tr::all_in_one::hint::toggle_fullscreen(), "Whole display".into()),
         (tr::all_in_one::hint::not_available(), "Not available yet".into()),
-        (tr::all_in_one::hint::record(), "Record Screen".into()),
-        (tr::all_in_one::hint::scrolling(), "Scrolling Capture".into()),
-        (tr::all_in_one::hint::text_capture(), "Capture Text".into()),
-        (tr::all_in_one::hint::timer(), "Self-Timer".into()),
-        (tr::all_in_one::hint::window(), "Capture Window".into()),
+        (tr::all_in_one::hint::record(), "Record".into()),
+        (tr::all_in_one::hint::scrolling(), "Scrolling screenshot".into()),
+        (tr::all_in_one::hint::text_capture(), "Copy text".into()),
+        (tr::all_in_one::hint::timer(), "Timer".into()),
+        (tr::all_in_one::hint::window(), "Window".into()),
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
         (tr::all_in_one::ratio::square(), "Square".into()),
         (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
@@ -357,12 +362,12 @@ fn english_matches_the_literals_it_replaced() {
             tr::all_in_one::settings::description(),
             "One shortcut opens an area selection with every capture mode next to it.".into(),
         ),
-        (tr::all_in_one::settings::remember(), "Remember last selection".into()),
+        (tr::all_in_one::settings::remember(), "Start from the last area".into()),
         (
             tr::all_in_one::settings::remember_description(),
             "Open with last time's area already selected.".into(),
         ),
-        (tr::all_in_one::settings::title(), "All-In-One".into()),
+        (tr::all_in_one::settings::title(), "Quick Capture".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
             "Keep drawings on screen".into(),
@@ -1006,8 +1011,8 @@ fn english_messages_format_like_the_literals_they_replaced() {
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
     assert_eq!(
-        tr::all_in_one::hint::with_key("Capture Window", "Space/W"),
-        "Capture Window (Space/W)"
+        tr::all_in_one::hint::with_key("Window", "Space/W"),
+        "Window (Space/W)"
     );
     assert_eq!(
         tr::screenshot_tools::tool::with_key("Rectangle", "R"),

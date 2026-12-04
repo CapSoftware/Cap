@@ -4684,7 +4684,7 @@ self_timer = "Captura con temporizador"
 show_desktop_icons = "Mostrar iconos del escritorio"
 
 [shot_entry.label]
-all_in_one = "Todo en uno"
+all_in_one = "Captura rápida"
 area_annotate = "Capturar área y anotar"
 area_copy = "Capturar área y copiar al portapapeles"
 area_pin = "Capturar área y fijar en la pantalla"
@@ -4702,7 +4702,7 @@ scrolling = "Captura con desplazamiento"
 self_timer = "Temporizador"
 
 [shot_entry.effect]
-all_in_one = "elegir un área, una ventana o una pantalla y qué hacer con ella"
+all_in_one = "elegir un área, una ventana o una pantalla y luego capturarla o grabarla"
 area_annotate = "seleccionar un área y abrirla en el editor"
 area_copy = "seleccionar un área y copiarla al portapapeles"
 area_pin = "seleccionar un área y fijarla sobre tus ventanas"
@@ -4720,7 +4720,7 @@ scrolling = "capturar una página más larga que tu pantalla"
 self_timer = "capturar tu pantalla tras una breve cuenta atrás"
 
 [shot_entry.sentence]
-all_in_one = "Elegir un área, una ventana o una pantalla y qué hacer con ella."
+all_in_one = "Elegir un área, una ventana o una pantalla y luego capturarla o grabarla."
 area_annotate = "Seleccionar un área y abrirla en el editor."
 area_copy = "Seleccionar un área y copiarla al portapapeles."
 area_pin = "Seleccionar un área y fijarla sobre tus ventanas."
@@ -5193,6 +5193,10 @@ next = "Siguiente"
 start_capturing = "Empezar a capturar"
 grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para guardar lo capturado."
 
+[all_in_one]
+capture = "Capturar"
+help = "Arrastra para un área · haz clic en una ventana · R graba · Esc"
+
 [all_in_one.mode]
 area = "Área"
 fullscreen = "Pantalla"
@@ -5203,16 +5207,16 @@ timer = "Temporizador"
 window = "Ventana"
 
 [all_in_one.hint]
-area = "Capturar área"
-fullscreen = "Capturar pantalla completa"
-toggle_fullscreen = "Alternar pantalla completa"
+area = "Área"
+fullscreen = "Pantalla completa"
+toggle_fullscreen = "Pantalla completa"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
-record = "Grabar pantalla"
+record = "Grabar"
 scrolling = "Captura con desplazamiento"
-text_capture = "Capturar texto"
+text_capture = "Copiar texto"
 timer = "Temporizador"
-window = "Capturar ventana"
+window = "Ventana"
 
 [all_in_one.ratio]
 freeform = "Libre"
@@ -5221,9 +5225,9 @@ title = "Relación de aspecto"
 
 [all_in_one.settings]
 description = "Un atajo abre una selección de área con todos los modos de captura al lado."
-remember = "Recordar la última selección"
+remember = "Empezar desde la última área"
 remember_description = "Abrir con el área de la última vez ya seleccionada."
-title = "All-In-One"
+title = "Captura rápida"
 
 [screenshot_tools.arrow]
 curved = "Curva"

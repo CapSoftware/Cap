@@ -4684,7 +4684,7 @@ self_timer = "定时截图"
 show_desktop_icons = "显示桌面图标"
 
 [shot_entry.label]
-all_in_one = "多合一"
+all_in_one = "快速截取"
 area_annotate = "截取区域并标注"
 area_copy = "截取区域并复制到剪贴板"
 area_pin = "截取区域并固定到屏幕"
@@ -4702,7 +4702,7 @@ scrolling = "滚动截图"
 self_timer = "定时截图"
 
 [shot_entry.effect]
-all_in_one = "选择区域、窗口或显示器以及接下来的操作"
+all_in_one = "选择区域、窗口或屏幕，然后截图或录制"
 area_annotate = "选择一个区域并在编辑器中打开"
 area_copy = "选择一个区域并复制到剪贴板"
 area_pin = "选择一个区域并固定在所有窗口上方"
@@ -4720,7 +4720,7 @@ scrolling = "截取比屏幕更长的页面"
 self_timer = "短暂倒计时后截取屏幕"
 
 [shot_entry.sentence]
-all_in_one = "选择区域、窗口或显示器以及接下来的操作。"
+all_in_one = "选择区域、窗口或屏幕，然后截图或录制。"
 area_annotate = "选择一个区域并在编辑器中打开。"
 area_copy = "选择一个区域并复制到剪贴板。"
 area_pin = "选择一个区域并固定在所有窗口上方。"
@@ -5193,9 +5193,13 @@ next = "下一步"
 start_capturing = "开始截图"
 grab_failed = "Cap 现在无法截取此区域。点按“完成”可保留已截取的内容。"
 
+[all_in_one]
+capture = "截取"
+help = "拖动选择区域 · 点击选择窗口 · R 录制 · Esc"
+
 [all_in_one.mode]
 area = "区域"
-fullscreen = "全屏"
+fullscreen = "屏幕"
 record = "录制"
 scrolling = "滚动"
 text_capture = "文字"
@@ -5203,16 +5207,16 @@ timer = "定时"
 window = "窗口"
 
 [all_in_one.hint]
-area = "截取区域"
-fullscreen = "截取全屏"
-toggle_fullscreen = "切换全屏"
+area = "区域"
+fullscreen = "整个屏幕"
+toggle_fullscreen = "整个屏幕"
 with_key = "{action}（{key}）"
 not_available = "暂不可用"
-record = "录制屏幕"
+record = "录制"
 scrolling = "滚动截图"
-text_capture = "识别文字"
-timer = "自拍定时器"
-window = "截取窗口"
+text_capture = "复制文字"
+timer = "定时"
+window = "窗口"
 
 [all_in_one.ratio]
 freeform = "自由"
@@ -5221,9 +5225,9 @@ title = "宽高比"
 
 [all_in_one.settings]
 description = "一个快捷键即可打开区域选择，旁边附带所有截图模式。"
-remember = "记住上次的选择"
+remember = "从上次的区域开始"
 remember_description = "打开时已选中上次的区域。"
-title = "All-In-One"
+title = "快速截取"
 
 [screenshot_tools.arrow]
 curved = "曲线"

@@ -4684,7 +4684,7 @@ self_timer = "Screenshot mit Timer"
 show_desktop_icons = "Schreibtischsymbole einblenden"
 
 [shot_entry.label]
-all_in_one = "All-in-One"
+all_in_one = "Schnellaufnahme"
 area_annotate = "Bereich aufnehmen & beschriften"
 area_copy = "Bereich aufnehmen & in Zwischenablage kopieren"
 area_pin = "Bereich aufnehmen & am Bildschirm anheften"
@@ -4702,7 +4702,7 @@ scrolling = "Scrollende Aufnahme"
 self_timer = "Selbstauslöser"
 
 [shot_entry.effect]
-all_in_one = "einen Bereich, ein Fenster oder einen Bildschirm zu wählen und was damit passiert"
+all_in_one = "einen Bereich, ein Fenster oder einen Bildschirm auszuwählen und als Bildschirmfoto oder Aufnahme festzuhalten"
 area_annotate = "einen Bereich auszuwählen und im Editor zu öffnen"
 area_copy = "einen Bereich auszuwählen und in die Zwischenablage zu kopieren"
 area_pin = "einen Bereich auszuwählen und über deinen Fenstern anzuheften"
@@ -4720,7 +4720,7 @@ scrolling = "eine Seite aufzunehmen, die länger als dein Bildschirm ist"
 self_timer = "deinen Bildschirm nach einem kurzen Countdown aufzunehmen"
 
 [shot_entry.sentence]
-all_in_one = "Einen Bereich, ein Fenster oder einen Bildschirm wählen und was damit passiert."
+all_in_one = "Bereich, Fenster oder Bildschirm auswählen und als Bildschirmfoto oder Aufnahme festhalten."
 area_annotate = "Einen Bereich auswählen und im Editor öffnen."
 area_copy = "Einen Bereich auswählen und in die Zwischenablage kopieren."
 area_pin = "Einen Bereich auswählen und über deinen Fenstern anheften."
@@ -5193,9 +5193,13 @@ next = "Weiter"
 start_capturing = "Aufnahme starten"
 grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicke auf Fertig, um das Bisherige zu sichern."
 
+[all_in_one]
+capture = "Erfassen"
+help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
+
 [all_in_one.mode]
 area = "Bereich"
-fullscreen = "Vollbild"
+fullscreen = "Bildschirm"
 record = "Aufnahme"
 scrolling = "Scrollen"
 text_capture = "Text"
@@ -5203,16 +5207,16 @@ timer = "Timer"
 window = "Fenster"
 
 [all_in_one.hint]
-area = "Bereich erfassen"
-fullscreen = "Vollbild erfassen"
-toggle_fullscreen = "Vollbild umschalten"
+area = "Bereich"
+fullscreen = "Ganzer Bildschirm"
+toggle_fullscreen = "Ganzer Bildschirm"
 with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
-record = "Bildschirm aufnehmen"
-scrolling = "Scrollende Erfassung"
-text_capture = "Text erfassen"
-timer = "Selbstauslöser"
-window = "Fenster erfassen"
+record = "Aufnahme"
+scrolling = "Scrollendes Bildschirmfoto"
+text_capture = "Text kopieren"
+timer = "Timer"
+window = "Fenster"
 
 [all_in_one.ratio]
 freeform = "Frei"
@@ -5221,9 +5225,9 @@ title = "Seitenverhältnis"
 
 [all_in_one.settings]
 description = "Ein Tastenkürzel öffnet eine Bereichsauswahl mit allen Aufnahmemodi daneben."
-remember = "Letzte Auswahl merken"
+remember = "Mit dem letzten Bereich beginnen"
 remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
-title = "All-In-One"
+title = "Schnellaufnahme"
 
 [screenshot_tools.arrow]
 curved = "Gebogen"
