@@ -139,24 +139,58 @@ fn capture(
     if cap_recording::screenshot::uses_wayland_portal()
         && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
     {
+        let hold = copies_on_landing(after, &options);
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, cx));
+            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, hold, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, after, options, window_shot, cx);
+    capture_without_overlays(target, after, options, window_shot, false, cx);
 }
 
+/// Wayland: whether the screenshot is copied as soon as it lands, with no
+/// name asked for first. Only a focused app may set the clipboard there, and
+/// Cap is focused through its picker, so the emptied picker stays up until
+/// the copy is written.
+#[cfg(target_os = "linux")]
+fn copies_on_landing(
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    options: &CaptureOptions,
+) -> bool {
+    let mut actions = crate::screenshot_card::settings::Settings::load().after;
+    if let Some(after) = after {
+        actions = after.card_actions(actions);
+    }
+    (actions.copy || options.copy_to_clipboard)
+        && !crate::screenshot_output::OutputSettings::load().ask_for_name
+}
+
+/// `picker_held`: the picker stays up, emptied, and closes once the
+/// screenshot is copied (`app_windows::screenshot_finished`).
 fn capture_without_overlays(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
     window_shot: Option<WindowShotPlan>,
+    picker_held: bool,
     cx: &mut App,
 ) {
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    #[cfg(target_os = "linux")]
+    let settle = if picker_held {
+        // It has drawn its empty frame already; the pause stays for what
+        // the compositor draws around the cards that leave now.
+        app_windows::hold_picker_for_copy(cx);
+        true
+    } else {
+        app_windows::prepare_for_screenshot_capture(cx)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let settle = {
+        let _ = picker_held;
+        app_windows::prepare_for_screenshot_capture(cx)
+    };
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below. A
     // Wayland window is still to be picked in the desktop's own picker, so

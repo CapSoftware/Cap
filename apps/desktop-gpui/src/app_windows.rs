@@ -8405,14 +8405,23 @@ fn open_controls(
 /// an overlay still on screen would be in the shot. Returns whether anything
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
+    let overlay_was_visible = hide_cards_for_screenshot(cx);
+    close_picker_for_screenshot(cx) || overlay_was_visible
+}
+
+/// The recordings overlay and screenshot cards leave before a screenshot
+/// grab. Returns whether any was up.
+pub fn hide_cards_for_screenshot(cx: &mut App) -> bool {
     let overlay_was_visible =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
-    let overlay_was_visible = crate::screenshot_card::hide_for(
-        crate::screenshot_card::Capture::Screenshot,
-        cx,
-    ) || overlay_was_visible;
+    crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
+        || overlay_was_visible
+}
+
+/// Closes the picker a screenshot was taken from. Returns whether it was up.
+fn close_picker_for_screenshot(cx: &mut App) -> bool {
     if cx.global::<AppWindows>().overlays.is_empty() {
-        return overlay_was_visible;
+        return false;
     }
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
@@ -8425,6 +8434,37 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     main.update(cx, |view, _window, cx| view.end_capture_mode(cx))
         .ok();
     true
+}
+
+/// Wayland: the emptied picker is kept up through a screenshot that is copied,
+/// since only a focused app may set the clipboard and Cap is focused through
+/// its picker. `screenshot_finished` closes it once the copy is written.
+#[cfg(target_os = "linux")]
+static PICKER_HELD_FOR_COPY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The longest a held picker waits for the copy before it closes anyway.
+const HELD_PICKER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Keeps the emptied picker up for this screenshot's copy; the card and the
+/// recordings overlay still leave now.
+#[cfg(target_os = "linux")]
+pub fn hold_picker_for_copy(cx: &mut App) {
+    PICKER_HELD_FOR_COPY.store(true, std::sync::atomic::Ordering::Relaxed);
+    hide_cards_for_screenshot(cx);
+    tracing::info!("picker held until the screenshot is copied");
+}
+
+/// Whether this screenshot had its picker held, which its finish now owns.
+fn take_held_picker() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        PICKER_HELD_FOR_COPY.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// How long the overlays get to show their empty frame before a screenshot
@@ -8510,12 +8550,19 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
+    let picker_held = take_held_picker();
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+        if picker_held {
+            close_picker_for_screenshot(cx);
+        }
         return;
     }
     let Some(png) = captured else {
+        if picker_held {
+            close_picker_for_screenshot(cx);
+        }
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
         if hidden && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
@@ -8558,12 +8605,43 @@ pub fn screenshot_finished(
     if card_settings.after.copy || options.copy_to_clipboard {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
         let copied = crate::screenshot_output::copy_bundle(bundle, cx);
-        cx.spawn(async move |_| {
-            if let Err(error) = copied.await {
-                tracing::error!("copying the screenshot to the clipboard failed: {error}");
-            }
-        })
-        .detach();
+        if picker_held {
+            // The picker closes once the copy is written, or after the limit
+            // so a stalled copy never leaves it over the desktop.
+            let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
+            cx.spawn(async move |cx| {
+                let mut copied = std::pin::pin!(copied);
+                let result = match futures_util::future::select(
+                    copied.as_mut(),
+                    std::pin::pin!(limit),
+                )
+                .await
+                {
+                    futures_util::future::Either::Left((result, _)) => {
+                        let _ = cx.update(|cx| close_picker_for_screenshot(cx));
+                        result
+                    }
+                    futures_util::future::Either::Right(_) => {
+                        tracing::warn!("the held picker closes before the copy finished");
+                        let _ = cx.update(|cx| close_picker_for_screenshot(cx));
+                        copied.await
+                    }
+                };
+                if let Err(error) = result {
+                    tracing::error!("copying the screenshot to the clipboard failed: {error}");
+                }
+            })
+            .detach();
+        } else {
+            cx.spawn(async move |_| {
+                if let Err(error) = copied.await {
+                    tracing::error!("copying the screenshot to the clipboard failed: {error}");
+                }
+            })
+            .detach();
+        }
+    } else if picker_held {
+        close_picker_for_screenshot(cx);
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
