@@ -738,18 +738,14 @@ fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App
             .update(cx, |view, window, cx| {
                 let changed = match view.wayland {
                     WaylandPin::No => platform::set_x11_window_visible(window, visible),
-                    // A layer surface stays mapped: the pin draws nothing and
-                    // lets every click through.
-                    WaylandPin::Layer { .. } => {
-                        view.set_layer_hidden(!visible, window, cx);
+                    // The window stays mapped: the pin draws nothing and lets
+                    // every click through. A layer surface cannot be hidden
+                    // otherwise, and GNOME maps a normal window again behind
+                    // the others.
+                    WaylandPin::Layer { .. } | WaylandPin::Window => {
+                        view.set_wayland_hidden(!visible, window, cx);
                         Ok(())
                     }
-                    // A normal window is unmapped, and mapped again in front.
-                    WaylandPin::Window => window.set_retained_visibility(visible).map(|_| {
-                        if visible {
-                            window.activate_window();
-                        }
-                    }),
                 };
                 if let Err(error) = changed {
                     tracing::info!(%error, "pin could not be shown or hidden");
@@ -1417,9 +1413,9 @@ pub struct PinView {
     /// Wayland: the size a locked pin's button-only input region was made for.
     #[cfg(target_os = "linux")]
     wayland_lock_size: Option<(f32, f32)>,
-    /// Hide Pins on a layer-shell pin: it draws nothing and takes no input.
+    /// Hide Pins on Wayland: the pin draws nothing and takes no input.
     #[cfg(target_os = "linux")]
-    layer_hidden: bool,
+    wayland_hidden: bool,
     lock_poll: Option<Task<()>>,
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
@@ -1511,7 +1507,7 @@ impl PinView {
             #[cfg(target_os = "linux")]
             wayland_lock_size: None,
             #[cfg(target_os = "linux")]
-            layer_hidden: false,
+            wayland_hidden: false,
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
@@ -2054,8 +2050,8 @@ impl PinView {
     }
 
     #[cfg(target_os = "linux")]
-    fn set_layer_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.layer_hidden = hidden;
+    fn set_wayland_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.wayland_hidden = hidden;
         if hidden {
             crate::linux_input::set_click_through(window, true);
         } else if self.locked {
@@ -2075,7 +2071,7 @@ impl PinView {
     fn poll_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = window.bounds();
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        if !self.layer_hidden && self.wayland_lock_size != Some(size) {
+        if !self.wayland_hidden && self.wayland_lock_size != Some(size) {
             self.wayland_lock_size = Some(size);
             self.click_through = true;
             let buttons = controls_fit(size).buttons.then(|| {
@@ -2681,7 +2677,7 @@ impl Render for PinView {
             });
 
         #[cfg(target_os = "linux")]
-        let alpha = if self.layer_hidden { 0. } else { alpha };
+        let alpha = if self.wayland_hidden { 0. } else { alpha };
         div()
             .id("pinned-screenshot")
             .opacity(alpha)
