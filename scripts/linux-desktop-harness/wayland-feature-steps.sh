@@ -614,6 +614,12 @@ print(" ".join(text.split()))')
   desktop_picture "$coded"
 fi
 
+# The integration sweep, one pass (wayland-sweep-steps.sh).
+if want sweep; then
+  # shellcheck source=wayland-sweep-steps.sh
+  source "$here/wayland-sweep-steps.sh"
+fi
+
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
 result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
 cat "$out/result.txt"
