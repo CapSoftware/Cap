@@ -123,7 +123,9 @@ class StudioTest {
         DebugRecordingControl.holdCameraEndOfInputStream = false
         StudioRecordingService.stop(app)
         runBlocking {
-            StudioRecordingService.current.first { it !is StudioRecordingState.Recording }
+            StudioRecordingService.current.first {
+                it is StudioRecordingState.Idle || it is StudioRecordingState.Saved
+            }
         }
         app.services.capture.setMode("INSTANT")
         scenario.close()
