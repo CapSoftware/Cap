@@ -64,6 +64,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusal: Hold? = null
 
+    @Volatile var uploadHold: Hold? = null
+
     @Volatile var folderHold: Hold? = null
 
     @Volatile var createsFolders = false
@@ -95,6 +97,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
     @Volatile var refusesLaterPages = false
 
     @Volatile var storageStatus: Int? = null
+
+    @Volatile var organizationSettingsBody: String? = null
 
     @Volatile
     var capTitles: List<String> = emptyList()
@@ -224,6 +228,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 else """{"success":true}"""
             return Reply(200, "application/json", answer.toByteArray())
         }
+        if (method == "POST" && target == "/api/mobile/uploads") uploadHold?.await()
         if (method == "POST" && target == "/api/mobile/folders") folderHold?.await()
         if (method == "POST" && target.endsWith("/comments")) {
             commentHold?.await()
@@ -265,6 +270,11 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        organizationSettingsBody?.let { settings ->
+            if (method == "GET" && target == "/api/mobile/organization/settings") {
+                return Reply(200, "application/json", settings.toByteArray())
+            }
         }
         val forwarded =
             Request.Builder()

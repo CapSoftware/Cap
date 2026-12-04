@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -118,7 +117,9 @@ class StudioTest {
         DebugRecordingControl.holdCameraEndOfInputStream = false
         StudioRecordingService.stop(app)
         runBlocking {
-            StudioRecordingService.current.first { it !is StudioRecordingState.Recording }
+            StudioRecordingService.current.first {
+                it is StudioRecordingState.Idle || it is StudioRecordingState.Saved
+            }
         }
         app.services.capture.setMode("INSTANT")
         scenario.close()
@@ -642,19 +643,15 @@ class StudioTest {
     fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
         record()
         compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
-        val idle = app.getString(R.string.zoom_empty_hint)
+        val suggested = app.getString(R.string.zoom_suggested_label)
+        val none = app.getString(R.string.zoom_none_found)
+        val failed = app.getString(R.string.zoom_analysis_failed)
         compose.waitUntil(SAVE_MILLIS) {
-            compose.onAllNodes(hasTestTag("zoom-hint")).fetchSemanticsNodes().any { node ->
-                node.config[SemanticsProperties.Text].joinToString() != idle
+            listOf(suggested, none, failed).any { text ->
+                compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
             }
         }
-        val hint =
-            compose
-                .onNode(hasTestTag("zoom-hint"))
-                .fetchSemanticsNode()
-                .config[SemanticsProperties.Text]
-                .joinToString()
-        assertNotEquals(app.getString(R.string.zoom_analysis_failed), hint)
+        assertTrue(compose.onAllNodes(hasText(failed)).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -688,11 +685,14 @@ class StudioTest {
                 .also {
                     assertEquals(seconds, it / 1_000_000.0, 1.0 / 30)
                 } / 1_000_000.0
-        val moving = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP / 2)
+        val moving =
+            listOf(1.0 / 3.0, 0.5, 2.0 / 3.0).map { fraction ->
+                frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP * fraction)
+            }
         val held = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3)
         assertTrue(held < output - StudioLayout.ZOOM_RAMP)
-        val softened = detail(blurred, moving) / detail(sharp, moving)
-        assertTrue("$softened", softened < 0.9)
+        val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
+        assertTrue("$softened", softened.average() < 0.9)
         val kept = detail(blurred, held) / detail(sharp, held)
         assertEquals(1.0, kept, 0.05)
     }
