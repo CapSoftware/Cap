@@ -1,7 +1,8 @@
 use super::policy::upload_mbps;
 use std::time::{Duration, Instant};
 
-pub const PROBE_BYTES: usize = 256 * 1024;
+const PROBE_VIDEO: &[u8] = include_bytes!("probe.mp4");
+pub const PROBE_BYTES: usize = PROBE_VIDEO.len();
 const MAX_RESPONSE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +23,8 @@ pub async fn measure(request: reqwest::RequestBuilder) -> Result<f64, ProbeError
     let started = Instant::now();
     let mut response = request
         .timeout(Duration::from_secs(4))
-        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-        .body(vec![0u8; PROBE_BYTES])
+        .header(reqwest::header::CONTENT_TYPE, "video/mp4")
+        .body(PROBE_VIDEO)
         .send()
         .await
         .map_err(|_| ProbeError::Network)?;
@@ -78,6 +79,16 @@ mod tests {
                     break;
                 }
             }
+            let header_end = received
+                .windows(4)
+                .position(|bytes| bytes == b"\r\n\r\n")
+                .unwrap();
+            let headers = String::from_utf8_lossy(&received[..header_end]).to_ascii_lowercase();
+            assert!(headers.contains("content-type: video/mp4"));
+            assert_eq!(
+                &received[header_end + 4..header_end + 4 + PROBE_BYTES],
+                PROBE_VIDEO
+            );
             entered.notify_one();
             if response.is_empty() {
                 let mut byte = [0];
