@@ -35,6 +35,7 @@ import so.cap.mobile.app.ApiServer.Companion.json
 import so.cap.mobile.app.ModelClock
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
@@ -88,7 +89,12 @@ class RecordModelTest {
         val plan: Job,
     )
 
-    private fun world(pro: Boolean = false, folderId: String? = null): World {
+    private fun world(
+        pro: Boolean = false,
+        folderId: String? = null,
+        defaults: RecordingDefaults = RecordingDefaults(),
+        supportsVideoFormat: (Int, Int, Int) -> Boolean = { _, _, _ -> true },
+    ): World {
         val started = ApiServer(answer(pro))
         server = started
         val api = CapApi(started.environment, "Cap-Android/test", credentials = { Samples.richie })
@@ -122,6 +128,8 @@ class RecordModelTest {
                 clock.scope,
                 time,
                 now = { LocalDateTime.of(2026, 12, 1, 9, 30) },
+                defaults = defaults,
+                supportsVideoFormat = supportsVideoFormat,
             )
         clock.scope.launch { model.commands.collect { commands += it } }
         return World(model, session, recordings, coordinator, plan)
@@ -180,13 +188,51 @@ class RecordModelTest {
         val job = world.record()
 
         assertTrue(world.model.phase is RecordPhase.Recording)
-        assertEquals(RecordingJob.Format(1080, 1920, 30), job.format)
+        assertEquals(RecordingJob.Format(1080, 1920, 60), job.format)
         assertEquals("folder_1", job.folderId)
         assertTrue(job.hasAudio)
         assertEquals(Samples.richie.userId, job.userId)
         assertTrue(job.title.startsWith("Cap Recording "))
         assertEquals(RecordingJob.Phase.RECORDING, world.recordings.job(job.id)?.phase)
         runBlocking { created.await() }
+    }
+
+    @Test
+    fun recordingUsesTheSavedCameraQualityAndFrameRate() {
+        val world =
+            world(
+                defaults =
+                    RecordingDefaults(
+                        quality = 720,
+                        framesPerSecond = 30,
+                        countdownSeconds = 0,
+                        cameraOn = true,
+                        microphoneOn = true,
+                    )
+            )
+        val job = world.record()
+
+        assertEquals(RecordingJob.Format(720, 1280, 30), job.format)
+    }
+
+    @Test
+    fun recordingFallsBackWhenTheEncoderCannotUseTheSavedFormat() {
+        val world =
+            world(
+                defaults = RecordingDefaults(quality = 1440, framesPerSecond = 60),
+                supportsVideoFormat = { width, _, fps -> width <= 1080 && fps <= 30 },
+            )
+        val job = world.record()
+
+        assertEquals(RecordingJob.Format(1080, 1920, 30), job.format)
+    }
+
+    @Test
+    fun theSavedMicrophoneDefaultSilencesTheRecording() {
+        val world = world(defaults = RecordingDefaults(microphoneOn = false))
+        val job = world.record()
+
+        assertFalse(job.hasAudio)
     }
 
     @Test
@@ -456,7 +502,7 @@ class RecordModelTest {
         world.model.setDisplayRotation(90)
         world.model.record()
         val job = (commands.last() as RecorderCommand.Start).job
-        assertEquals(RecordingJob.Format(1920, 1080, 30), job.format)
+        assertEquals(RecordingJob.Format(1920, 1080, 60), job.format)
 
         world.model.setDisplayRotation(0)
         assertEquals(RecorderCommand.Rotate(90), commands.last { it is RecorderCommand.Rotate })

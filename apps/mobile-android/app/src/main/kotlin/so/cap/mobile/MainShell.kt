@@ -494,6 +494,7 @@ fun MainShell(
                 session = session,
                 coordinator = recordings,
                 folderId = recorderFolderId,
+                settings = settings,
                 onClose = leaveRecorder,
                 onOpenCap = { id ->
                     leaveRecorder()
