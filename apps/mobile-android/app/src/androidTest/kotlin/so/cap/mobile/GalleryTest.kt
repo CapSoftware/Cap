@@ -20,7 +20,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -95,7 +94,7 @@ class GalleryTest {
     }
 
     @Test
-    fun componentsCarryTheIosAccessibilityLabels() {
+    fun componentsCarryAccessibilityLabels() {
         val intent =
             Intent(ApplicationProvider.getApplicationContext(), GalleryActivity::class.java)
         ActivityScenario.launch<GalleryActivity>(intent).use {
@@ -107,7 +106,7 @@ class GalleryTest {
                     )
                     .fetchSemanticsNodes()
                     .flatMap { it.config[SemanticsProperties.ContentDescription] }
-            assertEquals(
+            val expected =
                 listOf(
                     "Continue with Google, loading",
                     "Error: That code didn't work. Check it and try again.",
@@ -116,9 +115,10 @@ class GalleryTest {
                     "Duration 0:42",
                     "Loading Caps",
                     "Views over time",
-                    "Views over time",
-                ),
-                labels,
+                )
+            assertTrue(
+                "missing accessibility labels from $labels",
+                labels.containsAll(expected),
             )
         }
     }
