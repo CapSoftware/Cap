@@ -42,6 +42,7 @@ const TIMER_KEY: &str = "selfTimerSeconds";
 const CURSOR_KEY: &str = "showCursor";
 const COORDINATES_KEY: &str = "showCoordinates";
 const PREVIOUS_KEY: &str = "previousArea";
+const KEY_HINTS_KEY: &str = "keyHintCaptures";
 
 pub const TIMER_MIN: u32 = 1;
 pub const TIMER_MAX: u32 = 99;
@@ -177,9 +178,10 @@ impl CaptureSettings {
         }
     }
 
-    /// The magnifier needs the crosshair, the way the setting says.
+    /// The magnifier shows on its own setting: it no longer needs the
+    /// crosshair lines.
     pub fn magnifier_enabled(&self) -> bool {
-        magnifier_supported() && self.magnifier && self.crosshair != CrosshairMode::Disabled
+        magnifier_supported() && self.magnifier
     }
 
     pub fn freeze_enabled(&self) -> bool {
@@ -255,6 +257,34 @@ fn write(key: &str, value: Value) {
         true
     }) {
         tracing::warn!(key, "could not save a screenshot capture setting");
+    }
+}
+
+/// The Area picker's key hint strip shows until this many Area captures,
+/// then never again.
+pub const KEY_HINT_CAPTURES: u64 = 3;
+
+fn key_hint_captures() -> u64 {
+    crate::store::store_section(STORE)
+        .get(KEY_HINTS_KEY)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// Whether an Area picker opening now shows the key hint strip.
+pub fn key_hints_due() -> bool {
+    key_hints_due_after(key_hint_captures())
+}
+
+fn key_hints_due_after(captures: u64) -> bool {
+    captures < KEY_HINT_CAPTURES
+}
+
+/// An Area capture was taken: one fewer before the key hints stop.
+pub fn key_hint_capture_taken() {
+    let taken = key_hint_captures();
+    if taken < KEY_HINT_CAPTURES {
+        write(KEY_HINTS_KEY, (taken + 1).into());
     }
 }
 
@@ -487,14 +517,13 @@ pub fn countdown(cx: &App) -> Option<Countdown> {
 }
 
 /// Stop a self-timer countdown with nothing taken, for another capture that
-/// was asked for during it. False when none was running.
-pub fn cancel_countdown(cx: &mut App) -> bool {
-    if countdown(cx).is_none() {
-        return false;
-    }
+/// was asked for during it: the window numbers of its overlays, which that
+/// capture waits on ([`crate::app_windows::overlays_gone`]). `None` when no
+/// countdown was running.
+pub fn cancel_countdown(cx: &mut App) -> Option<Vec<u32>> {
+    countdown(cx)?;
     tracing::info!("self-timer countdown cancelled");
-    crate::app_windows::dismiss_target_overlays_for_next_picker(cx);
-    true
+    Some(crate::app_windows::dismiss_target_overlays_for_next_picker(cx))
 }
 
 /// The picker closed (cancelled, or handed its capture off): what it froze,
@@ -554,7 +583,10 @@ pub fn entry_mark(step: &'static str, cx: &mut App) {
 /// List the window picker's windows as soon as it is asked for, alongside
 /// the freeze, so its first frame can carry the tint.
 pub fn prefetch_window_stacks(mode: TargetType, recording_mode: Mode, cx: &mut App) {
-    if !cfg!(target_os = "macos") || mode != TargetType::Window || recording_mode != Mode::Screenshot
+    // The Area picker takes the window under a click too.
+    if !cfg!(target_os = "macos")
+        || !matches!(mode, TargetType::Window | TargetType::Area)
+        || recording_mode != Mode::Screenshot
     {
         return;
     }
@@ -786,6 +818,8 @@ pub fn start_countdown(
     let tick = cx.spawn(async move |cx| {
         #[cfg(target_os = "linux")]
         let mut ticks = 0u32;
+        // Space captures now: a fresh press, not one still held from before.
+        let mut space_was_down = space_held();
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(33))
@@ -799,6 +833,9 @@ pub fn start_countdown(
                     cx.update(|cx| set_overlays_click_through(true, cx));
                 }
             }
+            let space = space_held();
+            let now = space && !space_was_down;
+            space_was_down = space;
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
                     return None;
@@ -810,6 +847,10 @@ pub fn start_countdown(
                     tracing::info!("self-timer cancelled");
                     crate::app_windows::dismiss_target_overlays(cx);
                     return None;
+                }
+                if now {
+                    tracing::info!("self-timer cut short with Space");
+                    return Some(true);
                 }
                 crate::app_windows::refresh_target_overlays(cx);
                 Some(countdown.remaining() == 0)
@@ -873,26 +914,49 @@ fn escape_held() -> bool {
     false
 }
 
+/// Whether Space is down, from the window server: the countdown's overlays
+/// let clicks through and may not have the keyboard.
+#[cfg(target_os = "macos")]
+fn space_held() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    }
+    // kCGEventSourceStateCombinedSessionState, kVK_Space
+    unsafe { CGEventSourceKeyState(0, 49) }
+}
+
+#[cfg(windows)]
+fn space_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SPACE};
+    (unsafe { GetAsyncKeyState(VK_SPACE as i32) } as u16 & 0x8000) != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn space_held() -> bool {
+    false
+}
+
 fn set_overlays_click_through(click_through: bool, cx: &mut App) {
-    // The capsule's place on its display, while it shows.
-    let capsule = countdown(cx)
-        .filter(|countdown| capsule_shown(countdown.seconds, countdown.started.elapsed()))
+    // The ring's place on its display, while it shows.
+    let ring_at = countdown(cx)
+        .filter(|countdown| ring_shown(countdown.seconds, countdown.started.elapsed()))
         .map(|countdown| (countdown.display, countdown.region));
     let handles: Vec<_> = cx
         .global::<crate::app_windows::AppWindows>()
         .overlays
         .iter()
         .map(|(display, handle)| {
-            let capsule = capsule
+            let ring_at = ring_at
                 .as_ref()
                 .filter(|(on, _)| on == display)
                 .map(|(_, region)| *region);
-            (*handle, capsule)
+            (*handle, ring_at)
         })
         .collect();
     cx.defer(move |cx| {
-        for (handle, capsule) in handles {
-            if !set_click_through(handle.into(), click_through, capsule, cx) {
+        for (handle, ring_at) in handles {
+            if !set_click_through(handle.into(), click_through, ring_at, cx) {
                 tracing::info!("this platform keeps the countdown overlay clickable");
             }
         }
@@ -900,30 +964,30 @@ fn set_overlays_click_through(click_through: bool, cx: &mut App) {
 }
 
 /// Wayland has no Escape to read while another app has the keyboard, so the
-/// countdown's capsule keeps taking clicks there, and a click on it cancels.
+/// countdown's ring keeps taking clicks there, and a click on it cancels.
 #[cfg(target_os = "linux")]
 fn set_click_through(
     handle: gpui::AnyWindowHandle,
     click_through: bool,
-    capsule: Option<(f32, f32, f32, f32)>,
+    ring_at: Option<(f32, f32, f32, f32)>,
     cx: &mut App,
 ) -> bool {
     handle
         .update(cx, |_, window, _| {
             if click_through
-                && let Some(region) = capsule
+                && let Some(region) = ring_at
                 && window.wayland_surface().is_some()
             {
                 let display = window.bounds().size;
-                let (left, top) = capsule_origin(
+                let center = ring_center(
                     region,
                     (f32::from(display.width), f32::from(display.height)),
                 );
-                let capsule = [gpui::Bounds {
-                    origin: gpui::point(px(left), px(top)),
-                    size: gpui::size(px(CAPSULE_SIZE.0), px(CAPSULE_SIZE.1)),
+                let ring = [gpui::Bounds {
+                    origin: gpui::point(px(center.0 - RING_SIZE / 2.), px(center.1 - RING_SIZE / 2.)),
+                    size: gpui::size(px(RING_SIZE), px(RING_SIZE)),
                 }];
-                window.set_input_region(Some(&capsule[..]));
+                window.set_input_region(Some(&ring[..]));
                 return true;
             }
             crate::linux_input::set_click_through(window, click_through)
@@ -935,7 +999,7 @@ fn set_click_through(
 fn set_click_through(
     handle: gpui::AnyWindowHandle,
     click_through: bool,
-    _capsule: Option<(f32, f32, f32, f32)>,
+    _ring: Option<(f32, f32, f32, f32)>,
     cx: &mut App,
 ) -> bool {
     let native = handle
@@ -1071,6 +1135,8 @@ pub fn capture_previous_area(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PickerKey {
     WindowMode,
+    /// C: copy the colour under the magnifier.
+    CopyColor,
     /// An arrow with nothing selected yet, or while drawing: move the
     /// pointer this many points.
     MovePointer(f32, f32),
@@ -1086,6 +1152,9 @@ pub fn picker_key(
 ) -> PickerKey {
     if key == "space" && !dragging && !modifiers.modified() {
         return PickerKey::WindowMode;
+    }
+    if key == "c" && !modifiers.modified() {
+        return PickerKey::CopyColor;
     }
     let step = if modifiers.shift { 10. } else { 1. };
     let delta = match key {
@@ -1528,6 +1597,16 @@ pub fn window_tint() -> Hsla {
     })
 }
 
+/// How far the pointer may move between press and release, in points on
+/// either axis, and still be a click. Quick Capture uses it too, so both
+/// pickers tell a click from a drag alike.
+pub const CLICK_SLOP: f32 = 4.;
+
+/// Whether a press at `anchor` released at `point` is a click, not a drag.
+pub fn is_click(anchor: (f32, f32), point: (f32, f32)) -> bool {
+    (point.0 - anchor.0).abs() <= CLICK_SLOP && (point.1 - anchor.1).abs() <= CLICK_SLOP
+}
+
 /// The frontmost window in `stack` under `point` (overlay points), with
 /// window bounds in capture coordinates `scale` times the overlay's.
 pub fn window_at<'a>(
@@ -1750,6 +1829,51 @@ fn pill(label: String) -> gpui::Div {
         .text_color(gpui::white())
         .whitespace_nowrap()
         .child(label)
+}
+
+const KEY_HINT_FILL: gpui::Rgba = gpui::Rgba {
+    r: 20. / 255.,
+    g: 20. / 255.,
+    b: 22. / 255.,
+    a: 0.82,
+};
+
+/// How far above the display's bottom edge the key hint strip sits: just
+/// clear of whatever covers the bottom (the Dock, a taskbar), given as the
+/// bottom of the usable area `usable_bottom`.
+pub fn key_hint_bottom(display_height: f32, usable_bottom: f32) -> f32 {
+    let covered = (display_height - usable_bottom).clamp(0., display_height);
+    covered + 16.
+}
+
+/// The keys the Area picker answers to, one line just above the bottom of
+/// the display's usable area, text only.
+pub fn key_hint_strip(display: (f32, f32), usable_bottom: f32) -> impl IntoElement {
+    let keys = if cfg!(target_os = "macos") {
+        tr::capture_overlay::hints::keys_mac()
+    } else {
+        tr::capture_overlay::hints::keys()
+    };
+    div()
+        .absolute()
+        .left_0()
+        .w(px(display.0))
+        .bottom(px(key_hint_bottom(display.1, usable_bottom)))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .h(px(28.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .rounded(px(14.))
+                .bg(KEY_HINT_FILL)
+                .text_size(px(12.))
+                .text_color(gpui::rgb(0xe4e4e7))
+                .whitespace_nowrap()
+                .child(keys),
+        )
 }
 
 /// A selection being drawn: a light wash over it and nothing around it, so
@@ -2086,6 +2210,41 @@ pub fn loupe(
     )
 }
 
+/// The colour of the pixel under `pointer` in `image` (a BGRA frame of the
+/// display), as `#RRGGBB`.
+pub fn pixel_hex(image: &RenderImage, pointer: (f32, f32), display: (f32, f32)) -> Option<String> {
+    let size = image.size(0);
+    let frame = (size.width.0 as u32, size.height.0 as u32);
+    let (x, y) = pixel_under(pointer, display, frame);
+    if x < 0 || y < 0 || x >= frame.0 as i64 || y >= frame.1 as i64 {
+        return None;
+    }
+    let at = (y as usize * frame.0 as usize + x as usize) * 4;
+    let bgra = image.as_bytes(0)?.get(at..at + 4)?;
+    Some(format!("#{:02X}{:02X}{:02X}", bgra[2], bgra[1], bgra[0]))
+}
+
+/// The colour readout under the magnifier, or above it where the magnifier
+/// sits at the bottom of the display.
+pub fn loupe_hex(pointer: (f32, f32), display: (f32, f32), text: String) -> impl IntoElement {
+    const GAP: f32 = 6.;
+    let (x, y) = loupe_origin(pointer, display);
+    let below = y + LOUPE_SIZE + GAP;
+    let top = if below + READOUT_HEIGHT <= display.1 {
+        below
+    } else {
+        (y - GAP - READOUT_HEIGHT).max(0.)
+    };
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(top))
+        .w(px(LOUPE_SIZE))
+        .flex()
+        .justify_center()
+        .child(pill(text))
+}
+
 /// Outside the selection the screen goes to half brightness (243 -> 119 in
 /// the reference). The countdown draws over the live screen, which the
 /// system blends exactly as the reference: half black reads half.
@@ -2093,86 +2252,86 @@ pub fn countdown_dim() -> Hsla {
     gpui::hsla(0., 0., 0., 0.5)
 }
 
-pub const CAPSULE_SIZE: (f32, f32) = (112., 64.);
-const CAPSULE_GAP: f32 = 24.;
-const CAPSULE_STROKE: f32 = 2.5;
-/// From the capsule's edge to the middle of the ring.
-const RING_INSET: f32 = 5.;
+/// Cap's countdown ring, centred in the area: a dark disc, a white arc that
+/// empties as the timer runs, and the seconds left in the middle.
+pub const RING_SIZE: f32 = 120.;
+const RING_STROKE: f32 = 6.;
+const RING_FILL: gpui::Rgba = gpui::Rgba {
+    r: 20. / 255.,
+    g: 20. / 255.,
+    b: 24. / 255.,
+    a: 0.78,
+};
+/// Between the ring and the key line under it.
+const RING_KEYS_GAP: f32 = 14.;
+/// The key line's height.
+const RING_KEYS_HEIGHT: f32 = 28.;
 
-/// Where the self-timer's capsule goes: centred above the selection with a
-/// 24 pt gap, else just below it, else inside its top.
-pub fn capsule_origin(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
-    let (x, y, width, height) = region;
-    let left = (x + width / 2. - CAPSULE_SIZE.0 / 2.)
-        .clamp(0., (display.0 - CAPSULE_SIZE.0).max(0.));
-    let above = y - CAPSULE_GAP - CAPSULE_SIZE.1;
-    let below = y + height + CAPSULE_GAP;
-    let top = if above >= 0. {
-        above
-    } else if below + CAPSULE_SIZE.1 <= display.1 {
+/// Where the key line goes: under the ring, or above it where the ring sits
+/// at the bottom of the display.
+pub fn ring_keys_top(ring_top: f32, display_height: f32) -> f32 {
+    let below = ring_top + RING_SIZE + RING_KEYS_GAP;
+    if below + RING_KEYS_HEIGHT <= display_height {
         below
     } else {
-        y + CAPSULE_GAP
-    };
-    (left, top)
+        (ring_top - RING_KEYS_GAP - RING_KEYS_HEIGHT).max(0.)
+    }
+}
+
+/// The ring's centre: the middle of the area, kept whole on the display.
+pub fn ring_center(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
+    let (x, y, width, height) = region;
+    let half = RING_SIZE / 2.;
+    (
+        (x + width / 2.).clamp(half, (display.0 - half).max(half)),
+        (y + height / 2.).clamp(half, (display.1 - half).max(half)),
+    )
 }
 
 /// How much of the countdown is left, from 1 at the start to 0 at the end:
-/// the ring around the capsule empties in one linear sweep.
+/// the ring empties in one linear sweep.
 pub fn countdown_left(seconds: u32, elapsed: Duration) -> f32 {
     let total = seconds.max(1) as f32;
     (1. - elapsed.as_secs_f32() / total).clamp(0., 1.)
 }
 
-/// The capsule leaves half a second before the capture, so it is not in it.
-pub fn capsule_shown(seconds: u32, elapsed: Duration) -> bool {
+/// The ring and its key line leave half a second before the capture, so
+/// neither is in it.
+pub fn ring_shown(seconds: u32, elapsed: Duration) -> bool {
     elapsed.as_secs_f32() < seconds as f32 - 0.5
 }
 
-/// Points along a capsule's outline, from the top centre clockwise, as far
+/// Points on a circle about `center`, from twelve o'clock clockwise, as far
 /// as `fraction` of the way round.
-pub fn capsule_outline(origin: (f32, f32), size: (f32, f32), fraction: f32) -> Vec<(f32, f32)> {
-    let radius = size.1 / 2.;
-    let straight = (size.0 - size.1).max(0.);
-    let arc = std::f32::consts::PI * radius;
-    let total = straight * 2. + arc * 2.;
-    let wanted = total * fraction.clamp(0., 1.);
-    let (left, top) = origin;
-    let (cx_left, cx_right, cy) = (left + radius, left + radius + straight, top + radius);
-    let point_at = |distance: f32| -> (f32, f32) {
-        let mut d = distance;
-        // Top centre to the top-right corner.
-        let half = straight / 2.;
-        if d <= half {
-            return (left + size.0 / 2. + d, top);
-        }
-        d -= half;
-        if d <= arc {
-            let angle = -std::f32::consts::FRAC_PI_2 + d / radius;
-            return (cx_right + radius * angle.cos(), cy + radius * angle.sin());
-        }
-        d -= arc;
-        if d <= straight {
-            return (cx_right - d, top + size.1);
-        }
-        d -= straight;
-        if d <= arc {
-            let angle = std::f32::consts::FRAC_PI_2 + d / radius;
-            return (cx_left + radius * angle.cos(), cy + radius * angle.sin());
-        }
-        d -= arc;
-        (cx_left + d.min(half), top)
-    };
+pub fn ring_arc(center: (f32, f32), radius: f32, fraction: f32) -> Vec<(f32, f32)> {
     let steps = 96;
+    let sweep = std::f32::consts::TAU * fraction.clamp(0., 1.);
     (0..=steps)
-        .map(|step| step as f32 / steps as f32 * wanted)
-        .map(point_at)
+        .map(|step| -std::f32::consts::FRAC_PI_2 + sweep * step as f32 / steps as f32)
+        .map(|angle| (center.0 + radius * angle.cos(), center.1 + radius * angle.sin()))
         .collect()
 }
 
-/// The self-timer: everything outside the selection dimmed by half, and a
-/// black capsule above it with a stopwatch, the seconds left, and a blue
-/// ring that empties every second.
+fn stroke_points(
+    points: &[(f32, f32)],
+    color: impl Into<gpui::Background>,
+    window: &mut gpui::Window,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut builder = gpui::PathBuilder::stroke(px(RING_STROKE));
+    builder.move_to(gpui::point(px(points[0].0), px(points[0].1)));
+    for (x, y) in &points[1..] {
+        builder.line_to(gpui::point(px(*x), px(*y)));
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// The timer: everything outside the selection dimmed by half, Cap's
+/// countdown ring in the middle of the area, and the keys under it.
 pub fn countdown_view(
     region: (f32, f32, f32, f32),
     display: (f32, f32),
@@ -2181,10 +2340,12 @@ pub fn countdown_view(
 ) -> impl IntoElement {
     let (x, y, width, height) = region;
     let dim = countdown_dim();
-    let (left, top) = capsule_origin(region, display);
     let fraction = countdown_left(seconds, elapsed);
     let remaining = remaining_seconds(seconds, elapsed);
-    let shown = capsule_shown(seconds, elapsed);
+    let shown = ring_shown(seconds, elapsed);
+    let center = ring_center(region, display);
+    let (left, top) = (center.0 - RING_SIZE / 2., center.1 - RING_SIZE / 2.);
+    let radius = RING_SIZE / 2. - RING_STROKE / 2. - 4.;
     div()
         .absolute()
         .inset_0()
@@ -2224,66 +2385,72 @@ pub fn countdown_view(
                 .h(px(height))
                 .bg(dim),
         )
-        .when(shown, |view| view.child(
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(CAPSULE_SIZE.0))
-                .h(px(CAPSULE_SIZE.1))
-                // Reached only where the overlay keeps taking clicks on its
-                // capsule (Wayland); elsewhere clicks go through it.
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    tracing::info!("self-timer cancelled from its capsule");
-                    crate::app_windows::dismiss_target_overlays(cx);
-                })
-                .rounded_full()
-                .bg(gpui::black())
-                .border_1()
-                .border_color(gpui::hsla(0., 0., 0.2, 1.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .child(
-                    gpui::svg()
-                        .path("icons/timer.svg")
-                        .size(px(28.))
-                        .text_color(gpui::hsla(0., 0., 0.62, 1.)),
-                )
-                .child(
-                    div()
-                        .text_size(px(34.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::white())
-                        .child(remaining.max(1).to_string()),
-                ),
-        ))
-        .when(shown, |view| view.child(
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    let inset = RING_INSET;
-                    let points = capsule_outline(
-                        (left + inset, top + inset),
-                        (CAPSULE_SIZE.0 - inset * 2., CAPSULE_SIZE.1 - inset * 2.),
-                        fraction,
-                    );
-                    if points.len() < 2 || fraction <= 0. {
-                        return;
-                    }
-                    let mut builder = gpui::PathBuilder::stroke(px(CAPSULE_STROKE));
-                    builder.move_to(gpui::point(px(points[0].0), px(points[0].1)));
-                    for (px_x, px_y) in &points[1..] {
-                        builder.line_to(gpui::point(px(*px_x), px(*px_y)));
-                    }
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, gpui::rgb(0x0B7DF7));
-                    }
-                },
+        .when(shown, |view| {
+            view.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .size(px(RING_SIZE))
+                    // Reached only where the overlay keeps taking clicks on
+                    // its ring (Wayland); elsewhere clicks go through it.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                        tracing::info!("self-timer cancelled from its ring");
+                        crate::app_windows::dismiss_target_overlays(cx);
+                    })
+                    .rounded_full()
+                    .bg(RING_FILL)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(46.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+                    .child(remaining.max(1).to_string()),
             )
-            .absolute()
-            .inset_0(),
-        ))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        stroke_points(
+                            &ring_arc(center, radius, 1.),
+                            gpui::hsla(0., 0., 1., 0.25),
+                            window,
+                        );
+                        if fraction > 0. {
+                            stroke_points(
+                                &ring_arc(center, radius, fraction),
+                                gpui::white(),
+                                window,
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w(px(display.0))
+                    .top(px(ring_keys_top(top, display.1)))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .h(px(RING_KEYS_HEIGHT))
+                            .px(px(14.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(RING_KEYS_HEIGHT / 2.))
+                            .bg(KEY_HINT_FILL)
+                            .text_size(px(12.))
+                            .text_color(gpui::rgb(0xe4e4e7))
+                            .whitespace_nowrap()
+                            .child(tr::capture_overlay::timer::keys()),
+                    ),
+            )
+        })
 }

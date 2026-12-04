@@ -5,12 +5,12 @@
 //! be moved by dragging, resized from a corner or with a pinch or ⌘-scroll
 //! (a zoom badge shows the size while it changes), faded with a two-finger
 //! scroll, nudged with the arrow keys and closed with Esc, a middle click or
-//! its close button. Lock makes a pin click-through until it is unlocked from
-//! the menu bar. "Drag me" drags the file out into another app; the pin
+//! the close button on its hover bar. Click-through lets clicks pass through a
+//! pin until it is turned off from that bar or the menu bar. "Drag me" drags the file out into another app; the pin
 //! closes after a drop unless ⌥ is held.
 //!
-//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin to the
-//! Screen..." and "Pin Last Screenshot", their shortcuts, and any capture flow
+//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin an
+//! Image..." and "Pin Last Screenshot", their shortcuts, and any capture flow
 //! that wants a pin. Pins need a window manager that lets a window float and
 //! move itself: macOS, Windows and X11 ([`available`]), not Wayland.
 
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{i18n::tr, platform, theme::LocaleFont as _};
 
+mod bar;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod settings;
@@ -131,6 +132,9 @@ const LOCKED_HOVER_OPACITY: f32 = 0.2;
 /// How often a locked pin checks where the pointer is: it receives no mouse
 /// events of its own while clicks go through it.
 const LOCK_POLL: Duration = Duration::from_millis(8);
+/// How long the hover controls wait for the pointer crossing from the pin to
+/// its bar (or back) before fading.
+const LEAVE_GRACE: Duration = Duration::from_millis(150);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(2050);
@@ -404,16 +408,6 @@ pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -
     )
 }
 
-/// Whether a point inside a pin (pin-local points) is on its close or lock
-/// button, the parts of a locked pin that still take clicks.
-pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
-    let within = |x: f32, y: f32| {
-        local.0 >= x && local.0 <= x + BUTTON_HIT && local.1 >= y && local.1 <= y + BUTTON_HIT
-    };
-    within(BUTTON_HIT_INSET, BUTTON_HIT_INSET)
-        || within(pin.0 - BUTTON_HIT_INSET - BUTTON_HIT, BUTTON_HIT_INSET)
-}
-
 /// Which hover controls a pin of `size` points has room for. A pin can shrink
 /// to 20 pt on its shorter side, smaller than the controls; at that size the right-click menu
 /// and the keys still reach every action.
@@ -488,6 +482,8 @@ struct PinEntry {
 struct Pins {
     entries: Vec<PinEntry>,
     hidden: bool,
+    /// macOS: the task that hands AppKit's pointer enter/exit events to pins.
+    hover_events: bool,
     next_id: u64,
     last_screenshot: Option<PathBuf>,
     settings: Option<PinSettings>,
@@ -629,7 +625,7 @@ pub fn pin_last_screenshot(cx: &mut App) {
     .detach();
 }
 
-/// "Pin to the Screen...": choose an image file, then pin it.
+/// "Pin an Image...": choose an image file, then pin it.
 pub fn choose_and_pin(cx: &mut App) {
     if !available() {
         return;
@@ -662,6 +658,10 @@ pub fn toggle_visibility(cx: &mut App) {
     let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
     tracing::info!(hidden, pins = handles.len(), "pins visibility toggled");
     for handle in handles {
+        handle
+            .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
+            .ok();
+        // TODO(#4822): hide shadow_windows with its pin on Hide Pins
         set_window_visible(handle, !hidden, cx);
     }
     crate::tray::refresh_menu(cx);
@@ -816,7 +816,111 @@ fn forget(id: u64, cx: &mut App) {
     crate::tray::refresh_menu(cx);
 }
 
+/// macOS: one task hands AppKit's enter/exit events to the pin they belong
+/// to. It waits on a channel, so it costs nothing while the pointer is still.
+#[cfg(target_os = "macos")]
+fn start_hover_events(cx: &mut App) {
+    if std::mem::replace(&mut pins(cx).hover_events, true) {
+        return;
+    }
+    let events = mac::hover_events();
+    cx.spawn(async move |cx| {
+        while let Ok((number, entered)) = events.recv_async().await {
+            cx.update(|cx| {
+                let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+                let Some((handle, on_bar)) = handles.into_iter().find_map(|handle| {
+                    let view = handle.read(cx).ok()?;
+                    if view.window_number == number {
+                        Some((handle, false))
+                    } else if view.bar_window_number == number {
+                        Some((handle, true))
+                    } else {
+                        None
+                    }
+                }) else {
+                    return;
+                };
+                handle
+                    .update(cx, |view, window, cx| {
+                        if on_bar {
+                            view.bar_crossed(entered, window, cx)
+                        } else {
+                            view.pointer_crossed(entered, window, cx)
+                        }
+                    })
+                    .ok();
+            });
+        }
+    })
+    .detach();
+}
+
+/// The pin's hover bar window: hidden until the pointer is over the pin.
+fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar::PinBar>> {
+    let entity = pin.update(cx, |_, _, cx| cx.entity()).ok()?;
+    let bounds = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(bar::BAR_START_WIDTH), px(bar::BAR_HEIGHT)),
+    };
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|cx| bar::PinBar::new(pin, &entity, cx)),
+        )
+        .inspect_err(|error| tracing::warn!("pin bar window failed to open: {error:#}"))
+        .ok()?;
+    let native = handle
+        .update(cx, |_, window, _| {
+            platform::apply_panel_behavior(
+                window,
+                platform::PanelBehavior {
+                    level: pin_level(),
+                    join_all_spaces: true,
+                    shadow: false,
+                },
+            );
+            platform::native_window(window)
+        })
+        .ok()
+        .flatten();
+    #[cfg(target_os = "macos")]
+    {
+        let tracked = handle
+            .update(cx, |_, window, _| {
+                (
+                    mac::HoverArea::attach(window),
+                    platform::ns_window(window).map(|native| mac::window_number(&native)),
+                )
+            })
+            .ok();
+        if let Some((area, number)) = tracked {
+            pin.update(cx, |view, _, _| {
+                view.bar_hover_area = area;
+                view.bar_window_number = number.unwrap_or(0);
+            })
+            .ok();
+        }
+    }
+    if let Some(native) = native.as_ref() {
+        platform::hide_native(native);
+    }
+    crate::app_windows::remove_popup_window_chrome(native, cx);
+    Some(handle)
+}
+
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    start_hover_events(cx);
     let display = scap_targets::Display::get_containing_cursor()
         .or_else(|| Some(scap_targets::Display::primary()));
     let Some(area) = crate::app_windows::display_work_area(display.as_ref(), cx) else {
@@ -966,6 +1070,7 @@ fn finish_open(
         pins.hidden
     };
     tracing::info!(id, path = %png.display(), zoom, "screenshot pinned");
+    let bar = open_bar(handle, cx);
     let native = handle
         .update(cx, |view, window, cx| {
             platform::apply_panel_behavior(
@@ -980,7 +1085,13 @@ fn finish_open(
             #[cfg(target_os = "macos")]
             {
                 view.shadow_window = mac::ShadowWindow::attach(window);
+                view.hover_area = mac::HoverArea::attach(window);
+                view.window_number = platform::ns_window(window)
+                    .map(|native| mac::window_number(&native))
+                    .unwrap_or(0);
             }
+            view.bar = bar;
+            view.handle = Some(handle);
             let _ = cx;
             platform::native_window(window)
         })
@@ -1314,12 +1425,8 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         MenuRow::Separator,
         item(
             MenuAction::Lock,
-            if state.locked {
-                tr::pinned_screenshots::tooltip_unlock().into()
-            } else {
-                tr::pinned_screenshots::menu::lock().into()
-            },
-            false,
+            tr::pinned_screenshots::menu::lock().into(),
+            state.locked,
             command("l"),
         ),
         MenuRow::Separator,
@@ -1420,6 +1527,29 @@ pub struct PinView {
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
     hover_poll: Option<Task<()>>,
+    /// The pin's own window. Polls and the close run through it rather
+    /// than through whichever window an event arrived on.
+    handle: Option<WindowHandle<PinView>>,
+    /// The hover bar above the pin, in its own window.
+    bar: Option<WindowHandle<bar::PinBar>>,
+    bar_width: f32,
+    bar_visible: bool,
+    bar_hovered: bool,
+    /// The pointer is crossing the gap between the pin and its bar.
+    leave_grace: bool,
+    leave_task: Option<Task<()>>,
+    /// The hover controls' fade, as drawn in the last frame (the bar reads it).
+    chrome_now: f32,
+    #[cfg(target_os = "macos")]
+    bar_window_number: isize,
+    #[cfg(target_os = "macos")]
+    bar_hover_area: Option<mac::HoverArea>,
+    /// macOS: reports the pointer entering and leaving even when the pin is
+    /// not the key window, so an idle pin needs no timer.
+    #[cfg(target_os = "macos")]
+    hover_area: Option<mac::HoverArea>,
+    #[cfg(target_os = "macos")]
+    window_number: isize,
     hover_polling: bool,
     /// Hover controls, 0 hidden to 1 shown.
     chrome: crate::motion::Tween,
@@ -1452,7 +1582,18 @@ impl PinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(move |_, cx| forget(id, cx)).detach();
+        cx.on_release(move |this: &mut Self, cx| {
+            if let Some(bar) = this.bar.take() {
+                cx.defer(move |cx| {
+                    bar.update(cx, |_, window, _| window.remove_window()).ok();
+                });
+            }
+            forget(id, cx)
+        })
+        .detach();
+        // The bar follows the pin through drags, zooms and nudges.
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| this.place_bar(window, cx))
+            .detach();
         // Cap's capture overlay sits over pins; their controls stay hidden
         // while it is up, so they never end up in a capture.
         cx.observe_global::<crate::app_windows::AppWindows>(|this: &mut Self, cx| {
@@ -1511,6 +1652,22 @@ impl PinView {
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
+            handle: None,
+            bar: None,
+            bar_width: bar::BAR_START_WIDTH,
+            bar_visible: false,
+            bar_hovered: false,
+            leave_grace: false,
+            leave_task: None,
+            chrome_now: 0.,
+            #[cfg(target_os = "macos")]
+            bar_window_number: 0,
+            #[cfg(target_os = "macos")]
+            bar_hover_area: None,
+            #[cfg(target_os = "macos")]
+            hover_area: None,
+            #[cfg(target_os = "macos")]
+            window_number: 0,
             chrome: crate::motion::Tween::at(0.),
             locked_dim: crate::motion::Tween::at(1.),
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
@@ -1554,8 +1711,12 @@ impl PinView {
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing
+            && !pins_hidden(cx)
             && !capture_overlay_up(cx)
-            && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
+            && ((!self.locked && self.hovered)
+                || (self.locked && self.locked_hover)
+                || self.bar_hovered
+                || self.leave_grace);
         let chrome_curve = if shown {
             curves::CHROME_IN
         } else {
@@ -1796,9 +1957,13 @@ impl PinView {
         // the window goes once that last frame has been shown.
         let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total())
             + Duration::from_millis(60);
+        let own = self.handle;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
-            this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            match own {
+                Some(own) => own.update(cx, |_, window, _| window.remove_window()).ok(),
+                None => this.update_in(cx, |_, window, _| window.remove_window()).ok(),
+            };
             cx.update(|_, cx| forget(id, cx)).ok();
         })
         .detach();
@@ -1955,14 +2120,20 @@ impl PinView {
         self.dim_armed = !pointer_on_pin;
         let id = self.id;
         if locked {
-            // The pointer is on the lock button that was just clicked, so the
-            // pin keeps taking clicks until the first poll says otherwise.
+            // The first poll turns click-through on and fades the pin while
+            // the pointer is over it.
+            let own = self.handle;
             self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(LOCK_POLL).await;
-                    let polling = this
-                        .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
-                        .unwrap_or(false);
+                    let polling = match own {
+                        Some(own) => own
+                            .update(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                        None => this
+                            .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                    };
                     if !polling {
                         break;
                     }
@@ -1971,9 +2142,9 @@ impl PinView {
         } else {
             self.lock_poll = None;
             self.apply_click_through(false, window, cx);
-            // gpui reports hover only when it changes, and an unlock from the
-            // lock button leaves the pointer on the pin: show the controls
-            // without waiting for it to leave and come back.
+            // gpui reports hover only when it changes, and turning
+            // Click-through off can leave the pointer on the pin: show the
+            // controls without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
             self.follow_pointer_while_inactive(window, cx);
         }
@@ -1983,22 +2154,242 @@ impl PinView {
         cx.notify();
     }
 
+    /// macOS: the pointer crossed this pin's edge (from its tracking area).
+    #[cfg(target_os = "macos")]
+    fn pointer_crossed(&mut self, entered: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.locked || self.closing {
+            return;
+        }
+        let hovered = entered && !pins(cx).hidden;
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            if !hovered {
+                self.pointer_left(window, cx);
+            }
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+    }
+
+    /// The pointer entered or left the hover bar.
+    fn bar_crossed(&mut self, entered: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.closing || entered == self.bar_hovered || (entered && pins_hidden(cx)) {
+            return;
+        }
+        self.bar_hovered = entered;
+        if !entered {
+            self.pointer_left(window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+    }
+
+    /// Hide Pins / Show Pins. The bar is a window of its own, so it hides
+    /// with its pin here, and no hover state is kept that could bring it back
+    /// while the pins are hidden.
+    fn pins_hidden_changed(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if hidden {
+            self.hovered = false;
+            self.locked_hover = false;
+            self.bar_hovered = false;
+            self.leave_grace = false;
+            self.leave_task = None;
+            self.set_bar_visible(false, window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+    }
+
+    /// The pointer left the pin or its bar. If it is in the gap between the
+    /// two, the controls wait a moment for it to arrive instead of fading.
+    fn pointer_left(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.bar_visible {
+            return;
+        }
+        let Some(pointer) = global_pointer(window) else {
+            return;
+        };
+        let pin = window.bounds();
+        let (pin_x, pin_y, pin_width, pin_height) = (
+            f32::from(pin.origin.x),
+            f32::from(pin.origin.y),
+            f32::from(pin.size.width),
+            f32::from(pin.size.height),
+        );
+        let (bar_x, bar_y, bar_width, _) = self.bar_frame(window, cx);
+        let (low, high) = if bar_y + bar::BAR_HEIGHT <= pin_y {
+            (bar_y, pin_y)
+        } else if bar_y >= pin_y + pin_height {
+            (pin_y + pin_height, bar_y + bar::BAR_HEIGHT)
+        } else {
+            // Inside the pin's top edge: no gap to cross.
+            (bar_y, bar_y + bar::BAR_HEIGHT)
+        };
+        let across = pointer.0 >= bar_x.min(pin_x) - 4.
+            && pointer.0 <= (bar_x + bar_width).max(pin_x + pin_width) + 4.
+            && pointer.1 >= low - 4.
+            && pointer.1 <= high + 4.;
+        if !across {
+            return;
+        }
+        self.leave_grace = true;
+        self.leave_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE_GRACE).await;
+            this.update(cx, |this, cx| {
+                this.leave_grace = false;
+                this.sync_transitions(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn bar_state(&self) -> bar::BarState {
+        bar::BarState {
+            chrome: self.chrome_now,
+            opacity: self.opacity,
+            locked: self.locked,
+        }
+    }
+
+    /// The bar's frame for the pin's current one, in screen points.
+    fn bar_frame(&self, window: &Window, cx: &App) -> (f32, f32, f32, f32) {
+        let pin = window.bounds();
+        let pin = (
+            f32::from(pin.origin.x),
+            f32::from(pin.origin.y),
+            f32::from(pin.size.width),
+            f32::from(pin.size.height),
+        );
+        let area = window
+            .display(cx)
+            .map(|display| {
+                let area = display.visible_bounds();
+                (
+                    f32::from(area.origin.x),
+                    f32::from(area.origin.y),
+                    f32::from(area.size.width),
+                    f32::from(area.size.height),
+                )
+            })
+            .unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
+        let (x, y) = bar::bar_origin(pin, self.bar_width, area);
+        (x, y, self.bar_width, bar::BAR_HEIGHT)
+    }
+
+    /// The bar's row laid out at `width`: size its window to fit.
+    fn bar_measured(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let width = width.ceil();
+        if (width - self.bar_width).abs() < 0.5 {
+            return;
+        }
+        self.bar_width = width;
+        self.place_bar(window, cx);
+    }
+
+    fn bar_native(&self, cx: &mut App) -> Option<platform::NativeWindow> {
+        self.bar?
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+    }
+
+    fn place_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bar_visible {
+            return;
+        }
+        let (x, y, width, height) = self.bar_frame(window, cx);
+        let Some(native) = self.bar_native(cx) else {
+            return;
+        };
+        // `setFrame:` re-enters gpui's window callbacks: no borrow held.
+        cx.spawn(async move |_, _| {
+            apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
+        })
+        .detach();
+    }
+
+    fn set_bar_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bar_visible == visible {
+            return;
+        }
+        self.bar_visible = visible;
+        if !visible {
+            self.bar_hovered = false;
+        }
+        let (x, y, width, height) = self.bar_frame(window, cx);
+        let Some(native) = self.bar_native(cx) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let family = (
+            platform::ns_window(window),
+            self.bar.and_then(|bar| {
+                bar.update(cx, |_, window, _| platform::ns_window(window))
+                    .ok()
+                    .flatten()
+            }),
+        );
+        // Ordering and `setFrame:` re-enter gpui's window callbacks.
+        cx.spawn(async move |_, _| {
+            if visible {
+                apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
+                // A child window moves with the pin and stays above it.
+                #[cfg(target_os = "macos")]
+                if let (Some(pin), Some(bar)) = &family {
+                    mac::attach_child(pin, bar);
+                }
+                platform::show_native_quietly(&native);
+                #[cfg(target_os = "windows")]
+                platform::raise_panel_native(&native, pin_level());
+            } else {
+                #[cfg(target_os = "macos")]
+                if let (Some(pin), Some(bar)) = &family {
+                    mac::detach_child(pin, bar);
+                }
+                platform::hide_native(&native);
+            }
+        })
+        .detach();
+    }
+
     fn follow_pointer_while_inactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // macOS has the tracking area: no polling while the pin sits idle.
+        if cfg!(target_os = "macos") && self.hover_area_attached() {
+            return;
+        }
         if self.hover_polling || self.locked || self.closing || window.is_window_active() {
             return;
         }
         self.hover_polling = true;
+        let own = self.handle;
         self.hover_poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOCK_POLL).await;
-                let polling = this
-                    .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
-                    .unwrap_or(false);
+                let polling = match own {
+                    Some(own) => own
+                        .update(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                    None => this
+                        .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                };
                 if !polling {
                     break;
                 }
             }
         }));
+    }
+
+    fn hover_area_attached(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_area.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2009,14 +2400,16 @@ impl PinView {
         let inside = !pins(cx).hidden && pointer_inside(window);
         if inside != self.hovered {
             self.hovered = inside;
+            if !inside {
+                self.pointer_left(window, cx);
+            }
             self.sync_transitions(cx);
             cx.notify();
         }
         true
     }
 
-    /// A locked pin under the pointer fades and lets clicks through, except
-    /// on its close and lock buttons.
+    /// A locked pin under the pointer fades and lets every click through.
     fn poll_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.locked {
             return false;
@@ -2035,17 +2428,23 @@ impl PinView {
             pointer.1 - f32::from(bounds.origin.y),
         );
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
+        let inside = !pins_hidden(cx)
+            && local.0 >= 0.
+            && local.1 >= 0.
+            && local.0 < size.0
+            && local.1 < size.1;
         if inside != self.locked_hover {
             self.locked_hover = inside;
             if !inside {
                 self.dim_armed = true;
+                self.pointer_left(window, cx);
             }
             self.sync_transitions(cx);
             cx.notify();
         }
-        let through = !(inside && controls_fit(size).buttons && on_control(local, size));
-        self.apply_click_through(through, window, cx);
+        // The pin itself has no buttons: its bar, outside it, turns
+        // Click-through off again.
+        self.apply_click_through(true, window, cx);
         true
     }
 
@@ -2379,58 +2778,6 @@ impl PinView {
         }
     }
 
-    /// A 24 pt round button in the pin's top corner.
-    fn render_button(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        icon_size: f32,
-        left: bool,
-        tooltip: Option<&'static str>,
-        cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        if !self.controls_fit.buttons {
-            return div().into_any_element();
-        }
-        let theme = self.theme;
-        div()
-            .id(id)
-            .absolute()
-            .top(px(BUTTON_HIT_INSET))
-            .when(left, |this| this.left(px(BUTTON_HIT_INSET)))
-            .when(!left, |this| this.right(px(BUTTON_HIT_INSET)))
-            .size(px(BUTTON_HIT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
-            .when_some(tooltip, |this, label| {
-                this.tooltip(move |_, cx| crate::ui::Tooltip::new(&theme, label).view(cx))
-                    .tooltip_show_delay(TOOLTIP_DELAY)
-            })
-            .child(
-                div()
-                    .size(px(BUTTON_SIZE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(tint::rgba(self.fills[if left { 0 } else { 1 }]))
-                    .child(
-                        svg()
-                            .path(icon)
-                            .size(px(icon_size))
-                            .text_color(gpui::rgb(0x151616)),
-                    ),
-            )
-            .into_any_element()
-    }
-
     fn render_corner(&self, corner: Corner, cx: &mut Context<Self>) -> AnyElement {
         let (id, top, left) = match corner {
             Corner::TopLeft => ("pin-corner-tl", true, true),
@@ -2602,6 +2949,11 @@ impl Render for PinView {
                 self.settings.border,
             );
         }
+        self.chrome_now = chrome;
+        let bar_shown = chrome > 0.001 && !pins_hidden(cx);
+        if bar_shown != self.bar_visible {
+            self.set_bar_visible(bar_shown, window, cx);
+        }
         let fit = controls_fit((
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
@@ -2621,7 +2973,6 @@ impl Render for PinView {
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
-        let show_locked_controls = locked && chrome_visible && fit.buttons;
         let badge = if !fit.badge {
             None
         } else if show_controls {
@@ -2694,9 +3045,12 @@ impl Render for PinView {
             .size_full()
             .font_family(crate::theme::UI_FONT)
             .locale_font()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
+                    if !*hovered {
+                        this.pointer_left(window, cx);
+                    }
                     this.sync_transitions(cx);
                     cx.notify();
                 }
@@ -2816,46 +3170,9 @@ impl Render for PinView {
                         ),
                 )
             })
-            .when(show_locked_controls, |this| {
-                this.child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
-                    "pin-close",
-                    "icons/pin-x.svg",
-                    CLOSE_GLYPH,
-                    true,
-                    None,
-                    cx,
-                    |this, window, cx| this.close(window, cx),
-                ))
-                .child(self.render_button(
-                    "pin-unlock",
-                    "icons/pin-lock.svg",
-                    LOCK_GLYPH_SIZE,
-                    false,
-                    Some(tr::pinned_screenshots::tooltip_unlock()),
-                    cx,
-                    |this, window, cx| this.set_locked(false, window, cx),
-                )))
-            })
             .when(show_controls, |this| {
                 this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
-                    .child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
-                        "pin-close",
-                        "icons/pin-x.svg",
-                        CLOSE_GLYPH,
-                        true,
-                        None,
-                        cx,
-                        |this, window, cx| this.close(window, cx),
-                    ))
-                    .child(self.render_button(
-                        "pin-lock",
-                        "icons/pin-lock-open.svg",
-                        LOCK_GLYPH_SIZE,
-                        false,
-                        Some(tr::pinned_screenshots::tooltip_lock()),
-                        cx,
-                        |this, window, cx| this.set_locked(true, window, cx),
-                    ))
+                    .child(div().absolute().inset_0().opacity(chrome)
                     .when(DRAG_OUT_SUPPORTED && fit.handle, |this| {
                         this.child(
                             div()

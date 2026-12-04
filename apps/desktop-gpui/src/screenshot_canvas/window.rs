@@ -116,6 +116,7 @@ impl ScreenshotEditorWindow {
         let Some(native) = fade_handle(window) else {
             return;
         };
+        tracing::info!("screenshot editor revealed");
         // The main window hides and the editor shows in one run-loop turn, so
         // they change on screen together.
         crate::app_windows::hide_main_window_then(cx, move || native.set(1.));

@@ -4182,6 +4182,7 @@ mod stub {
                 message: message.to_string(),
                 accept: accept.to_string(),
                 cancel: Some(cancel.to_string()),
+                cancel_filled: false,
             })
         {
             return accepted;
@@ -4210,6 +4211,7 @@ mod stub {
                 message: message.to_string(),
                 accept: "OK".to_string(),
                 cancel: None,
+                cancel_filled: false,
             })
             .is_some()
         {
