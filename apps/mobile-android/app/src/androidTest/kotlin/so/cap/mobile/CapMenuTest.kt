@@ -136,6 +136,12 @@ class CapMenuTest {
 
     private fun choose(item: String) {
         if (!shareSheetIsOpen()) openShareSheet()
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(labelled(item) and hasClickAction())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         compose.onNode(labelled(item) and hasClickAction()).performClick()
     }
 
@@ -145,6 +151,11 @@ class CapMenuTest {
     }
 
     private fun body(request: String) = relay.bodies[request]
+
+    private fun organizationSettings(domain: String?, allowOverride: Boolean): String {
+        val encodedDomain = domain?.let { "\"$it\"" } ?: "null"
+        return """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":$encodedDomain,"allowPublicLinkOverride":$allowOverride,"customDomain":"videos.cap.so","domainVerified":true}"""
+    }
 
     private val passwordFooter =
         "Viewers will need this password to watch. " +
@@ -168,6 +179,32 @@ class CapMenuTest {
 
         assertTrue(model.cap.isPublic)
         compose.onNode(hasContentDescription("Public")).assertIsDisplayed()
+    }
+
+    @Test
+    fun withoutAnEmailRestrictionTheOrganisationChoiceIsHidden() {
+        relay.organizationSettingsBody = organizationSettings(null, allowOverride = false)
+        open("cap_monaco")
+
+        openShareSheet()
+
+        choose("Anyone with the link")
+        compose.onNode(hasText("Only people in your organization")).assertDoesNotExist()
+        awaitToast("Anyone with the link can view")
+        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
+    }
+
+    @Test
+    fun withoutPublicLinkOverrideTheAnyoneChoiceIsHidden() {
+        relay.organizationSettingsBody = organizationSettings("cap.so", allowOverride = false)
+        open("cap_monaco")
+
+        openShareSheet()
+
+        choose("Only people in your organization")
+        compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
+        await { body("PATCH /api/mobile/caps/cap_monaco/sharing") != null }
+        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
     }
 
     @Test
