@@ -69,6 +69,22 @@ fn register_card_hooks(cx: &mut App) {
         },
         cx,
     );
+    // Recent Captures' Get link (L): a screenshot goes to its card for the
+    // one-click upload with the ring; recordings keep their own share paths.
+    crate::capture_history::set_link_handler(
+        |item, cx| match item.kind {
+            crate::capture_history::Kind::Screenshot => {
+                crate::screenshot_card::get_link(item.path.clone(), cx)
+            }
+            crate::capture_history::Kind::Studio => {
+                crate::recordings_overlay::share_recording_from(item.bundle.clone(), cx)
+            }
+            crate::capture_history::Kind::Instant => {
+                crate::tray::open_previous_item(item.bundle.clone(), cx)
+            }
+        },
+        cx,
+    );
 }
 
 /// The editor's Done: an open card and any open pin of the capture show
