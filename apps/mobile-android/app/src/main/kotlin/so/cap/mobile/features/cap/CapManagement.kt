@@ -45,11 +45,15 @@ class CapManagement(
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
 
     fun setLinkAccess(linkAccess: LinkAccess): Job? =
-        updateSharing(isPublic = true, linkAccess = linkAccess)
+        if (model.detail?.cap?.isPublic == true) updateSharing(isPublic = true, linkAccess)
+        else null
+
+    fun setAudience(isPublic: Boolean, linkAccess: LinkAccess? = null): Job? =
+        updateSharing(isPublic, linkAccess)
 
     private fun updateSharing(isPublic: Boolean, linkAccess: LinkAccess?): Job? {
         val cap = model.detail?.cap ?: return null
-        if (updatingSharing || (linkAccess != null && !cap.isPublic)) return null
+        if (updatingSharing || (linkAccess != null && !isPublic)) return null
         val saving = session.setPublic(cap, isPublic, linkAccess) ?: return null
         updatingSharing = true
         model.capUpdated { it.copy(isPublic = isPublic, linkAccess = linkAccess ?: it.linkAccess) }
