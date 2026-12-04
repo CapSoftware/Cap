@@ -149,7 +149,7 @@ export const users = mysqlTable(
 			.notNull()
 			.default("unknown"),
 		emailDomain: varchar("emailDomain", { length: 255 }).generatedAlwaysAs(
-			sql.raw("LOWER(SUBSTRING_INDEX(`email`, '@', -1))"),
+			sql.raw("LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))"),
 			{ mode: "stored" },
 		),
 	},

@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "8f1865d8-d353-4456-a409-9e84a50d0339",
+	"id": "0f619d02-c2b0-4c18-8c5d-cf30255e1955",
 	"prevId": "6b499e71-fe96-4123-8a0a-6efafb6c93ac",
 	"tables": {
 		"accounts": {
@@ -5976,7 +5976,7 @@
 					"notNull": false,
 					"autoincrement": false,
 					"generated": {
-						"as": "LOWER(SUBSTRING_INDEX(`email`, '@', -1))",
+						"as": "LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))",
 						"type": "stored"
 					}
 				}
