@@ -128,7 +128,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::quality(), "Recording quality".into()),
         (tr::settings::nav::recordings(), "Recordings".into()),
         (tr::settings::nav::screenshots(), "Screenshots".into()),
-        (tr::settings::nav::annotate(), "Annotate".into()),
+        (tr::settings::nav::annotate(), "Image editor".into()),
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),
         (tr::settings::nav::transcription(), "Dictionary".into()),
         (

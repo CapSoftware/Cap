@@ -109,7 +109,7 @@ studio = { text = "Studio", context = "Recording mode name." }
 [settings.nav]
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
-annotate = { text = "Annotate", max_px = 171, size = 13 }
+annotate = { text = "Image editor", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
 cli = { text = "CLI", max_px = 171, size = 13 }
@@ -4669,25 +4669,25 @@ shortcuts = "Keyboard shortcuts"
 [screenshot_tools.arrow]
 curved = "Curved"
 double = "Double"
-fancy = "Fancy"
+fancy = "Tapered"
 standard = "Standard"
 
 [screenshot_tools.color]
-add_to_my_colors = "Add to My Colors"
+add_to_my_colors = "Save Color"
 black = "Black"
 blue = "Blue"
 custom = "Custom…"
 delete = "Delete"
 eyedropper = "Pick a color from the screen"
 green = "Green"
-limit_message = "You've reached the limit of saved colors. To add a new one, please delete an existing color first."
-limit_title = "Can't add new color"
+limit_message = "You can save 10 colors. Delete one to add another."
+limit_title = "Saved colors are full"
 orange = "Orange"
 pink = "Pink"
 purple = "Purple"
 red = "Red"
 teal = "Teal"
-update_with_current = "Update with Current Color"
+update_with_current = "Replace with Current Color"
 white = "White"
 yellow = "Yellow"
 
@@ -4705,7 +4705,7 @@ thickness = "Thickness"
 
 [screenshot_tools.counter]
 size_label = "Size:"
-starting_number = "Starting number:"
+starting_number = "Start at"
 
 [screenshot_tools.keys]
 arrow = "Arrow Tool"
@@ -4723,20 +4723,20 @@ rectangle = "Rectangle Tool"
 redact = "Redact Tool"
 spotlight = "Spotlight Tool"
 text_tool = "Text Tool"
-title = "Annotate tools"
+title = "Image editor tools"
 
 [screenshot_tools.redact]
 black_out = "Black Out"
 pixelate = "Pixelate"
-secure_blur = "Blur (secure)"
-smooth_blur = "Blur (smooth)"
+secure_blur = "Secure blur"
+smooth_blur = "Soft blur"
 
 [screenshot_tools.settings]
 accessibility = "Accessibility"
-draw_shadow = "Draw shadow on objects"
-inverse_arrow = "Inverse arrow direction"
-inverse_arrow_description = "Press ⌥ (option) when drawing to invert the behavior."
-inverse_arrow_description_alt = "Press Alt when drawing to invert the behavior."
+draw_shadow = "Shadow on shapes"
+inverse_arrow = "Draw arrows tip first"
+inverse_arrow_description = "Hold ⌥ while drawing to flip it."
+inverse_arrow_description_alt = "Hold Alt while drawing to flip it."
 show_color_names = "Show color names"
 smooth_drawing = "Smooth drawing"
 tools = "Tools"
