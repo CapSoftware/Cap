@@ -53,6 +53,7 @@ const AUDIO_NICE = Number(process.env.RF_AUDIO_NICE ?? 10);
 // A video engine that reports no frames for this long is hung (driver or
 // decoder stall): kill it so the chunk fails over instead of waiting forever.
 const STALL_MS = Number(process.env.RF_STALL_MS ?? 30_000);
+const HEARTBEAT_MS = Number(process.env.RF_HEARTBEAT_MS ?? 3_000);
 // Recycle an engine whose device has less free VRAM than this after a task,
 // so a slow leak can never grow into CUDA_ERROR_OUT_OF_MEMORY mid-export.
 const MIN_FREE_VRAM_MB = Number(process.env.RF_MIN_FREE_VRAM_MB ?? 3000);
@@ -832,6 +833,8 @@ process.on("unhandledRejection", (error) => {
 let draining = false;
 // Slots holding a prefetched (already reserved) next task, once it is known.
 const reserved = new Map<number, WorkItem | null>();
+const cancelledReserved = new WeakSet<WorkItem>();
+const pendingPrefetchCancels = new Map<number, Set<string>>();
 const busySince = new Map<number, number>();
 
 function exitWhenIdle() {
@@ -874,25 +877,45 @@ async function slotLoop(slot: number) {
 			next = null;
 			reserved.delete(slot);
 		}
-		if (!task) continue;
+		if (!task || cancelledReserved.has(task)) {
+			exitWhenIdle();
+			continue;
+		}
 		// Reserve the following task near the end of this one and start its
 		// source download (queued work only; never a hedge).
 		const prefetchNext = () => {
 			if (next || draining || PREFETCH_LEAD_MS <= 0) return;
+			const cancelledDuringPoll = new Set<string>();
+			pendingPrefetchCancels.set(slot, cancelledDuringPoll);
 			reserved.set(slot, null);
 			next = poll(kinds, true)
 				.then((upcoming) => {
-					if (upcoming) {
-						reserved.set(slot, upcoming);
-						if (upcoming.kind !== "transcode") {
-							cacheFor(upcoming.jobId)
-								.materialize(upcoming.files)
-								.catch(() => {});
+					if (!upcoming || cancelledDuringPoll.has(upcoming.taskId)) {
+						if (upcoming) {
+							console.log(`dropping cancelled reserved ${upcoming.taskId}`);
 						}
+						reserved.delete(slot);
+						exitWhenIdle();
+						return null;
+					}
+					reserved.set(slot, upcoming);
+					if (upcoming.kind !== "transcode") {
+						cacheFor(upcoming.jobId)
+							.materialize(upcoming.files)
+							.catch(() => {});
 					}
 					return upcoming;
 				})
-				.catch(() => null);
+				.catch(() => {
+					reserved.delete(slot);
+					exitWhenIdle();
+					return null;
+				})
+				.finally(() => {
+					if (pendingPrefetchCancels.get(slot) === cancelledDuringPoll) {
+						pendingPrefetchCancels.delete(slot);
+					}
+				});
 		};
 		const received = performance.now();
 		busy.set(slot, task);
@@ -1024,6 +1047,16 @@ async function usage() {
 }
 
 function cancel(taskIds: string[]) {
+	for (const cancelledDuringPoll of pendingPrefetchCancels.values()) {
+		for (const taskId of taskIds) cancelledDuringPoll.add(taskId);
+	}
+	for (const [slot, task] of reserved) {
+		if (!task || !taskIds.includes(task.taskId)) continue;
+		console.log(`dropping cancelled reserved ${task.taskId}`);
+		cancelledReserved.add(task);
+		reserved.delete(slot);
+		exitWhenIdle();
+	}
 	for (const [slot, task] of busy) {
 		if (!taskIds.includes(task.taskId)) continue;
 		console.log(`cancelling ${task.taskId}`);
@@ -1103,7 +1136,7 @@ setInterval(async () => {
 			dropJobs(body.finished ?? []);
 		})
 		.catch(() => {});
-}, 3_000);
+}, HEARTBEAT_MS);
 
 console.log(
 	`render-farm worker ${WORKER_ID}: ${SLOTS} slots x ${THREADS} threads, coordinator ${COORDINATOR}`,
