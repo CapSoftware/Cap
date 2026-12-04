@@ -133,6 +133,47 @@ class LibraryModelTest {
     }
 
     @Test
+    fun sortsOnlyWhenTheWholeCollectionIsLoaded() = runBlocking {
+        val model = model {
+            if (listRequests() == 1) {
+                json(
+                    Samples.page(
+                        listOf(
+                            Samples.cap("z"),
+                            Samples.cap("a"),
+                            Samples.cap("m"),
+                        ),
+                        hasMore = true,
+                    )
+                )
+            } else {
+                page("z", "a", "m")
+            }
+        }
+        model.loadIfNeeded().join()
+
+        assertEquals(listOf(LibrarySort.NEWEST), model.availableSorts)
+        assertEquals(false, model.selectSort(LibrarySort.NAME))
+
+        model.loadMoreIfNeeded(model.caps.last())?.join()
+        assertEquals(LibrarySort.entries, model.availableSorts)
+        assertEquals(true, model.selectSort(LibrarySort.NAME))
+        assertEquals(listOf("a", "m", "z"), model.ids)
+    }
+
+    @Test
+    fun offlineSavedCapsAreOnlyClaimedWhenASnapshotExists() = runBlocking {
+        val model = model { page("a") }
+        model.loadIfNeeded().join()
+        assertEquals(false, model.showingOfflineCache)
+
+        checkNotNull(server).close()
+        model.refresh().join()
+
+        assertEquals(true, model.showingOfflineCache)
+    }
+
+    @Test
     fun theCacheKeyNamesTheOrganisationTheScopeAndTheFolder() {
         assertEquals("caps-org_cap-personal-root", root.cacheKey)
         assertEquals(
@@ -255,6 +296,7 @@ class LibraryModelTest {
 
         assertEquals(Status.Loaded, model.status)
         assertEquals(listOf("cached"), model.ids)
+        assertEquals(true, model.showingOfflineCache)
         assertEquals(
             "You're offline. Check your connection and try again.",
             toasts.current.value?.message,
