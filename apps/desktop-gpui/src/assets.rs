@@ -388,6 +388,10 @@ mod tests {
         include_str!("screenshot_annotations.rs"),
         // The crop overlay's own ratio glyph.
         include_str!("screenshot_crop.rs"),
+        include_str!("screenshot_canvas/crop_mode.rs"),
+        include_str!("screenshot_canvas/background_panel.rs"),
+        include_str!("screenshot_canvas/bottom_bar.rs"),
+        include_str!("editor_window/style_preset_ui.rs"),
         // `ui::SelectionHeader` names the check and the trash itself.
         include_str!("ui/selection_header.rs"),
         include_str!("ui/radio_cards.rs"),

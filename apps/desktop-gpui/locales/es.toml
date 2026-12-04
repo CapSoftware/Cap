@@ -1853,14 +1853,6 @@ pixelate = "Pixelar"
 stroke = "Trazo"
 transparent = "Transparente"
 
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Clásico ⋅4:3"
-square = "Cuadrado ⋅1:1"
-tall = "Alto ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Panorámico ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "El degradado animado se muestra como imagen fija en las capturas de pantalla. Elige otro fondo para reemplazarlo."
 blur_title = "Desenfoque del fondo"
@@ -1899,24 +1891,13 @@ too_large = "Las dimensiones de la imagen superan el máximo: {width}x{height}"
 upgrade_required = "Esta función requiere un plan superior"
 upload_task = "La tarea de subida falló: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Relación de aspecto"
-copy = "Copiar al portapapeles"
-crop_image = "Recortar imagen"
-more_actions = "Más acciones"
-
 [screenshot_editor.layers]
 empty = "Aún no hay capas"
 empty_hint = "Usa las herramientas de arriba para añadir anotaciones"
 reorder_hint = "Arrastra para reordenar • Arriba = delante"
 title = "Capas"
 
-[screenshot_editor.menu]
-delete = "Eliminar"
-open_folder = "Abrir carpeta"
-
 [screenshot_editor.share]
-create_link = "Crear enlace para compartir"
 preparing = "Preparando la subida"
 rendering = "Renderizando la captura de pantalla"
 uploading = "Subiendo la captura de pantalla"
@@ -4664,3 +4645,105 @@ editor = "Abrir en el editor"
 heading = "Después de una captura"
 set_up = "Configurar"
 shortcuts = "Atajos de teclado"
+
+
+[screenshot_canvas.add]
+choose_file = "Desde un archivo…"
+move_bottom = "Mover abajo"
+move_image = "Mover imagen añadida"
+move_left = "Mover a la izquierda"
+move_right = "Mover a la derecha"
+move_top = "Mover arriba"
+place_bottom = "Añadir debajo"
+place_left = "Añadir a la izquierda"
+place_right = "Añadir a la derecha"
+place_top = "Añadir encima"
+take_screenshot = "Nueva captura"
+
+[screenshot_canvas.background]
+add_preset = "Guardar como preajuste…"
+add_preset_tooltip = "Guardar como preajuste"
+alignment = "Alineación"
+auto_balance = "Equilibrio automático"
+blurred = "Desenfocado"
+corners = "Esquinas"
+default_preset = "Usar en capturas nuevas"
+delete = "Eliminar"
+delete_preset = "Eliminar preajuste"
+delete_preset_detail = "No se puede deshacer."
+delete_preset_title = "¿Eliminar «{name}»?"
+inset = "Margen interior"
+none = "Ninguno"
+preset_default_name = "Mi preajuste"
+preset_name_prompt = "Pon nombre al preajuste"
+presets = "Preajustes…"
+ratio = "Proporción"
+save_preset = "Actualizar preajuste"
+show_less = "Mostrar menos"
+show_more = "Mostrar más"
+
+[screenshot_canvas.bottom]
+copy = "Copiar"
+drag_me = "Arrastrar"
+pin = "Fijar"
+share = "Compartir"
+upload = "Obtener enlace"
+
+[screenshot_canvas.crop]
+crop = "Recortar"
+custom_ratio = "Proporción personalizada"
+fill = "Color de relleno"
+flatten = "Fusionar cambios en la imagen"
+flatten_hint = "(se integran en la imagen)"
+flip_horizontal = "Voltear horizontalmente"
+freeform = "Libre"
+height = "Alto:"
+image_size = "{width} × {height} px"
+image_size_label = "Tamaño de imagen:"
+keeps_ratio = "El ancho y el alto mantienen las proporciones de la imagen."
+original_ratio = "Proporción original"
+percent = "porcentaje"
+pixels = "píxeles"
+resize = "Redimensionar"
+revert = "Volver al original"
+rotate = "Girar"
+snap_hint = "Mantén Comando ⌘ para desactivar el ajuste."
+snap_to_edges = "Ajustar a los bordes"
+square = "Cuadrado"
+width = "Ancho:"
+
+[screenshot_canvas.fill]
+auto = "Automático"
+black = "Negro"
+custom = "Color personalizado…"
+gray = "Gris"
+transparent = "Transparente"
+white = "Blanco"
+
+[screenshot_canvas.header]
+add_screenshot = "Añadir imagen"
+background = "Añadir fondo (B)"
+crop_resize = "Recortar y redimensionar (K)"
+
+[screenshot_canvas.save]
+done_tooltip = "Listo (⌘S)"
+failed = "No se pudo guardar. Inténtalo de nuevo."
+format_help = "Los archivos de Cap siguen siendo editables. Las imágenes no."
+format_image = "Imagen {format}"
+format_label = "Formato:"
+project = "Archivo de Cap (editable)"
+redactions_detail = "Exporta como imagen para compartirla con las censuras fijadas."
+redactions_title = "Las censuras se pueden deshacer en un archivo de Cap"
+save_as = "Exportar…"
+save_as_tooltip = "Exportar (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Siempre visible"
+auto_expand = "Ampliar el lienzo para que quepa todo"
+auto_expand_help = "Las anotaciones que pasan del borde amplían el lienzo."
+dock_icon = "Mostrar icono en el Dock"
+remember_background = "Volver a abrir el panel de fondo"
+title = "Ventana"
+
+[screenshot_canvas.zoom]
+fit = "Ajustar"

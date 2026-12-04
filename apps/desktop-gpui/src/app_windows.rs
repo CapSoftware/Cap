@@ -252,6 +252,42 @@ fn opening_window_placement(
     (bounds, display_id)
 }
 
+/// The screenshot editor opens centred across and a little above centre: its
+/// top sits 44% of the way down the free height, as the reference places it
+/// (399 of 907 pt free on its display).
+fn screenshot_editor_placement(
+    preferred: Size<Pixels>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = gpui_display_id(target.as_ref(), cx);
+    let bounds = match display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let free = (available.size.height - preferred.height).max(px(0.));
+            // Whole points: AppKit rounds each edge of a fractional frame on
+            // its own, which can add a point to the height.
+            let origin = point(
+                px(
+                    f32::from(available.origin.x + (available.size.width - preferred.width) / 2.)
+                        .round(),
+                ),
+                px(f32::from(available.origin.y + free * SCREENSHOT_EDITOR_TOP_SHARE).round()),
+            );
+            fit_window_bounds(
+                Bounds {
+                    origin,
+                    size: preferred,
+                },
+                inset_work_area(available),
+            )
+        }
+        None => Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
+const SCREENSHOT_EDITOR_TOP_SHARE: f32 = 0.44;
+
 fn fitted_window_min_size(preferred: Size<Pixels>, bounds: Bounds<Pixels>) -> Size<Pixels> {
     size(
         preferred.width.min(bounds.size.width),
@@ -1110,6 +1146,11 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
+    hide_main_window_then(cx, || {});
+}
+
+/// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
+pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1134,6 +1175,7 @@ pub fn hide_main_window(cx: &mut App) {
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
+        then();
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
@@ -2411,6 +2453,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::screenshot_canvas::combine::cancel_pending_capture(cx);
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -8094,6 +8137,9 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     cx: &mut App,
 ) {
+    if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+        return;
+    }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8130,7 +8176,7 @@ pub fn screenshot_finished(
         // recording hands off to the video editor; `screenshot_editor_closed`
         // brings the main window back.
         cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-        open_screenshot_editor(png, cx);
+        open_screenshot_editor_without_done(png, cx);
         return;
     }
 
@@ -8197,6 +8243,16 @@ pub fn apply_preset_for_automation(
 /// Must be reached through `cx.defer` from anything inside an entity update:
 /// opening a window paints it synchronously and would double-lease the caller.
 pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, true, cx);
+}
+
+/// The editor straight after a capture or from a link: no card holds the
+/// image, so it offers Save as without Done.
+pub fn open_screenshot_editor_without_done(path: PathBuf, cx: &mut App) {
+    open_screenshot_editor_with(path, false, cx);
+}
+
+fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
         return;
@@ -8235,11 +8291,63 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         return;
     }
 
-    let (bounds, display_id) = opening_window_placement(
-        size(
-            px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
-            px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
-        ),
+    if !OPENING_EDITORS.with(|opening| opening.borrow_mut().insert(key.clone())) {
+        return;
+    }
+    let source = screenshot_editor::start_source_load(key.clone(), cx);
+    cx.spawn(async move |cx| {
+        let source = source.await;
+        // A capture whose render is its own image opens with that image in
+        // its first frame: no hidden window, no "Loading" frame.
+        let primed = match &source {
+            Ok(source) => {
+                let prepared = screenshot_editor::first_frame_source(source);
+                match prepared {
+                    Some((rgba, size)) => cx
+                        .background_executor()
+                        .spawn(async move { screenshot_editor::first_frame_image(rgba, size) })
+                        .await
+                        .map(|image| (image, size)),
+                    None => None,
+                }
+            }
+            Err(_) => None,
+        };
+        cx.update(|cx| {
+            OPENING_EDITORS.with(|opening| opening.borrow_mut().remove(&key));
+            open_screenshot_editor_window(key, done, source, primed, cx);
+        });
+    })
+    .detach();
+}
+
+thread_local! {
+    /// Editors whose image is still being read, so a second open of the same
+    /// capture in that time does not open a second window.
+    static OPENING_EDITORS: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn open_screenshot_editor_window(
+    key: PathBuf,
+    done: bool,
+    source: Result<screenshot_editor::LoadedSource, String>,
+    primed: Option<(std::sync::Arc<gpui::RenderImage>, (u32, u32))>,
+    cx: &mut App,
+) {
+    let primed_config = match (&primed, &source) {
+        (Some(_), Ok(source)) => Some(source.config.clone()),
+        _ => None,
+    };
+    let primed = primed.zip(primed_config);
+    let is_primed = primed.is_some();
+    let (bounds, display_id) = screenshot_editor_placement(
+        crate::screenshot_canvas::window::opening_size_for(&key).unwrap_or_else(|| {
+            size(
+                px(screenshot_editor::SCREENSHOT_EDITOR_WIDTH),
+                px(screenshot_editor::SCREENSHOT_EDITOR_HEIGHT),
+            )
+        }),
         cx,
     );
 
@@ -8254,9 +8362,15 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            // The header drags the window itself, so a double-click on one of
+            // its controls never zooms it.
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             focus: true,
-            show: true,
+            // macOS: a window without its image yet opens hidden, so it is
+            // transparent before it is first on screen (shown below).
+            show: is_primed || !cfg!(target_os = "macos"),
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(fitted_window_min_size(
@@ -8270,7 +8384,15 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         },
         {
             let key = key.clone();
-            move |window, cx| cx.new(|cx| ScreenshotEditorWindow::new(key, window, cx))
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ScreenshotEditorWindow::new(key, window, cx);
+                    if let Some(((image, size), config)) = primed {
+                        view.prime_first_frame(image, size, config);
+                    }
+                    view
+                })
+            }
         },
     );
 
@@ -8285,24 +8407,42 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
     cx.global_mut::<AppWindows>()
         .screenshot_editors
         .push((key.clone(), handle));
-    handle
-        .update(cx, |_, window, _| {
+    let (native, hidden) = handle
+        .update(cx, |view, window, cx| {
+            view.canvas.save_in_place = done;
+            let hidden = !is_primed
+                && crate::screenshot_canvas::window::hide_until_first_frame(view, window, cx);
             platform::kick_display_link(window);
             tracing::info!(
                 number = platform::window_number(window),
                 path = %key.display(),
                 "screenshot editor window opened"
             );
+            (platform::native_window(window), hidden)
         })
-        .ok();
+        .unwrap_or((None, false));
 
-    hide_main_window(cx);
+    // A transparent editor puts the main window away as it shows.
+    if !hidden {
+        hide_main_window(cx);
+    }
     // A global shortcut fires while another app is frontmost, and a window
     // opened by an inactive app lands behind that app's windows: the editor
-    // only showed up once Cap was clicked.
-    cx.defer(move |cx| bring_screenshot_editor_forward(handle, cx));
+    // only showed up once Cap was clicked. On macOS the window opened hidden
+    // and is already transparent here; showing it re-enters gpui's window
+    // callbacks, so it runs from a fresh runloop turn.
+    cx.spawn(async move |cx| {
+        if cfg!(target_os = "macos")
+            && hidden
+            && let Some(native) = &native
+        {
+            platform::show_native(native);
+        }
+        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
+    })
+    .detach();
     prewarm_shared_wgpu_device(cx);
-    screenshot_editor::load_screenshot_project(key, handle, cx);
+    screenshot_editor::load_screenshot_project(source, handle, cx);
 }
 
 fn bring_screenshot_editor_forward(handle: WindowHandle<ScreenshotEditorWindow>, cx: &mut App) {

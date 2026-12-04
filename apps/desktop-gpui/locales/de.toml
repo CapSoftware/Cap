@@ -1853,14 +1853,6 @@ pixelate = "Verpixeln"
 stroke = "Kontur"
 transparent = "Transparent"
 
-[screenshot_editor.aspect]
-auto = "Auto"
-classic = "Klassisch ⋅4:3"
-square = "Quadratisch ⋅1:1"
-tall = "Hoch ⋅3:4"
-vertical = "Vertikal ⋅9:16"
-wide = "Breit ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "Der animierte Verlauf wird bei Bildschirmfotos als Standbild dargestellt. Wählen Sie einen anderen Hintergrund, um ihn zu ersetzen."
 blur_title = "Hintergrundunschärfe"
@@ -1899,24 +1891,13 @@ too_large = "Die Bildgröße überschreitet das Maximum: {width}x{height}"
 upgrade_required = "Diese Funktion erfordert einen höheren Tarif"
 upload_task = "Der Upload ist fehlgeschlagen: {error}"
 
-[screenshot_editor.header]
-aspect_ratio = "Seitenverhältnis"
-copy = "In die Zwischenablage kopieren"
-crop_image = "Bild zuschneiden"
-more_actions = "Weitere Aktionen"
-
 [screenshot_editor.layers]
 empty = "Noch keine Ebenen"
 empty_hint = "Fügen Sie mit den Werkzeugen oben Anmerkungen hinzu"
 reorder_hint = "Zum Sortieren ziehen • Oben = vorne"
 title = "Ebenen"
 
-[screenshot_editor.menu]
-delete = "Löschen"
-open_folder = "Ordner öffnen"
-
 [screenshot_editor.share]
-create_link = "Link zum Teilen erstellen"
 preparing = "Upload wird vorbereitet"
 rendering = "Bildschirmfoto wird gerendert"
 uploading = "Bildschirmfoto wird hochgeladen"
@@ -4664,3 +4645,105 @@ editor = "Im Editor öffnen"
 heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
+
+
+[screenshot_canvas.add]
+choose_file = "Aus einer Datei…"
+move_bottom = "Nach unten verschieben"
+move_image = "Hinzugefügtes Bild verschieben"
+move_left = "Nach links verschieben"
+move_right = "Nach rechts verschieben"
+move_top = "Nach oben verschieben"
+place_bottom = "Unten hinzufügen"
+place_left = "Links hinzufügen"
+place_right = "Rechts hinzufügen"
+place_top = "Oben hinzufügen"
+take_screenshot = "Neues Bildschirmfoto"
+
+[screenshot_canvas.background]
+add_preset = "Als Vorlage sichern…"
+add_preset_tooltip = "Als Vorlage sichern"
+alignment = "Ausrichtung"
+auto_balance = "Automatisch ausgleichen"
+blurred = "Weichgezeichnet"
+corners = "Ecken"
+default_preset = "Für neue Bildschirmfotos verwenden"
+delete = "Löschen"
+delete_preset = "Vorlage löschen"
+delete_preset_detail = "Das lässt sich nicht rückgängig machen."
+delete_preset_title = "„{name}“ löschen?"
+inset = "Einzug"
+none = "Keiner"
+preset_default_name = "Meine Vorlage"
+preset_name_prompt = "Vorlage benennen"
+presets = "Vorlagen…"
+ratio = "Seitenverhältnis"
+save_preset = "Vorlage aktualisieren"
+show_less = "Weniger anzeigen"
+show_more = "Mehr anzeigen"
+
+[screenshot_canvas.bottom]
+copy = "Kopieren"
+drag_me = "Ziehen"
+pin = "Anheften"
+share = "Teilen"
+upload = "Link holen"
+
+[screenshot_canvas.crop]
+crop = "Zuschneiden"
+custom_ratio = "Eigenes Verhältnis"
+fill = "Füllfarbe"
+flatten = "Änderungen ins Bild übernehmen"
+flatten_hint = "(ins Bild übernommen)"
+flip_horizontal = "Horizontal spiegeln"
+freeform = "Frei"
+height = "Höhe:"
+image_size = "{width} × {height} px"
+image_size_label = "Bildgröße:"
+keeps_ratio = "Breite und Höhe behalten die Proportionen des Bildes."
+original_ratio = "Originalverhältnis"
+percent = "Prozent"
+pixels = "Pixel"
+resize = "Größe ändern"
+revert = "Zurück zum Original"
+rotate = "Drehen"
+snap_hint = "Halte Befehl ⌘, um das Einrasten zu deaktivieren."
+snap_to_edges = "An Kanten einrasten"
+square = "Quadrat"
+width = "Breite:"
+
+[screenshot_canvas.fill]
+auto = "Automatisch"
+black = "Schwarz"
+custom = "Eigene Farbe…"
+gray = "Grau"
+transparent = "Transparent"
+white = "Weiß"
+
+[screenshot_canvas.header]
+add_screenshot = "Bild hinzufügen"
+background = "Hintergrund hinzufügen (B)"
+crop_resize = "Zuschneiden & Größe ändern (K)"
+
+[screenshot_canvas.save]
+done_tooltip = "Fertig (⌘S)"
+failed = "Sichern fehlgeschlagen. Versuch es noch einmal."
+format_help = "Cap-Dateien bleiben bearbeitbar. Bilder nicht."
+format_image = "{format}-Bild"
+format_label = "Format:"
+project = "Cap-Datei (bearbeitbar)"
+redactions_detail = "Exportiere als Bild, um es mit festen Schwärzungen zu teilen."
+redactions_title = "Schwärzungen lassen sich in einer Cap-Datei rückgängig machen"
+save_as = "Exportieren…"
+save_as_tooltip = "Exportieren (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Immer im Vordergrund"
+auto_expand = "Leinwand passend vergrößern"
+auto_expand_help = "Anmerkungen über den Rand hinaus vergrößern die Leinwand."
+dock_icon = "Dock-Symbol anzeigen"
+remember_background = "Hintergrundbereich wieder öffnen"
+title = "Fenster"
+
+[screenshot_canvas.zoom]
+fit = "Einpassen"

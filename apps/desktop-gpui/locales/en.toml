@@ -1855,14 +1855,6 @@ pixelate = "Pixelate"
 stroke = { text = "Stroke", context = "Outline colour of a shape annotation." }
 transparent = "Transparent"
 
-[screenshot_editor.aspect]
-auto = { text = "Auto", context = "Aspect ratio follows the image. Shown in an 80px button." }
-classic = "Classic ⋅4:3"
-square = "Square ⋅1:1"
-tall = "Tall ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Wide ⋅16:9"
-
 [screenshot_editor.background]
 animated_gradient = "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it."
 blur_title = "Background Blur"
@@ -1901,24 +1893,13 @@ too_large = { text = "Image dimensions exceed maximum: {width}x{height}", contex
 upgrade_required = "This feature requires an upgraded plan"
 upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
-[screenshot_editor.header]
-aspect_ratio = "Aspect Ratio"
-copy = "Copy to Clipboard"
-crop_image = "Crop Image"
-more_actions = "More Actions"
-
 [screenshot_editor.layers]
 empty = "No layers yet"
 empty_hint = "Use the tools above to add annotations"
 reorder_hint = "Drag to reorder • Top = front"
 title = "Layers"
 
-[screenshot_editor.menu]
-delete = "Delete"
-open_folder = "Open Folder"
-
 [screenshot_editor.share]
-create_link = "Create shareable link"
 preparing = "Preparing upload"
 rendering = "Rendering screenshot"
 uploading = "Uploading screenshot"
@@ -4666,3 +4647,105 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+
+[screenshot_canvas.add]
+choose_file = "From a File…"
+move_bottom = "Move Below"
+move_image = "Move Added Image"
+move_left = "Move to the Left"
+move_right = "Move to the Right"
+move_top = "Move Above"
+place_bottom = "Add Below"
+place_left = "Add on the Left"
+place_right = "Add on the Right"
+place_top = "Add Above"
+take_screenshot = "New Screenshot"
+
+[screenshot_canvas.background]
+add_preset = "Save as Preset…"
+add_preset_tooltip = "Save as preset"
+alignment = "Alignment"
+auto_balance = "Auto-balance"
+blurred = "Blurred"
+corners = "Corners"
+default_preset = "Use for New Screenshots"
+delete = "Delete"
+delete_preset = "Delete preset"
+delete_preset_detail = "This can't be undone."
+delete_preset_title = { text = "Delete “{name}”?", context = "{name} is the name of a background preset." }
+inset = "Inset"
+none = "None"
+preset_default_name = "My preset"
+preset_name_prompt = "Name this preset"
+presets = "Presets…"
+ratio = "Ratio"
+save_preset = "Update Preset"
+show_less = "Show less"
+show_more = "Show more"
+
+[screenshot_canvas.bottom]
+copy = "Copy"
+drag_me = "Drag"
+pin = "Pin"
+share = "Share"
+upload = "Get Link"
+
+[screenshot_canvas.crop]
+crop = "Crop"
+custom_ratio = "Custom Ratio"
+fill = "Fill color"
+flatten = "Merge Edits into Image"
+flatten_hint = "(merged into the image)"
+flip_horizontal = "Flip Horizontal"
+freeform = "Freeform"
+height = "Height:"
+image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
+image_size_label = "Image size:"
+keeps_ratio = "Width and height keep the image's proportions."
+original_ratio = "Original Ratio"
+percent = "percent"
+pixels = "pixels"
+resize = "Resize"
+revert = "Back to Original"
+rotate = "Rotate"
+snap_hint = "Hold Command ⌘ to disable snapping."
+snap_to_edges = "Snap to edges"
+square = "Square"
+width = "Width:"
+
+[screenshot_canvas.fill]
+auto = "Auto"
+black = "Black"
+custom = "Custom Color…"
+gray = "Gray"
+transparent = "Transparent"
+white = "White"
+
+[screenshot_canvas.header]
+add_screenshot = "Add image"
+background = "Add background (B)"
+crop_resize = "Crop & Resize (K)"
+
+[screenshot_canvas.save]
+done_tooltip = "Done (⌘S)"
+failed = "Couldn't save. Try again."
+format_help = "Cap files stay editable. Images don't."
+format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
+format_label = "Format:"
+project = "Cap file (editable)"
+redactions_detail = "Export as an image to share it with the redactions locked in."
+redactions_title = "Redactions can be undone in a Cap file"
+save_as = "Export…"
+save_as_tooltip = "Export (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Always on top"
+auto_expand = "Grow the canvas to fit"
+auto_expand_help = "Annotations past the edge make the canvas bigger."
+dock_icon = "Show Dock icon"
+remember_background = "Reopen the background panel"
+title = "Window"
+
+[screenshot_canvas.zoom]
+fit = "Fit"

@@ -560,7 +560,7 @@ impl DeepLinkAction {
                 }
 
                 if crate::library::is_screenshot_bundle(&project_path) {
-                    cx.defer(move |cx| app_windows::open_screenshot_editor(project_path, cx));
+                    cx.defer(move |cx| app_windows::open_screenshot_editor_without_done(project_path, cx));
                     return Ok(());
                 }
 

@@ -1890,6 +1890,27 @@ mod mac {
         )
     }
 
+    /// The visible frame (menu bar and Dock excluded) of the screen the window
+    /// is on, in the same AppKit coordinates as [`window_frame`].
+    pub fn window_visible_frame(native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        use objc2::{msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+
+        // Raw messages: the typed `NSScreen` binding needs a feature that
+        // would pull in a second objc2-app-kit build.
+        let screen: *mut AnyObject = unsafe { msg_send![&*native.0, screen] };
+        if screen.is_null() {
+            return None;
+        }
+        let visible: NSRect = unsafe { msg_send![screen, visibleFrame] };
+        Some((
+            visible.origin.x,
+            visible.origin.y,
+            visible.size.width,
+            visible.size.height,
+        ))
+    }
+
     /// Counterpart of [`window_frame`]: `setFrame:display:` with the captured
     /// AppKit rect, no coordinate conversion. Same borrow rule as
     /// [`place_overlay_panel`] -- `setFrame:` synchronously re-enters gpui's
@@ -3769,6 +3790,9 @@ mod stub {
         (0., 0., 0., 0.)
     }
     pub fn set_window_frame(_native: &NativeWindow, _x: f64, _y: f64, _width: f64, _height: f64) {}
+    pub fn window_visible_frame(_native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
     pub fn order_front_native(_native: &NativeWindow) {}
     pub fn raise_panel_native(_native: &NativeWindow, _level: isize) {}
     pub fn frame_is_on_screen(_x: f64, _y: f64, _width: f64, _height: f64) -> bool {

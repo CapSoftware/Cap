@@ -106,6 +106,7 @@ mod recording;
 mod recordings_overlay;
 mod screenshot;
 mod screenshot_annotations;
+mod screenshot_canvas;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_export;
@@ -888,6 +889,9 @@ fn main() {
             && !target.is_empty()
         {
             match resolve_auto_screenshot_editor(&target) {
+                Some(path) if std::env::var_os("CAP_GPUI_AUTO_SCREENSHOT_EDITOR_NO_DONE").is_some() => {
+                    app_windows::open_screenshot_editor_without_done(path, cx)
+                }
                 Some(path) => app_windows::open_screenshot_editor(path, cx),
                 None => tracing::error!(
                     target,

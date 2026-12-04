@@ -53,11 +53,11 @@ use crate::theme::LocaleFont as _;
 use crate::theme::Theme;
 use crate::ui;
 
-/// `ShowCapWindow::ScreenshotEditor`: 1240x800, min 800x600, resizable.
+/// `ShowCapWindow::ScreenshotEditor`: 1240x800 when the image size is unknown; min 990x420.
 pub const SCREENSHOT_EDITOR_WIDTH: f32 = 1240.;
 pub const SCREENSHOT_EDITOR_HEIGHT: f32 = 800.;
-pub const SCREENSHOT_EDITOR_MIN_WIDTH: f32 = 800.;
-pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 600.;
+pub const SCREENSHOT_EDITOR_MIN_WIDTH: f32 = 990.;
+pub const SCREENSHOT_EDITOR_MIN_HEIGHT: f32 = 420.;
 
 /// `MAX_DIMENSION` (`screenshot_editor.rs:38` over there).
 const MAX_DIMENSION: u32 = 16_384;
@@ -67,7 +67,7 @@ const MAX_DIMENSION: u32 = 16_384;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(1000);
 
 /// `Header.tsx:112` -- `h-14`.
-const HEADER_HEIGHT: f32 = 56.;
+const HEADER_HEIGHT: f32 = 52.;
 /// `AnnotationConfig.tsx:44` -- `h-11`.
 const CONFIG_BAR_HEIGHT: f32 = 44.;
 /// `LayersPanel.tsx:203` -- `w-56`.
@@ -76,7 +76,7 @@ const LAYERS_PANEL_WIDTH: f32 = 224.;
 const PREVIEW_PADDING: f32 = 20.;
 /// `clampZoom` (`Preview.tsx:193`).
 const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 3.;
+const MAX_ZOOM: f32 = 8.;
 /// `DEFAULT_BACKGROUND_SHADOW` (`BackgroundSettingsPopover.tsx:29`).
 const DEFAULT_BACKGROUND_SHADOW: f32 = 73.6;
 /// `solid-toast`'s default duration.
@@ -127,22 +127,28 @@ pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
         return Some(original);
     }
     std::fs::read_dir(bundle).ok().and_then(|dir| {
-        dir.flatten()
-            .find(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("png"))
-            .map(|entry| entry.path())
+        dir.flatten().map(|entry| entry.path()).find(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && !crate::screenshot_canvas::output::is_canvas_file(path)
+        })
     })
 }
 
 /// Read `original.png` (or the first PNG in the bundle), the recording meta
 /// and the project config -- the disk half of `create_standalone_instance`.
 pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
+    load_source_with_inset(bundle, None)
+}
+
+/// [`load_source`], with the background inset taken from the caller instead
+/// of the saved config (an inset edit reloads before its debounced save).
+pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<LoadedSource, String> {
     let image_path = bundle_image_path(bundle)
         .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
 
     let image = image::open(&image_path).map_err(tr::screenshot_editor::error::open_image)?;
-    let (width, height) = (image.width(), image.height());
-    if width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(tr::screenshot_editor::error::too_large(width, height));
+    if image.width() > MAX_DIMENSION || image.height() > MAX_DIMENSION {
+        return Err(tr::screenshot_editor::error::too_large(image.width(), image.height()));
     }
 
     let meta =
@@ -153,7 +159,15 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
-    let config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
+    let image = crate::screenshot_canvas::apply_canvas(
+        bundle,
+        image,
+        inset.unwrap_or(config.background.inset),
+    )?;
+    let (width, height) = (image.width(), image.height());
 
     Ok(LoadedSource {
         rgba: image.to_rgba8().into_raw(),
@@ -521,7 +535,7 @@ impl BgTab {
 /// `activePopover` (`context.tsx:198-200`) -- the five styling popovers on the
 /// header's right-hand cluster. One at a time, by construction.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Popover {
+pub(crate) enum Popover {
     Background,
     Padding,
     Rounding,
@@ -550,17 +564,7 @@ impl Popover {
         }
     }
 
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Background => "icons/image.svg",
-            Self::Padding => "icons/padding.svg",
-            Self::Rounding => "icons/corners.svg",
-            Self::Shadow => "icons/shadow.svg",
-            Self::Border => "icons/square.svg",
-        }
-    }
-
-    fn tooltip(self) -> &'static str {
+    pub(crate) fn tooltip(self) -> &'static str {
         match self {
             Self::Background => tr::screenshot_editor::style::background(),
             Self::Padding => tr::screenshot_editor::style::padding(),
@@ -570,19 +574,7 @@ impl Popover {
         }
     }
 
-    /// The `kbd` chips on the trigger's tooltip -- and the bare key
-    /// `Editor.tsx:153-169` binds. `RoundingPopover` passes no `kbd`.
-    fn keys(self) -> &'static [&'static str] {
-        match self {
-            Self::Background => &["B"],
-            Self::Padding => &["P"],
-            Self::Rounding => &[],
-            Self::Shadow => &["H"],
-            Self::Border => &["E"],
-        }
-    }
-
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Background => "screenshot-popover-background",
             Self::Padding => "screenshot-popover-padding",
@@ -597,35 +589,29 @@ impl Popover {
 /// gpui has no `getBoundingClientRect`; each one writes its prepaint bounds
 /// into a shared cell, the way `ui::Slider` does with its track.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Anchor {
-    Aspect,
+pub(crate) enum Anchor {
     Background,
     Padding,
     Rounding,
     Shadow,
     Border,
-    More,
     CornerStyle,
 }
 
 impl Anchor {
-    const ALL: [Anchor; 8] = [
-        Anchor::Aspect,
+    const ALL: [Anchor; 6] = [
         Anchor::Background,
         Anchor::Padding,
         Anchor::Rounding,
         Anchor::Shadow,
         Anchor::Border,
-        Anchor::More,
         Anchor::CornerStyle,
     ];
 }
 
 /// The three `KSelect` / `KDropdownMenu` popups on the chrome.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MenuKind {
-    Aspect,
-    More,
+pub(crate) enum MenuKind {
     CornerStyle,
 }
 
@@ -649,7 +635,7 @@ const ADVANCED_SHADOW_FALLBACK: ShadowConfiguration = ShadowConfiguration {
 
 /// Every slider in the chrome, with the popovers' exact ranges.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum StyleSlider {
+pub(crate) enum StyleSlider {
     Blur,
     Padding,
     Rounding,
@@ -841,7 +827,7 @@ impl HexTarget {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-enum ExportDestination {
+pub(crate) enum ExportDestination {
     Clipboard,
     File,
     /// `CAP_GPUI_AUTO_SCREENSHOT_EXPORT=<path>`: the harness destination --
@@ -854,7 +840,7 @@ enum ExportDestination {
 /// tooltip reads. Copy and Save walk Rendering -> Encoding; only the share
 /// flow reaches Uploading.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ExportStatus {
+pub(crate) enum ExportStatus {
     Idle,
     Rendering,
     Encoding,
@@ -889,12 +875,12 @@ struct PanDrag {
 /// Recomputed each frame from last frame's prepaint, which is the same
 /// one-frame lag `createElementBounds` has on a resize.
 #[derive(Clone, Copy)]
-struct PreviewGeometry {
+pub(crate) struct PreviewGeometry {
     /// The letterboxed viewport, centred in the area.
-    size: (f32, f32),
-    fit_scale: f32,
-    scaled: (f32, f32),
-    content: (f32, f32),
+    pub(crate) size: (f32, f32),
+    pub(crate) fit_scale: f32,
+    pub(crate) scaled: (f32, f32),
+    pub(crate) content: (f32, f32),
 }
 
 /// `handleWheel`'s pan arm (`Preview.tsx:317-320`), in gpui's sign convention.
@@ -920,19 +906,19 @@ pub struct ScreenshotEditorWindow {
     pub(crate) theme: Theme,
     pub(crate) bundle: PathBuf,
     pretty_name: String,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     /// The live config, published to the render loop on every edit.
     pub(crate) project: ProjectConfiguration,
     /// `projectHistory` (`context.tsx:549-659`), reusing the video editor's.
     pub(crate) history: ProjectHistory,
-    revision: u64,
-    render_gate: RenderInputGate,
-    config_tx: Option<tokio::sync::watch::Sender<ConfigUpdate>>,
-    export_tx: Option<tokio::sync::mpsc::Sender<ExportRequest>>,
+    pub(crate) revision: u64,
+    pub(crate) render_gate: RenderInputGate,
+    pub(crate) config_tx: Option<tokio::sync::watch::Sender<ConfigUpdate>>,
+    pub(crate) export_tx: Option<tokio::sync::mpsc::Sender<ExportRequest>>,
     /// One export at a time: the copy/save buttons grey out while the GPU
     /// renders.
-    exporting: bool,
-    export_status: ExportStatus,
+    pub(crate) exporting: bool,
+    pub(crate) export_status: ExportStatus,
     /// The latest GPU frame, already BGRA in gpui's atlas format. `Preview.tsx`
     /// reads the preview canvas back to blur/pixelate mask regions
     /// (`:537-687`); the mask overlay resamples these same pixels.
@@ -943,7 +929,7 @@ pub struct ScreenshotEditorWindow {
     /// button gates on and the frame-space transform needs.
     pub(crate) image_size: Option<(u32, u32)>,
     /// `prevState` in the resize effect (`context.tsx:465-472`).
-    previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
+    pub(crate) previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
     /// `isRenderReady`: the skeleton stands in until the first frame lands.
     ready: bool,
     pending_save: Rc<RefCell<PendingConfigSave>>,
@@ -957,8 +943,8 @@ pub struct ScreenshotEditorWindow {
     layers_panel_open: bool,
     /// The crop dialog ([`crate::screenshot_crop`]). `None` means closed.
     pub(crate) crop: Option<crate::screenshot_crop::ScreenshotCropDialog>,
-    active_popover: Option<Popover>,
-    menu: Option<(MenuKind, ui::MenuState)>,
+    pub(crate) active_popover: Option<Popover>,
+    pub(crate) menu: Option<(MenuKind, ui::MenuState)>,
     anchors: HashMap<Anchor, BoundsCell>,
     bg_tab: BgTab,
     wallpaper_theme: usize,
@@ -975,10 +961,10 @@ pub struct ScreenshotEditorWindow {
     active_slider: Option<StyleSlider>,
 
     // -- Preview state -------------------------------------------------------
-    zoom: f32,
-    pan: (f32, f32),
-    preview_area: BoundsCell,
-    viewport: BoundsCell,
+    pub(crate) zoom: f32,
+    pub(crate) pan: (f32, f32),
+    pub(crate) preview_area: BoundsCell,
+    pub(crate) viewport: BoundsCell,
     panning: Option<PanDrag>,
     /// The one cached checkerboard tile the preview paints under everything.
     checker: Option<Arc<RenderImage>>,
@@ -987,6 +973,7 @@ pub struct ScreenshotEditorWindow {
     next_toast: u64,
     toast_tasks: HashMap<u64, gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
+    pub(crate) canvas: crate::screenshot_canvas::CanvasUi,
 }
 
 impl ScreenshotEditorWindow {
@@ -996,7 +983,20 @@ impl ScreenshotEditorWindow {
 
     pub fn new(bundle: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let close_bundle = bundle.clone();
-        window.on_window_should_close(cx, move |_window, cx| {
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // Edits save as the window closes ([`Self::close_saving_edits`]).
+            let saves = close_view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).closing_saves_edits());
+            if saves && let Some(handle) = window.window_handle().downcast::<Self>() {
+                cx.defer(move |cx| {
+                    handle
+                        .update(cx, |view, window, cx| view.close_saving_edits(window, cx))
+                        .ok();
+                });
+                return false;
+            }
             let bundle = close_bundle.clone();
             cx.defer(move |cx| crate::app_windows::screenshot_editor_closed(&bundle, cx));
             true
@@ -1073,6 +1073,7 @@ impl ScreenshotEditorWindow {
             next_toast: 0,
             toast_tasks: HashMap::new(),
             focus: cx.focus_handle(),
+            canvas: crate::screenshot_canvas::CanvasUi::new(),
         };
 
         for target in HexTarget::ALL {
@@ -1151,7 +1152,49 @@ impl ScreenshotEditorWindow {
         if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_CROP").is_ok_and(|value| value == "1") {
             self.open_crop_dialog(window, cx);
         }
+        self.canvas_loaded(window, cx);
         cx.notify();
+    }
+
+    fn renderer_restarted(
+        &mut self,
+        loaded: LoadedScreenshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let LoadedScreenshot {
+            image_size,
+            config_tx,
+            export_tx,
+            ..
+        } = loaded;
+        self.image_size = Some(image_size);
+        self.config_tx = Some(config_tx);
+        self.export_tx = Some(export_tx);
+        self.render_gate = RenderInputGate::published(&mut self.project);
+        self.schedule_save(window, cx);
+        if std::mem::take(&mut self.canvas.flatten_after_restart) {
+            self.flatten_annotations(window, cx);
+        }
+        if std::mem::take(&mut self.canvas.close_after_reload) {
+            self.close_saving_edits(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A new editor that already has its image: its first frame is drawn
+    /// with it, so the window opens complete.
+    pub(crate) fn prime_first_frame(
+        &mut self,
+        image: Arc<RenderImage>,
+        size: (u32, u32),
+        config: ProjectConfiguration,
+    ) {
+        self.project = config;
+        self.image_size = Some(size);
+        self.frame_size = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.frame = Some(image);
+        self.ready = true;
     }
 
     pub fn frame_arrived(
@@ -1206,7 +1249,7 @@ impl ScreenshotEditorWindow {
         let current = annotations::calculate_image_transform(
             (frame_size.0 as f64, frame_size.1 as f64),
             (image_size.0 as f64, image_size.1 as f64),
-            self.project.background.padding,
+            annotations::Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         );
@@ -1270,6 +1313,9 @@ impl ScreenshotEditorWindow {
     // -- History ---------------------------------------------------------------
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading {
+            return;
+        }
         self.end_slider(cx);
         self.finish_annotation_history_edit(window, cx);
         let Some(config) = self.history.undo().cloned() else {
@@ -1279,6 +1325,9 @@ impl ScreenshotEditorWindow {
     }
 
     fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading {
+            return;
+        }
         self.end_slider(cx);
         self.finish_annotation_history_edit(window, cx);
         let Some(config) = self.history.redo().cloned() else {
@@ -1308,6 +1357,7 @@ impl ScreenshotEditorWindow {
         self.publish();
         self.schedule_save(window, cx);
         self.refresh_mask_overlays(window, cx);
+        self.canvas_history_applied(window, cx);
         cx.notify();
     }
 
@@ -1354,7 +1404,7 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    fn toast_success(
+    pub(crate) fn toast_success(
         &mut self,
         message: impl Into<String>,
         window: &mut Window,
@@ -1371,7 +1421,7 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    fn toast_error(
+    pub(crate) fn toast_error(
         &mut self,
         message: impl Into<String>,
         window: &mut Window,
@@ -1403,11 +1453,11 @@ impl ScreenshotEditorWindow {
 
     // -- Styling ----------------------------------------------------------------
 
-    fn anchor(&self, anchor: Anchor) -> BoundsCell {
+    pub(crate) fn anchor(&self, anchor: Anchor) -> BoundsCell {
         self.anchors.get(&anchor).cloned().unwrap_or_default()
     }
 
-    fn track(&self, slider: StyleSlider) -> ui::SliderTrack {
+    pub(crate) fn track(&self, slider: StyleSlider) -> ui::SliderTrack {
         self.slider_tracks.get(&slider).cloned().unwrap_or_default()
     }
 
@@ -1437,7 +1487,24 @@ impl ScreenshotEditorWindow {
         self.edit_project(move |project| slider.apply(project, value), window, cx);
     }
 
-    fn begin_slider(
+    pub(crate) fn style_slider_value(&self, slider: StyleSlider) -> f32 {
+        slider.value(&self.project)
+    }
+
+    /// Set a style slider outright (a typed value), clamped to its range.
+    pub(crate) fn set_style_value(
+        &mut self,
+        slider: StyleSlider,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (min, max, _) = slider.range();
+        let value = value.clamp(min, max);
+        self.edit_project(move |project| slider.apply(project, value), window, cx);
+    }
+
+    pub(crate) fn begin_slider(
         &mut self,
         slider: StyleSlider,
         position: Point<Pixels>,
@@ -1488,7 +1555,7 @@ impl ScreenshotEditorWindow {
     /// picking a visible background with everything at zero would render as a
     /// bare screenshot, so the first pick also gives it padding, a corner
     /// radius and a shadow -- as one history entry.
-    fn ensure_padding_for_background(project: &mut ProjectConfiguration) {
+    pub(crate) fn ensure_padding_for_background(project: &mut ProjectConfiguration) {
         let background = &mut project.background;
         let padding_zero = background.padding == 0.;
         let rounding_zero = background.rounding == 0.;
@@ -1572,7 +1639,7 @@ impl ScreenshotEditorWindow {
         }));
     }
 
-    fn pick_background_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pick_background_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             #[cfg(target_os = "linux")]
             let picked = crate::platform::open_file_panel_async(
@@ -1757,7 +1824,7 @@ impl ScreenshotEditorWindow {
     /// `Preview.tsx:88-139`: letterbox the frame into the padded area, cap it
     /// at the frame's native size (no upscale past 100%), then place the
     /// content wrapper inside the centred viewport.
-    fn preview_geometry(&self) -> Option<PreviewGeometry> {
+    pub(crate) fn preview_geometry(&self) -> Option<PreviewGeometry> {
         let area = self.preview_area.get()?;
         let available_width = (f32::from(area.size.width) - PREVIEW_PADDING * 2.).max(0.);
         let available_height = (f32::from(area.size.height) - PREVIEW_PADDING * 2.).max(0.);
@@ -1793,20 +1860,20 @@ impl ScreenshotEditorWindow {
             fit_scale,
             scaled,
             content: (
-                (width - scaled.0) / 2. + self.pan.0,
+                (width - scaled.0) / 2. + self.pan.0 + self.canvas_slide_offset(),
                 (height - scaled.1) / 2. + self.pan.1,
             ),
         })
     }
 
-    fn clamp_zoom(zoom: f32) -> f32 {
+    pub(crate) fn clamp_zoom(zoom: f32) -> f32 {
         zoom.clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
     /// `zoomAtPoint` (`Preview.tsx:221-264`), with `bounds.x`/`bounds.y` zero
     /// because the preview's content bounds are always the whole frame here.
     /// `pointer` is relative to the viewport's top-left.
-    fn zoom_at_point(&mut self, pointer: (f32, f32), new_zoom: f32, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_at_point(&mut self, pointer: (f32, f32), new_zoom: f32, cx: &mut Context<Self>) {
         let Some(geometry) = self.preview_geometry() else {
             self.zoom = new_zoom;
             cx.notify();
@@ -1905,7 +1972,10 @@ impl ScreenshotEditorWindow {
         // The image surface hands the press to the annotation layer first; a
         // press it does not want falls through to the pan, which is what
         // `onBackgroundMouseDown` does over there.
-        if event.button == MouseButton::Left && self.annotation_mouse_down(event, window, cx) {
+        if event.button == MouseButton::Left
+            && !self.canvas_wants_pan(event)
+            && self.annotation_mouse_down(event, window, cx)
+        {
             // `onMouseDown={dismissActivePopover}` sits on the viewport itself
             // (`Preview.tsx:711`), so a press that draws still closes whatever
             // styling popover was open.
@@ -1959,7 +2029,7 @@ impl ScreenshotEditorWindow {
     /// the encoded bytes to their destination -- `exportImage`'s Copy and Save
     /// arms (`useScreenshotExport.ts:139-253`). The composite and the encode
     /// both run on the background executor.
-    fn export_image(
+    pub(crate) fn export_image(
         &mut self,
         destination: ExportDestination,
         window: &mut Window,
@@ -2042,6 +2112,7 @@ impl ScreenshotEditorWindow {
                                 .and_then(|image| crate::platform::write_clipboard_image(image, cx))
                             {
                                 Ok(()) => {
+                                    this.canvas.output.copy_succeeded = true;
                                     this.toast_success(
                                         tr::screenshot_editor::toast::copied(),
                                         window,
@@ -2106,9 +2177,10 @@ impl ScreenshotEditorWindow {
                 }
             }
 
-            this.update_in(cx, |this, _window, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.exporting = false;
                 this.export_status = ExportStatus::Idle;
+                this.canvas_export_settled(window, cx);
                 cx.notify();
             })
             .ok();
@@ -2181,7 +2253,7 @@ impl ScreenshotEditorWindow {
     /// untouched and toasts the error; the next attempt re-runs create-or-get,
     /// which also heals a sharing id deleted server-side by minting a fresh
     /// record.
-    fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
         }
@@ -2412,101 +2484,6 @@ impl ScreenshotEditorWindow {
 
     /// The header's Delete: confirm, remove the bundle, close this window --
     /// `Header.tsx`'s delete (`remove(path)` then close).
-    fn delete_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bundle = self.bundle.clone();
-        cx.spawn_in(window, async move |_this, cx| {
-            if !crate::platform::confirm_dialog(
-                "Cap",
-                tr::main::delete_screenshot_confirm(),
-                tr::common::yes(),
-                tr::common::no(),
-                false,
-            ) {
-                return;
-            }
-            let deleted = cx
-                .background_executor()
-                .spawn({
-                    let bundle = bundle.clone();
-                    async move { crate::library::delete_screenshot(&bundle) }
-                })
-                .await;
-            if let Err(error) = deleted {
-                tracing::error!(path = %bundle.display(), "deleting the screenshot failed: {error}");
-                return;
-            }
-            cx.update(|_, cx| crate::app_windows::close_screenshot_editor_after_delete(&bundle, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    // -- Aspect ratio -------------------------------------------------------
-
-    const ASPECT_OPTIONS: [Option<cap_project::AspectRatio>; 6] = [
-        None,
-        Some(cap_project::AspectRatio::Wide),
-        Some(cap_project::AspectRatio::Vertical),
-        Some(cap_project::AspectRatio::Square),
-        Some(cap_project::AspectRatio::Classic),
-        Some(cap_project::AspectRatio::Tall),
-    ];
-
-    fn aspect_option_label(value: &Option<cap_project::AspectRatio>) -> &'static str {
-        match value {
-            None => tr::screenshot_editor::aspect::auto(),
-            Some(cap_project::AspectRatio::Wide) => tr::screenshot_editor::aspect::wide(),
-            Some(cap_project::AspectRatio::Vertical) => tr::screenshot_editor::aspect::vertical(),
-            Some(cap_project::AspectRatio::Square) => tr::screenshot_editor::aspect::square(),
-            Some(cap_project::AspectRatio::Classic) => tr::screenshot_editor::aspect::classic(),
-            Some(cap_project::AspectRatio::Tall) => tr::screenshot_editor::aspect::tall(),
-        }
-    }
-
-    /// `KSelect.Value` (`AspectRatioSelect.tsx:78-88`) -- the trigger shows the
-    /// bare ratio, not the option's name.
-    fn aspect_label(&self) -> &'static str {
-        match &self.project.aspect_ratio {
-            None => tr::screenshot_editor::aspect::auto(),
-            Some(cap_project::AspectRatio::Wide) => "16:9",
-            Some(cap_project::AspectRatio::Vertical) => "9:16",
-            Some(cap_project::AspectRatio::Square) => "1:1",
-            Some(cap_project::AspectRatio::Classic) => "4:3",
-            Some(cap_project::AspectRatio::Tall) => "3:4",
-        }
-    }
-
-    fn aspect_menu_items(&self) -> Vec<ui::MenuItem> {
-        Self::ASPECT_OPTIONS
-            .iter()
-            .map(|value| {
-                ui::MenuItem::new(
-                    Self::aspect_option_label(value),
-                    aspect_eq(value, &self.project.aspect_ratio),
-                )
-            })
-            .collect()
-    }
-
-    fn choose_aspect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        let Some(next) = Self::ASPECT_OPTIONS.get(index) else {
-            return;
-        };
-        let next = next.clone();
-        self.edit_project(
-            move |project| {
-                if aspect_eq(&project.aspect_ratio, &next) {
-                    return false;
-                }
-                project.aspect_ratio = next;
-                true
-            },
-            window,
-            cx,
-        );
-    }
-
     const CORNER_STYLES: [CornerStyle; 2] = [CornerStyle::Squircle, CornerStyle::Rounded];
 
     fn corner_style_name(style: CornerStyle) -> &'static str {
@@ -2522,11 +2499,6 @@ impl ScreenshotEditorWindow {
 
     fn menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
-            MenuKind::Aspect => self.aspect_menu_items(),
-            MenuKind::More => vec![
-                ui::MenuItem::new(tr::screenshot_editor::menu::open_folder(), false),
-                ui::MenuItem::new(tr::screenshot_editor::menu::delete(), false),
-            ],
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
                 .map(|style| {
@@ -2544,16 +2516,6 @@ impl ScreenshotEditorWindow {
             return;
         };
         match kind {
-            MenuKind::Aspect => self.choose_aspect(index, window, cx),
-            MenuKind::More => {
-                self.menu = None;
-                match index {
-                    0 => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
-                    1 => self.delete_screenshot(window, cx),
-                    _ => {}
-                }
-                cx.notify();
-            }
             MenuKind::CornerStyle => {
                 self.menu = None;
                 let Some(style) = Self::CORNER_STYLES.get(index) else {
@@ -2593,12 +2555,7 @@ impl ScreenshotEditorWindow {
             .anchor(anchor)
             .get()
             .map(|bounds| {
-                let x = match kind {
-                    // `placement="bottom-end"` (`Header.tsx:168`).
-                    MenuKind::More => bounds.origin.x + bounds.size.width - px(200.),
-                    _ => bounds.origin.x,
-                };
-                gpui::point(x.max(px(8.)), bounds.origin.y + bounds.size.height + px(4.))
+                gpui::point(bounds.origin.x.max(px(8.)), bounds.origin.y + bounds.size.height + px(4.))
             })
             .unwrap_or_else(|| gpui::point(px(16.), px(HEADER_HEIGHT)));
         self.menu = Some((kind, ui::MenuState::new(origin, &items)));
@@ -2618,7 +2575,7 @@ impl ScreenshotEditorWindow {
         self.menu = None;
     }
 
-    fn toggle_popover(&mut self, popover: Popover, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_popover(&mut self, popover: Popover, window: &mut Window, cx: &mut Context<Self>) {
         self.active_popover = if self.active_popover == Some(popover) {
             None
         } else {
@@ -2658,6 +2615,10 @@ impl ScreenshotEditorWindow {
         }
         // Every one of the three listeners bails on a focused input first.
         if ui::text_input_has_focus(window, cx) {
+            return;
+        }
+        if self.crop.is_none() && self.canvas_key_down(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
 
@@ -2845,12 +2806,6 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let crop_enabled = self.image_size.is_some();
         let exporting = self.exporting;
-        let share_tooltip = match self.export_status {
-            ExportStatus::Rendering => tr::screenshot_editor::share::rendering(),
-            ExportStatus::Encoding => tr::screenshot_editor::share::preparing(),
-            ExportStatus::Uploading => tr::screenshot_editor::share::uploading(),
-            ExportStatus::Idle => tr::screenshot_editor::share::create_link(),
-        };
 
         let tools = div()
             .flex()
@@ -2859,70 +2814,33 @@ impl ScreenshotEditorWindow {
             .justify_center()
             .gap(px(8.))
             .child(
-                self.anchored(
-                    Anchor::Aspect,
-                    ui::EditorButton::plain(&theme, "screenshot-aspect")
-                        .width(px(80.))
-                        .left_icon("icons/layout.svg")
-                        .icon_size(px(16.))
-                        .label(self.aspect_label())
-                        .right_icon("icons/chevron-down.svg")
-                        .right_icon_end(true)
-                        .pressed(
-                            self.menu
-                                .as_ref()
-                                .is_some_and(|(kind, _)| *kind == MenuKind::Aspect),
-                        )
-                        .tooltip(&theme, tr::screenshot_editor::header::aspect_ratio())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_menu(MenuKind::Aspect, Anchor::Aspect, window, cx);
-                        })),
-                ),
-            )
-            .child(
                 ui::EditorButton::plain(&theme, "screenshot-crop")
                     .left_icon("icons/crop.svg")
                     .icon_size(px(16.))
                     .disabled(!crop_enabled)
-                    .tooltip(&theme, tr::screenshot_editor::header::crop_image())
+                    .pressed(self.canvas.crop.is_some())
+                    .tooltip(&theme, tr::screenshot_canvas::header::crop_resize())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.open_crop_dialog(window, cx);
+                        this.enter_crop_mode(window, cx);
                     })),
             )
+            .children(self.render_canvas_header_buttons(cx))
             .child(divider(&theme, 24.))
-            .child(self.render_annotation_tools(cx))
-            .child(divider(&theme, 24.))
-            .children(
-                [
-                    Popover::Background,
-                    Popover::Padding,
-                    Popover::Rounding,
-                    Popover::Shadow,
-                    Popover::Border,
-                ]
-                .map(|popover| {
-                    let button = ui::EditorButton::plain(&theme, popover.id())
-                        .left_icon(popover.icon())
-                        .icon_size(px(16.))
-                        .pressed(self.active_popover == Some(popover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_popover(popover, window, cx);
-                        }));
-                    // The `kbd` prop rides the tooltip, which
-                    // `ui::EditorButton` does not carry, so the wrapper the
-                    // popover anchors against owns it instead.
-                    self.anchored(
-                        popover.anchor(),
-                        kbd_tooltip(&theme, popover.tooltip(), popover.keys(), button),
-                    )
-                    .into_any_element()
-                }),
-            );
+            .child(self.render_annotation_tools(cx));
         #[cfg(not(target_os = "windows"))]
-        let tools = tools.absolute().top_0().left_0().size_full();
+        let tools = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::screenshot_canvas::anchored(
+                self.canvas.anchor(crate::screenshot_canvas::CanvasAnchor::Tools),
+                tools.occlude(),
+            ));
         #[cfg(target_os = "windows")]
         let tools = div()
             .id("screenshot-header-tools")
@@ -2957,6 +2875,9 @@ impl ScreenshotEditorWindow {
             } else {
                 theme.gray_1
             })
+            .when(!cfg!(target_os = "windows"), |header| {
+                header.child(crate::screenshot_canvas::window::title_drag_layer())
+            })
             // The inset traffic lights' spacer (`Header.tsx:115`).
             .when(!cfg!(target_os = "windows"), |header| {
                 header.child(div().flex().items_center().child(div().w(px(56.))))
@@ -2977,59 +2898,8 @@ impl ScreenshotEditorWindow {
                     .when(cfg!(target_os = "windows"), |actions| {
                         actions.h(px(32.)).flex_shrink_0().occlude()
                     })
-                    .child(divider(&theme, 24.))
-                    .child(
-                        ui::EditorButton::plain(&theme, "screenshot-copy")
-                            .left_icon("icons/copy.svg")
-                            .icon_size(px(16.))
-                            .disabled(exporting)
-                            .tooltip(&theme, tr::screenshot_editor::header::copy())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.export_image(ExportDestination::Clipboard, window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::EditorButton::plain(&theme, "screenshot-save")
-                            .left_icon("icons/save.svg")
-                            .icon_size(px(16.))
-                            .disabled(exporting)
-                            .tooltip(&theme, tr::common::save())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.export_image(ExportDestination::File, window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::EditorButton::plain(&theme, "screenshot-share")
-                            .left_icon("icons/link.svg")
-                            .icon_size(px(16.))
-                            .disabled(exporting)
-                            .tooltip(&theme, share_tooltip)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.share_screenshot(window, cx);
-                            })),
-                    )
-                    .child(
-                        self.anchored(
-                            Anchor::More,
-                            ui::EditorButton::plain(&theme, "screenshot-more")
-                                .left_icon("icons/more-horizontal.svg")
-                                .icon_size(px(16.))
-                                .disabled(exporting)
-                                .pressed(
-                                    self.menu
-                                        .as_ref()
-                                        .is_some_and(|(kind, _)| *kind == MenuKind::More),
-                                )
-                                .tooltip(&theme, tr::screenshot_editor::header::more_actions())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_menu(MenuKind::More, Anchor::More, window, cx);
-                                })),
-                        ),
-                    ),
+                    .when(!cfg!(target_os = "windows"), |actions| actions.occlude())
+                    .children(self.render_save_buttons(exporting, cx)),
             );
 
         #[cfg(target_os = "windows")]
@@ -3190,7 +3060,7 @@ impl ScreenshotEditorWindow {
 
     // -- Popovers ---------------------------------------------------------------
 
-    fn slider(
+    pub(crate) fn slider(
         &self,
         slider: StyleSlider,
         width: Option<Pixels>,
@@ -3228,7 +3098,7 @@ impl ScreenshotEditorWindow {
     /// carries, with the live value on the right -- gpui's tooltip is
     /// hover-driven only, so the readout is a label rather than a bubble
     /// (the same substitution `ui::Tooltip` documents).
-    fn slider_row(
+    pub(crate) fn slider_row(
         &self,
         label: &'static str,
         slider: StyleSlider,
@@ -4034,6 +3904,11 @@ impl ScreenshotEditorWindow {
         let top = anchor
             .map(|bounds| f32::from(bounds.origin.y + bounds.size.height) + 8.)
             .unwrap_or(HEADER_HEIGHT + 8.);
+        // A trigger in the lower half (the background panel's extras row)
+        // opens its popover above itself, so it stays in the window.
+        let above = anchor
+            .filter(|bounds| bounds.origin.y + bounds.size.height > viewport.height / 2.)
+            .map(|bounds| f32::from(viewport.height - bounds.origin.y) + 8.);
 
         let body = match popover {
             Popover::Background => self.render_background_popover(cx),
@@ -4067,7 +3942,10 @@ impl ScreenshotEditorWindow {
                         .occlude()
                         .absolute()
                         .left(px(left))
-                        .top(px(top))
+                        .map(|popover| match above {
+                            Some(bottom) => popover.bottom(px(bottom)),
+                            None => popover.top(px(top)),
+                        })
                         .w(px(width))
                         .overflow_hidden()
                         .rounded(px(12.))
@@ -4116,12 +3994,15 @@ impl ScreenshotEditorWindow {
         let viewport_cell = self.viewport.clone();
         let entity = cx.entity().downgrade();
         let zoom = self.zoom;
+        // Combined images and transparent expansions leave see-through
+        // canvas, which the frame shadow would grey out.
+        let canvas_gaps = self.canvas_has_transparent_gaps();
         let panning = self.panning.is_some();
         let image_rect = annotations::image_rect(
             (self.frame_size.0 as f64, self.frame_size.1 as f64),
             self.image_size
                 .map(|(width, height)| (width as f64, height as f64)),
-            self.project.background.padding,
+            annotations::Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
         );
@@ -4132,11 +4013,7 @@ impl ScreenshotEditorWindow {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .bg(crate::screenshot_canvas::canvas_color(&theme))
             .child(
                 div()
                     .id("screenshot-preview-area")
@@ -4165,12 +4042,7 @@ impl ScreenshotEditorWindow {
                                 }
                                 bounds
                             },
-                            move |_, bounds, window, _cx| {
-                                let Some(tile) = checker.clone() else {
-                                    return;
-                                };
-                                paint_checkerboard(window, bounds, tile);
-                            },
+                            |_, _, _, _| {},
                         )
                         .absolute()
                         .size_full(),
@@ -4230,7 +4102,7 @@ impl ScreenshotEditorWindow {
                                         // `imageShadow()` -- dropped past 100%,
                                         // where the picture is bigger than its
                                         // viewport and the shadow would smear.
-                                        .when(zoom <= 1., |this| {
+                                        .when(zoom <= 1. && !canvas_gaps, |this| {
                                             this.shadow(vec![
                                                 gpui::BoxShadow {
                                                     color: Theme::with_alpha(
@@ -4254,6 +4126,20 @@ impl ScreenshotEditorWindow {
                                                 },
                                             ])
                                         })
+                                        // The checkerboard shows only where
+                                        // the image itself is see-through.
+                                        .child(
+                                            canvas(
+                                                |_, _, _| {},
+                                                move |bounds, _, window, _cx| {
+                                                    if let Some(tile) = checker.clone() {
+                                                        paint_checkerboard(window, bounds, tile);
+                                                    }
+                                                },
+                                            )
+                                            .absolute()
+                                            .size_full(),
+                                        )
                                         .child(img(frame).size_full())
                                         .children(self.render_annotation_layer(
                                             geometry.scaled,
@@ -4272,12 +4158,13 @@ impl ScreenshotEditorWindow {
                                 .child(tr::screenshot_editor::loading_preview())
                                 .into_any_element(),
                         ),
-                    })
-                    .child(self.render_zoom_hud(cx)),
+                    }),
             )
     }
 
-    /// `Preview.tsx:476-500` -- `absolute left-4 bottom-4`.
+    /// `Preview.tsx:476-500` -- `absolute left-4 bottom-4`. Replaced by the
+    /// bottom bar's zoom menu; kept for the zoom slider it drew.
+    #[allow(dead_code)]
     fn render_zoom_hud(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
@@ -4542,6 +4429,7 @@ impl Render for ScreenshotEditorWindow {
         self.sync_annotation_inputs(window, cx);
         self.sync_crop_dialog_container(window);
         self.sync_crop_field_inputs(window, cx);
+        self.canvas_render_tick(window, cx);
         let theme = self.theme;
 
         let root = div()
@@ -4554,6 +4442,7 @@ impl Render for ScreenshotEditorWindow {
             // Key-up only matters to the crop dialog's held-arrow nudge.
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
                 this.crop_dialog_key_up(event, cx);
+                this.canvas_key_up(event, cx);
             }))
             .relative()
             .size_full()
@@ -4573,7 +4462,23 @@ impl Render for ScreenshotEditorWindow {
             return root.child(self.render_skeleton(window));
         }
 
-        root.child(self.render_header(window, cx))
+        let crop_mode = self.canvas.crop.is_some();
+        root.on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _window, cx| {
+                if this.canvas.file_drag != Some(event.event.position) {
+                    this.canvas.file_drag = Some(event.event.position);
+                    cx.notify();
+                }
+            },
+        ))
+        .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+            this.add_dropped_files(paths.paths(), window, cx);
+        }))
+        .child(if crop_mode {
+            self.render_crop_toolbar(window, cx)
+        } else {
+            self.render_header(window, cx).into_any_element()
+        })
             .child(
                 div()
                     .flex()
@@ -4582,15 +4487,28 @@ impl Render for ScreenshotEditorWindow {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when(self.layers_panel_open, |this| {
+                    .when(self.canvas.background_open && !crop_mode, |this| {
+                        this.child(self.render_background_panel(cx))
+                    })
+                    .when(!self.canvas.background_open && !crop_mode, |this| {
+                        this.children(self.render_closing_panel(cx))
+                    })
+                    .when(self.layers_panel_open && !crop_mode, |this| {
                         this.child(self.render_layers_panel(cx))
                     })
-                    .child(self.render_preview(cx)),
+                    .child(if crop_mode {
+                        self.render_crop_canvas(cx)
+                    } else {
+                        self.render_preview(cx).into_any_element()
+                    }),
             )
-            .children(self.render_annotation_config_bar(cx))
+            .children((!crop_mode).then(|| self.render_annotation_config_bar(cx)).flatten())
+            .child(self.render_bottom_bar(window, cx))
             .children(self.render_annotation_overlays(window, cx))
             .children(self.render_popover(window, cx))
             .children(self.render_menu(cx))
+            .children(self.render_canvas_overlays(cx))
+            .children(self.render_canvas_menu(cx))
             // The crop dialog is a modal over everything except the toasts
             // (`solid-toast` floats over Kobalte's dialog too).
             .children(self.render_crop_dialog_overlay(cx))
@@ -4850,12 +4768,12 @@ fn decode_preview_image(path: &Path) -> Option<Arc<RenderImage>> {
 /// edit that only touches annotations would otherwise re-render, read back and
 /// re-upload an identical full-resolution frame.
 #[derive(Default)]
-struct RenderInputGate {
+pub(crate) struct RenderInputGate {
     published: Option<Vec<u8>>,
 }
 
 impl RenderInputGate {
-    fn published(project: &mut ProjectConfiguration) -> Self {
+    pub(crate) fn published(project: &mut ProjectConfiguration) -> Self {
         Self {
             published: render_input_key(project),
         }
@@ -4893,17 +4811,30 @@ fn latest_frame<T>(frame: T, frames: &flume::Receiver<T>) -> T {
 
 /// Read the bundle, start the still renderer on tokio, pump frames back --
 /// `load_editor_project`'s shape, without the playback half.
+/// Starts reading and decoding the bundle's image straight away, so it runs
+/// while the editor window is still being built.
+pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedSource, String>> {
+    cx.background_executor().spawn(async move { load_source(&bundle) })
+}
+
+/// The decoded source to show as a new editor's first frame, when the
+/// still's render is that image itself.
+pub fn first_frame_source(source: &LoadedSource) -> Option<(Vec<u8>, (u32, u32))> {
+    renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
+}
+
+/// [`first_frame_source`] as a displayable image (BGRA, as frames are).
+pub fn first_frame_image(rgba: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    source_image(rgba, size.0, size.1)
+}
+
 pub fn load_screenshot_project(
-    bundle: PathBuf,
+    source: Result<LoadedSource, String>,
     handle: WindowHandle<ScreenshotEditorWindow>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let load_bundle = bundle.clone();
-        let source = cx
-            .background_executor()
-            .spawn(async move { load_source(&load_bundle) })
-            .await;
+        tracing::info!("screenshot editor source ready");
         let source = match source {
             Ok(source) => source,
             Err(message) => {
@@ -4913,95 +4844,200 @@ pub fn load_screenshot_project(
                 return;
             }
         };
-
-        let (config_tx, config_rx) = tokio::sync::watch::channel(ConfigUpdate {
-            revision: 0,
-            config: source.config.clone(),
-        });
-        let (export_tx, export_rx) = tokio::sync::mpsc::channel(1);
-        // Bounded and latest-wins like the video pump; stills only re-render
-        // on edits, so it never actually fills.
-        let (frame_tx, frame_rx) = flume::bounded(2);
-        let (setup_tx, setup_rx) = flume::bounded(1);
-
-        let image_size = (source.width, source.height);
-        if handle
-            .update(cx, |view, window, cx| {
-                view.set_loaded(
-                    source.pretty_name.clone(),
-                    LoadedScreenshot {
-                        config: source.config.clone(),
-                        image_size,
-                        config_tx,
-                        export_tx,
-                    },
-                    window,
-                    cx,
-                )
-            })
-            .is_err()
-        {
-            return;
-        }
-
-        cx.update(|cx| {
-            gpui_tokio::Tokio::spawn(
-                cx,
-                run_still_renderer(source, config_rx, export_rx, frame_tx, setup_tx),
-            )
-            .detach();
-        });
-
-        if let Ok(Err(message)) = setup_rx.recv_async().await {
-            handle
-                .update(cx, |view, _window, cx| view.set_error(message, cx))
-                .ok();
-            return;
-        }
-
-        while let Ok(frame) = frame_rx.recv_async().await {
-            let (frame, revision) = latest_frame(frame, &frame_rx);
-            let size = (frame.width, frame.height);
-            let image = cx
-                .background_executor()
-                .spawn(async move { crate::editor_window::frame_image(&frame) })
-                .await;
-            let Some(image) = image else {
-                tracing::warn!("a rendered screenshot frame could not be converted for display");
-                continue;
-            };
-            tracing::debug!(
-                revision,
-                width = size.0,
-                height = size.1,
-                "screenshot frame"
-            );
-            if handle
-                .update(cx, |view, window, cx| {
-                    view.frame_arrived(image, size, window, cx)
-                })
-                .is_err()
-            {
-                return;
-            }
-        }
+        run_renderer(source, handle, false, cx).await;
     })
     .detach();
 }
 
-/// `AspectRatio` derives no `PartialEq`; same discriminant comparison the
-/// video editor's `aspect_ratio_eq` uses.
-fn aspect_eq(a: &Option<cap_project::AspectRatio>, b: &Option<cap_project::AspectRatio>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => std::mem::discriminant(a) == std::mem::discriminant(b),
-        _ => false,
+/// Whether the still renders as the source image itself: no background,
+/// framing or annotations that would change a pixel or the frame's size.
+fn renders_as_source(config: &ProjectConfiguration) -> bool {
+    let background = &config.background;
+    config.aspect_ratio.is_none()
+        && config.annotations.is_empty()
+        && background.padding == 0.
+        && has_no_visible_background(&background.source)
+        && background.rounding == 0.
+        && background.inset == 0
+        && background.crop.is_none()
+        && background.shadow == 0.
+        && !background.border.as_ref().is_some_and(|border| border.enabled)
+        && !background.frame.as_ref().is_some_and(|frame| frame.is_active())
+        && !background.notch.as_ref().is_some_and(|notch| notch.enabled)
+}
+
+/// The decoded source as a displayable image (BGRA, as frames are).
+fn source_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
+}
+
+/// `restart` keeps the window's project and history (a canvas edit changed
+/// the pixels underneath); a newer start ends this one's frame pump.
+pub(crate) async fn run_renderer(
+    mut source: LoadedSource,
+    handle: WindowHandle<ScreenshotEditorWindow>,
+    restart: bool,
+    cx: &mut gpui::AsyncApp,
+) {
+    let Ok((generation, project, has_frame)) = handle.update(cx, |view, _window, _cx| {
+        view.canvas.renderer_generation += 1;
+        (view.canvas.renderer_generation, view.project.clone(), view.frame.is_some())
+    }) else {
+        return;
+    };
+    if restart {
+        source.config = project;
+    }
+
+    let (config_tx, config_rx) = tokio::sync::watch::channel(ConfigUpdate {
+        revision: 0,
+        config: source.config.clone(),
+    });
+    let (export_tx, export_rx) = tokio::sync::mpsc::channel(1);
+    // Bounded and latest-wins like the video pump; stills only re-render
+    // on edits, so it never actually fills.
+    let (frame_tx, frame_rx) = flume::bounded(2);
+    let (setup_tx, setup_rx) = flume::bounded(1);
+
+    let image_size = (source.width, source.height);
+    if handle
+        .update(cx, |view, window, cx| {
+            let loaded = LoadedScreenshot {
+                config: source.config.clone(),
+                image_size,
+                config_tx,
+                export_tx,
+            };
+            if restart {
+                view.renderer_restarted(loaded, window, cx);
+            } else {
+                view.set_loaded(source.pretty_name.clone(), loaded, window, cx);
+            }
+        })
+        .is_err()
+    {
+        return;
+    }
+
+    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
+        .then(|| (source.rgba.clone(), source.width, source.height));
+    cx.update(|cx| {
+        gpui_tokio::Tokio::spawn(
+            cx,
+            run_still_renderer(source, config_rx, export_rx, frame_tx, setup_tx),
+        )
+        .detach();
+    });
+
+    // The renderer's first frame takes a while (its pipelines are built per
+    // window). Where that frame is the source image itself, the decoded
+    // source shows first, so the editor appears with its final layout at
+    // once; the rendered frame then replaces it at the same size.
+    if let Some((rgba, width, height)) = placeholder {
+        let image = cx
+            .background_executor()
+            .spawn(async move { source_image(rgba, width, height) })
+            .await;
+        if let Some(image) = image {
+            handle
+                .update(cx, |view, window, cx| {
+                    if view.canvas.renderer_generation == generation && view.frame.is_none() {
+                        tracing::info!("screenshot editor showing the source while it renders");
+                        view.frame_arrived(image, (width, height), window, cx);
+                    } else {
+                        let _ = window.drop_image(image);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    if let Ok(Err(message)) = setup_rx.recv_async().await {
+        handle
+            .update(cx, |view, _window, cx| view.set_error(message, cx))
+            .ok();
+        return;
+    }
+
+    while let Ok(frame) = frame_rx.recv_async().await {
+        let (frame, revision) = latest_frame(frame, &frame_rx);
+        let size = (frame.width, frame.height);
+        let image = cx
+            .background_executor()
+            .spawn(async move { crate::editor_window::frame_image(&frame) })
+            .await;
+        let Some(image) = image else {
+            tracing::warn!("a rendered screenshot frame could not be converted for display");
+            continue;
+        };
+        tracing::debug!(
+            revision,
+            width = size.0,
+            height = size.1,
+            "screenshot frame"
+        );
+        let current = handle.update(cx, |view, window, cx| {
+            if view.canvas.renderer_generation != generation {
+                let _ = window.drop_image(image);
+                return false;
+            }
+            view.frame_arrived(image, size, window, cx);
+            true
+        });
+        if !matches!(current, Ok(true)) {
+            return;
+        }
     }
 }
 
+/// `AspectRatio` derives no `PartialEq`; same discriminant comparison the
+/// video editor's `aspect_ratio_eq` uses.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
+        // What a new capture saves (`screenshot.rs`): defaults, a clear
+        // background and no shadow.
+        let mut plain = ProjectConfiguration::default();
+        plain.background.source = BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
+        plain.background.shadow = 0.;
+        assert!(renders_as_source(&plain));
+
+        let styled: [fn(&mut ProjectConfiguration); 5] = [
+            |config| config.background.padding = 10.,
+            |config| config.background.rounding = 8.,
+            |config| config.background.shadow = 28.,
+            |config| config.aspect_ratio = Some(cap_project::AspectRatio::Wide),
+            |config| {
+                config.background.source = BackgroundSource::Color {
+                    value: [10, 20, 30],
+                    alpha: 255,
+                }
+            },
+        ];
+        for change in styled {
+            let mut config = plain.clone();
+            change(&mut config);
+            assert!(!renders_as_source(&config));
+        }
+    }
+
+    #[test]
+    fn the_source_placeholder_is_bgra_at_the_source_size() {
+        let image = source_image(vec![10, 20, 30, 255, 40, 50, 60, 128], 2, 1).unwrap();
+        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1)));
+        assert_eq!(image.as_bytes(0).unwrap(), &[30, 20, 10, 255, 60, 50, 40, 128]);
+        assert!(source_image(vec![0; 4], 2, 1).is_none());
+    }
 
     #[test]
     fn background_preview_jpeg_scaling_starts_above_the_size_boundary() {
@@ -5620,6 +5656,50 @@ mod tests {
                 assert!(editor.export_status == ExportStatus::Rendering);
             });
         }
+    }
+
+    /// At the default window width (990 pt for a 600 x 300 capture) the tool
+    /// row ends before Save as. Windows gives that width to its caption
+    /// buttons instead.
+    #[cfg(not(target_os = "windows"))]
+    #[gpui::test]
+    fn the_header_fits_at_the_default_width(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_canvas::CanvasAnchor;
+        use gpui::{AppContext as _, Render, size};
+
+        struct Shell(Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+
+        impl Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        cx.simulate_resize(size(px(990.), px(503.)));
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update(cx, |editor, _| editor.ready = true);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+
+        editor.read_with(cx, |editor, _| {
+            let save_as = editor.canvas.anchor(CanvasAnchor::SaveAs).get().expect("Save as is laid out");
+            let tools = editor.canvas.anchor(CanvasAnchor::Tools).get().expect("the tool row is laid out");
+            assert!(
+                tools.right() <= save_as.left(),
+                "the tools end at {:?}, past Save as at {:?}",
+                tools.right(),
+                save_as.left()
+            );
+            assert!(tools.left() >= px(72.), "the tools start under the traffic lights at {:?}", tools.left());
+        });
     }
 
     #[cfg(target_os = "linux")]

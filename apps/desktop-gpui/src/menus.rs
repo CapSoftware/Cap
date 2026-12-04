@@ -1036,6 +1036,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -1062,7 +1063,8 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
-        || meeting_dock;
+        || meeting_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
