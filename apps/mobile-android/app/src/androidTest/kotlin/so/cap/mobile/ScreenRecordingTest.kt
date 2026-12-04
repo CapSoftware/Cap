@@ -51,6 +51,7 @@ import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.ScreenRecordingStops
 
 @RunWith(AndroidJUnit4::class)
 class ScreenRecordingTest {
@@ -359,7 +360,8 @@ class ScreenRecordingTest {
         compose.waitUntil(WAIT_MILLIS) {
             app.services.recordingUploads.jobs
                 .firstOrNull { it.id !in existingJobs }
-                ?.recordedDuration != null
+                ?.recordedDuration
+                ?.let { it >= ScreenRecordingStops.MINIMUM_SECONDS } == true
         }
         val jobId =
             checkNotNull(
