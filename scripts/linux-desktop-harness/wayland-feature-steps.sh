@@ -91,7 +91,7 @@ pointer() { # pointer <command>: prints its one-line answer
     read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
   fi
   echo "$1" >&"${POINTER[1]}"
-  read -r -t 10 reply <&"${POINTER[0]}" && note "pointer: $reply"
+  read -r -t "${2:-10}" reply <&"${POINTER[0]}" && note "pointer: $reply"
 }
 
 # A desktop has a pointer from the start; headless GNOME has none until one
@@ -206,6 +206,15 @@ if want timer && [[ $kde == no ]]; then
   pointer "click-at 993 556"
   sleep 1
   result timer_control_click "$(grep -c 'target window clicked' "$out/target-control.log")"
+  # Control: a plain GTK window over it with an empty input region; does the
+  # desktop send the click through?
+  GDK_BACKEND=wayland gjs -m "$here/passthrough-window.js" >"$out/passthrough.log" 2>&1 &
+  passthrough=$!
+  sleep 3
+  pointer "click-at 733 560"
+  sleep 1
+  result passthrough_control_click "$(grep -c 'target window clicked' "$out/target-control.log") (region: $(grep -c 'emptied' "$out/passthrough.log"))"
+  kill "$passthrough" 2>/dev/null
   kill "$target" 2>/dev/null
   sleep 1
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-window.log" 2>&1 &
@@ -298,7 +307,7 @@ PY
   if wait_log "scrolling capture region chosen" 40; then
     sleep 3
     reference "$out/shots/scroll-running.png"
-    pointer "scroll $((wx + ww / 2)) $((wy + 280)) 40 450"
+    pointer "scroll $((wx + ww / 2)) $((wy + 280)) 40 450" 30
     if wait_log "screenshot captured\|screenshot saved" 60; then
       sleep 1
       stitched=$(captured_png)
