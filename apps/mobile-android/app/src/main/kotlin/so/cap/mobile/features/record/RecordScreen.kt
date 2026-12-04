@@ -118,8 +118,11 @@ fun RecordScreen(
             value = settings.recordingDefaults()
         }
     val defaults = loadedDefaults ?: return
-    val countdown = remember(scope) { RecordingCountdown(scope) }
-    DisposableEffect(countdown) { onDispose { countdown.cancel() } }
+    val countdownJob = remember { SupervisorJob() }
+    val countdown = remember(countdownJob) {
+        RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
+    }
+    DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
     val model =
         remember(defaults) {
             RecordModel(
