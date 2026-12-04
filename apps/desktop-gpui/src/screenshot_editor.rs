@@ -2829,7 +2829,6 @@ impl ScreenshotEditorWindow {
             ))
             .child(divider(&theme, 16.))
             .child(self.render_tool_group(cx))
-            .children(self.render_tool_controls(cx))
     }
 
     /// `Header.tsx:109-216`.
@@ -3123,6 +3122,16 @@ impl ScreenshotEditorWindow {
             )
     }
 
+    /// Where the content area starts: under the header and, when shown, the
+    /// properties row.
+    fn chrome_top(&self) -> f32 {
+        if self.properties_row_visible() {
+            HEADER_HEIGHT + crate::screenshot_annotations::PROPERTIES_ROW_HEIGHT
+        } else {
+            HEADER_HEIGHT
+        }
+    }
+
     /// `AnnotationConfig.tsx:38-168` -- Phase 1 draws the bar and its Done
     /// button; the per-type controls come with the engine.
     fn render_annotation_config_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3137,7 +3146,7 @@ impl ScreenshotEditorWindow {
                 // also land on the annotation underneath it.
                 .occlude()
                 .absolute()
-                .top(px(HEADER_HEIGHT))
+                .top(px(self.chrome_top()))
                 .left(px(if self.layers_panel_open {
                     LAYERS_PANEL_WIDTH
                 } else {
@@ -4570,6 +4579,7 @@ impl Render for ScreenshotEditorWindow {
         }
 
         root.child(self.render_header(window, cx))
+            .children(self.render_properties_row(cx))
             .child(
                 div()
                     .flex()

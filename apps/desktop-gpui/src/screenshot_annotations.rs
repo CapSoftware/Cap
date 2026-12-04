@@ -1357,6 +1357,7 @@ pub struct AnnotationState {
 
 #[path = "screenshot_annotations/tool_bar.rs"]
 mod tool_bar;
+pub(crate) use tool_bar::PROPERTIES_ROW_HEIGHT;
 
 /// One paint of the layer, copied out of the window so the closure owns it.
 /// Cloning the list is the cost of a `'static` paint closure; a screenshot
@@ -6013,6 +6014,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod history_interruption {
         use super::*;
+
+        const HEADER_HEIGHT_FOR_TESTS: f32 = 52.;
         use crate::editor_edits::ProjectHistory;
         use gpui::{Render, point, size};
 
@@ -6471,6 +6474,41 @@ mod tests {
             assert!(shift_down(cx));
             cx.simulate_modifiers_change(gpui::Modifiers::default());
             assert!(!shift_down(cx));
+        }
+
+        #[gpui::test]
+        fn the_properties_row_fits_the_narrowest_editor(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update(cx, |editor, _| editor.ready = true);
+            let width = crate::screenshot_editor::SCREENSHOT_EDITOR_MIN_WIDTH;
+            cx.simulate_resize(size(px(width), px(600.)));
+            for tool in Tool::ALL {
+                editor.update(cx, |editor, cx| editor.select_tool(tool, cx));
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                editor.read_with(cx, |editor, _| {
+                    for control in crate::screenshot_tools::controls(tool) {
+                        let Some(bounds) = editor
+                            .annotation_state
+                            .tool_anchors
+                            .get(control)
+                            .and_then(|cell| cell.get())
+                        else {
+                            continue;
+                        };
+                        assert!(
+                            bounds.origin.y >= px(HEADER_HEIGHT_FOR_TESTS),
+                            "{tool:?} {control:?} sits in the row, not the header: {bounds:?}"
+                        );
+                        assert!(
+                            bounds.origin.x + bounds.size.width <= px(width - 16.),
+                            "{tool:?} {control:?} {bounds:?}"
+                        );
+                    }
+                });
+            }
         }
     }
 }
