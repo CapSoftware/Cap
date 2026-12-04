@@ -245,7 +245,8 @@ export const ShareVideo = forwardRef<
 			(!captionsInitiallyOff || captionContext.captionFetchesReady);
 		const { data: transcriptContent, error: transcriptError } = useTranscript(
 			data.id,
-			shouldFetchTranscript ? data.transcriptionStatus : undefined,
+			data.transcriptionStatus,
+			{ enabled: shouldFetchTranscript },
 		);
 
 		// Captions straight from the in-progress live transcript, so the player

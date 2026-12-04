@@ -7,8 +7,12 @@ const playerCalls = vi.hoisted(() => ({
 	cap: [] as Array<string | undefined>,
 	hls: [] as Array<string | undefined>,
 }));
-const transcriptStatuses = vi.hoisted(
-	() => [] as Array<string | null | undefined>,
+const transcriptCalls = vi.hoisted(
+	() =>
+		[] as Array<{
+			status: string | null | undefined;
+			enabled: boolean | undefined;
+		}>,
 );
 const captionState = vi.hoisted(() => ({
 	captionFetchesReady: false,
@@ -42,8 +46,15 @@ vi.mock("next/dynamic", () =>
 );
 
 vi.mock("hooks/use-transcript", () => ({
-	useTranscript: (_videoId: string, transcriptionStatus?: string | null) => {
-		transcriptStatuses.push(transcriptionStatus);
+	useTranscript: (
+		_videoId: string,
+		transcriptionStatus?: string | null,
+		options?: { enabled?: boolean },
+	) => {
+		transcriptCalls.push({
+			status: transcriptionStatus,
+			enabled: options?.enabled,
+		});
 		return { data: null, error: null };
 	},
 }));
@@ -114,7 +125,7 @@ async function render(props: ShareVideoProps) {
 beforeEach(() => {
 	playerCalls.cap.length = 0;
 	playerCalls.hls.length = 0;
-	transcriptStatuses.length = 0;
+	transcriptCalls.length = 0;
 	captionState.captionFetchesReady = false;
 });
 
@@ -149,7 +160,7 @@ describe("share video caption startup", () => {
 	it("fetches the transcript immediately when captions start visible", async () => {
 		await render(props({ transcriptionStatus: "COMPLETE" }));
 
-		expect(transcriptStatuses).toEqual(["COMPLETE"]);
+		expect(transcriptCalls).toEqual([{ status: "COMPLETE", enabled: true }]);
 	});
 
 	it("defers the player transcript when captions start off", async () => {
@@ -158,7 +169,7 @@ describe("share video caption startup", () => {
 			captionsInitiallyOff: true,
 		});
 
-		expect(transcriptStatuses).toEqual([undefined]);
+		expect(transcriptCalls).toEqual([{ status: "COMPLETE", enabled: false }]);
 	});
 
 	it("fetches the player transcript once deferred caption fetches are ready", async () => {
@@ -168,7 +179,7 @@ describe("share video caption startup", () => {
 			captionsInitiallyOff: true,
 		});
 
-		expect(transcriptStatuses).toEqual(["COMPLETE"]);
+		expect(transcriptCalls).toEqual([{ status: "COMPLETE", enabled: true }]);
 	});
 
 	it("does not fetch a player transcript when captions are disabled", async () => {
@@ -178,6 +189,6 @@ describe("share video caption startup", () => {
 			areCaptionsDisabled: true,
 		});
 
-		expect(transcriptStatuses).toEqual([undefined]);
+		expect(transcriptCalls).toEqual([{ status: "COMPLETE", enabled: false }]);
 	});
 });
