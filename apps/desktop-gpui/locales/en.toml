@@ -4687,7 +4687,7 @@ desktop = "Desktop"
 location = "Save to"
 
 [screenshot_output.file_name]
-ask = "Name each screenshot when it saves"
+ask = "Name each screenshot as you take it"
 customize = "Customize…"
 format = "File name"
 hint = "Type text and drag in the parts you want."

@@ -4685,7 +4685,7 @@ desktop = "Bureau"
 location = "Enregistrer dans"
 
 [screenshot_output.file_name]
-ask = "Nommer chaque capture à l'enregistrement"
+ask = "Nommer chaque capture juste après la prise"
 customize = "Personnaliser…"
 format = "Nom de fichier"
 hint = "Saisissez du texte et faites glisser les éléments voulus."

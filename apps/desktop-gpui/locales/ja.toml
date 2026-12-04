@@ -4685,7 +4685,7 @@ desktop = "デスクトップ"
 location = "保存先"
 
 [screenshot_output.file_name]
-ask = "保存時に毎回名前を付ける"
+ask = "撮影するたびに名前を付ける"
 customize = "カスタマイズ…"
 format = "ファイル名"
 hint = "テキストを入力し、使いたい要素をドラッグします。"

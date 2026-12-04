@@ -4685,7 +4685,7 @@ desktop = "Schreibtisch"
 location = "Sichern in"
 
 [screenshot_output.file_name]
-ask = "Jeden Screenshot beim Sichern benennen"
+ask = "Jeden Screenshot direkt nach der Aufnahme benennen"
 customize = "Anpassen…"
 format = "Dateiname"
 hint = "Geben Sie Text ein und ziehen Sie die gewünschten Teile hinein."

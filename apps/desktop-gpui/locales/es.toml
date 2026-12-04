@@ -4685,7 +4685,7 @@ desktop = "Escritorio"
 location = "Guardar en"
 
 [screenshot_output.file_name]
-ask = "Poner nombre a cada captura al guardarla"
+ask = "Poner nombre a cada captura al hacerla"
 customize = "Personalizar…"
 format = "Nombre de archivo"
 hint = "Escribe texto y arrastra las partes que quieras."

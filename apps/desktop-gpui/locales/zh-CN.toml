@@ -4685,7 +4685,7 @@ desktop = "桌面"
 location = "保存到"
 
 [screenshot_output.file_name]
-ask = "保存时为每张截图命名"
+ask = "每次截图后立即命名"
 customize = "自定义…"
 format = "文件名"
 hint = "输入文字，并拖入需要的部分。"
