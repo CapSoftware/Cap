@@ -20,6 +20,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import okhttp3.OkHttpClient
 import so.cap.kit.AuthCallback
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
 import so.cap.mobile.app.RecordingCoordinator
@@ -158,7 +160,17 @@ class MainActivity : ComponentActivity() {
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
             ) {
-                CapTheme {
+                val appearance by
+                    services.settings.appearance.collectAsState(initial = Appearance.System)
+                val systemDark = isSystemInDarkTheme()
+                CapTheme(
+                    darkTheme =
+                        when (appearance) {
+                            Appearance.System -> systemDark
+                            Appearance.Light -> false
+                            Appearance.Dark -> true
+                        }
+                ) {
                     PictureInPictureParamsEffect(pictureInPicture)
                     OrientationPolicy(this)
                     Box(Modifier.fillMaxSize()) {
@@ -173,6 +185,7 @@ class MainActivity : ComponentActivity() {
                             services.screenshotProjects,
                             services.media,
                             services.capture,
+                            services.settings,
                             ::signInWith,
                         )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
@@ -280,6 +293,7 @@ private fun Root(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     capture: CapturePreferences,
+    settings: so.cap.mobile.app.SettingsPreferences,
     onProvider: (String) -> Unit,
 ) {
     val phase by model.phase.collectAsState()
@@ -305,6 +319,7 @@ private fun Root(
                             shareLink = model.pendingShareLink,
                             onShareLinkOpened = { model.pendingShareLink = null },
                             version = version,
+                            settings = settings,
                             signingOut = model.isSigningOut,
                             onSignOut = { model.signOut() },
                             studioProjects = studioProjects,
