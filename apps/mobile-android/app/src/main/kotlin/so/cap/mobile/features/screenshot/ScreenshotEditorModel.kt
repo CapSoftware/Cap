@@ -318,8 +318,8 @@ class ScreenshotEditorModel(
         val startDistance = distance(point.x, point.y, annotation.x, annotation.y)
         val endDistance = distance(point.x, point.y, endX, endY)
         return when {
-            endDistance <= slop && endDistance <= startDistance -> ArrowEnd.END
-            startDistance <= slop -> ArrowEnd.START
+            endDistance <= slop * slop && endDistance <= startDistance -> ArrowEnd.END
+            startDistance <= slop * slop -> ArrowEnd.START
             else -> null
         }
     }

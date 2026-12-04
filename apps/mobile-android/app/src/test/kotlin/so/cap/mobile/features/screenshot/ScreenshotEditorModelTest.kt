@@ -265,6 +265,22 @@ class ScreenshotEditorModelTest {
     }
 
     @Test
+    fun anArrowHandleCatchesAPressInsideItsVisibleReach() {
+        model.choose(ScreenshotEditorModel.Tool.ARROW)
+        stroke(AnnotationPoint(100.0, 100.0), AnnotationPoint(300.0, 250.0))
+
+        model.press(AnnotationPoint(308.0, 250.0), SLOP)
+        model.drag(AnnotationPoint(328.0, 260.0))
+        model.release()
+
+        val arrow = model.project.annotations.single()
+        assertEquals(100.0, arrow.x, 0.0)
+        assertEquals(100.0, arrow.y, 0.0)
+        assertEquals(228.0, arrow.width, 0.0)
+        assertEquals(160.0, arrow.height, 0.0)
+    }
+
+    @Test
     fun draggingInsideASelectedArrowMovesIt() {
         model.choose(ScreenshotEditorModel.Tool.ARROW)
         stroke(AnnotationPoint(100.0, 100.0), AnnotationPoint(300.0, 250.0))
