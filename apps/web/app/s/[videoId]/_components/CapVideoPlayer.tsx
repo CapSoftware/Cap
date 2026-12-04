@@ -27,6 +27,7 @@ import {
 	isSignedMediaUrl,
 	type PlaybackSnapshot,
 	playbackRefreshDueAt,
+	restorePlaybackOnLoad,
 	signedUrlRefreshDueAt,
 	sourceMayHaveExpired,
 	trackPlaybackIntent,
@@ -165,6 +166,9 @@ interface Props {
 }
 
 const FRAME_COVER_LEAD_MS = 100;
+const MEDIA_ERR_ABORTED = 1;
+const MEDIA_ERR_NETWORK = 2;
+const IOS_DECODE_CHECK_SECONDS = 1.5;
 
 function isUnprobedRouteSource(
 	source: ResolvedPlaybackSource | null | undefined,
@@ -270,6 +274,9 @@ export function CapVideoPlayer({
 	const signedSourceRefreshes = useRef(createSourceRefreshBudget());
 	const sourceObtainedAt = useRef(Date.now());
 	const heldTime = useRef<(() => void) | null>(null);
+	const iosLevelPatchAttempted = useRef(false);
+	const iosLevelPatchController = useRef<AbortController | null>(null);
+	const cancelIosPlaybackRestore = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		const checkMobile = () => {
@@ -367,65 +374,26 @@ export function CapVideoPlayer({
 		playbackToRestore.current = null;
 		releaseHeldTime(heldTime);
 		signedSourceRefreshes.current = createSourceRefreshBudget();
+		iosLevelPatchAttempted.current = false;
+		iosLevelPatchController.current?.abort();
+		iosLevelPatchController.current = null;
+		cancelIosPlaybackRestore.current?.();
+		cancelIosPlaybackRestore.current = null;
 		setIsRefreshingInitialPlaybackSource(false);
 	}, [videoSrc, rawFallbackSrc]);
 
 	useEffect(() => {
-		const resolvedUrl = resolvedSrc.data?.url;
-		const resolvedType = resolvedSrc.data?.type;
+		void resolvedSrc.data?.url;
+		void resolvedSrc.data?.type;
 		sourceObtainedAt.current = Date.now();
-
+		iosLevelPatchController.current?.abort();
+		iosLevelPatchController.current = null;
+		cancelIosPlaybackRestore.current?.();
+		cancelIosPlaybackRestore.current = null;
 		setIosLevelPatchedUrl((previous) => {
 			if (previous) URL.revokeObjectURL(previous);
 			return null;
 		});
-
-		if (!resolvedUrl || resolvedType !== "mp4") {
-			return;
-		}
-
-		if (
-			typeof window === "undefined" ||
-			!isIosSafari(window.navigator?.userAgent)
-		) {
-			return;
-		}
-
-		const controller = new AbortController();
-		let cancelled = false;
-		let createdUrl: string | null = null;
-
-		(async () => {
-			const probe = await probeAvcFromUrl(resolvedUrl, {
-				signal: controller.signal,
-			});
-
-			if (cancelled) return;
-			if (!shouldPatchAvcLevelForIos(probe)) return;
-
-			const patched = await createLevelPatchedMp4ObjectUrl(resolvedUrl, {
-				signal: controller.signal,
-			});
-
-			if (cancelled || !patched) {
-				if (patched) URL.revokeObjectURL(patched.objectUrl);
-				return;
-			}
-
-			if (!patched.patched) {
-				URL.revokeObjectURL(patched.objectUrl);
-				return;
-			}
-
-			createdUrl = patched.objectUrl;
-			setIosLevelPatchedUrl(patched.objectUrl);
-		})();
-
-		return () => {
-			cancelled = true;
-			controller.abort();
-			if (createdUrl) URL.revokeObjectURL(createdUrl);
-		};
 	}, [resolvedSrc.data?.url, resolvedSrc.data?.type]);
 
 	const currentSourceUrl = resolvedSrc.data?.url;
@@ -511,6 +479,8 @@ export function CapVideoPlayer({
 	useEffect(() => {
 		return () => {
 			releaseHeldTime(heldTime);
+			iosLevelPatchController.current?.abort();
+			cancelIosPlaybackRestore.current?.();
 			setIosLevelPatchedUrl((previous) => {
 				if (previous) URL.revokeObjectURL(previous);
 				return null;
@@ -740,8 +710,86 @@ export function CapVideoPlayer({
 			setHasError(true);
 		};
 
+		// Older web recordings label 1080p as AVC level 6.2, which iOS refuses
+		// to decode. Only a source that fails on iOS is checked, and the patched
+		// copy is streamed under a size cap rather than buffered whole.
+		const attemptIosLevelPatch = (onNotPatched: () => void) => {
+			const sourceUrl = resolvedSrc.data?.url;
+			if (
+				!sourceUrl ||
+				resolvedSrc.data?.type !== "mp4" ||
+				iosLevelPatchAttempted.current ||
+				video.currentSrc.startsWith("blob:") ||
+				typeof window === "undefined" ||
+				!isIosSafari(window.navigator?.userAgent)
+			) {
+				return false;
+			}
+
+			iosLevelPatchAttempted.current = true;
+			const controller = new AbortController();
+			iosLevelPatchController.current = controller;
+
+			const giveUp = () => {
+				if (controller.signal.aborted) return;
+				if (iosLevelPatchController.current === controller) {
+					iosLevelPatchController.current = null;
+				}
+				onNotPatched();
+			};
+
+			void (async () => {
+				try {
+					const probe = await probeAvcFromUrl(sourceUrl, {
+						signal: controller.signal,
+					});
+					if (controller.signal.aborted) return;
+					if (!shouldPatchAvcLevelForIos(probe)) {
+						giveUp();
+						return;
+					}
+
+					const patched = await createLevelPatchedMp4ObjectUrl(sourceUrl, {
+						probe,
+						signal: controller.signal,
+					});
+					if (controller.signal.aborted) {
+						if (patched) URL.revokeObjectURL(patched.objectUrl);
+						return;
+					}
+					if (!patched?.patched) {
+						if (patched) URL.revokeObjectURL(patched.objectUrl);
+						giveUp();
+						return;
+					}
+
+					if (iosLevelPatchController.current === controller) {
+						iosLevelPatchController.current = null;
+					}
+					cancelIosPlaybackRestore.current?.();
+					cancelIosPlaybackRestore.current = restorePlaybackOnLoad(
+						video,
+						capturePlayback(video, playbackIntent.isPlaying()),
+					);
+					setIosLevelPatchedUrl(patched.objectUrl);
+				} catch {
+					giveUp();
+				}
+			})();
+
+			return true;
+		};
+
 		const handleError = () => {
 			if (initialPlaybackSourceRetryPending.current) return;
+			// A network failure is never the AVC level, so it skips the check.
+			const code = video.error?.code;
+			if (
+				code !== MEDIA_ERR_ABORTED &&
+				code !== MEDIA_ERR_NETWORK &&
+				attemptIosLevelPatch(continueErrorFallback)
+			)
+				return;
 			continueErrorFallback();
 		};
 
@@ -814,6 +862,40 @@ export function CapVideoPlayer({
 			if (restore?.loadStarted) restore.wasPlaying = false;
 		};
 
+		// iOS can play the audio of a level it won't decode without reporting an
+		// error, so a source that plays a while without a decoded frame is
+		// checked too.
+		let iosDecodeCheckFrom: number | null = null;
+		let iosDecodeChecked = false;
+		const checkIosDecode = () => {
+			if (
+				iosDecodeChecked ||
+				iosLevelPatchAttempted.current ||
+				video.paused ||
+				video.seeking ||
+				typeof video.getVideoPlaybackQuality !== "function" ||
+				typeof window === "undefined" ||
+				!isIosSafari(window.navigator?.userAgent)
+			)
+				return;
+			if (iosDecodeCheckFrom === null) {
+				iosDecodeCheckFrom = video.currentTime;
+				return;
+			}
+			if (video.currentTime - iosDecodeCheckFrom < IOS_DECODE_CHECK_SECONDS)
+				return;
+			iosDecodeChecked = true;
+			const quality = video.getVideoPlaybackQuality();
+			const decodedFrames =
+				quality.totalVideoFrames -
+				quality.droppedVideoFrames -
+				(quality.corruptedVideoFrames ?? 0);
+			if (decodedFrames <= 0) attemptIosLevelPatch(() => undefined);
+		};
+		const handleIosDecodeSeeking = () => {
+			if (!iosDecodeChecked) iosDecodeCheckFrom = null;
+		};
+
 		video.addEventListener("loadeddata", handleLoadedData);
 		video.addEventListener("canplay", handleCanPlay);
 		video.addEventListener("loadedmetadata", handleLoadedMetadataWithTracks);
@@ -822,6 +904,8 @@ export function CapVideoPlayer({
 		video.addEventListener("error", handleError as EventListener);
 		video.addEventListener("loadstart", handleRestoreLoadStart);
 		video.addEventListener("pause", handleRestorePause);
+		video.addEventListener("timeupdate", checkIosDecode);
+		video.addEventListener("seeking", handleIosDecodeSeeking);
 
 		if (video.readyState === 4) {
 			handleLoadedData();
@@ -835,6 +919,8 @@ export function CapVideoPlayer({
 			video.removeEventListener("seeked", handleSeeked);
 			video.removeEventListener("loadstart", handleRestoreLoadStart);
 			video.removeEventListener("pause", handleRestorePause);
+			video.removeEventListener("timeupdate", checkIosDecode);
+			video.removeEventListener("seeking", handleIosDecodeSeeking);
 			video.removeEventListener(
 				"loadedmetadata",
 				handleLoadedMetadataWithTracks,

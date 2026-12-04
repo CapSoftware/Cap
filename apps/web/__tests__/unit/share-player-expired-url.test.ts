@@ -437,6 +437,151 @@ describe("share MP4 playback after its initial signature expires", () => {
 		}
 	});
 
+	describe("an MP4 iOS refuses to decode", () => {
+		afterEach(() => {
+			levelPatch.isIosSafari.mockReset().mockReturnValue(false);
+			levelPatch.probeAvcFromUrl.mockReset();
+			levelPatch.shouldPatchAvcLevelForIos.mockReset().mockReturnValue(false);
+			levelPatch.createLevelPatchedMp4ObjectUrl.mockReset();
+		});
+
+		async function renderIos(initialUrl: string) {
+			const fetchImpl = vi.fn<typeof fetch>();
+			vi.stubGlobal("fetch", fetchImpl);
+			const player = createPlayer(initialUrl);
+			await act(async () => {
+				player.root.render(
+					createElement(
+						QueryClientProvider,
+						{ client: player.client },
+						createElement(CapVideoPlayer, player.props),
+					),
+				);
+			});
+			await vi.waitFor(() => {
+				expect(player.videoRef.current?.getAttribute("src")).toBe(initialUrl);
+			});
+			const video = player.videoRef.current as HTMLVideoElement;
+			const state = { currentTime: 0, error: null as { code: number } | null };
+			Object.defineProperties(video, {
+				currentTime: {
+					configurable: true,
+					get: () => state.currentTime,
+					set: (time: number) => {
+						state.currentTime = time;
+					},
+				},
+				currentSrc: {
+					configurable: true,
+					get: () => video.getAttribute("src") ?? "",
+				},
+				error: { configurable: true, get: () => state.error },
+			});
+			return { player, video, state, fetchImpl };
+		}
+
+		it("does not probe the file until it fails, then plays a patched copy at the same time and speed", async () => {
+			levelPatch.isIosSafari.mockReturnValue(true);
+			const probe = { level: 0x3e, width: 1920, height: 1080 };
+			levelPatch.probeAvcFromUrl.mockResolvedValue(probe);
+			levelPatch.shouldPatchAvcLevelForIos.mockReturnValue(true);
+			levelPatch.createLevelPatchedMp4ObjectUrl.mockResolvedValue({
+				objectUrl: "blob:patched",
+				size: 10,
+				patched: true,
+				originalLevel: 0x3e,
+			});
+			const initialUrl = "https://media.example.com/web.mp4?signature=fixture";
+			const { player, video, state, fetchImpl } = await renderIos(initialUrl);
+			try {
+				expect(levelPatch.probeAvcFromUrl).not.toHaveBeenCalled();
+				state.currentTime = 12;
+				video.playbackRate = 1.25;
+				state.error = { code: 4 };
+				await act(async () => {
+					video.dispatchEvent(new Event("error"));
+				});
+				await vi.waitFor(() => {
+					expect(video.getAttribute("src")).toBe("blob:patched");
+				});
+				expect(levelPatch.createLevelPatchedMp4ObjectUrl).toHaveBeenCalledWith(
+					initialUrl,
+					expect.objectContaining({ probe }),
+				);
+				expect(fetchImpl).not.toHaveBeenCalled();
+
+				await act(async () => {
+					state.currentTime = 0;
+					state.error = null;
+					video.playbackRate = 1;
+					video.dispatchEvent(new Event("loadstart"));
+					video.dispatchEvent(new Event("loadedmetadata"));
+				});
+				expect(state.currentTime).toBe(12);
+				await act(async () => {
+					video.dispatchEvent(new Event("seeked"));
+				});
+				expect(video.playbackRate).toBe(1.25);
+			} finally {
+				await act(async () => player.root.unmount());
+				player.client.clear();
+			}
+		});
+
+		it("skips the level check for a network error", async () => {
+			levelPatch.isIosSafari.mockReturnValue(true);
+			const initialUrl = "https://media.example.com/web.mp4?signature=fixture";
+			const { player, video, state, fetchImpl } = await renderIos(initialUrl);
+			fetchImpl.mockResolvedValue(
+				response("https://media.example.com/fresh.mp4", 206, true),
+			);
+			try {
+				state.error = { code: 2 };
+				await act(async () => {
+					video.dispatchEvent(new Event("error"));
+				});
+				await settleFetch(fetchImpl, 1);
+				expect(levelPatch.probeAvcFromUrl).not.toHaveBeenCalled();
+			} finally {
+				await act(async () => player.root.unmount());
+				player.client.clear();
+			}
+		});
+
+		it("falls back to the playlist route when the level is not the problem", async () => {
+			levelPatch.isIosSafari.mockReturnValue(true);
+			levelPatch.probeAvcFromUrl.mockResolvedValue({
+				level: 0x28,
+				width: 1920,
+				height: 1080,
+			});
+			const initialUrl = "https://media.example.com/web.mp4?signature=fixture";
+			const { player, video, state, fetchImpl } = await renderIos(initialUrl);
+			fetchImpl.mockResolvedValue(
+				response("https://media.example.com/fresh.mp4", 206, true),
+			);
+			try {
+				state.error = { code: 4 };
+				await act(async () => {
+					video.dispatchEvent(new Event("error"));
+				});
+				await settleFetch(fetchImpl, 1);
+				expect(levelPatch.probeAvcFromUrl).toHaveBeenCalledOnce();
+				expect(
+					levelPatch.createLevelPatchedMp4ObjectUrl,
+				).not.toHaveBeenCalled();
+				await vi.waitFor(() => {
+					expect(video.getAttribute("src")).toBe(
+						"https://media.example.com/fresh.mp4",
+					);
+				});
+			} finally {
+				await act(async () => player.root.unmount());
+				player.client.clear();
+			}
+		});
+	});
+
 	describe("signed CDN URLs that expire while the page stays open", () => {
 		const signed = (name: string) =>
 			`https://cdn.example.com/owner/video/${name}.mp4?Expires=1&Signature=sig-${name}&Key-Pair-Id=KTEST`;
