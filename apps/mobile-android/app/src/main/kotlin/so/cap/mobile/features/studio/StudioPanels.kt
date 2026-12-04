@@ -1,87 +1,81 @@
 package so.cap.mobile.features.studio
 
 import androidx.annotation.StringRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.roundToInt
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraConfiguration
-import so.cap.kit.CameraPosition
 import so.cap.kit.CameraShape
-import so.cap.kit.CameraXPosition
-import so.cap.kit.CameraYPosition
-import so.cap.kit.CapFormat
 import so.cap.kit.Studio
-import so.cap.kit.TrimTrack
+import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapSwitch
 import so.cap.mobile.designsystem.CapTheme
-
-private val PanelText = Color.White.copy(alpha = 0.6f)
-private val Track = Color.White.copy(alpha = 0.16f)
-private val ZoomColor = Color(0xFFA78BFA)
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
 
 private enum class SourceKind(@StringRes val label: Int) {
     Wallpaper(R.string.background_wallpaper),
@@ -107,92 +101,138 @@ fun BackgroundPanel(
     aspectRatio: AspectRatio? = null,
     onAspectRatio: (AspectRatio) -> Unit = {},
 ) {
-    var kind by rememberSaveable { mutableStateOf(background.source.kind()) }
+    var kind by rememberSaveable(background.source) { mutableStateOf(background.source.kind()) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            SourceKind.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = kind == option,
-                    onClick = { kind = option },
-                    shape = SegmentedButtonDefaults.itemShape(index, SourceKind.entries.size),
-                    icon = {},
-                    colors = segmentColors(),
-                ) {
-                    Text(stringResource(option.label), maxLines = 1)
-                }
-            }
+        PanelTextChoices(
+            options = SourceKind.entries.map { it to stringResource(it.label) },
+            selected = kind,
+            onSelect = { kind = it },
+            tag = "studio-background-source",
+        )
+        when (kind) {
+            SourceKind.Wallpaper -> WallpaperChoices(background, onChange)
+            SourceKind.Gradient -> GradientChoices(background, onChange)
+            SourceKind.Color -> ColourChoices(background, onChange)
         }
-        val sources: List<BackgroundSource> =
-            when (kind) {
-                SourceKind.Wallpaper -> Studio.WALLPAPER_PRESETS
-                SourceKind.Gradient -> Studio.GRADIENT_PRESETS
-                SourceKind.Color -> Studio.COLORS.map { BackgroundSource.Color(it) }
-            }
-        Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            sources.forEachIndexed { index, source ->
-                val wallpaper =
-                    (source as? BackgroundSource.Wallpaper)?.let { DesignWallpaper.of(it.id) }
-                Swatch(
-                    source = source,
-                    selected = source == background.source,
-                    label =
-                        wallpaper?.let { stringResource(it.label) }
-                            ?: stringResource(R.string.background_swatch, index + 1, sources.size),
-                ) {
-                    onChange(background.copy(source = source))
-                }
-            }
-        }
-        Column(
-            Modifier.padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            LabeledSlider(R.string.background_padding, background.padding, 0f..40f, onAdjusted) {
-                onAdjust(background.copy(padding = it))
-            }
-            LabeledSlider(R.string.background_rounding, background.rounding, 0f..100f, onAdjusted) {
-                onAdjust(background.copy(rounding = it))
-            }
-            LabeledSlider(R.string.background_shadow, background.shadow, 0f..100f, onAdjusted) {
-                onAdjust(background.copy(shadow = it))
-            }
-        }
+        PanelTickSlider(
+            label = stringResource(R.string.background_padding),
+            value = background.padding,
+            range = 0f..40f,
+            onAdjust = { onAdjust(background.copy(padding = it)) },
+            onFinished = onAdjusted,
+            modifier = Modifier.testTag("studio-background-padding"),
+        )
+        PanelTickSlider(
+            label = stringResource(R.string.background_rounding),
+            value = background.rounding,
+            range = 0f..100f,
+            onAdjust = { onAdjust(background.copy(rounding = it)) },
+            onFinished = onAdjusted,
+            modifier = Modifier.testTag("studio-background-rounding"),
+        )
+        PanelTickSlider(
+            label = stringResource(R.string.background_shadow),
+            value = background.shadow,
+            range = 0f..100f,
+            onAdjust = { onAdjust(background.copy(shadow = it)) },
+            onFinished = onAdjusted,
+            modifier = Modifier.testTag("studio-background-shadow"),
+        )
         if (aspectRatio != null) {
             Text(
-                stringResource(R.string.background_aspect),
-                Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = PanelText,
+                text = stringResource(R.string.background_aspect),
+                color = CapTheme.colors.textSecondary,
+                style = CapType.body,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AspectRatio.entries.forEach { option ->
-                    FilterChip(
-                        selected = option == aspectRatio,
-                        onClick = { onAspectRatio(option) },
-                        label = { Text(stringResource(option.label)) },
-                        colors =
-                            FilterChipDefaults.filterChipColors(
-                                containerColor = Track,
-                                labelColor = Color.White,
-                                selectedContainerColor = Color.White,
-                                selectedLabelColor = Color.Black,
-                            ),
-                        border = null,
+            PanelTextChoices(
+                options = AspectRatio.entries.map { it to stringResource(it.label) },
+                selected = aspectRatio,
+                onSelect = onAspectRatio,
+                tag = "studio-background-aspect",
+            )
+        }
+    }
+}
+
+private val AspectRatio.label: Int
+    get() =
+        when (this) {
+            AspectRatio.AUTO -> R.string.aspect_auto
+            AspectRatio.WIDE -> R.string.aspect_wide
+            AspectRatio.VERTICAL -> R.string.aspect_vertical
+            AspectRatio.SQUARE -> R.string.aspect_square
+            AspectRatio.CLASSIC -> R.string.aspect_classic
+            AspectRatio.TALL -> R.string.aspect_tall
+        }
+
+@Composable
+private fun WallpaperChoices(
+    background: BackgroundConfiguration,
+    onChange: (BackgroundConfiguration) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 12.dp
+        val fit = ((maxWidth.value - gap.value * 5f) / 6f - 4f).coerceIn(36f, 48f)
+        Row(
+            Modifier.padding(top = 6.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            Studio.WALLPAPER_PRESETS.forEach { source ->
+                WallpaperSwatch(
+                    source = source,
+                    selected = background.source == source,
+                    size = fit.dp,
+                    onClick = { onChange(background.copy(source = source)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperSwatch(
+    source: BackgroundSource.Wallpaper,
+    selected: Boolean,
+    size: Dp,
+    onClick: () -> Unit,
+) {
+    val wallpaper = DesignWallpaper.of(source.id)
+    val label =
+        wallpaper?.let { stringResource(it.label) }
+            ?: stringResource(R.string.background_swatch, 1, 1)
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        Modifier.size(size + 4.dp)
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(size)
+                .then(
+                    if (selected) Modifier.border(2.dp, CapTheme.colors.editorText, shape)
+                    else Modifier
+                )
+                .padding(2.dp)
+                .clip(shape)
+        ) {
+            if (wallpaper != null) {
+                Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(wallpaper) }
+            } else {
+                Wallpaper.of(source.id)?.let {
+                    Image(
+                        painterResource(it.thumbnail),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -207,121 +247,52 @@ private val DesignWallpaper.label: Int
             DesignWallpaper.Sand -> R.string.background_sand
         }
 
-private val AspectRatio.label: Int
-    get() =
-        when (this) {
-            AspectRatio.AUTO -> R.string.aspect_auto
-            AspectRatio.WIDE -> R.string.aspect_wide
-            AspectRatio.VERTICAL -> R.string.aspect_vertical
-            AspectRatio.SQUARE -> R.string.aspect_square
-            AspectRatio.CLASSIC -> R.string.aspect_classic
-            AspectRatio.TALL -> R.string.aspect_tall
-        }
-
 @Composable
-private fun Swatch(
-    source: BackgroundSource,
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
+private fun GradientChoices(
+    background: BackgroundConfiguration,
+    onChange: (BackgroundConfiguration) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
-    val scale by animateFloatAsState(if (selected) 1f else 0.92f, label = "swatch")
-    val ring by
-        animateColorAsState(if (selected) Color.White else Color.Transparent, label = "ring")
-    Box(
-        Modifier.size(58.dp)
-            .scale(scale)
-            .border(BorderStroke(2.5.dp, ring), RoundedCornerShape(16.dp))
-            .padding(4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.RadioButton) {
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                onClick()
-            }
-            .semantics {
-                contentDescription = label
-                this.selected = selected
-            }
+    Row(
+        Modifier.fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(top = 6.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when (source) {
-            BackgroundSource.None -> Unit
-            is BackgroundSource.Wallpaper -> {
-                val design = DesignWallpaper.of(source.id)
-                if (design != null) {
-                    Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(design) }
-                } else {
-                    Wallpaper.of(source.id)?.let {
-                        Image(
-                            painterResource(it.thumbnail),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-            }
-            is BackgroundSource.Gradient ->
-                Canvas(Modifier.fillMaxSize()) { drawRect(gradientBrush(source, size)) }
-            is BackgroundSource.Color ->
-                Box(Modifier.fillMaxSize().background(Color(source.value.argb)))
+        Studio.GRADIENT_PRESETS.forEachIndexed { index, gradient ->
+            CapColorSwatch(
+                label = stringResource(R.string.background_gradient_name, index + 1),
+                selected = background.source == gradient,
+                onClick = { onChange(background.copy(source = gradient)) },
+                brush = gradientBrush(gradient),
+                size = 48,
+            )
         }
     }
 }
 
 @Composable
-fun LabeledSlider(
-    @StringRes label: Int,
-    value: Double,
-    range: ClosedFloatingPointRange<Float>,
-    onFinished: () -> Unit,
-    format: (Double) -> String = { it.toInt().toString() },
-    onChange: (Double) -> Unit,
+private fun ColourChoices(
+    background: BackgroundConfiguration,
+    onChange: (BackgroundConfiguration) -> Unit,
 ) {
-    val name = stringResource(label)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            name,
-            Modifier.width(88.dp),
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White,
-        )
-        val state = remember(range) { SliderState(value.toFloat().coerceIn(range), 0, range) }
-        SideEffect { if (!state.isDragging) state.value = value.toFloat().coerceIn(range) }
-        Slider(
-            state = state,
-            onValueChange = {
-                state.value = it
-                onChange(it.toDouble())
-            },
-            onValueChangeFinished = onFinished,
-            modifier = Modifier.weight(1f).semantics { contentDescription = name },
-            colors =
-                SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Track,
-                ),
-        )
-        Text(
-            format(value),
-            Modifier.width(44.dp).padding(start = 8.dp),
-            style = MaterialTheme.typography.labelLarge,
-            color = PanelText,
-        )
+    Row(
+        Modifier.fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(top = 6.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Studio.COLORS.forEachIndexed { index, rgb ->
+            val source = BackgroundSource.Color(rgb)
+            CapColorSwatch(
+                label = stringResource(R.string.background_colour_name, index + 1),
+                selected = background.source == source,
+                onClick = { onChange(background.copy(source = source)) },
+                color = Color(rgb.argb),
+                size = 48,
+            )
+        }
     }
 }
-
-@Composable
-private fun segmentColors() =
-    SegmentedButtonDefaults.colors(
-        activeContainerColor = Color.White,
-        activeContentColor = Color.Black,
-        activeBorderColor = Color.White,
-        inactiveContainerColor = Color.Transparent,
-        inactiveContentColor = Color.White,
-        inactiveBorderColor = Track,
-    )
 
 private enum class ShapeOption(@StringRes val label: Int) {
     Circle(R.string.camera_shape_circle),
@@ -354,239 +325,424 @@ fun CameraPanel(
 ) {
     if (!hasCamera) {
         Box(modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.camera_none), color = PanelText)
+            Text(
+                stringResource(R.string.camera_none),
+                color = CapTheme.colors.textSecondary,
+                style = CapType.body,
+            )
         }
         return
     }
-    Column(
-        modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PositionGrid(camera.position) { onChange(camera.copy(position = it)) }
-            Text(
-                stringResource(R.string.camera_drag_hint),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = PanelText,
-            )
-        }
-        LabeledSlider(R.string.camera_size, camera.size, 10f..50f, onAdjusted) {
-            onAdjust(camera.copy(size = it))
-        }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val current = camera.shapeOption()
-            ShapeOption.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = current == option,
-                    onClick = { onChange(camera.with(option)) },
-                    shape = SegmentedButtonDefaults.itemShape(index, ShapeOption.entries.size),
-                    icon = {},
-                    colors = segmentColors(),
-                ) {
-                    Text(stringResource(option.label), maxLines = 1)
-                }
-            }
-        }
-        SwitchRow(R.string.camera_mirror, camera.mirror) { onChange(camera.copy(mirror = it)) }
-        SwitchRow(R.string.camera_hide, camera.hide) { onChange(camera.copy(hide = it)) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = stringResource(R.string.camera_drag_hint),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.metadata,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        PanelTickSlider(
+            label = stringResource(R.string.camera_size),
+            value = camera.size,
+            range = 10f..50f,
+            onAdjust = { onAdjust(camera.copy(size = it)) },
+            onFinished = onAdjusted,
+            modifier = Modifier.testTag("studio-camera-size"),
+        )
+        PanelTextChoices(
+            options = ShapeOption.entries.map { it to stringResource(it.label) },
+            selected = camera.shapeOption(),
+            onSelect = { onChange(camera.with(it)) },
+            tag = "studio-camera-shape",
+        )
+        PanelSwitchRow(
+            title = stringResource(R.string.camera_mirror),
+            checked = camera.mirror,
+            onChange = { onChange(camera.copy(mirror = it)) },
+            modifier = Modifier.testTag("studio-camera-mirror-row"),
+        )
+        PanelSwitchRow(
+            title = stringResource(R.string.camera_hide),
+            subtitle = stringResource(R.string.camera_hide_scope),
+            checked = camera.hide,
+            onChange = { onChange(camera.copy(hide = it)) },
+            bottomBorder = true,
+            modifier = Modifier.testTag("studio-camera-hide-row"),
+        )
     }
 }
 
 @Composable
-private fun SwitchRow(@StringRes label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun PanelSwitchRow(
+    title: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    bottomBorder: Boolean = false,
+) {
+    val hairline = CapTheme.colors.editorHairline
     Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(CapTheme.controlRadius))
-            .clickable(role = Role.Switch) { onChange(!checked) }
-            .padding(vertical = 4.dp),
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle == null) 60.dp else 68.dp)
+            .drawBehind {
+                drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
+                if (bottomBorder) {
+                    drawLine(
+                        hairline,
+                        Offset(0f, size.height),
+                        Offset(size.width, size.height),
+                        1.dp.toPx(),
+                    )
+                }
+            }
+            .alpha(if (enabled) 1f else 0.45f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(title, color = CapTheme.colors.editorText, style = CapType.rowTitle)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = CapTheme.colors.textSecondary,
+                    style = CapType.metadata.monospacedDigit(),
+                )
+            }
+        }
+        CapSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            contentDescription = title,
+        )
+    }
+}
+
+@Composable
+internal fun <T> PanelTextChoices(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            stringResource(label),
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyLarge,
-            color = Color.White,
-        )
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}
-
-private val anchors =
-    listOf(
-        CameraPosition(CameraXPosition.LEFT, CameraYPosition.TOP) to
-            R.string.camera_anchor_top_left,
-        CameraPosition(CameraXPosition.CENTER, CameraYPosition.TOP) to
-            R.string.camera_anchor_top_center,
-        CameraPosition(CameraXPosition.RIGHT, CameraYPosition.TOP) to
-            R.string.camera_anchor_top_right,
-        CameraPosition(CameraXPosition.LEFT, CameraYPosition.BOTTOM) to
-            R.string.camera_anchor_bottom_left,
-        CameraPosition(CameraXPosition.CENTER, CameraYPosition.BOTTOM) to
-            R.string.camera_anchor_bottom_center,
-        CameraPosition(CameraXPosition.RIGHT, CameraYPosition.BOTTOM) to
-            R.string.camera_anchor_bottom_right,
-    )
-
-@Composable
-private fun PositionGrid(position: CameraPosition, onChoose: (CameraPosition) -> Unit) {
-    val haptics = LocalHapticFeedback.current
-    val accent = CapTheme.colors.blue
-    Box(
-        Modifier.size(width = 150.dp, height = 92.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(1.dp, Track, RoundedCornerShape(14.dp))
-            .padding(10.dp)
-    ) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-            anchors.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    row.forEach { (anchor, label) ->
-                        val chosen = anchor == position
-                        val size by animateDpAsState(if (chosen) 22.dp else 14.dp, label = "anchor")
-                        val name = stringResource(label)
-                        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                            Box(
-                                Modifier.size(size)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (chosen) accent else Color.White.copy(alpha = 0.35f)
-                                    )
-                                    .clickable(role = Role.RadioButton) {
-                                        haptics.performHapticFeedback(
-                                            HapticFeedbackType.SegmentTick
-                                        )
-                                        onChoose(anchor)
-                                    }
-                                    .semantics {
-                                        contentDescription = name
-                                        selected = chosen
-                                    }
-                            )
-                        }
-                    }
-                }
+        options.forEach { (value, label) ->
+            val chosen = value == selected
+            Box(
+                Modifier.height(44.dp)
+                    .widthIn(min = 44.dp)
+                    .selectable(
+                        selected = chosen,
+                        onClick = { onSelect(value) },
+                        role = Role.RadioButton,
+                    )
+                    .testTag("$tag-${label.lowercase(Locale.ROOT).replace(' ', '-')}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color =
+                        if (chosen) CapTheme.colors.editorText else CapTheme.colors.textSecondary,
+                    style =
+                        CapType.body.copy(
+                            fontWeight =
+                                if (chosen) androidx.compose.ui.text.font.FontWeight.SemiBold
+                                else androidx.compose.ui.text.font.FontWeight.Medium
+                        ),
+                    maxLines = 1,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun PanelAction(icon: Int, @StringRes label: Int, enabled: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) {
-        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(stringResource(label))
+internal fun PanelTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tag: String? = null,
+) {
+    Box(
+        modifier
+            .height(44.dp)
+            .widthIn(min = 44.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .then(if (tag == null) Modifier else Modifier.testTag(tag))
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = CapTheme.colors.editorText, style = CapType.bodyStrong, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun PanelTickSlider(
+    label: String,
+    value: Double,
+    range: ClosedFloatingPointRange<Float>,
+    onAdjust: (Double) -> Unit,
+    onFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    step: Double = 1.0,
+    format: (Double) -> String = { it.roundToInt().toString() },
+) {
+    val currentValue by rememberUpdatedState(value)
+    val currentOnAdjust by rememberUpdatedState(onAdjust)
+    val currentOnFinished by rememberUpdatedState(onFinished)
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Text(label, color = CapTheme.colors.textSecondary, style = CapType.body)
+            Text(
+                format(value),
+                color = CapTheme.colors.editorText,
+                style = CapType.sliderValue.monospacedDigit(),
+            )
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .height(44.dp)
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    val direction =
+                        when (event.key) {
+                            Key.DirectionLeft,
+                            Key.DirectionDown -> -1.0
+                            Key.DirectionRight,
+                            Key.DirectionUp -> 1.0
+                            else -> return@onKeyEvent false
+                        }
+                    currentOnAdjust(
+                        (currentValue + direction * step).coerceIn(
+                            range.start.toDouble(),
+                            range.endInclusive.toDouble(),
+                        )
+                    )
+                    currentOnFinished()
+                    true
+                }
+                .focusable()
+                .semantics {
+                    contentDescription = label
+                    progressBarRangeInfo =
+                        ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
+                    stateDescription = format(value)
+                    setProgress { target ->
+                        currentOnAdjust(
+                            target
+                                .toDouble()
+                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                        )
+                        currentOnFinished()
+                        true
+                    }
+                }
+                .pointerInput(range) {
+                    detectTapGestures {
+                        currentOnAdjust(tickValue(it.x, size.width, range))
+                        currentOnFinished()
+                    }
+                }
+                .pointerInput(range) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = currentOnFinished,
+                        onDragCancel = currentOnFinished,
+                    ) { change, _ ->
+                        change.consume()
+                        currentOnAdjust(tickValue(change.position.x, size.width, range))
+                    }
+                },
+            contentAlignment = Alignment.BottomStart,
+        ) {
+            PanelTickStrip(
+                fraction =
+                    ((value - range.start.toDouble()) / (range.endInclusive - range.start))
+                        .toFloat()
+                        .coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private fun tickValue(x: Float, width: Int, range: ClosedFloatingPointRange<Float>): Double {
+    if (width <= 0) return range.start.toDouble()
+    val fraction = (x / width).coerceIn(0f, 1f)
+    return (range.start + (range.endInclusive - range.start) * fraction).toDouble()
+}
+
+@Composable
+private fun PanelTickStrip(fraction: Float, modifier: Modifier = Modifier) {
+    val tickColor = CapTheme.colors.mutedControl
+    val indexColor = CapTheme.colors.blue
+    Canvas(modifier.height(22.dp)) {
+        val spacing = 8.dp.toPx()
+        var x = 0f
+        while (x <= size.width) {
+            drawLine(
+                tickColor,
+                Offset(x, size.height - 10.dp.toPx()),
+                Offset(x, size.height),
+                1.dp.toPx(),
+            )
+            x += spacing
+        }
+        val lineWidth = 2.dp.toPx()
+        val centre = (size.width * fraction).coerceIn(lineWidth / 2, size.width - lineWidth / 2)
+        drawRoundRect(
+            indexColor,
+            topLeft = Offset(centre - lineWidth / 2, 0f),
+            size = Size(lineWidth, size.height),
+            cornerRadius = CornerRadius(lineWidth / 2),
+        )
     }
 }
 
 @Composable
 fun ZoomPanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
     val project = model.project
-    val selected = model.selectedZoom?.let { project.zoomSegments.getOrNull(it) }
-    Column(
-        modifier.padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        ZoomLane(model)
-        if (selected == null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.zoom_empty_hint),
-                    Modifier.weight(1f).padding(start = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = PanelText,
-                )
-                PanelAction(R.drawable.ic_add, R.string.zoom_add, true, model::addZoom)
-            }
-            return@Column
-        }
-        LabeledSlider(
-            R.string.zoom_amount,
-            selected.amount,
-            Studio.MIN_ZOOM_AMOUNT.toFloat()..Studio.MAX_ZOOM_AMOUNT.toFloat(),
-            model::finishAdjusting,
-            format = { String.format(Locale.ROOT, "%.1f×", it) },
-        ) {
-            val index = model.selectedZoom ?: return@LabeledSlider
-            model.adjust(project.replacingZoom(index, selected.copy(amount = it)))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val selectedIndex = model.selectedZoom
+    val selected = selectedIndex?.let { project.zoomSegments.getOrNull(it) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ZoomSummary(project.zoomSegments.size)
+        if (project.zoomSegments.isEmpty()) {
             Text(
-                stringResource(R.string.zoom_focus_hint),
-                Modifier.weight(1f).padding(start = 4.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = PanelText,
+                text = stringResource(R.string.zoom_empty_hint),
+                color = CapTheme.colors.textSecondary,
+                style = CapType.metadata,
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
             )
-            PanelAction(R.drawable.ic_delete, R.string.zoom_delete, true, model::deleteZoom)
+        } else {
+            project.zoomSegments.forEachIndexed { index, zoom ->
+                ZoomRow(
+                    zoom = zoom,
+                    selected = index == selectedIndex,
+                    onSelect = { model.selectZoom(if (index == selectedIndex) null else index) },
+                    onKeep = { keep ->
+                        if (keep) model.selectZoom(index)
+                        else {
+                            model.selectZoom(index)
+                            model.deleteZoom()
+                        }
+                    },
+                )
+            }
         }
+        if (selected != null) {
+            PanelTickSlider(
+                label = stringResource(R.string.zoom_amount),
+                value = selected.amount,
+                range = Studio.MIN_ZOOM_AMOUNT.toFloat()..Studio.MAX_ZOOM_AMOUNT.toFloat(),
+                onAdjust = {
+                    val index = model.selectedZoom ?: return@PanelTickSlider
+                    model.adjust(project.replacingZoom(index, selected.copy(amount = it)))
+                },
+                onFinished = model::finishAdjusting,
+                step = 0.1,
+                format = { String.format(Locale.ROOT, "%.1f×", it) },
+                modifier = Modifier.testTag("studio-zoom-amount"),
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            horizontalArrangement = Arrangement.spacedBy(26.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PanelTextButton(
+                text = stringResource(R.string.studio_undo),
+                onClick = model::undo,
+                enabled = model.canUndo,
+                tag = "studio-zoom-undo",
+            )
+            PanelTextButton(
+                text =
+                    stringResource(
+                        R.string.zoom_add_at,
+                        so.cap.kit.CapFormat.timestamp(model.outputTime),
+                    ),
+                onClick = model::addZoom,
+                tag = "studio-zoom-add",
+            )
+        }
+        Text(
+            text = stringResource(R.string.zoom_focus_hint),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.metadata,
+        )
     }
 }
 
-private val PlayButtonWidth: Dp = 48.dp
+@Composable
+internal fun ZoomSummary(count: Int) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(
+            count.toString(),
+            color = CapTheme.colors.editorText,
+            style = CapType.largeMetric.monospacedDigit(),
+        )
+        Text(
+            stringResource(R.string.zoom_count_manual),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.body,
+            modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
+        )
+    }
+}
 
 @Composable
-private fun ZoomLane(model: StudioEditorModel) {
-    val project = model.project
-    val timeline = model.timeline
-    val laneLabel = stringResource(R.string.zoom_lane)
-    Row(Modifier.fillMaxWidth().height(30.dp).semantics { contentDescription = laneLabel }) {
-        Spacer(Modifier.width(PlayButtonWidth))
-        BoxWithConstraints(Modifier.weight(1f).fillMaxSize()) {
-            val handle = TrimTrack.HANDLE_WIDTH.toFloat()
-            val track = TrimTrack(timeline.sourceDuration, (maxWidth.value - 2 * handle).toDouble())
-            Box(
-                Modifier.fillMaxSize()
-                    .padding(horizontal = handle.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-            )
-            project.zoomSegments.forEachIndexed { index, zoom ->
-                val start = track.position(timeline.sourceTime(zoom.start)).toFloat()
-                val end = track.position(timeline.sourceTime(zoom.end)).toFloat()
-                val chosen = index == model.selectedZoom
-                val label =
-                    stringResource(
-                        R.string.zoom_segment,
-                        index + 1,
-                        CapFormat.timestamp(zoom.start),
-                        CapFormat.timestamp(zoom.end),
-                    )
-                Box(
-                    Modifier.offset(x = (handle + start).dp)
-                        .width(maxOf(8f, end - start).dp)
-                        .fillMaxSize()
-                        .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (chosen) ZoomColor else ZoomColor.copy(alpha = 0.45f))
-                        .then(
-                            if (chosen)
-                                Modifier.border(1.5.dp, Color.White, RoundedCornerShape(7.dp))
-                            else Modifier
-                        )
-                        .clickable(role = Role.Button) {
-                            model.selectZoom(if (chosen) null else index)
-                        }
-                        .semantics {
-                            contentDescription = label
-                            selected = chosen
-                        },
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Text(
-                        String.format(Locale.ROOT, "%.1f×", zoom.amount),
-                        Modifier.padding(horizontal = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+internal fun ZoomRow(
+    zoom: ZoomSegment,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onKeep: (Boolean) -> Unit,
+) {
+    val hairline = CapTheme.colors.editorHairline
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+            .clickable(onClick = onSelect)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            so.cap.kit.CapFormat.timestamp(zoom.start),
+            color = if (selected) CapTheme.colors.editorText else CapTheme.colors.textSecondary,
+            style = CapType.bodyStrong.monospacedDigit(),
+        )
+        Text(
+            stringResource(R.string.zoom_manual_label),
+            Modifier.weight(1f),
+            color = if (selected) CapTheme.colors.editorText else CapTheme.colors.textSecondary,
+            style = CapType.body,
+            maxLines = 1,
+        )
+        Text(
+            String.format(Locale.ROOT, "%.1f×", zoom.amount),
+            color = if (selected) CapTheme.colors.editorText else CapTheme.colors.textSecondary,
+            style = CapType.bodyStrong.monospacedDigit(),
+        )
+        CapSwitch(
+            checked = true,
+            onCheckedChange = onKeep,
+            contentDescription =
+                stringResource(
+                    R.string.zoom_keep_switch,
+                    so.cap.kit.CapFormat.timestamp(zoom.start),
+                ),
+        )
     }
 }
