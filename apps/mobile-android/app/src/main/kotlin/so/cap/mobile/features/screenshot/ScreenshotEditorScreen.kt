@@ -148,27 +148,30 @@ fun ScreenshotEditorScreen(
                 },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-            AnimatedContent(
-                targetState = model.tool == ScreenshotEditorModel.Tool.STYLE,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "screenshot-context",
-            ) { styling ->
-                if (styling) {
-                    BackgroundPanel(
-                        background = model.project.background,
-                        onChange = { model.change(model.project.copy(background = it)) },
-                        onAdjust = { model.adjust(model.project.copy(background = it)) },
-                        onAdjusted = model::finishAdjusting,
-                        modifier =
-                            Modifier.fillMaxWidth()
-                                .height(300.dp)
-                                .verticalScroll(rememberScrollState()),
-                        aspectRatio = model.project.aspectRatio,
-                        onAspectRatio = { model.change(model.project.copy(aspectRatio = it)) },
-                        statusBarKnown = model.project.insets != null,
-                    )
-                } else {
-                    ContextStrip(model)
+            val designScale = min(maxWidth.value / 412f, maxHeight.value / 915f).coerceAtMost(1f)
+            PreviewStage(
+                model = model,
+                images = images,
+                scale = motionScale,
+                width = (194f * designScale).dp,
+                height = (344f * designScale).dp,
+                gesturesEnabled = !sharing,
+                modifier =
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = maxHeight * PREVIEW_TOP_FRACTION),
+            )
+            if (panelOpen) {
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .fillMaxWidth()
+                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .testTag("screenshot-panel")
+                ) {
+                    if (sharing) sharePanel()
+                    else model.panel?.let { EditorToolPanel(model = model, tool = it) }
                 }
             } else {
                 RootToolRow(
