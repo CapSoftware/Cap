@@ -167,11 +167,7 @@ class ScreenshotTest {
         val id = checkNotNull(shots.listFiles()).single().name
 
         compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
-        compose.onNode(hasTestTag("screenshot-canvas")).performTouchInput {
-            down(Offset(width * 0.2f, height * 0.25f))
-            moveTo(Offset(width * 0.7f, height * 0.5f))
-            up()
-        }
+        swipeCanvas(0.2f, 0.25f, 0.7f, 0.5f)
         compose.onNode(hasContentDescription("Orange")).performClick()
         compose.onNode(hasTestTag("screenshot-width-slider")).performTouchInput {
             down(Offset(width * 0.3f, height * 0.85f))
@@ -179,11 +175,7 @@ class ScreenshotTest {
             up()
         }
         compose.onNode(hasText("20")).assertExists()
-        compose.onNode(hasTestTag("screenshot-canvas")).performTouchInput {
-            down(Offset(width * 0.45f, height * 0.38f))
-            moveTo(Offset(width * 0.55f, height * 0.5f))
-            up()
-        }
+        swipeCanvas(0.45f, 0.38f, 0.55f, 0.5f)
         device.pressBack()
 
         compose.onNode(hasTestTag("screenshot-tool-row")).performTouchInput {
@@ -440,6 +432,24 @@ class ScreenshotTest {
             .filterNotNull()
             .flatMap { root -> root.walk().filter { it.isFile }.toList() }
             .toSet()
+
+    private fun swipeCanvas(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+    ) {
+        val bounds =
+            compose.onNode(hasTestTag("screenshot-canvas")).fetchSemanticsNode().boundsInRoot
+        device.swipe(
+            (bounds.left + bounds.width * startX).roundToInt(),
+            (bounds.top + bounds.height * startY).roundToInt(),
+            (bounds.left + bounds.width * endX).roundToInt(),
+            (bounds.top + bounds.height * endY).roundToInt(),
+            20,
+        )
+        compose.waitForIdle()
+    }
 
     private fun screenSize(): Pair<Int, Int> {
         val display =

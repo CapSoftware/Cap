@@ -17,7 +17,9 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -147,6 +149,22 @@ class ScreenshotEditorTest {
     }
 
     @Test
+    fun draggingOnTheCanvasCommitsAnArrow() {
+        val model = editorModel("arrow-drag")
+        withEditor(model) {
+            compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
+            swipeCanvas(0.4f, 0.45f, 0.6f, 0.6f)
+
+            compose.runOnIdle {
+                val arrow = model.project.annotations.single()
+                assertEquals(AnnotationType.ARROW, arrow.type)
+                assertTrue(arrow.width > 0.0)
+                assertTrue(arrow.height > 0.0)
+            }
+        }
+    }
+
+    @Test
     fun theWallpaperSwatchesFitAndKeepSelectionSemantics() {
         val model = editorModel("wallpaper-fit", background = Screenshots.DEFAULT_BACKGROUND)
         withEditor(model) {
@@ -162,6 +180,25 @@ class ScreenshotEditorTest {
                 )
             }
         }
+    }
+
+    private fun swipeCanvas(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+    ) {
+        val bounds =
+            compose.onNode(hasTestTag("screenshot-canvas")).fetchSemanticsNode().boundsInRoot
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        device.swipe(
+            (bounds.left + bounds.width * startX).roundToInt(),
+            (bounds.top + bounds.height * startY).roundToInt(),
+            (bounds.left + bounds.width * endX).roundToInt(),
+            (bounds.top + bounds.height * endY).roundToInt(),
+            20,
+        )
+        compose.waitForIdle()
     }
 
     private fun assertSwatchesFit(labels: List<String>) {
