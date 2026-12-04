@@ -3540,35 +3540,32 @@ mod tests {
         // Lightest column weight over the tile. 3:2 center column is 3/9.
         // 5:4 center column is the tap 2, times the vertical sum 5, so 10/25.
         // Each is half the heaviest column (6/9 and 20/25). The floor is that
-        // lightest weight on full-range grey, from the taps. At the phase
-        // where the box keeps the least contrast, it must also keep at least
-        // half of bicubic's contrast on that same frame: half is the
-        // lightest/heaviest tap ratio, so the area box may be softer than
-        // bicubic and may not be softer than the spread of its own taps.
+        // lightest weight on full-range grey, from the taps, checked against
+        // the minimum box contrast. Every phase and orientation must also
+        // keep at least half of bicubic's contrast on that same frame: half
+        // is the lightest/heaviest tap ratio, so the area box may be softer
+        // than bicubic and may not be softer than the spread of its own taps.
         for (sw, sh, dw, dh, period, origin, ink_weight, total) in [
             (96u32, 54, 64, 36, 3usize, 30usize, 3i32, 9i32),
             (80, 40, 64, 32, 5, 20, 10, 25),
         ] {
             let floor = tap_contrast(ink_weight, total);
             let mut worst_box = u8::MAX;
-            let mut bicubic_at_worst = 0u8;
             for phase in 0..period {
                 for vertical in [true, false] {
                     let (box_contrast, bicubic_contrast) =
                         isolated_stroke_contrast(sw, sh, dw, dh, vertical, origin + phase);
-                    if box_contrast < worst_box {
-                        worst_box = box_contrast;
-                        bicubic_at_worst = bicubic_contrast;
-                    }
+                    worst_box = worst_box.min(box_contrast);
+                    let axis = if vertical { "vertical" } else { "horizontal" };
+                    assert!(
+                        u16::from(box_contrast) * 2 >= u16::from(bicubic_contrast),
+                        "{sw}x{sh}->{dw}x{dh} {axis} phase {phase} box contrast {box_contrast} is under half of bicubic {bicubic_contrast}"
+                    );
                 }
             }
             assert!(
                 worst_box >= floor,
                 "{sw}x{sh}->{dw}x{dh} worst-phase contrast {worst_box} is under the tap floor {floor}"
-            );
-            assert!(
-                u16::from(worst_box) * 2 >= u16::from(bicubic_at_worst),
-                "{sw}x{sh}->{dw}x{dh} worst-phase box contrast {worst_box} is under half of bicubic {bicubic_at_worst}"
             );
         }
     }
