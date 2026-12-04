@@ -15,7 +15,10 @@ app.connect("activate", () => {
 		decorated: false,
 		resizable: false,
 	});
-	const area = new Gtk.DrawingArea({ content_width: 520, content_height: HEIGHT });
+	const area = new Gtk.DrawingArea({
+		content_width: 520,
+		content_height: HEIGHT,
+	});
 	area.set_draw_func((_area, cr, width, height) => {
 		for (let y = 0; y < height; y++) {
 			cr.setSourceRGB((y & 255) / 255, (y >> 8) / 255, 128 / 255);

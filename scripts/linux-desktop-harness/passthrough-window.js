@@ -2,9 +2,10 @@
 // "Harness passthrough", that gives its surface an empty input region a
 // second after it shows, so clicks should reach whatever is beneath it.
 // Usage: gjs -m passthrough-window.js
-import cairo from "cairo";
+
 import GLib from "gi://GLib";
 import Gtk from "gi://Gtk?version=4.0";
+import cairo from "cairo";
 
 const app = new Gtk.Application({ application_id: "org.harness.Passthrough" });
 app.connect("activate", () => {

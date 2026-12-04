@@ -27,7 +27,9 @@ app.connect("activate", () => {
 	});
 	area.add_controller(click);
 	const motion = new Gtk.EventControllerMotion();
-	motion.connect("enter", () => print(`target window entered at ${new Date().toISOString()}`));
+	motion.connect("enter", () =>
+		print(`target window entered at ${new Date().toISOString()}`),
+	);
 	area.add_controller(motion);
 	area.set_draw_func((_area, cr, width, height) => {
 		if (clicked) {
