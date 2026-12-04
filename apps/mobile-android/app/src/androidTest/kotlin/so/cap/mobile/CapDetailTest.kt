@@ -134,6 +134,18 @@ class CapDetailTest {
     }
 
     @Test
+    fun theDesignedPlaybackChromeIsVisible() {
+        open("cap://s/cap_stress")
+        player(Route.Cap("cap_stress"))
+
+        compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
+        compose.onNode(hasText("of 1:29")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Playback speed 1×")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Playback position")).assertIsDisplayed()
+        compose.onNode(hasText("Share")).assertIsDisplayed()
+    }
+
+    @Test
     fun aChosenSpeedIsKeptAfterTheAppIsOpenedAgain() {
         val route = Route.Cap("cap_london")
         open("cap://s/cap_london")
