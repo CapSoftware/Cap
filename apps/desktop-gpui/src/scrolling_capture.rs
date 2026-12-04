@@ -137,9 +137,10 @@ pub(crate) fn picker_armed() -> bool {
     PICKER_ARMED.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire)
 }
 
+/// A hand-off already under way belongs to the capture: it ends in
+/// [`end_handoff`], which shows the capture's panels.
 pub(crate) fn disarm_picker() {
     PICKER_ARMED.store(false, Ordering::Release);
-    HANDING_OFF.store(false, Ordering::Release);
 }
 
 pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
@@ -2909,11 +2910,14 @@ mod tests {
         assert!(picker_armed());
         disarm_picker();
         assert!(!picker_armed());
-        // Handing over keeps the picker's look and ends with it.
+        // Handing over keeps the picker's look and ends with it, whatever
+        // picker is asked for meanwhile.
         HANDING_OFF.store(true, Ordering::Release);
         assert!(picker_armed());
         assert_eq!(picker_dim_progress(), None);
         disarm_picker();
+        assert!(picker_armed());
+        HANDING_OFF.store(false, Ordering::Release);
         assert!(!picker_armed());
         // Elsewhere the fade holds at nothing until the picker is on screen;
         // macOS fades the window itself.

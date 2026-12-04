@@ -499,6 +499,10 @@ struct Canvas {
     /// one compare.
     below_hash: Vec<u64>,
     above_hash: Vec<u64>,
+    /// The line shows something (not one flat colour): an unpainted tile a
+    /// browser redraws over it never replaces it.
+    below_drawn: Vec<bool>,
+    above_drawn: Vec<bool>,
     anchor: i64,
 }
 
@@ -512,6 +516,8 @@ impl Canvas {
             above_changed: Vec::new(),
             below_hash: Vec::new(),
             above_hash: Vec::new(),
+            below_drawn: Vec::new(),
+            above_drawn: Vec::new(),
             anchor,
         }
     }
@@ -536,33 +542,38 @@ impl Canvas {
         self.below.truncate(below * self.line_bytes);
         self.below_changed.truncate(below);
         self.below_hash.truncate(below);
+        self.below_drawn.truncate(below);
         self.above.truncate(above * self.line_bytes);
         self.above_changed.truncate(above);
         self.above_hash.truncate(above);
+        self.above_drawn.truncate(above);
     }
 
     fn push_below(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.below, line);
         self.below_changed.push(changed);
         self.below_hash.push(hash_line(line));
+        self.below_drawn.push(line_has_detail(line));
     }
 
     fn push_above(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.above, line);
         self.above_changed.push(changed);
         self.above_hash.push(hash_line(line));
+        self.above_drawn.push(line_has_detail(line));
     }
 
     /// Rewrites the line at content position `at` with a placed frame's
     /// version: a browser can draw what scrolled in (a blank tile, a
     /// placeholder) at any time while it is in view, and the drawn version
     /// must win.
-    fn refresh(&mut self, at: i64, line: &[u8], hash: u64, followed: u32) -> bool {
-        let (pixels, changes, hashes, index) = if at >= self.anchor {
+    fn refresh(&mut self, at: i64, line: &[u8], hash: u64, drawn: bool, followed: u32) -> bool {
+        let (pixels, changes, hashes, drawns, index) = if at >= self.anchor {
             (
                 &mut self.below,
                 &mut self.below_changed,
                 &mut self.below_hash,
+                &mut self.below_drawn,
                 (at - self.anchor) as usize,
             )
         } else {
@@ -570,13 +581,20 @@ impl Canvas {
                 &mut self.above,
                 &mut self.above_changed,
                 &mut self.above_hash,
+                &mut self.above_drawn,
                 (self.anchor - 1 - at) as usize,
             )
         };
         if hashes.get(index).is_none_or(|stored| *stored == hash) {
             return false;
         }
+        // Scrolling back over drawn content can show it blank for a frame or
+        // two while the browser repaints; what was captured stays.
+        if !drawn && drawns[index] {
+            return false;
+        }
         hashes[index] = hash;
+        drawns[index] = drawn;
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
         for (to, from) in out.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
             to.copy_from_slice(&from[..3]);
@@ -763,7 +781,7 @@ impl Stitcher {
         let lines = frame.height as usize;
         let (top, bottom) = fixed_bands(prev_signature, &signature);
         if top == lines || lines.saturating_sub(top + bottom) < MIN_MOVING_LINES {
-            self.refresh_still(&frame, &signature.hashes);
+            self.refresh_still(&frame, &signature);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -806,7 +824,7 @@ impl Stitcher {
             return Step::Lost;
         };
         if shift == 0 {
-            self.refresh_still(&frame, &signature.hashes);
+            self.refresh_still(&frame, &signature);
             self.prev = Some((frame, signature));
             return Step::Still;
         }
@@ -831,7 +849,7 @@ impl Stitcher {
         self.last_shift = shift;
         self.position += shift as i64;
 
-        self.refresh(&frame, &signature.hashes, header, lines - footer);
+        self.refresh(&frame, &signature, header, lines - footer);
         let added = self.extend(&frame, header, lines - footer);
         let end = lines - footer;
         let new_lines = if shift > 0 {
@@ -874,7 +892,7 @@ impl Stitcher {
         }
     }
 
-    fn refresh(&mut self, frame: &Frame, hashes: &[u64], start: usize, end: usize) {
+    fn refresh(&mut self, frame: &Frame, signature: &Signature, start: usize, end: usize) {
         let followed = self.followed + 1;
         let position = self.position;
         let Some(canvas) = self.canvas.as_mut() else {
@@ -883,17 +901,26 @@ impl Stitcher {
         let (top, bottom) = (canvas.top(), canvas.bottom());
         for i in start..end {
             let at = position + i as i64;
-            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), hashes[i], followed) {
+            if at >= top
+                && at < bottom
+                && canvas.refresh(
+                    at,
+                    frame.line(i),
+                    signature.hashes[i],
+                    signature.detailed[i],
+                    followed,
+                )
+            {
                 self.repaired = true;
                 self.repainted = true;
             }
         }
     }
 
-    fn refresh_still(&mut self, frame: &Frame, hashes: &[u64]) {
+    fn refresh_still(&mut self, frame: &Frame, signature: &Signature) {
         if let Some((header, footer)) = self.bands {
             let end = (frame.height as usize).saturating_sub(footer);
-            self.refresh(frame, hashes, header.min(end), end);
+            self.refresh(frame, signature, header.min(end), end);
         }
     }
 
@@ -1793,6 +1820,34 @@ mod tests {
         }
         assert_eq!(stitcher.push(viewport.frame(250)), Step::Still);
         assert!(stitcher.repainted());
+        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 250));
+    }
+
+    /// Scrolling back over captured rows that the browser shows blank for a
+    /// moment keeps what was captured.
+    #[test]
+    fn a_blank_redraw_never_replaces_captured_rows() {
+        let width = 100;
+        let page = Page::new(width, 4000, 67);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        stitcher.push(viewport.frame(0));
+        assert!(matches!(
+            stitcher.push(viewport.frame(250)),
+            Step::Moved { shift: 250, .. }
+        ));
+        let mut back = viewport.frame(200);
+        back.rgba[250 * width * 4..].fill(200);
+        assert!(matches!(
+            stitcher.push(back),
+            Step::Moved { shift: -50, .. }
+        ));
+        assert!(!stitcher.repainted());
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 250));
     }
 
