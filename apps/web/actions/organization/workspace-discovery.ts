@@ -41,6 +41,24 @@ async function requireUser() {
 	return user;
 }
 
+async function lockOrganization(
+	tx: Transaction,
+	organizationId: Organisation.OrganisationId,
+) {
+	const [organization] = await tx
+		.select({
+			name: organizations.name,
+			domain: organizations.discoveryDomain,
+			autoApprove: organizations.discoveryAutoApprove,
+			tombstoneAt: organizations.tombstoneAt,
+		})
+		.from(organizations)
+		.where(eq(organizations.id, organizationId))
+		.for("update")
+		.limit(1);
+	return organization && !organization.tombstoneAt ? organization : null;
+}
+
 async function addMemberWithoutSeat(
 	tx: Transaction,
 	organizationId: Organisation.OrganisationId,
@@ -154,25 +172,16 @@ export async function updateWorkspaceDiscovery(input: {
 			: null;
 	const autoApprove = domain !== null && input.autoApprove === true;
 
-	const [current] = await db()
-		.select({ domain: organizations.discoveryDomain })
-		.from(organizations)
-		.where(
-			and(
-				eq(organizations.id, organizationId),
-				isNull(organizations.tombstoneAt),
-			),
-		)
-		.limit(1);
-	if (!current) return { ok: false, reason: "unavailable" };
+	const allowedDomains = domain
+		? await discoveryDomainOptions(user, organizationId)
+		: [];
 
-	const domainChanged = current.domain !== domain;
-	if (domain && domainChanged) {
-		const options = await discoveryDomainOptions(user, organizationId);
-		if (!options.includes(domain)) return { ok: false, reason: "domain" };
-	}
-
-	await db().transaction(async (tx) => {
+	const outcome = await db().transaction(async (tx) => {
+		const current = await lockOrganization(tx, organizationId);
+		if (!current) return "unavailable" as const;
+		const domainChanged = current.domain !== domain;
+		if (domain && domainChanged && !allowedDomains.includes(domain))
+			return "domain" as const;
 		if (domainChanged) {
 			await tx
 				.update(organizationJoinRequests)
@@ -201,7 +210,9 @@ export async function updateWorkspaceDiscovery(input: {
 					: {}),
 			})
 			.where(eq(organizations.id, organizationId));
+		return "updated" as const;
 	});
+	if (outcome !== "updated") return { ok: false, reason: outcome };
 
 	trackServerEvent(user.id, "workspace_discovery_updated", {
 		enabled: domain !== null,
@@ -228,7 +239,7 @@ async function emailAdmins(
 			),
 		)
 		.limit(20);
-	const url = `${serverEnv().WEB_URL}/dashboard/settings/organization/members`;
+	const url = `${serverEnv().WEB_URL}/dashboard/settings/organization/members?organizationId=${encodeURIComponent(organizationId)}`;
 	await Promise.allSettled(
 		admins.map((admin) =>
 			sendEmail({
@@ -259,12 +270,8 @@ export async function requestToJoinWorkspace(
 	if (!domain || typeof organizationId !== "string")
 		return { ok: false, reason: "unavailable" };
 
-	const [organization] = await db()
-		.select({
-			id: organizations.id,
-			name: organizations.name,
-			autoApprove: organizations.discoveryAutoApprove,
-		})
+	const [listed] = await db()
+		.select({ id: organizations.id })
 		.from(organizations)
 		.where(
 			and(
@@ -274,7 +281,7 @@ export async function requestToJoinWorkspace(
 			),
 		)
 		.limit(1);
-	if (!organization || !(await isTeamWorkDomain(domain)))
+	if (!listed || !(await isTeamWorkDomain(domain)))
 		return { ok: false, reason: "unavailable" };
 
 	const limited = await Promise.all(
@@ -287,7 +294,13 @@ export async function requestToJoinWorkspace(
 	);
 	if (limited.some(Boolean)) return { ok: false, reason: "rate_limited" };
 
+	let organizationName = "";
 	const outcome = await db().transaction(async (tx) => {
+		const organization = await lockOrganization(tx, organizationId);
+		if (!organization || organization.domain !== domain)
+			return "unavailable" as const;
+		organizationName = organization.name;
+
 		const [member] = await tx
 			.select({ id: organizationMembers.id })
 			.from(organizationMembers)
@@ -314,7 +327,8 @@ export async function requestToJoinWorkspace(
 			)
 			.for("update")
 			.limit(1);
-		if (existing?.status === "declined") return "declined" as const;
+		if (existing?.status === "declined" || existing?.status === "approved")
+			return "unavailable" as const;
 		if (existing?.status === "pending" && !organization.autoApprove)
 			return "already_pending" as const;
 
@@ -345,7 +359,7 @@ export async function requestToJoinWorkspace(
 		return "joined" as const;
 	});
 
-	if (outcome === "declined") return { ok: false, reason: "unavailable" };
+	if (outcome === "unavailable") return { ok: false, reason: "unavailable" };
 	if (outcome === "member" || outcome === "joined") {
 		if (outcome === "joined") {
 			trackServerEvent(user.id, "workspace_join_requested", { auto: true });
@@ -355,7 +369,7 @@ export async function requestToJoinWorkspace(
 	}
 	if (outcome === "pending") {
 		trackServerEvent(user.id, "workspace_join_requested", { auto: false });
-		await emailAdmins(organizationId, organization.name, {
+		await emailAdmins(organizationId, organizationName, {
 			name: user.name,
 			email: user.email,
 		}).catch((error) => {
@@ -393,6 +407,7 @@ export async function decideJoinRequest(input: {
 	await requireOrganizationSettingsManager(user.id, request.organizationId);
 
 	const status = await db().transaction(async (tx) => {
+		const organization = await lockOrganization(tx, request.organizationId);
 		const [locked] = await tx
 			.select({
 				status: organizationJoinRequests.status,
@@ -409,19 +424,19 @@ export async function decideJoinRequest(input: {
 		let next: "approved" | "declined" | "revoked" =
 			input.decision === "approve" ? "approved" : "declined";
 		if (next === "approved") {
-			const [stillEligible] = await tx
-				.select({ id: users.id })
-				.from(users)
-				.innerJoin(organizations, eq(organizations.id, locked.organizationId))
-				.where(
-					and(
-						eq(users.id, locked.userId),
-						isNotNull(users.emailVerified),
-						eq(users.emailDomain, organizations.discoveryDomain),
-						isNull(organizations.tombstoneAt),
-					),
-				)
-				.limit(1);
+			const [stillEligible] = organization?.domain
+				? await tx
+						.select({ id: users.id })
+						.from(users)
+						.where(
+							and(
+								eq(users.id, locked.userId),
+								isNotNull(users.emailVerified),
+								eq(users.emailDomain, organization.domain),
+							),
+						)
+						.limit(1)
+				: [];
 			if (!stillEligible) next = "revoked";
 		}
 
