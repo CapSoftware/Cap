@@ -3431,6 +3431,21 @@ url = "URL"
 window_title_placeholder = "ウィンドウタイトル"
 windows_description = "ウィンドウボタン付きのタイトルバー"
 
+[editor.window.frame_image]
+button = "静止画"
+capture_name = "{name} ({time})"
+copied = "フレームをコピーしました"
+copy = "フレームをコピー"
+copy_text = "フレーム内のテキストをコピー"
+edit = "フレームを編集"
+failed = "フレームを取得できませんでした: {error}"
+link_copied = "リンクをコピーしました"
+no_text = "このフレームにテキストはありません"
+pin = "フレームをピン留め"
+reading = "テキストを読み取り中"
+tooltip = "このフレームを画像として使う"
+words_copied = { other = "{count}語をコピーしました" }
+
 [editor.window.header]
 delete_recording = "録画を削除"
 export = "書き出し"

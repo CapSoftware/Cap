@@ -3433,6 +3433,21 @@ url = "URL"
 window_title_placeholder = "Window title"
 windows_description = "Title bar with window controls"
 
+[editor.window.frame_image]
+button = { text = "Still", context = "Toolbar button in the video editor that opens the menu for turning the current video frame into an image." }
+capture_name = { text = "{name} ({time})", context = "Name of a screenshot made from a video frame. {name} is the recording's name, {time} is where the frame is, such as 1:05." }
+copied = "Frame copied"
+copy = { text = "Copy Frame", context = "Menu item: copies the current video frame to the clipboard as an image." }
+copy_text = { text = "Copy Text in Frame", context = "Menu item: reads the text in the current video frame and copies it." }
+edit = { text = "Edit Frame", context = "Menu item: saves the current video frame as a screenshot and opens it in the image editor." }
+failed = { text = "Could not get this frame: {error}", context = "{error} is a technical message that stays in English." }
+link_copied = "Copied the link"
+no_text = "No text in this frame"
+pin = { text = "Pin Frame", context = "Menu item: pins the current video frame above other windows." }
+reading = "Reading text"
+tooltip = "Use this frame as an image"
+words_copied = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown after the text in a video frame was copied." }
+
 [editor.window.header]
 delete_recording = "Delete recording"
 export = "Export"

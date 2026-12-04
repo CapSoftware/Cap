@@ -55,6 +55,10 @@ pub struct CaptureInfo {
     /// The name typed in the ask-for-name prompt; it replaces the template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The pixels are sRGB already, such as a frame rendered from a video,
+    /// so the sRGB option has nothing to convert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub srgb: bool,
 }
 
 impl CaptureInfo {
@@ -104,6 +108,7 @@ pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
         window_title: window.as_ref().and_then(|window| window.name()),
         app_name: window.as_ref().and_then(|window| window.owner_name()),
         name: None,
+        srgb: false,
     }
 }
 
@@ -320,7 +325,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
-    if settings.convert_to_srgb {
+    if settings.convert_to_srgb && !info.srgb {
         image = encode::convert_to_srgb(image, info.display_id.as_deref());
     }
     if settings.add_border {
@@ -331,7 +336,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
 
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
     !settings.add_border
-        && !settings.convert_to_srgb
+        && !(settings.convert_to_srgb && !info.srgb)
         && !(settings.scale_retina_to_1x && info.scale() > 1.0)
 }
 
@@ -664,6 +669,27 @@ pub fn migrate_settings() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn srgb_pixels_are_not_converted_again() {
+        let srgb = CaptureInfo {
+            srgb: true,
+            ..info()
+        };
+        let settings = OutputSettings {
+            convert_to_srgb: true,
+            ..OutputSettings::default()
+        };
+        assert!(leaves_pixels_alone(&settings, &srgb));
+        assert!(!leaves_pixels_alone(&settings, &info()));
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([200, 10, 10, 255]));
+        assert_eq!(finish_pixels(image.clone(), &settings, &srgb), image);
+
+        let older: CaptureInfo = serde_json::from_str(r#"{"scale":2.0}"#).unwrap();
+        assert!(!older.srgb);
+        assert!(!serde_json::to_string(&info()).unwrap().contains("srgb"));
+        assert!(serde_json::to_string(&srgb).unwrap().contains("\"srgb\":true"));
+    }
+
     /// Save As goes through the output settings: format and extension,
     /// the 1 px border, Retina scaling.
     /// The copy fast path hands the capture's own PNG over as the file: it
@@ -810,6 +836,7 @@ mod tests {
             window_title: Some("Inbox: Mail".into()),
             app_name: Some("Mail".into()),
             name: None,
+            srgb: false,
         }
     }
 

@@ -86,6 +86,11 @@ pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(
 }
 
 #[cfg(target_os = "macos")]
+pub fn write_png_and_tiff(png: &[u8]) -> Result<(), String> {
+    mac::write_png_and_tiff(png)
+}
+
+#[cfg(target_os = "macos")]
 mod mac {
     use std::cell::RefCell;
     use std::path::Path;
@@ -185,6 +190,41 @@ mod mac {
             // promised, and drawn from the PNG only when a paste asks for it
             // or when Cap quits, so a copy never decodes the image on the main
             // thread. Should AppKit refuse the promise, it is drawn now.
+            let provider = TiffProvider::new(data.clone());
+            let tiff_type = NSString::from_str("public.tiff");
+            let types = NSArray::from_slice(&[&*tiff_type]);
+            let promised: Bool = msg_send![&*item, setDataProvider: &*provider, forTypes: &*types];
+            if promised.as_bool() {
+                TIFF_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
+            } else {
+                set_tiff(&data, &item, &tiff_type);
+            }
+
+            let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: isize = msg_send![pasteboard, clearContents];
+            let ok: Bool = msg_send![pasteboard, writeObjects: objects];
+            if ok.as_bool() {
+                Ok(())
+            } else {
+                Err(crate::i18n::tr::dialog::clipboard::copy_image_failed().into())
+            }
+        })
+    }
+
+    pub fn write_png_and_tiff(png: &[u8]) -> Result<(), String> {
+        autoreleasepool(|_| unsafe {
+            let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return Err(crate::i18n::tr::dialog::clipboard::unavailable().into());
+            }
+            let item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+            let item: Retained<AnyObject> =
+                Retained::from_raw(item).ok_or("Failed to create a clipboard item")?;
+
+            let data = NSData::with_bytes(png);
+            let png_type = NSString::from_str("public.png");
+            let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
+
             let provider = TiffProvider::new(data.clone());
             let tiff_type = NSString::from_str("public.tiff");
             let types = NSArray::from_slice(&[&*tiff_type]);
