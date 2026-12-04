@@ -98,8 +98,9 @@ docker compose logs cap-web
 | Docker Compose | VPS, home servers, and any Docker-capable host |
 | [Railway](https://railway.com/new/template/PwpGcf) | One-click managed hosting |
 | Coolify | Self-hosted PaaS deployments with `docker-compose.coolify.yml` |
+| [Appdonia](https://appdonia.com/self-host/cap) | One-click deploy on your own server |
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/PwpGcf)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/PwpGcf) [![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/cap)
 
 For production, configure public URLs and replace the default secrets before exposing the deployment to the internet:
 
