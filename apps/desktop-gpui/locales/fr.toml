@@ -4673,7 +4673,6 @@ error_title = "Impossible d'épingler la capture"
 error_unreadable = "Cap n'a pas pu ouvrir cette image."
 zoom_badge = "{percent} %"
 tooltip_lock = "Clic traversant"
-tooltip_unlock = "Déverrouiller"
 
 [pinned_screenshots.menu]
 close = "Fermer"

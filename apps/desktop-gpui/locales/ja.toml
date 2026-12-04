@@ -4673,7 +4673,6 @@ error_title = "スクリーンショットを固定できませんでした"
 error_unreadable = "Capはこの画像を開けませんでした。"
 zoom_badge = "{percent}%"
 tooltip_lock = "クリックスルー"
-tooltip_unlock = "ロックを解除"
 
 [pinned_screenshots.menu]
 close = "閉じる"

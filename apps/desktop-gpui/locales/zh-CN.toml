@@ -4673,7 +4673,6 @@ error_title = "无法固定截图"
 error_unreadable = "Cap 无法打开这张图片。"
 zoom_badge = "{percent}%"
 tooltip_lock = "点击穿透"
-tooltip_unlock = "解锁"
 
 [pinned_screenshots.menu]
 close = "关闭"

@@ -4673,7 +4673,6 @@ error_title = "स्क्रीनशॉट पिन नहीं हो स�
 error_unreadable = "Cap यह इमेज नहीं खोल सका।"
 zoom_badge = "{percent}%"
 tooltip_lock = "क्लिक आर-पार"
-tooltip_unlock = "अनलॉक करें"
 
 [pinned_screenshots.menu]
 close = "बंद करें"

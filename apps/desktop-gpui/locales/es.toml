@@ -4673,7 +4673,6 @@ error_title = "No se pudo fijar la captura"
 error_unreadable = "Cap no pudo abrir esta imagen."
 zoom_badge = "{percent} %"
 tooltip_lock = "Clic a través"
-tooltip_unlock = "Desbloquear"
 
 [pinned_screenshots.menu]
 close = "Cerrar"

@@ -4675,7 +4675,6 @@ error_title = "Couldn't pin the screenshot"
 error_unreadable = "Cap couldn't open this image."
 zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
 tooltip_lock = "Click-through"
-tooltip_unlock = "Unlock"
 
 [pinned_screenshots.menu]
 close = "Close"

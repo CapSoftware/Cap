@@ -4673,7 +4673,6 @@ error_title = "Screenshot konnte nicht angeheftet werden"
 error_unreadable = "Cap konnte dieses Bild nicht öffnen."
 zoom_badge = "{percent} %"
 tooltip_lock = "Durchklicken"
-tooltip_unlock = "Entsperren"
 
 [pinned_screenshots.menu]
 close = "Schließen"
