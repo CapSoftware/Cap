@@ -1384,7 +1384,8 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
         return false;
     };
     if model.read(cx).preview_esc.iter().any(|key| key.id() == id) {
-        if pressed {
+        // Recent sits above the preview, so it takes Esc first.
+        if pressed && !crate::capture_history::escape(cx) {
             model.update(cx, |stack, cx| stack.close_preview(cx));
         }
         return true;

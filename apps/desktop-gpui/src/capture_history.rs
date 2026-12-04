@@ -720,6 +720,19 @@ pub fn is_open(cx: &App) -> bool {
     band_window(cx).is_some()
 }
 
+/// Esc that reached Cap as a global shortcut (the card preview holds Esc
+/// while it is open): Recent is on top, so it takes the key as if it had been
+/// pressed in the band. True when the band was open.
+pub fn escape(cx: &mut App) -> bool {
+    let Some(band) = band_window(cx) else {
+        return false;
+    };
+    band.update(cx, |view, _, cx| {
+        view.press_key("escape", false, false, cx);
+    })
+    .is_ok()
+}
+
 pub fn toggle(cx: &mut App) {
     if is_open(cx) {
         close(cx);
@@ -832,12 +845,60 @@ const BAND_HEIGHT: f64 = 240.;
 const PREVIEW_SHARE: f64 = 0.8;
 
 /// Inset from the left, top and right of the display, a fixed height.
+/// The widest the band gets, so on an ultrawide display a short list stays
+/// near the middle rather than spread across the whole width.
+const BAND_MAX_WIDTH: f64 = 1840.;
+
 pub fn band_frame(display: Frame) -> Frame {
+    let width = (display.width - BAND_INSET * 2.).clamp(320., BAND_MAX_WIDTH);
     Frame {
-        x: display.x + BAND_INSET,
+        x: display.x + ((display.width - width) / 2.).max(0.),
         y: display.y + BAND_INSET,
-        width: (display.width - BAND_INSET * 2.).max(320.),
+        width,
         height: BAND_HEIGHT,
+    }
+}
+
+/// What a drag out of the band is named: the name Save gives the capture.
+fn drag_name(pretty_name: &str) -> String {
+    crate::editor_export::export_file_name(
+        if pretty_name.trim().is_empty() {
+            "Screenshot"
+        } else {
+            pretty_name
+        },
+        "png",
+    )
+}
+
+/// A screenshot drags out as a copy under its own name, like a card's, not
+/// as the library's `original.png` or `edited.png`. Other items drag their
+/// file as it is.
+fn drag_file(item: &HistoryItem) -> Option<PathBuf> {
+    let file = item.file()?;
+    if item.kind != Kind::Screenshot {
+        return Some(file);
+    }
+    let bundle_key = item
+        .bundle
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = std::env::temp_dir()
+        .join("cap-recent-drag")
+        .join(bundle_key);
+    let named = dir.join(drag_name(&item.name));
+    let copied = std::fs::create_dir_all(&dir).and_then(|_| {
+        // Fresh each time, so a later edit is what goes out.
+        let _ = std::fs::remove_file(&named);
+        std::fs::copy(&file, &named)
+    });
+    match copied {
+        Ok(_) => Some(named),
+        Err(error) => {
+            tracing::warn!(%error, "capture history: naming the dragged file failed");
+            Some(file)
+        }
     }
 }
 
@@ -1832,7 +1893,7 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| item.file()) else {
+        let Some(file) = self.item_at(slot).and_then(|item| drag_file(&item)) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -3384,6 +3445,62 @@ mod tests {
                 height: 240.,
             }
         );
+    }
+
+    #[test]
+    fn the_band_stays_centred_and_capped_on_an_ultrawide() {
+        let display = Frame {
+            x: 0.,
+            y: 0.,
+            width: 5120.,
+            height: 1440.,
+        };
+        assert_eq!(
+            band_frame(display),
+            Frame {
+                x: 1640.,
+                y: 40.,
+                width: 1840.,
+                height: 240.,
+            }
+        );
+        let full_hd = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+        };
+        assert_eq!(band_frame(full_hd).x, 40.);
+        assert_eq!(band_frame(full_hd).width, 1840.);
+    }
+
+    #[test]
+    fn a_dragged_screenshot_goes_out_under_its_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Mi TV (Area) 2026-12-04 11.28 PM.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Mi TV (Area) 2026-12-04 11.28 PM".into(),
+        };
+        let file = drag_file(&shot).unwrap();
+        assert_eq!(
+            file.file_name().unwrap().to_string_lossy(),
+            drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
+        );
+        assert_ne!(file.file_name().unwrap(), "edited.png");
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
     }
 
     #[test]
