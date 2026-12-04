@@ -59,6 +59,7 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -495,7 +496,7 @@ private fun Controls(
         }
     }
     val clock = recordingClock(liveSeconds)
-    val metrics = context.resources.displayMetrics
+    val metrics = LocalResources.current.displayMetrics
     val frame =
         stringResource(R.string.screenshot_dimensions, metrics.widthPixels, metrics.heightPixels)
     val readout =
