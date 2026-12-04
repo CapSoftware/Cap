@@ -53,7 +53,7 @@ jobs:
           python3 -m pip install --quiet --break-system-packages numpy pillow 2>/dev/null || python3 -m pip install --quiet --user numpy pillow
           chmod +x $R/seam-hosted.sh
           db="/Library/Application Support/com.apple.TCC/TCC.db"; now=$(date +%s)
-          clients="$PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui $R/bin/inp $R/bin/tw /bin/bash /bin/zsh /usr/sbin/screencapture $(command -v python3)"
+          clients="$PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui $R/bin/inp $R/bin/tw /bin/bash /bin/zsh /usr/sbin/screencapture /usr/bin/osascript $(command -v python3)"
           for c in /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener /usr/libexec/sshd-keygen-wrapper; do [ -e "$c" ] && clients="$clients $c"; done
           for client in $clients; do
             for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
@@ -65,7 +65,14 @@ jobs:
               sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$id',0,2,4,1,'UNUSED',0,$now);" || true
             done
           done
-          sudo killall tccd 2>/dev/null || true; sleep 2
+          # osascript drives System Events to press Allow on the screen-capture alert.
+          for svc in kTCCServiceAccessibility kTCCServicePostEvent; do
+            sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','com.apple.systemevents',0,2,4,1,'UNUSED',0,$now);" || true
+          done
+          for tcc in "$db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceAppleEvents','/usr/bin/osascript',1,2,3,1,0,'com.apple.systemevents',0,$now);" || echo "apple events grant failed in $tcc"
+          done
+          sudo killall tccd 2>/dev/null || true; killall tccd 2>/dev/null || true; sleep 2
           python3 $R/approvals.py $PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui \
             $R/bin/inp $R/bin/tw /usr/sbin/screencapture $(command -v python3)
           system_profiler SPDisplaysDataType | grep -E "Resolution|UI Looks" || true
@@ -82,6 +89,7 @@ jobs:
           for v in base head; do
             [ -d out/$v ] && python3 $R/report.py $PWD/out/$v $v | tee -a out/report.md
             cat out/$v/display.txt 2>/dev/null || true
+            echo "alerts left after Start: $(cat out/$v/alerts-left.txt 2>/dev/null)"; tail -3 out/$v/allow.log 2>/dev/null || true
           done
           cat out/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
@@ -96,6 +104,8 @@ jobs:
             out/*/app.log
             out/*/events.ev
             out/*/display.txt
+            out/*/allow.log
+            out/*/alerts-left.txt
             out/*/picker.png
             out/*/fling.png
             out/*/bar.png

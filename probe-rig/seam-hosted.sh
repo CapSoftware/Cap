@@ -32,12 +32,27 @@ open -n -a $APP --env CAP_GPUI_APP_DATA_DIR=$OUT/appdata --env CAP_GPUI_TAURI_ST
 sleep 10
 pgrep -nf "$BIN" > $OUT/app.pid
 $T/inp click $(( PW / 2 )) 60 focus_page; $T/inp wait 800
+# macOS 15 asks once per app to let it bypass the private window picker; its alert would sit over the
+# region for the whole run. Press Allow wherever it shows (UserNotificationCenter), as the test Macs did.
+allow() {
+  for i in 1 2 3; do
+    osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to repeat with w in windows
+      try
+        click button "Allow" of w
+      end try
+    end repeat' >> $OUT/allow.log 2>&1
+    sleep 0.6
+  done
+}
 $T/inp key 1 ctrl,alt shortcut; $T/inp wait 1500
+allow
 $T/inp move $X0 $Y0; $T/inp wait 300
 $T/inp down $X0 $Y0 ""; $T/inp dragto $X1 $Y1 30 16; $T/inp up $X1 $Y1 sel_up; $T/inp wait 300
 $T/inp click $X1 $Y1 ""; $T/inp wait 900
 screencapture -x $OUT/picker.png
 $T/inp click $CX $START_Y ""; $T/inp mark start_click; $T/inp wait 1200
+allow
+osascript -e 'tell application "System Events" to count windows of process "UserNotificationCenter"' > $OUT/alerts-left.txt 2>&1
 $T/inp move $MX $MY; $T/inp wait 200; $T/inp move $(( MX + 1 )) $MY; $T/inp wait 200; $T/inp move $MX $MY; $T/inp wait 300
 for i in $(seq 1 30); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 150; done
 $T/inp gscroll 0 -400 6 fling; $T/inp wait 700; screencapture -x $OUT/fling.png; $T/inp wait 800
