@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "按住 Alt 点击可直接保存到你的文�
 appearance_title = "卡片外观"
 behavior_title = "卡片行为"
 
-[screenshot_card.close_all]
-title = "要关闭所有卡片吗？"
-body = "它们会保留在你的资料库和最近的截图中。"
-accept = "全部关闭"
-cancel = "取消"
-dont_ask = "不再询问"
-
-
 [screenshot_card.actions]
 group = "截图卡片"
 hide_overlays = "隐藏卡片"

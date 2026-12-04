@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "Alt-clic pour enregistrer directement dans vo
 appearance_title = "Apparence des cartes"
 behavior_title = "Comportement des cartes"
 
-[screenshot_card.close_all]
-title = "Fermer toutes les cartes ?"
-body = "Elles restent dans votre bibliothèque et dans les captures récentes."
-accept = "Tout fermer"
-cancel = "Annuler"
-dont_ask = "Ne plus demander"
-
-
 [screenshot_card.actions]
 group = "Cartes de capture"
 hide_overlays = "Masquer les cartes"

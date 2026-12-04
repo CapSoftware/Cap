@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "Alt-Klick, um direkt in Ihrem Ordner zu siche
 appearance_title = "Kartendarstellung"
 behavior_title = "Kartenverhalten"
 
-[screenshot_card.close_all]
-title = "Alle Karten schließen?"
-body = "Sie bleiben in Ihrer Mediathek und unter den letzten Aufnahmen."
-accept = "Alle schließen"
-cancel = "Abbrechen"
-dont_ask = "Nicht mehr nachfragen"
-
-
 [screenshot_card.actions]
 group = "Aufnahmekarten"
 hide_overlays = "Karten ausblenden"

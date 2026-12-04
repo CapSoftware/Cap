@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "सीधे अपने फ़ोल्ड�
 appearance_title = "कार्ड का रूप"
 behavior_title = "कार्ड का व्यवहार"
 
-[screenshot_card.close_all]
-title = "सभी कार्ड बंद करें?"
-body = "ये आपकी लाइब्रेरी और हाल के कैप्चर में बनी रहती हैं।"
-accept = "सभी बंद करें"
-cancel = "रद्द करें"
-dont_ask = "फिर से न पूछें"
-
-
 [screenshot_card.actions]
 group = "कैप्चर कार्ड"
 hide_overlays = "कार्ड छिपाएँ"

@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "Alt-クリックで指定のフォルダに�
 appearance_title = "カードの外観"
 behavior_title = "カードの動作"
 
-[screenshot_card.close_all]
-title = "すべてのカードを閉じますか？"
-body = "ライブラリと最近のキャプチャに残ります。"
-accept = "すべて閉じる"
-cancel = "キャンセル"
-dont_ask = "今後確認しない"
-
-
 [screenshot_card.actions]
 group = "キャプチャカード"
 hide_overlays = "カードを隠す"

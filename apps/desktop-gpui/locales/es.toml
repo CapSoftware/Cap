@@ -4735,14 +4735,6 @@ save_button_description_ask_alt = "Haz Alt-clic para guardar directamente en tu 
 appearance_title = "Aspecto de la tarjeta"
 behavior_title = "Comportamiento de la tarjeta"
 
-[screenshot_card.close_all]
-title = "¿Cerrar todas las tarjetas?"
-body = "Siguen en tu biblioteca y en Capturas recientes."
-accept = "Cerrar todas"
-cancel = "Cancelar"
-dont_ask = "No volver a preguntar"
-
-
 [screenshot_card.actions]
 group = "Tarjetas de captura"
 hide_overlays = "Ocultar tarjetas"

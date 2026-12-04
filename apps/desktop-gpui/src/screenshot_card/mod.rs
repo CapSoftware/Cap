@@ -562,11 +562,6 @@ pub fn overlays_hidden(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| model.read(cx).folded)
 }
 
-/// Whether there are cards for the bulk actions to act on.
-pub fn has_overlays(cx: &App) -> bool {
-    existing_model(cx).is_some_and(|model| model.read(cx).visible_cards().next().is_some())
-}
-
 /// Save All Cards: every card's capture to the export location. The
 /// cards stay.
 pub fn save_all(cx: &mut App) {
@@ -586,30 +581,10 @@ pub fn save_all(cx: &mut App) {
     });
 }
 
-/// Close All Cards: asks first ("Don't ask for confirmation" remembers),
-/// then every card closes. Nothing is saved.
+/// Close All Cards: every card closes at once, with no question. Nothing is
+/// lost: each capture stays in the library, and Restore Last Capture and
+/// Recent Captures bring it back.
 pub fn close_all(cx: &mut App) {
-    if !has_overlays(cx) {
-        return;
-    }
-    if settings::skip_close_all_confirm() {
-        close_all_now(cx);
-        return;
-    }
-    // The alert runs its own event loop, so it waits for a clean borrow.
-    cx.spawn(async move |cx| {
-        let Some(dont_ask) = native::confirm_close_all() else {
-            return;
-        };
-        if dont_ask {
-            settings::set_skip_close_all_confirm(true);
-        }
-        cx.update(close_all_now);
-    })
-    .detach();
-}
-
-fn close_all_now(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
     };

@@ -4737,14 +4737,6 @@ save_button_description_ask_alt = "Alt-click to save straight to your folder."
 appearance_title = "Card look"
 behavior_title = "Card behavior"
 
-[screenshot_card.close_all]
-title = "Close all cards?"
-body = "They stay in your library and in Recent Captures."
-accept = "Close All"
-cancel = "Cancel"
-dont_ask = "Don't ask again"
-
-
 [screenshot_card.actions]
 group = "Capture cards"
 hide_overlays = "Hide Cards"
