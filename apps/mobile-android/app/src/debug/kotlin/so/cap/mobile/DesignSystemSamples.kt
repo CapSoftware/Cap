@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -160,9 +161,10 @@ fun ControlSamples() {
 @Composable
 fun PanelSamples() {
     CapPanelScaffold(title = "Arrow", onDone = {}) {
-        Row(
+        FlowRow(
             modifier = Modifier.padding(top = 6.dp, bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             CapColorSwatch("Blue", true, {}, color = CapAnnotationColors.blue)
             CapColorSwatch("Sky", false, {}, color = CapAnnotationColors.sky)
