@@ -93,7 +93,7 @@ fun sampleDevice(device: DeviceStyle): DeviceStyle =
 
 @Composable
 fun StudioEditorSample(
-    tool: StudioEditorModel.Tool,
+    tool: StudioEditorModel.Tool?,
     device: DeviceStyle = DeviceStyle(),
     overlay: (@Composable (Modifier) -> Unit)? = null,
     captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
@@ -109,7 +109,7 @@ fun StudioEditorSample(
                     scope,
                 ) {}
                 .also {
-                    it.choose(tool)
+                    if (tool != null) it.choose(tool)
                     prepare(it)
                 }
         }
