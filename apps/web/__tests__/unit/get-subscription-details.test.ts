@@ -99,7 +99,11 @@ describe("getSubscriptionDetails", () => {
 	it.each([
 		["the current monthly price", {}, true],
 		["a legacy monthly price", { priceId: "price_legacy_monthly" }, false],
-		["the yearly price", { interval: "year" }, false],
+		[
+			"the yearly price",
+			{ priceId: "price_1S2al7FJxA1XpeSsJCI5Z2UD", interval: "year" },
+			false,
+		],
 		["set to cancel", { cancel_at_period_end: true }, false],
 		["past due", { status: "past_due" }, false],
 		["more than one item", { extraItem: true }, false],
