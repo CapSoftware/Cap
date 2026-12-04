@@ -402,7 +402,9 @@ export async function CapsPageView({
 				serverEnv().TINYBIRD_TOKEN && serverEnv().TINYBIRD_HOST,
 			)}
 			teamPath={
-				!isArchivedView && serverEnv().CAP_TEAM_PATH_CARD ? (
+				!isArchivedView &&
+				(serverEnv().CAP_TEAM_PATH_CARD ||
+					serverEnv().CAP_WORKSPACE_DISCOVERY) ? (
 					<Suspense fallback={null}>
 						<TeamPathSlot />
 					</Suspense>
