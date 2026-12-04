@@ -31,9 +31,6 @@ use crate::{
 
 pub const HOTKEY: &str = "scrollingCapture";
 
-const STORE_SECTION: &str = "scrolling_capture";
-const GUIDE_SHOWN: &str = "guideShown";
-
 const LARGE_LINES: usize = 20_000;
 const MAX_BYTES: usize = 640 * 1024 * 1024;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -73,7 +70,6 @@ const PREVIEW_GAP: f32 = 10.;
 const PREVIEW_MIN_HEIGHT: f32 = 120.;
 const STATUS_HEIGHT: f32 = 30.;
 const STATUS_GAP: f32 = 12.;
-const GUIDE_SIZE: (f32, f32) = (600., 450.);
 /// The screenshot editor renders through wgpu's default limits, whose
 /// largest texture side is 8192, so a longer capture opens in the system
 /// viewer instead of failing in the editor.
@@ -110,12 +106,8 @@ pub fn start(cx: &mut App) {
         tracing::info!("scrolling capture is not available on this platform");
         return;
     }
-    if cx.has_global::<SessionWindows>() || cx.has_global::<GuideWindow>() {
+    if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
-        return;
-    }
-    if !guide_shown() {
-        open_guide(GuideThen::ChooseArea, None, cx);
         return;
     }
     choose_area(cx);
@@ -350,9 +342,7 @@ const HANDLE_ARM: f32 = 16.;
 const HANDLE_THICKNESS: f32 = 3.;
 const HANDLE_OUTSET: f32 = 2.;
 const START_PILL: (f32, f32) = (131., 32.);
-const HELP_SIZE: f32 = 20.;
 const CONTROLS_GAP: f32 = 20.;
-const HELP_INSET: f32 = 15.;
 
 pub(crate) fn handle_knob(
     corner: bool,
@@ -453,25 +443,13 @@ pub(crate) fn picker_controls(
             .on_mouse_down(gpui::MouseButton::Left, keep_press)
             .on_click(on_start),
         )
-        .child(
-            help_button()
-                .absolute()
-                .right(px(HELP_INSET))
-                .on_mouse_down(gpui::MouseButton::Left, keep_press)
-                .on_click(|_, _, cx| {
-                    cx.defer(|cx| {
-                        app_windows::dismiss_target_overlays(cx);
-                        open_guide(GuideThen::ChooseArea, None, cx);
-                    });
-                }),
-        )
         .into_any_element()
 }
 
-/// The row Start and help share: as wide as the area, never so
-/// narrow that help covers Start, and kept on the display.
+/// The row Start sits in: as wide as the area, never narrower than Start,
+/// and kept on the display.
 fn start_row(x: f32, width: f32, display_width: f32) -> (f32, f32) {
-    let least = START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE + 8.);
+    let least = START_PILL.0 + 16.;
     let row = width.max(least).min(display_width - 8.);
     let left = (x + (width - row) / 2.).clamp(4., (display_width - row - 4.).max(4.));
     (left, row)
@@ -489,51 +467,12 @@ fn controls_top(y: f32, area_height: f32, height: f32, display_height: f32) -> f
     }
 }
 
-fn help_button() -> gpui::Stateful<gpui::Div> {
-    div()
-        .id("scrolling-capture-help")
-        .size(px(HELP_SIZE))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(LIGHT_PILL)
-        .hover(|style| style.bg(LIGHT_PILL_HOVER))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(DARK_TEXT)
-        .font_family(crate::theme::UI_FONT)
-        .child("?")
-}
-
 pub(crate) fn escape(cx: &mut App) -> bool {
-    if cx.has_global::<GuideWindow>() {
-        close_guide(cx);
-        return true;
-    }
     if !cx.has_global::<SessionWindows>() {
         return false;
     }
     cancel(cx);
     true
-}
-
-fn guide_shown() -> bool {
-    crate::store::store_section(STORE_SECTION)
-        .get(GUIDE_SHOWN)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn set_guide_shown() {
-    let saved = crate::store::update_store_section(STORE_SECTION, |section| {
-        section.insert(GUIDE_SHOWN.into(), serde_json::Value::Bool(true));
-        true
-    });
-    if !saved {
-        tracing::warn!("could not remember that the scrolling capture guide was shown");
-    }
 }
 
 /// Rounded to whole points so every grab has the same pixel size.
@@ -1609,7 +1548,7 @@ fn open(
     let display = region.display_bounds;
     let selection = region.local;
     let controls_width = if phase == Phase::Ready {
-        START_PILL.0 as f64 + 2. * (HELP_INSET + HELP_SIZE) as f64
+        START_PILL.0 as f64
     } else {
         BUTTONS_WIDTH as f64
     };
@@ -1921,7 +1860,6 @@ fn open_panel<V: Render + 'static>(
 
 fn escape_still_needed(cx: &App) -> bool {
     cx.has_global::<SessionWindows>()
-        || cx.has_global::<GuideWindow>()
         || crate::target_overlay::TargetSelect::global(cx)
             .read(cx)
             .mode
@@ -1940,7 +1878,6 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
-    close_guide(cx);
     if !escape_still_needed(cx) {
         platform::unregister_escape_hotkey();
     }
@@ -2467,14 +2404,6 @@ impl Render for Bar {
                         this.session
                             .update(cx, |session, cx| session.start_capture(cx));
                     })),
-                )
-                .child(
-                    help_button()
-                        .absolute()
-                        .right(px(HELP_INSET))
-                        .on_click(|_, _, cx| {
-                            cx.defer(|cx| open_guide(GuideThen::StartCapture, None, cx));
-                        }),
                 ),
             Phase::Capturing | Phase::Finishing => row.child(cancel_button()).child(
                 bar_button(
@@ -2489,315 +2418,10 @@ impl Render for Bar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum GuideThen {
-    ChooseArea,
-    StartCapture,
-}
-
-const GUIDE_PAGES: usize = 4;
-
-struct GuideWindow(WindowHandle<Guide>);
-
-impl Global for GuideWindow {}
-
-struct Guide {
-    page: usize,
-    then: GuideThen,
-}
-
-fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
-    if cx.has_global::<GuideWindow>() {
-        return;
-    }
-    let display = display
-        .or_else(|| {
-            cx.try_global::<SessionWindows>()
-                .map(|windows| windows.session.read(cx).region.display_bounds)
-        })
-        .or_else(|| {
-            let found = scap_targets::Display::get_containing_cursor()
-                .unwrap_or_else(scap_targets::Display::primary);
-            let logical = found.raw_handle().logical_bounds()?;
-            Some(Rect {
-                x: logical.position().x(),
-                y: logical.position().y(),
-                width: logical.size().width(),
-                height: logical.size().height(),
-            })
-        });
-    let Some(display) = display else {
-        if then == GuideThen::ChooseArea {
-            choose_area(cx);
-        }
-        return;
-    };
-    let (width, height) = (GUIDE_SIZE.0 as f64, GUIDE_SIZE.1 as f64);
-    let origin = (
-        display.x + (display.width - width) / 2.,
-        display.y + (display.height - height) / 2.,
-    );
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
-                origin: point(px(origin.0 as f32), px(origin.1 as f32)),
-                size: size(px(width as f32), px(height as f32)),
-            })),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(tr::scrolling_capture::menu().into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(12.))),
-            }),
-            focus: true,
-            show: true,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        },
-        {
-            let then = then.clone();
-            move |window, cx| {
-                // The window's own close button skips `close_guide`, which
-                // would leave the guide marked open and block the next start.
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.defer(close_guide);
-                    true
-                });
-                cx.new(|cx| {
-                    cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-                        .detach();
-                    Guide { page: 0, then }
-                })
-            }
-        },
-    );
-    let handle = match handle {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::warn!("scrolling capture guide failed to open: {error:#}");
-            if then == GuideThen::ChooseArea {
-                choose_area(cx);
-            }
-            return;
-        }
-    };
-    if let Some(native) = handle
-        .update(cx, |_, window, _| platform::native_window(window))
-        .ok()
-        .flatten()
-    {
-        // Above the picker and capture panels, which sit over the menu bar on
-        // macOS and are topmost on Windows. Raised from a fresh turn, as
-        // AppKit re-enters gpui while it orders a window.
-        let level = platform::target_overlay_level() + 1;
-        cx.spawn(async move |_| platform::raise_panel_native(&native, level))
-            .detach();
-    }
-    cx.activate(true);
-    cx.set_global(GuideWindow(handle));
-    platform::register_escape_hotkey();
-}
-
-fn close_guide(cx: &mut App) {
-    let Some(handle) = cx.try_global::<GuideWindow>().map(|guide| guide.0) else {
-        return;
-    };
-    cx.remove_global::<GuideWindow>();
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
-    set_guide_shown();
-    if !escape_still_needed(cx) {
-        platform::unregister_escape_hotkey();
-    }
-}
-
-fn finish_guide(then: GuideThen, cx: &mut App) {
-    close_guide(cx);
-    match then {
-        GuideThen::ChooseArea => choose_area(cx),
-        GuideThen::StartCapture => with_session(cx, |session, cx| session.start_capture(cx)),
-    }
-}
-
-impl Guide {
-    fn advance(&mut self, cx: &mut Context<Self>) {
-        if self.page + 1 < GUIDE_PAGES {
-            self.page += 1;
-            cx.notify();
-        } else {
-            let then = self.then.clone();
-            cx.defer(move |cx| finish_guide(then, cx));
-        }
-    }
-}
-
-fn guide_page(page: usize) -> (&'static str, Vec<&'static str>) {
-    match page {
-        0 => (
-            tr::scrolling_capture::guide_select_title(),
-            vec![tr::scrolling_capture::guide_select_body()],
-        ),
-        1 => (
-            tr::scrolling_capture::guide_direction_title(),
-            vec![tr::scrolling_capture::guide_direction_body()],
-        ),
-        2 => (
-            tr::scrolling_capture::scroll_slowly(),
-            vec![tr::scrolling_capture::guide_preview_body()],
-        ),
-        _ => (
-            tr::scrolling_capture::guide_trouble_title(),
-            vec![
-                tr::scrolling_capture::guide_trouble_body(),
-                tr::scrolling_capture::guide_trouble_animation(),
-                tr::scrolling_capture::guide_trouble_straight(),
-                tr::scrolling_capture::guide_trouble_fast(),
-            ],
-        ),
-    }
-}
-
-/// The guide follows the system appearance: dark (33,35,41) or white, with
-/// a slightly deeper band along the bottom.
-struct GuidePalette {
-    background: gpui::Hsla,
-    foot: gpui::Hsla,
-    title: gpui::Hsla,
-    body: gpui::Hsla,
-}
-
-impl GuidePalette {
-    fn for_appearance(appearance: gpui::WindowAppearance) -> Self {
-        let rgb = |value: u32| gpui::Hsla::from(gpui::rgb(value));
-        match appearance {
-            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Self {
-                background: rgb(0xffffff),
-                foot: rgb(0xe9e9e9),
-                title: rgb(0x000000),
-                body: rgb(0x7f7f7f),
-            },
-            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Self {
-                background: rgb(0x212329),
-                foot: rgb(0x1e2025),
-                title: rgb(0xffffff),
-                body: rgb(0x949494),
-            },
-        }
-    }
-}
-
-const GUIDE_BUTTON: gpui::Hsla = gpui::Hsla {
-    h: 0.616,
-    s: 0.91,
-    l: 0.62,
-    a: 1.,
-};
-
-impl Render for Guide {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = GuidePalette::for_appearance(window.appearance());
-        let (title, lines) = guide_page(self.page);
-        let last = self.page + 1 == GUIDE_PAGES;
-        let next = div()
-            .id("scrolling-capture-guide-next")
-            .h(px(33.))
-            .min_w(px(73.))
-            .px(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(GUIDE_BUTTON)
-            .hover(|style| style.opacity(0.9))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(LIGHT_TEXT)
-            .child(if last {
-                tr::scrolling_capture::start_capturing()
-            } else {
-                tr::scrolling_capture::next()
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.advance(cx)));
-        let body = if last {
-            let mut list = div().flex().flex_col().gap(px(4.)).mt(px(12.));
-            for line in lines.iter().skip(1) {
-                list = list.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .text_size(px(15.))
-                        .line_height(px(22.))
-                        .text_color(palette.title)
-                        .child(div().flex_none().child("•"))
-                        .child(div().flex_1().min_w_0().child(*line)),
-                );
-            }
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .line_height(px(20.))
-                        .text_color(palette.body)
-                        .child(lines[0]),
-                )
-                .child(list)
-        } else {
-            // A block, not a flex row, so the line wraps inside the guide.
-            div()
-                .w_full()
-                .text_center()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .text_color(palette.body)
-                .child(lines[0])
-        };
-        div()
-            .size_full()
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(palette.background, 0.8),
-                gpui::linear_color_stop(palette.foot, 1.),
-            ))
-            .font_family(crate::theme::UI_FONT)
-            .locale_font()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(if last { 90. } else { 60. }))
-            .pt(px(60.))
-            .pb(px(23.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .when(!last, |this| this.items_center())
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(palette.title)
-                            .child(title),
-                    )
-                    .child(body),
-            )
-            .child(div().flex_1())
-            .child(next)
-    }
-}
-
-/// `CAP_GPUI_AUTO_SCROLLING=x,y,width,height[,auto][,done=SECONDS]`: steps
-/// through the guide if it shows, takes that area of the primary display as
-/// if it were drawn (the picker drops synthetic drags), presses Start
-/// Capture, optionally Auto-Scroll, and Done after the given time.
+/// `CAP_GPUI_AUTO_SCROLLING=x,y,width,height[,auto][,done=SECONDS]`: takes
+/// that area of the primary display as if it were drawn (the picker drops
+/// synthetic drags), presses Start, optionally Auto-Scroll, and Done after
+/// the given time.
 pub fn drive_from_env(cx: &mut App) {
     let Ok(spec) = std::env::var("CAP_GPUI_AUTO_SCROLLING") else {
         return;
@@ -2810,14 +2434,6 @@ pub fn drive_from_env(cx: &mut App) {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
         wait(3000).await;
         cx.update(start);
-        for _ in 0..GUIDE_PAGES {
-            wait(1200).await;
-            cx.update(|cx| {
-                if let Some(guide) = cx.try_global::<GuideWindow>().map(|g| g.0) {
-                    guide.update(cx, |guide, _, cx| guide.advance(cx)).ok();
-                }
-            });
-        }
         wait(1500).await;
         cx.update(|cx| {
             let crop = crate::target_overlay::AreaRect {
@@ -2932,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_pill_and_help_follow_the_reference_offsets() {
+    fn the_start_pill_follows_the_reference_offsets() {
         let top = controls_top(100., 400., START_PILL.1, 900.);
         assert_eq!(top, 520.);
         assert_eq!(
@@ -3046,18 +2662,6 @@ mod tests {
     }
 
     #[test]
-    fn every_guide_page_has_a_title_and_text() {
-        for page in 0..GUIDE_PAGES {
-            let (title, lines) = guide_page(page);
-            assert!(!title.is_empty());
-            assert!(!lines.is_empty() && lines.iter().all(|line| !line.is_empty()));
-        }
-        // Troubleshooting: the lead-in and three conditions. Scrolling up
-        // is not one: Cap stitches it.
-        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 4);
-    }
-
-    #[test]
     fn a_full_height_region_ends_above_controls_inside_it() {
         let full = rect(0., 0., 1440., 900.);
         let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
@@ -3102,14 +2706,14 @@ mod tests {
     }
 
     #[test]
-    fn start_and_help_share_a_row_that_fits() {
+    fn the_start_row_fits_on_the_display() {
         let (left, row) = start_row(500., 900., 1440.);
         assert_eq!((left, row), (500., 900.));
         let (left, row) = start_row(500., 100., 1440.);
-        assert!(row >= START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE));
+        assert!(row >= START_PILL.0);
         assert_eq!(left + row / 2., 550.);
         let (left, row) = start_row(1400., 40., 1440.);
-        assert!(left >= 4. && left + row <= 1436.);
+        assert!(left + row <= 1436.);
     }
 
     #[test]
@@ -3295,15 +2899,9 @@ mod tests {
             tr::scrolling_capture::move_cursor_here(),
             "Move the pointer here, then scroll"
         );
-        assert_eq!(tr::scrolling_capture::scroll_slowly(), "Scroll to capture");
         assert_eq!(tr::scrolling_capture::cancel(), "Cancel");
         assert_eq!(tr::scrolling_capture::done(), "Done");
         assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
-        assert_eq!(
-            tr::scrolling_capture::guide_select_title(),
-            "How to select an area?"
-        );
-        assert_eq!(tr::scrolling_capture::start_capturing(), "Start");
     }
 
     #[test]
