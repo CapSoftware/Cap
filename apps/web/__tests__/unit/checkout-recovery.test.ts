@@ -174,8 +174,8 @@ describe("checkout recovery decision", () => {
 		expect(sent).toEqual([]);
 	});
 
-	it("waits when the user already has a newer checkout open", async () => {
-		const { deps, sent } = fakeDeps({ laterCheckout: async () => "open" });
+	it("leaves the email to the newest checkout when the user started another one", async () => {
+		const { deps, sent } = fakeDeps({ laterCheckout: async () => "newer" });
 		expect(await recoverExpiredCheckout(session(), deps)).toEqual({
 			sent: false,
 			reason: "newer_checkout",
@@ -446,14 +446,37 @@ describe("unsubscribe links and consent", () => {
 	});
 
 	it("treats only an explicitly subscribed Loops contact as consent", () => {
-		expect(consentFromContacts([{ subscribed: true }])).toBe("subscribed");
-		expect(consentFromContacts([{ subscribed: false }])).toBe("unsubscribed");
+		const onList = { mailingLists: { list_1: true } };
 		expect(
-			consentFromContacts([{ subscribed: true, capConsent: "suppressed" }]),
+			consentFromContacts([{ subscribed: true, ...onList }], "list_1"),
+		).toBe("subscribed");
+		expect(
+			consentFromContacts([{ subscribed: false, ...onList }], "list_1"),
 		).toBe("unsubscribed");
-		expect(consentFromContacts([])).toBe("unknown");
 		expect(
-			consentFromContacts([{ subscribed: true }, { subscribed: true }]),
+			consentFromContacts(
+				[{ subscribed: true, mailingLists: { list_1: false } }],
+				"list_1",
+			),
+		).toBe("unsubscribed");
+		expect(
+			consentFromContacts(
+				[{ subscribed: true, capConsent: "suppressed", ...onList }],
+				"list_1",
+			),
+		).toBe("unsubscribed");
+		expect(
+			consentFromContacts([{ subscribed: true, ...onList }], undefined),
+		).toBe("unknown");
+		expect(consentFromContacts([], "list_1")).toBe("unknown");
+		expect(
+			consentFromContacts(
+				[
+					{ subscribed: true, ...onList },
+					{ subscribed: true, ...onList },
+				],
+				"list_1",
+			),
 		).toBe("unknown");
 	});
 });
