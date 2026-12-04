@@ -112,6 +112,9 @@ pub(crate) struct Card {
     pub blurred: Option<PathBuf>,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
+    /// The latest thumbnail request: an older one that finishes later is
+    /// dropped, so a bigger size never loses to a smaller one.
+    thumbs_asked: u64,
     drag_file: Option<PathBuf>,
     pub state: CardState,
     /// The last upload put its link on the clipboard (the Clipboard setting
@@ -234,7 +237,8 @@ pub(crate) struct Stack {
     note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
     /// The note's own height once it has drawn; until then `tips::HEIGHT`.
     note_height: Option<f32>,
-    /// Every card window is left out of screen captures (while recording).
+    /// Every card window is left out of screen captures: always where the
+    /// system can do it per window, otherwise while recording.
     capture_excluded: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
@@ -282,6 +286,7 @@ fn model(cx: &mut App) -> Entity<Stack> {
     }
     let model = cx.new(|_| Stack {
         prefs: Settings::load().card,
+        capture_excluded: ALWAYS_EXCLUDED,
         ..Stack::default()
     });
     cx.observe(&model, |model, cx| {
@@ -676,10 +681,34 @@ fn close_all_now(cx: &mut App) {
     });
 }
 
+/// Where the system can leave one window out of screen captures (macOS
+/// sharing type none, Windows display affinity), the cards never appear in
+/// one: a screenshot taken with cards up neither hides them nor waits for
+/// them to go, and a recording never shows them.
+const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether captures leave the cards out on their own, so a screenshot need
+/// not take them down first: every card window on screen has to report it
+/// (Windows keeps them capturable on a streamed desktop or when exclusion is
+/// switched off, and then they are taken down as before).
+pub fn stays_out_of_captures(cx: &mut App) -> bool {
+    if !ALWAYS_EXCLUDED {
+        return false;
+    }
+    windows_on_screen(cx).into_iter().all(|handle| {
+        handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+            .is_some_and(|native| platform::window_capture_hidden(&native))
+    })
+}
+
 /// Leaves every card window (stack, tooltip, preview, tip) out of screen
 /// captures, or puts them back: cards stay usable during a recording without
-/// appearing in it.
+/// appearing in it. Where [`ALWAYS_EXCLUDED`], they stay out either way.
 pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
+    let excluded = excluded || ALWAYS_EXCLUDED;
     let model = model(cx);
     let windows = model.update(cx, |stack, _| {
         stack.capture_excluded = excluded;
@@ -961,7 +990,14 @@ pub fn edited(png: &Path, image: &Path, cx: &mut App) {
 pub fn settings_changed(cx: &mut App) {
     if let Some(model) = existing_model(cx) {
         model.update(cx, |stack, cx| {
+            let was = stack.prefs.size;
             stack.prefs = Settings::load().card;
+            if stack.prefs.size > was {
+                let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
+                for id in ids {
+                    stack.prepare_thumbnails(id, cx);
+                }
+            }
             stack.reschedule_auto_close(cx);
             cx.notify();
         });
@@ -1985,6 +2021,7 @@ impl Stack {
                 sharp: None,
                 blurred: None,
                 aspect: None,
+                thumbs_asked: 0,
                 drag_file: None,
                 state: CardState::Idle,
                 link_copied: true,
@@ -2021,29 +2058,49 @@ impl Stack {
     }
 
     fn prepare_thumbnails(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card_mut(id) else {
             return;
         };
+        card.thumbs_asked += 1;
+        let asked = card.thumbs_asked;
+        let card = &*card;
         let png = card.content().to_path_buf();
         let dir = match card.edits {
             0 => card.thumbnail_dir(),
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
         let stem = card.stem.clone();
-        let width = (settings::SIZE_STEPS[settings::SIZE_STEPS.len() - 1] * THUMBNAIL_SCALE) as u32;
+        // Sized to the card as it is now; a bigger card size makes new ones.
+        let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
         let task = cx
             .background_executor()
             .spawn(async move { write_thumbnails(&png, &dir, &stem, width) });
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |stack, cx| {
-                if let Some(card) = stack.card_mut(id) {
+                let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
+                if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
                     match made {
                         Ok(made) => {
+                            // The card draws the thumbnails from now on:
+                            // the full-size capture (unless its preview is
+                            // up) and any older thumbnails can go.
+                            let mut spent: Vec<PathBuf> = card
+                                .sharp
+                                .iter()
+                                .chain(card.blurred.iter())
+                                .cloned()
+                                .collect();
+                            if !previewing {
+                                spent.push(card.png.clone());
+                                spent.extend(card.edited.clone());
+                            }
+                            spent.retain(|path| *path != made.sharp && *path != made.blurred);
                             card.sharp = Some(made.sharp);
                             card.blurred = Some(made.blurred);
                             card.drag_file = Some(made.drag_file);
                             card.aspect = Some(made.aspect);
+                            evict_images(spent, cx);
                         }
                         Err(error) => tracing::warn!("screenshot card thumbnail failed: {error}"),
                     }
@@ -2183,7 +2240,7 @@ impl Stack {
                 tracing::info!(id, "screenshot card closed");
                 self.closed.push(card.png.clone());
             }
-            forget_thumbnails(&card);
+            forget_thumbnails(&card, cx);
         }
         if self.hovered == Some(id) {
             self.release_keys(cx);
@@ -2576,7 +2633,7 @@ impl Stack {
             .position(|card| card.id == id && !card.visible && !card.state.is_busy() && !card.saving);
         if let Some(index) = spent {
             let card = self.cards.remove(index);
-            forget_thumbnails(&card);
+            forget_thumbnails(&card, cx);
             cx.notify();
         }
     }
@@ -3140,10 +3197,11 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     let aspect = image.width() as f32 / image.height().max(1) as f32;
     let height = ((width as f32) * settings::CARD_ASPECT * 1.5) as u32;
     let small = image.thumbnail(width, height.max(1));
-    let sharp = dir.join("sharp.png");
+    // The width is in the name: gpui caches a decoded image by its path.
+    let sharp = dir.join(format!("sharp-{width}.png"));
     small.save(&sharp).map_err(|error| error.to_string())?;
     let blurred_image = small.blur(BLUR_SIGMA);
-    let blurred = dir.join("blurred.png");
+    let blurred = dir.join(format!("blurred-{width}.png"));
     blurred_image
         .save(&blurred)
         .map_err(|error| error.to_string())?;
@@ -3163,9 +3221,35 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     })
 }
 
+/// Lets go of decoded images gpui keeps for the paths it was asked to draw
+/// (the asset cache and every window's texture atlas). Deferred so no window
+/// is mid-update and every atlas is reached.
+pub(crate) fn evict_images(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for path in paths {
+            gpui::ImageSource::from(path).evict(None, cx);
+        }
+    });
+}
+
+/// Every image a card may have had drawn: the capture, its edit, the
+/// thumbnails.
+fn card_images(card: &Card) -> Vec<PathBuf> {
+    std::iter::once(card.png.clone())
+        .chain(card.edited.clone())
+        .chain(card.sharp.clone())
+        .chain(card.blurred.clone())
+        .collect()
+}
+
 /// The folder also holds the named copy a drag handed to another app, which
 /// may still be copying it after the card closes, so it goes a minute later.
-fn forget_thumbnails(card: &Card) {
+/// The decoded images go at once.
+fn forget_thumbnails(card: &Card, cx: &mut App) {
+    evict_images(card_images(card), cx);
     let dir = card.thumbnail_dir();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));

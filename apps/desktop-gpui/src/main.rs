@@ -656,6 +656,25 @@ fn main() {
         #[cfg(target_os = "linux")]
         single_instance::init_linux_reopen(cx);
         updates::schedule_startup_check(cx);
+        // Probe only: the updater's relaunch path after N seconds.
+        if let Some(secs) = std::env::var("CAP_PROBE_RELAUNCH_AFTER_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(secs))
+                    .await;
+                let _ = cx.update(|cx| {
+                    tracing::info!("probe: relaunch_executable");
+                    let exe = std::env::current_exe().expect("current exe");
+                    if let Err(error) = crate::permissions::relaunch_executable(&exe, cx) {
+                        tracing::error!(%error, "probe relaunch failed");
+                    }
+                });
+            })
+            .detach();
+        }
         app_windows::schedule_launch_render_warmup(cx);
         upload::queue::init(cx);
         upload::instant_cleanup::init(cx);

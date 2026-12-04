@@ -1,0 +1,131 @@
+# Testing build of the combined screenshot branch: the release-profile macOS
+# app, signed ad hoc, uploaded as an artifact. Never merged.
+name: C perf stack test app (throwaway)
+
+on:
+  push:
+    branches:
+      - "probe/c-perf-stack*"
+
+concurrency:
+  group: c-perf-stack-testapp
+  cancel-in-progress: true
+
+jobs:
+  macos-app:
+    name: macOS test app (aarch64)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-release
+          save-cache: false
+          workspaces: |
+            . -> target
+            apps/desktop-gpui -> target
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Create .env file in root
+        shell: bash
+        run: |
+          {
+            echo "VITE_ENVIRONMENT=production"
+            echo "NEXT_PUBLIC_WEB_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}"
+            echo 'NEXTAUTH_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo 'VITE_SERVER_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo "RUST_TARGET_TRIPLE=$TARGET"
+          } >> .env
+
+      - name: Run cap-setup
+        shell: bash
+        run: bun run cap-setup
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+
+      - name: Build desktop binaries
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: ./scripts/build-desktop-binaries.sh "$TARGET"
+
+      # A test build carries no updater files, so it needs no updater key.
+      - name: Build Cap
+        shell: bash
+        env:
+          CI: false
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/test-app.conf.json"
+          node scripts/bundle-gpui.mjs "$TARGET" --bundles app --config "$RUNNER_TEMP/test-app.conf.json"
+
+      - name: Sign ad hoc and zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find apps/desktop-gpui/target/$TARGET/release/bundle/macos -maxdepth 1 -name '*.app' | head -n1)"
+          test -n "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          short="${GITHUB_SHA::10}"
+          ditto -c -k --keepParent "$app" "Cap-screenshots-$short.zip"
+          shasum -a 256 "Cap-screenshots-$short.zip" | tee "Cap-screenshots-$short.zip.sha256"
+
+      - name: Upload test app
+        uses: actions/upload-artifact@v4
+        with:
+          name: cap-screenshots-macos-aarch64-${{ github.sha }}
+          path: |
+            Cap-screenshots-*.zip
+            Cap-screenshots-*.zip.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  tests:
+    name: copy path tests + corpus identity
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Setup
+        run: |
+          RUST_TARGET_TRIPLE=aarch64-apple-darwin node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          for frameworks in "apps/desktop-gpui/target/$TARGET/debug/Frameworks" "apps/desktop-gpui/target/$TARGET/Frameworks"; do
+            mkdir -p "$frameworks"; ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+          done
+      - name: Unit tests (screenshot_output)
+        run: cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui -- screenshot_output 2>&1 | grep -E "^test |test result|panicked|FAILED" | tee "$RUNNER_TEMP/unit.txt"; ! grep -q FAILED "$RUNNER_TEMP/unit.txt"
+      - name: Corpus identity
+        run: |
+          set -euo pipefail
+          python3 -m pip install --break-system-packages pillow >/dev/null 2>&1 || python3 -m pip install pillow
+          python3 perf-c/corpus.py . "$RUNNER_TEMP/corpus" | tee "$RUNNER_TEMP/corpus.txt"
+          CAP_CORPUS="$RUNNER_TEMP/corpus" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui -- corpus_copy_identity --ignored --nocapture 2>&1 | grep -E "IDENTITY|test result|panicked|FAILED" | tee "$RUNNER_TEMP/identity.txt"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/identity.txt"
+          grep IDENTITY "$RUNNER_TEMP/identity.txt" >> "$GITHUB_STEP_SUMMARY"

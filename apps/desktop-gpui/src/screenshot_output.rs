@@ -661,6 +661,9 @@ pub fn migrate_settings() {
 }
 
 #[cfg(test)]
+mod perf08_identity;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
