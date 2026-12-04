@@ -163,12 +163,16 @@ impl HistoryItem {
         crate::streaming_mode::title(kind, &self.name).into_owned()
     }
 
-    /// The file a drag out of the band hands to another app, when the item
-    /// has one: the PNG, or an Instant recording's MP4. A Studio recording is
-    /// a project, not a file another app can open.
+    /// The file Copy and a drag out of the band hand to another app, when the
+    /// item has one: the screenshot as last edited (so blurred or pixelated
+    /// parts stay hidden), else its PNG, or an Instant recording's MP4. A
+    /// Studio recording is a project, not a file another app can open.
     pub fn file(&self) -> Option<PathBuf> {
         match self.kind {
-            Kind::Screenshot => Some(self.path.clone()),
+            Kind::Screenshot => Some(
+                crate::screenshot_canvas::output::edited_image(&self.bundle)
+                    .unwrap_or_else(|| self.path.clone()),
+            ),
             Kind::Instant => {
                 Some(self.bundle.join("content/output.mp4")).filter(|path| path.is_file())
             }
@@ -628,7 +632,12 @@ fn get_link(item: &HistoryItem, cx: &mut App) {
         return;
     }
     match item.kind {
-        Kind::Screenshot => crate::recordings_overlay::share_screenshot_from(item.path.clone(), cx),
+        Kind::Screenshot => {
+            let Some(file) = item.file() else {
+                return;
+            };
+            crate::recordings_overlay::share_screenshot_from(file, cx)
+        }
         Kind::Studio => crate::recordings_overlay::share_recording_from(item.bundle.clone(), cx),
         // An Instant recording uploads as it records; one without a link
         // opens the way the menu bar's Previous item does.
@@ -668,7 +677,10 @@ fn recording_duration(item: &HistoryItem) -> Option<f64> {
 fn copy(item: &HistoryItem, cx: &mut App) {
     match item.kind {
         Kind::Screenshot => {
-            let copied = platform::copy_image_to_clipboard(item.path.clone(), cx);
+            let Some(file) = item.file() else {
+                return;
+            };
+            let copied = platform::copy_image_to_clipboard(file, cx);
             cx.spawn(async move |_| {
                 if let Err(error) = copied.await {
                     tracing::error!("capture history: copying the screenshot failed: {error}");
@@ -3414,6 +3426,27 @@ mod tests {
             Keep::ThreeDays
         );
         assert_eq!(Prefs::from_section(&Map::new()), Prefs::default());
+    }
+
+    #[test]
+    fn copy_and_drag_use_the_edited_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle: bundle.clone(),
+            path: original.clone(),
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Shot".into(),
+        };
+        assert_eq!(shot.file(), Some(original));
+        let edited = crate::screenshot_canvas::output::edited_path(&bundle);
+        std::fs::write(&edited, b"edited").unwrap();
+        assert_eq!(shot.file(), Some(edited));
     }
 
     #[test]
