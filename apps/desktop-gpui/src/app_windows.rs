@@ -9081,6 +9081,7 @@ mod tests {
                 linux_instant_camera: None,
                 linux_instant_picture: None,
                 start_gate: None,
+                upload_resolution_cap: None,
             }),
             gate: CleanCaptureGate::default(),
             camera: None,

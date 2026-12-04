@@ -2872,6 +2872,7 @@ impl MainWindow {
             #[cfg(target_os = "linux")]
             linux_instant_picture: None,
             start_gate: None,
+            upload_resolution_cap: None,
         };
 
         // `RecordingSettingsStore.target`: what the Start shortcuts fall back

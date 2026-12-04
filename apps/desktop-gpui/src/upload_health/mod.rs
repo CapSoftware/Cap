@@ -1,6 +1,7 @@
 pub(crate) mod controller;
 mod policy;
 mod probe;
+pub(crate) mod quality;
 pub(crate) mod service;
 
 pub(crate) fn current_scope() -> Option<service::Scope> {

@@ -844,8 +844,13 @@ impl RecordingSession {
             .recording_countdown
             .unwrap_or(0);
         let start_gate = cap_recording::RecordingStartGate::new();
+        let upload_resolution_cap = crate::upload_health::current_scope()
+            .and_then(|scope| self.upload_health_service.snapshot(&scope, Instant::now()))
+            .and_then(Result::ok)
+            .and_then(|speed| crate::upload_health::quality::resolution_cap(Some(speed)));
         let config = StartConfig {
             start_gate: Some(start_gate.clone()),
+            upload_resolution_cap,
             ..config
         };
         self.start_gate = Some(start_gate);
