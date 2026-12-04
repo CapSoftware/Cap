@@ -1,4 +1,4 @@
-use super::box_downscale::{exact_box, scale_exact_box};
+use super::box_downscale::{ScalePath, scale_exact_box, scale_path};
 use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
@@ -216,10 +216,10 @@ impl WindowsFrameScaler {
         let src_height = frame.height();
         let dst_width = self.target_width;
         let dst_height = self.target_height;
-        let kind = exact_box(src_width, src_height, dst_width, dst_height);
+        let path = scale_path(src_width, src_height, dst_width, dst_height);
 
         let buffer = frame.as_buffer().ok()?;
-        let boxed = if let Some(kind) = kind {
+        let boxed = if let ScalePath::Box(kind) = path {
             scale_exact_box(
                 kind,
                 buffer.data(),
@@ -2533,6 +2533,7 @@ mod capture_target_tests {
 
 #[cfg(test)]
 mod frame_scaler_tests {
+    use super::super::box_downscale::{ExactBox, scale_exact_box};
     use super::*;
     use ::windows::{
         Win32::{
@@ -2540,7 +2541,8 @@ mod frame_scaler_tests {
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_WARP,
                 Direct3D11::{
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                    D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+                    D3D11CreateDevice,
                 },
             },
         },
@@ -2620,5 +2622,95 @@ mod frame_scaler_tests {
                 .unwrap(),
             recreated.cast::<IUnknown>().unwrap()
         );
+    }
+
+    fn exact_2x_matches_box(
+        frame: &scap_direct3d::Frame,
+        device: &ID3D11Device,
+    ) -> Result<(), String> {
+        const SRC_W: u32 = 64;
+        const SRC_H: u32 = 32;
+        const DST_W: u32 = 32;
+        const DST_H: u32 = 16;
+
+        let src_w = frame.width();
+        let src_h = frame.height();
+        if src_w != SRC_W || src_h != SRC_H {
+            return Err(format!("cropped frame is {src_w}x{src_h}"));
+        }
+        let buffer = frame.as_buffer().map_err(|err| err.to_string())?;
+        let src = buffer.data().to_vec();
+        let stride = buffer.stride() as usize;
+        drop(buffer);
+        let mut scaler =
+            WindowsFrameScaler::new(DST_W, DST_H, Direct3DCapture::PIXEL_FORMAT, device.clone());
+        let scaled = scaler
+            .scale_frame(frame)
+            .ok_or("scale_frame returned None")?;
+        let ScreenFrame::Scaled(scaled) = scaled else {
+            return Err("scale_frame returned a captured frame".to_string());
+        };
+        let expected = scale_exact_box(
+            ExactBox::Box2x,
+            &src,
+            stride,
+            src_w,
+            src_h,
+            (DST_W, DST_H),
+            &mut Vec::new(),
+        )
+        .ok_or("scale_exact_box returned None")?;
+        if (scaled.width, scaled.height) != (DST_W, DST_H) {
+            return Err(format!("scaled size {}x{}", scaled.width, scaled.height));
+        }
+        if scaled.pixel_data != expected {
+            return Err(format!(
+                "scaled bytes {} != box {}",
+                scaled.pixel_data.len(),
+                expected.len()
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scale_frame_exact_2x_matches_the_box_kernel() {
+        let device = warp_device();
+        let callback_device = device.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let item = Display::primary()
+            .raw_handle()
+            .try_as_capture_item()
+            .expect("display capture item");
+        let mut capturer = scap_direct3d::Capturer::new(
+            item,
+            scap_direct3d::Settings {
+                is_border_required: Some(false),
+                is_cursor_capture_enabled: Some(false),
+                pixel_format: Direct3DCapture::PIXEL_FORMAT,
+                crop: Some(D3D11_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: 64,
+                    bottom: 32,
+                    back: 1,
+                }),
+                ..Default::default()
+            },
+            move |frame| {
+                let _ = tx.try_send(exact_2x_matches_box(&frame, &callback_device));
+                Ok(())
+            },
+            || Ok(()),
+            Some(device),
+        )
+        .expect("create capturer");
+        capturer.start().expect("start capture");
+        let verdict = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a cropped frame");
+        capturer.stop().expect("stop capture");
+        verdict.expect("exact 2x scale_frame matches scale_exact_box");
     }
 }

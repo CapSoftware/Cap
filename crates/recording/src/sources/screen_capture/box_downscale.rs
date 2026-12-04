@@ -36,6 +36,21 @@ pub(super) fn exact_box(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Optio
 }
 
 #[cfg(any(test, target_os = "windows"))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum ScalePath {
+    Box(ExactBox),
+    Bilinear,
+}
+
+#[cfg(any(test, target_os = "windows"))]
+pub(super) fn scale_path(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> ScalePath {
+    match exact_box(src_w, src_h, dst_w, dst_h) {
+        Some(kind) => ScalePath::Box(kind),
+        None => ScalePath::Bilinear,
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
 pub(super) fn scale_exact_box(
     kind: ExactBox,
     src: &[u8],
@@ -593,6 +608,28 @@ mod tests {
             out.extend_from_slice(&buf[y * stride..y * stride + width * 4]);
         }
         out
+    }
+
+    #[test]
+    fn scale_path_is_box_for_exact_2x_and_4_to_3_and_bilinear_otherwise() {
+        assert_eq!(
+            scale_path(3840, 2160, 1920, 1080),
+            ScalePath::Box(ExactBox::Box2x)
+        );
+        assert_eq!(
+            scale_path(2560, 1440, 1920, 1080),
+            ScalePath::Box(ExactBox::Area4to3)
+        );
+        assert_eq!(scale_path(64, 32, 32, 16), ScalePath::Box(ExactBox::Box2x));
+        assert_eq!(
+            scale_path(64, 48, 48, 36),
+            ScalePath::Box(ExactBox::Area4to3)
+        );
+        assert_eq!(scale_path(1920, 1080, 1280, 720), ScalePath::Bilinear);
+        assert_eq!(scale_path(3840, 2160, 1280, 720), ScalePath::Bilinear);
+        assert_eq!(scale_path(1920, 1080, 1920, 1080), ScalePath::Bilinear);
+        assert_eq!(scale_path(2560, 1080, 1920, 1080), ScalePath::Bilinear);
+        assert_eq!(scale_path(64, 32, 40, 24), ScalePath::Bilinear);
     }
 
     #[test]
