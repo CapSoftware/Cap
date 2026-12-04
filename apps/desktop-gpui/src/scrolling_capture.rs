@@ -2091,6 +2091,8 @@ impl Render for Preview {
         let session = self.session.read(cx);
         let image = session.preview.clone();
         let preview_box = session.preview_box;
+        let lines = session.snapshot.lines;
+        let below = session.counter_below;
         let side = preview_box.map_or(Side::Right, |(_, side)| side);
         if let Some(previous) = self.painted.take()
             && image
@@ -2129,9 +2131,8 @@ impl Render for Preview {
             .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
                 (frame.width as f32, frame.height as f32)
             });
-        let counter = (session.snapshot.lines > 0 && image.is_some())
-            .then(|| height_counter(session.snapshot.lines).opacity(fade));
-        let (counter_inside, counter_below) = if session.counter_below {
+        let counter = (lines > 0 && image.is_some()).then(|| height_counter(lines).opacity(fade));
+        let (counter_inside, counter_below) = if below {
             (None, counter)
         } else {
             (counter, None)
