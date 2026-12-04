@@ -74,7 +74,7 @@ sealed interface RecorderCommand {
 
     data class Rotate(val degrees: Int) : RecorderCommand
 
-    data class Start(val job: RecordingJob) : RecorderCommand
+    data class Start(val job: RecordingJob, val microphoneOn: Boolean) : RecorderCommand
 
     data object Stop : RecorderCommand
 
@@ -234,7 +234,7 @@ class RecordModel(
                 format = format,
                 organizationId = session.organizationId,
                 folderId = folderId,
-                hasAudio = hasMicrophone && screenMicrophone,
+                hasAudio = hasMicrophone,
             )
         jobId = job.id
         recordingRotation = rotationAtStart
@@ -242,24 +242,15 @@ class RecordModel(
         RecordingUploads.markActive(job.id, true)
         coordinator.activeModel = this
         recordings.begin(job)
-        send(RecorderCommand.Start(job))
+        send(RecorderCommand.Start(job, screenMicrophone))
         phase = RecordPhase.Recording(timeSource.markNow())
-        limitJob = scope.launch {
-            delay(FREE_LIMIT)
-            if (session.isPro) return@launch
-            session.toasts.show(
-                "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
-                R.drawable.ic_schedule,
-                Toast.Style.Info,
-            )
-            stop()
-        }
+        armLimit(phase as RecordPhase.Recording)
     }
 
     fun toggleRecordingPause() {
         val recording = phase as? RecordPhase.Recording ?: return
         val now = timeSource.markNow()
-        phase =
+        val updated =
             if (recording.paused) {
                 val pausedAt = checkNotNull(recording.pausedAt)
                 recording.copy(
@@ -271,7 +262,25 @@ class RecordModel(
                 val elapsed = recording.startedAt.elapsedNow() - recording.pausedBefore
                 recording.copy(pausedAt = now, elapsedAtPause = elapsed)
             }
+        phase = updated
+        armLimit(updated)
         send(RecorderCommand.SetPaused(!recording.paused))
+    }
+
+    private fun armLimit(recording: RecordPhase.Recording) {
+        limitJob?.cancel()
+        if (recording.paused) return
+        val remaining = FREE_LIMIT - recording.elapsedNow()
+        limitJob = scope.launch {
+            delay(if (remaining < Duration.ZERO) Duration.ZERO else remaining)
+            if (session.isPro) return@launch
+            session.toasts.show(
+                "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
+                R.drawable.ic_schedule,
+                Toast.Style.Info,
+            )
+            stop()
+        }
     }
 
     fun stop() {
