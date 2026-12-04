@@ -909,6 +909,15 @@ impl ScreenshotEditorWindow {
     /// nothing changed, or while a render or export holds the output, it
     /// just closes; the project config is written on close either way.
     pub(crate) fn close_saving_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading && self.canvas_has_changes() {
+            // The renderer is switching to the latest crop or inset; the save
+            // waits for it (`renderer_restarted`), with the window hidden.
+            self.canvas.close_after_reload = true;
+            if let Some(native) = super::window::fade_handle(window) {
+                native.set(0.);
+            }
+            return;
+        }
         if self.can_save_edits_now() {
             self.save_and_close(window, cx);
         } else {
@@ -921,6 +930,13 @@ impl ScreenshotEditorWindow {
             && self.export_tx.is_some()
             && !self.canvas.output.busy
             && !self.exporting
+            && !self.canvas.reloading
+    }
+
+    /// Whether closing goes through [`Self::close_saving_edits`] rather than
+    /// closing at once.
+    pub(crate) fn closing_saves_edits(&self) -> bool {
+        self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes())
     }
 }
 

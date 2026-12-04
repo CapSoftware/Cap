@@ -988,7 +988,7 @@ impl ScreenshotEditorWindow {
             // Edits save as the window closes ([`Self::close_saving_edits`]).
             let saves = close_view
                 .upgrade()
-                .is_some_and(|view| view.read(cx).can_save_edits_now());
+                .is_some_and(|view| view.read(cx).closing_saves_edits());
             if saves && let Some(handle) = window.window_handle().downcast::<Self>() {
                 cx.defer(move |cx| {
                     handle
@@ -1175,6 +1175,9 @@ impl ScreenshotEditorWindow {
         self.schedule_save(window, cx);
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
+        }
+        if std::mem::take(&mut self.canvas.close_after_reload) {
+            self.close_saving_edits(window, cx);
         }
         cx.notify();
     }

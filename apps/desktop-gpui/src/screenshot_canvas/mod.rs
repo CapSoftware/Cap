@@ -227,6 +227,9 @@ pub struct CanvasUi {
     pub(crate) pending_flatten: bool,
     /// Flatten once the renderer has the committed crop.
     pub(crate) flatten_after_restart: bool,
+    /// Close (saving the edits) once the renderer has the latest crop or
+    /// inset, so the saved image includes it.
+    pub(crate) close_after_reload: bool,
     /// What the bottom bar's ⋯ menu offered when it opened.
     pub(crate) more_actions: Vec<bottom_bar::MoreAction>,
     /// Where a file being dragged over the window is, for the drop zones.
@@ -270,6 +273,7 @@ impl CanvasUi {
             panel_growing: false,
             pending_flatten: false,
             flatten_after_restart: false,
+            close_after_reload: false,
             more_actions: Vec::new(),
             file_drag: None,
             reveal_scheduled: false,
