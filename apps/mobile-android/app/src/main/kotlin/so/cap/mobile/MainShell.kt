@@ -542,6 +542,7 @@ fun MainShell(
                 folderId = recorderFolderId,
                 capture = capture,
                 studioProjects = studioProjects,
+                settings = settings,
                 onClose = leaveRecorder,
                 onOpenStudio = { id ->
                     recorderOpen = false
