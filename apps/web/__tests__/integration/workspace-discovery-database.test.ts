@@ -448,6 +448,39 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await membership(organizationId, colleague)).toEqual([]);
 		});
 
+		it("still lists open workspaces when earlier requests fill the first rows", async () => {
+			const domain = `acme-${id()}.example`;
+			const colleague = await createUser(`lou@${domain}`);
+			for (let index = 0; index < 6; index++) {
+				const admin = await createUser(`admin${index}@${domain}`);
+				const organizationId = await createWorkspace(admin, `Team ${index}`);
+				as(admin);
+				await updateWorkspaceDiscovery({
+					organizationId,
+					domain,
+					autoApprove: false,
+				});
+				await database().insert(Db.organizationJoinRequests).values({
+					id: id(),
+					organizationId,
+					userId: colleague,
+					status: "declined",
+				});
+			}
+			const lastAdmin = await createUser(`admin-open@${domain}`);
+			const open = await createWorkspace(lastAdmin, "Open Team");
+			as(lastAdmin);
+			await updateWorkspaceDiscovery({
+				organizationId: open,
+				domain,
+				autoApprove: false,
+			});
+			const visible = await findDiscoverableWorkspaces(
+				await loadUser(colleague),
+			);
+			expect(visible.map((workspace) => workspace.id)).toEqual([open]);
+		});
+
 		it("revokes pending requests when discovery is turned off or the domain changes", async () => {
 			const { domain, admin, organizationId } = await discoverableCompany();
 			const colleague = await createUser(`max@${domain}`);

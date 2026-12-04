@@ -16,7 +16,7 @@ import {
 import { serverEnv } from "@cap/env";
 import { ImageUploads } from "@cap/web-backend";
 import type { ImageUpload, Organisation } from "@cap/web-domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, notInArray, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { runPromise } from "@/lib/server";
 import { isTeamWorkDomain } from "@/lib/team-domain";
@@ -114,20 +114,20 @@ export async function findDiscoverableWorkspaces(
 			and(
 				eq(organizations.discoveryDomain, domain),
 				isNull(organizations.tombstoneAt),
+				or(
+					isNull(organizationJoinRequests.status),
+					notInArray(organizationJoinRequests.status, ["declined", "approved"]),
+				),
 				sql`NOT EXISTS (SELECT 1 FROM ${organizationMembers} WHERE ${organizationMembers.organizationId} = ${organizations.id} AND ${organizationMembers.userId} = ${user.id})`,
 			),
 		)
 		.limit(5);
 
-	const visible = rows.filter(
-		(row) =>
-			row.requestStatus !== "declined" && row.requestStatus !== "approved",
-	);
-	if (visible.length === 0) return [];
+	if (rows.length === 0) return [];
 	if (!(await isTeamWorkDomain(domain))) return [];
 
 	return Promise.all(
-		visible.map(async (row) => ({
+		rows.map(async (row) => ({
 			id: row.id,
 			name: row.name,
 			iconUrl: await resolveIcon(row.iconUrl),
