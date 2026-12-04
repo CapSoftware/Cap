@@ -139,8 +139,7 @@ fun StudioStage(
                         val stroke = (size.width * 3f / 412f).coerceAtLeast(1f)
                         drawRoundRect(
                             Color(0xFF1B1B1B),
-                            topLeft =
-                                Offset(frame.display.x.toFloat(), frame.display.y.toFloat()),
+                            topLeft = Offset(frame.display.x.toFloat(), frame.display.y.toFloat()),
                             size =
                                 Size(
                                     frame.display.width.toFloat(),

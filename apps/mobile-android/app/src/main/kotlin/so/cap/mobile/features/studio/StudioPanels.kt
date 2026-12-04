@@ -583,7 +583,6 @@ private fun PanelTickStrip(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-
 private enum class FrameOption(@StringRes val label: Int) {
     None(R.string.frame_none),
     Phone(R.string.frame_phone),
