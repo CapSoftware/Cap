@@ -390,14 +390,17 @@ private fun Controls(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Spacer(Modifier.size(52.dp))
+            val cancelling = countdown.remaining != null
             RecordButton(
                 isRecording = model.isRecording,
-                isBusy = finishing || countdown.remaining != null,
-                enabled =
-                    countdown.remaining == null &&
-                        (phase == RecordPhase.Ready || model.isRecording),
+                isBusy = finishing || cancelling,
+                enabled = cancelling || phase == RecordPhase.Ready || model.isRecording,
+                isCancelling = cancelling,
             ) {
-                if (model.isRecording) {
+                if (cancelling) {
+                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                    countdown.cancel()
+                } else if (model.isRecording) {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
                     model.stop()
                 } else {
