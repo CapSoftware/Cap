@@ -4812,6 +4812,9 @@ impl MainWindow {
                     .child(self.render_base_controls(cx)),
             ),
         }
+        .when(self.panel.is_none() && self.effective_mode(cx) == Mode::Instant, |this| {
+            this.child(self.render_upload_status(cx))
+        })
     }
 
     /// The recording takeover, from index.tsx 3510-3529: an absolute overlay
@@ -7425,7 +7428,7 @@ impl MainWindow {
         };
         div()
             .id("upload-health-status")
-            .ml(px(8.))
+            .flex_shrink_0()
             .w(px(94.))
             .h(px(14.))
             .truncate()
@@ -7434,7 +7437,12 @@ impl MainWindow {
             .text_color(color)
             .child(label)
             .tooltip(move |_, cx| {
-                ui::Tooltip::new(&theme, tr::main::upload_health::probe_description()).view(cx)
+                let description = if result.is_some_and(|result| result.is_err()) {
+                    tr::main::upload_health::contact_support()
+                } else {
+                    tr::main::upload_health::probe_description()
+                };
+                ui::Tooltip::new(&theme, description).view(cx)
             })
             .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
     }
@@ -7457,9 +7465,6 @@ impl MainWindow {
                     .items_center()
                     .h(px(MODE_PILL_HEIGHT))
                     .when(!recording_clip, |this| this.child(self.render_logo()))
-                    .when(!recording_clip && self.effective_mode(cx) == Mode::Instant, |this| {
-                        this.child(self.render_upload_status(cx))
-                    })
                     .when(recording_clip, |this| {
                         this.child(
                             div()
