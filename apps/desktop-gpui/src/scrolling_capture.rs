@@ -610,6 +610,36 @@ enum Side {
     Right,
 }
 
+/// "Scroll back up a little" while the capture cannot find its place: shown
+/// after a few frames in a row are lost, so one blank frame from a browser
+/// drawing late never flashes it, and gone once a few in a row are placed
+/// again, whatever the speed.
+#[derive(Default)]
+struct LostPrompt {
+    lost: u32,
+    placed: u32,
+    shown: bool,
+}
+
+impl LostPrompt {
+    fn see(&mut self, step: Step) -> bool {
+        if step == Step::Lost {
+            self.lost = self.lost.saturating_add(1);
+            self.placed = 0;
+            if self.lost >= CALM_FRAMES {
+                self.shown = true;
+            }
+        } else {
+            self.placed = self.placed.saturating_add(1);
+            self.lost = 0;
+            if self.placed >= CALM_FRAMES {
+                self.shown = false;
+            }
+        }
+        self.shown
+    }
+}
+
 #[derive(Default)]
 struct Report {
     preview: Option<(u32, u32, Vec<u8>)>,
@@ -617,6 +647,7 @@ struct Report {
     lines: usize,
     moved: bool,
     lost_at: Option<Instant>,
+    lost: bool,
     full: bool,
     cursor_outside: bool,
     auto_ended: bool,
@@ -813,6 +844,7 @@ fn run_capture(
 
     let mut failed_grabs = 0u32;
     let mut calm_frames = 0u32;
+    let mut lost_prompt = LostPrompt::default();
     let mut waited = false;
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
@@ -911,6 +943,7 @@ fn run_capture(
                     report.lost_at = None;
                 }
             }
+            report.lost = lost_prompt.see(step);
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
@@ -1304,6 +1337,7 @@ enum Status {
     GrabFailed,
     Full,
     SlowDown,
+    ScrollBack,
     VeryLarge,
     MoveCursorHere,
     Quiet,
@@ -1315,6 +1349,7 @@ impl Status {
             Self::GrabFailed => tr::scrolling_capture::grab_failed(),
             Self::Full => tr::scrolling_capture::full(),
             Self::SlowDown => tr::scrolling_capture::slow_down(),
+            Self::ScrollBack => tr::scrolling_capture::scroll_back(),
             Self::VeryLarge => tr::scrolling_capture::very_large(),
             Self::MoveCursorHere => tr::scrolling_capture::move_cursor_here(),
             Self::Quiet => return None,
@@ -1327,6 +1362,7 @@ struct Snapshot {
     lines: usize,
     moved: bool,
     slow_down: bool,
+    lost: bool,
     full: bool,
     cursor_outside: bool,
     grab_failed: bool,
@@ -1341,6 +1377,8 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
         Status::Full
     } else if snapshot.slow_down {
         Status::SlowDown
+    } else if snapshot.lost {
+        Status::ScrollBack
     } else if snapshot.lines >= LARGE_LINES {
         Status::VeryLarge
     } else if auto && snapshot.cursor_outside {
@@ -1433,12 +1471,18 @@ impl ScrollSession {
                 slow_down: report
                     .lost_at
                     .is_some_and(|lost| lost.elapsed() < SLOW_DOWN_HOLD),
+                lost: report.lost,
                 full: report.full,
                 cursor_outside: report.cursor_outside,
                 grab_failed: report.grab_failed,
             };
             if snapshot != self.snapshot {
+                let before = self.status();
                 self.snapshot = snapshot;
+                let after = self.status();
+                if after != before {
+                    tracing::info!(status = ?after, "scrolling capture prompt");
+                }
                 changed = true;
             }
             if report.pointer != self.pointer {
@@ -1979,18 +2023,21 @@ impl Render for Backdrop {
             band(s.right(), s.y, display.width - s.right(), s.height),
         ];
         let status = session.status();
+        let at_pointer = matches!(status, Status::SlowDown | Status::ScrollBack);
         let slow_down_at = session
             .pointer
-            .filter(|_| status == Status::SlowDown && IN_REGION_PANELS)
-            .map(|(x, y)| (x - display.x, y - display.y));
-        if let Some((x, y)) = slow_down_at {
+            .filter(|_| at_pointer && IN_REGION_PANELS)
+            .zip(status.text())
+            .map(|((x, y), text)| (x - display.x, y - display.y, text));
+        if let Some((x, y, text)) = slow_down_at {
             return div().size_full().relative().children(bands).child(
                 div()
                     .absolute()
                     .left(px((x - SLOW_DOWN_ANCHOR.0) as f32))
                     .top(px((y - SLOW_DOWN_ANCHOR.1) as f32))
-                    .w(px(SLOW_DOWN_SIZE.0))
+                    .min_w(px(SLOW_DOWN_SIZE.0))
                     .h(px(SLOW_DOWN_SIZE.1))
+                    .px(px(22.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2001,7 +2048,7 @@ impl Render for Backdrop {
                     .text_color(LIGHT_TEXT)
                     .font_family(crate::theme::UI_FONT)
                     .locale_font()
-                    .child(tr::scrolling_capture::slow_down()),
+                    .child(text),
             );
         }
         let status_pill = status.text().zip(session.status_top).map(|(text, top)| {
@@ -2597,6 +2644,17 @@ mod tests {
             ..large
         };
         assert_eq!(status(capturing, fast, true), Status::SlowDown);
+        let lost = Snapshot {
+            slow_down: false,
+            lost: true,
+            ..fast
+        };
+        assert_eq!(status(capturing, lost, true), Status::ScrollBack);
+        let lost_and_fast = Snapshot {
+            slow_down: true,
+            ..lost
+        };
+        assert_eq!(status(capturing, lost_and_fast, true), Status::SlowDown);
         let full = Snapshot { full: true, ..fast };
         assert_eq!(status(capturing, full, true), Status::Full);
         let failed = Snapshot {
@@ -2866,6 +2924,31 @@ mod tests {
             tr::scrolling_capture::bar_hint(),
             "Scroll slowly. Keep only the moving part inside."
         );
+    }
+
+    /// A fling past the region: lost until the content is back within reach,
+    /// whatever the speed meanwhile; one blank frame never shows it.
+    #[test]
+    fn scroll_back_shows_while_lost_and_clears_once_found_again() {
+        let mut prompt = LostPrompt::default();
+        let moved = Step::Moved {
+            shift: 40,
+            added: 40,
+        };
+        assert!(!prompt.see(moved));
+        assert!(!prompt.see(Step::Lost));
+        assert!(!prompt.see(moved));
+        for _ in 0..CALM_FRAMES - 1 {
+            assert!(!prompt.see(Step::Lost));
+        }
+        assert!(prompt.see(Step::Lost));
+        for _ in 0..30 {
+            assert!(prompt.see(Step::Lost));
+        }
+        for _ in 0..CALM_FRAMES - 1 {
+            assert!(prompt.see(Step::Still));
+        }
+        assert!(!prompt.see(moved));
     }
 
     #[test]
