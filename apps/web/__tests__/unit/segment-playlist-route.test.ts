@@ -523,4 +523,38 @@ describe("Instant playlist readiness API", () => {
 			expect(response.status).toBe(404);
 		});
 	});
+
+	describe("playlist compression", () => {
+		const withEncoding = (acceptEncoding: string) =>
+			GET(
+				new Request(
+					"https://cap.so/api/playlist?videoId=recording&videoType=segments-video",
+					{ headers: { "accept-encoding": acceptEncoding } },
+				),
+			);
+
+		beforeEach(() => {
+			const segments = Array.from({ length: 40 }, (_, index) => index + 1);
+			mocks.manifest.video_segments = segments;
+			mocks.manifest.audio_segments = segments;
+		});
+
+		it.each(["gzip", "br, gzip;q=0.5", "*"])(
+			"compresses when %s allows gzip",
+			async (acceptEncoding) => {
+				const response = await withEncoding(acceptEncoding);
+				expect(response.headers.get("content-encoding")).toBe("gzip");
+				expect(response.headers.get("vary")).toBe("Accept-Encoding");
+			},
+		);
+
+		it.each(["gzip;q=0", "gzip; q=0.0, br", "*;q=0", "identity", ""])(
+			"sends plain text when %s does not allow gzip",
+			async (acceptEncoding) => {
+				const response = await withEncoding(acceptEncoding);
+				expect(response.headers.get("content-encoding")).toBeNull();
+				expect(await response.text()).toContain("#EXTM3U");
+			},
+		);
+	});
 });

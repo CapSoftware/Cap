@@ -86,6 +86,23 @@ const playlistCacheHeaders = (cache: PlaylistCache) =>
 		? CACHE_CONTROL_HEADERS
 		: cacheControlHeaders(cacheControlForScope(cache));
 
+const acceptsGzip = (acceptEncoding: string) => {
+	let gzipQuality: number | null = null;
+	let wildcardQuality: number | null = null;
+	for (const entry of acceptEncoding.toLowerCase().split(",")) {
+		const [name = "", ...params] = entry.split(";").map((part) => part.trim());
+		const qParam = params.find((param) => param.startsWith("q="));
+		const quality = qParam ? Number(qParam.slice(2)) : 1;
+		if (!Number.isFinite(quality)) continue;
+		if (name === "gzip" || name === "x-gzip") {
+			gzipQuality = Math.max(gzipQuality ?? 0, quality);
+		} else if (name === "*") {
+			wildcardQuality = quality;
+		}
+	}
+	return (gzipQuality ?? wildcardQuality ?? 0) > 0;
+};
+
 const playlistResponse = (
 	playlist: string,
 	cache: PlaylistCache,
@@ -99,7 +116,7 @@ const playlistResponse = (
 	};
 	if (
 		body.byteLength >= COMPRESSED_PLAYLIST_MIN_BYTES &&
-		acceptEncoding.toLowerCase().includes("gzip")
+		acceptsGzip(acceptEncoding)
 	) {
 		return HttpServerResponse.uint8Array(gzipSync(body), {
 			headers: { ...headers, "Content-Encoding": "gzip" },
