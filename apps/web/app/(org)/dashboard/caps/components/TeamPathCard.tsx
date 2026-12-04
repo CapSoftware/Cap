@@ -42,12 +42,10 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer }) {
 	const [open, setOpen] = useState(false);
 
 	useEffect(() => {
-		trackEvent("team_path_card_viewed", { other_users: offer.otherUsers });
-	}, [offer.otherUsers]);
+		trackEvent("team_path_card_viewed", { people: offer.people });
+	}, [offer.people]);
 
 	if (hidden) return null;
-
-	const people = `${offer.otherUsers.toLocaleString("en-US")}${offer.otherUsersCapped ? "+" : ""}`;
 
 	const notNow = () => {
 		setHidden(true);
@@ -55,7 +53,7 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer }) {
 	};
 
 	const start = () => {
-		trackEvent("team_path_opened", { other_users: offer.otherUsers });
+		trackEvent("team_path_opened", { people: offer.people });
 		setOpen(true);
 	};
 
@@ -71,7 +69,7 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer }) {
 					</span>
 					<div className="flex flex-col min-w-0">
 						<p className="text-sm font-medium leading-5 text-gray-12">
-							{people} other people at {offer.domain} use Cap
+							{offer.people} other people at {offer.domain} have Cap accounts
 						</p>
 						<p className="text-[13px] leading-5 text-gray-10 text-pretty">
 							Bring everyone into one shared workspace so your team's recordings

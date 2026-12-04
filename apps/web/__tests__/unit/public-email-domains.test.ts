@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	sharesInviterCompanyDomain,
+	storedEmailDomain,
 	workEmailDomain,
 } from "@/lib/public-email-domains";
 
@@ -40,32 +41,52 @@ describe("sharesInviterCompanyDomain", () => {
 	});
 });
 
+describe("storedEmailDomain", () => {
+	it("takes everything after the last @, trims spaces and lowercases", () => {
+		expect(storedEmailDomain("Alex@Acme.Dev")).toBe("acme.dev");
+		expect(storedEmailDomain(" sam@acme.dev ")).toBe("acme.dev");
+		expect(storedEmailDomain("a@b@Acme.dev")).toBe("acme.dev");
+		expect(storedEmailDomain("no-at-sign")).toBe("no-at-sign");
+	});
+});
+
 describe("workEmailDomain", () => {
-	it("returns the normalized company domain", () => {
-		expect(workEmailDomain(" Alex@Acme.Dev ")).toBe("acme.dev");
-		expect(workEmailDomain("sam@eu.acme.dev")).toBe("eu.acme.dev");
-		expect(workEmailDomain("sam@studio.ac")).toBe("studio.ac");
+	it("keeps company domains exactly", () => {
+		expect(workEmailDomain("acme.dev")).toBe("acme.dev");
+		expect(workEmailDomain("eu.acme.dev")).toBe("eu.acme.dev");
+		expect(workEmailDomain("studio.ac")).toBe("studio.ac");
 	});
 
 	it("skips personal and relay providers", () => {
-		expect(workEmailDomain("sam@gmail.com")).toBeNull();
-		expect(workEmailDomain("sam@icloud.com")).toBeNull();
-		expect(workEmailDomain("sam@passmail.net")).toBeNull();
-		expect(workEmailDomain("sam@simplelogin.com")).toBeNull();
-		expect(workEmailDomain("sam@mozmail.com")).toBeNull();
+		for (const domain of [
+			"gmail.com",
+			"icloud.com",
+			"passmail.net",
+			"passmail.com",
+			"passinbox.com",
+			"simplelogin.com",
+			"aleeas.com",
+			"mozmail.com",
+		]) {
+			expect(workEmailDomain(domain)).toBeNull();
+		}
 	});
 
 	it("skips schools and governments", () => {
-		expect(workEmailDomain("sam@harvard.edu")).toBeNull();
-		expect(workEmailDomain("sam@cs.ox.ac.uk")).toBeNull();
-		expect(workEmailDomain("sam@agency.gov")).toBeNull();
-		expect(workEmailDomain("sam@service.gov.uk")).toBeNull();
-		expect(workEmailDomain("sam@ville.gouv.fr")).toBeNull();
+		for (const domain of [
+			"harvard.edu",
+			"cs.ox.ac.uk",
+			"agency.gov",
+			"service.gov.uk",
+			"ville.gouv.fr",
+		]) {
+			expect(workEmailDomain(domain)).toBeNull();
+		}
 	});
 
-	it("skips addresses without a usable domain", () => {
-		expect(workEmailDomain("sam@")).toBeNull();
-		expect(workEmailDomain("sam@localhost")).toBeNull();
-		expect(workEmailDomain("acme.dev")).toBeNull();
+	it("skips values that are not a usable domain", () => {
+		expect(workEmailDomain("")).toBeNull();
+		expect(workEmailDomain("localhost")).toBeNull();
+		expect(workEmailDomain("acme.dev ")).toBeNull();
 	});
 });

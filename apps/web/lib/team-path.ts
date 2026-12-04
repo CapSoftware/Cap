@@ -1,7 +1,6 @@
 import "server-only";
 
 import { db } from "@cap/database";
-import { isDisposableEmailDomain } from "@cap/database/auth/disposable-email";
 import { PERSONAL_ORGANIZATION_NAME } from "@cap/database/organization-pointer";
 import {
 	organizationInvites,
@@ -20,18 +19,30 @@ import {
 	isNotNull,
 	isNull,
 	ne,
+	or,
 	sql,
 } from "drizzle-orm";
-import { workEmailDomain } from "@/lib/public-email-domains";
+import { alias } from "drizzle-orm/mysql-core";
+import { storedEmailDomain, workEmailDomain } from "@/lib/public-email-domains";
+import { isTeamWorkDomain } from "@/lib/team-domain";
 
 export const TEAM_PATH_MIN_OTHER_USERS = 3;
 export const TEAM_PATH_SNOOZE_MS = 90 * 24 * 60 * 60 * 1000;
-export const TEAM_PATH_COUNT_LIMIT = 1000;
+export const TEAM_PATH_COUNT_LIMIT = 100;
+
+const PRO_SUBSCRIPTION_STATUSES = [
+	"active",
+	"trialing",
+	"complete",
+	"paid",
+	"past_due",
+];
 
 type TeamPathUser = Pick<
 	typeof users.$inferSelect,
 	| "id"
 	| "email"
+	| "emailDomain"
 	| "emailVerified"
 	| "preferences"
 	| "activeOrganizationId"
@@ -41,8 +52,7 @@ type TeamPathUser = Pick<
 
 export type TeamPathOffer = {
 	domain: string;
-	otherUsers: number;
-	otherUsersCapped: boolean;
+	people: string;
 	workspaceName: string;
 };
 
@@ -61,6 +71,13 @@ export function teamPathSnoozed(
 	return Number.isFinite(dismissed) && now - dismissed < TEAM_PATH_SNOOZE_MS;
 }
 
+export function coarsePeopleCount(total: number) {
+	if (total >= 100) return "100+";
+	if (total >= 50) return "50+";
+	if (total >= 10) return "10+";
+	return String(total);
+}
+
 export function suggestedWorkspaceName(
 	organizationName: string,
 	domain: string,
@@ -71,7 +88,15 @@ export function suggestedWorkspaceName(
 	return label ? label.charAt(0).toUpperCase() + label.slice(1) : current;
 }
 
-async function countOtherVerifiedUsers(domain: string, userId: User.UserId) {
+export function viewerTeamDomain(
+	user: Pick<TeamPathUser, "email" | "emailDomain">,
+) {
+	const domain = user.emailDomain;
+	if (!domain || domain !== storedEmailDomain(user.email)) return null;
+	return domain;
+}
+
+async function countOtherProvenUsers(domain: string, userId: User.UserId) {
 	const domainUsers = db()
 		.select({ one: sql`1`.as("one") })
 		.from(users)
@@ -86,6 +111,42 @@ async function countOtherVerifiedUsers(domain: string, userId: User.UserId) {
 		.as("domain_users");
 	const [row] = await db().select({ total: count() }).from(domainUsers);
 	return Number(row?.total ?? 0);
+}
+
+export async function findProWorkspaceForDomain(
+	domain: string,
+	viewerId: User.UserId,
+) {
+	const manager = alias(users, "domain_manager");
+	const owner = alias(users, "workspace_owner");
+	const [workspace] = await db()
+		.select({ id: organizations.id })
+		.from(manager)
+		.innerJoin(organizationMembers, eq(organizationMembers.userId, manager.id))
+		.innerJoin(
+			organizations,
+			eq(organizations.id, organizationMembers.organizationId),
+		)
+		.innerJoin(owner, eq(owner.id, organizations.ownerId))
+		.where(
+			and(
+				eq(manager.emailDomain, domain),
+				isNotNull(manager.emailVerified),
+				ne(manager.id, viewerId),
+				isNull(organizations.tombstoneAt),
+				or(
+					inArray(organizationMembers.role, ["owner", "admin"]),
+					eq(organizations.ownerId, manager.id),
+				),
+				or(
+					inArray(owner.stripeSubscriptionStatus, PRO_SUBSCRIPTION_STATUSES),
+					isNotNull(owner.thirdPartyStripeSubscriptionId),
+					sql`EXISTS (SELECT 1 FROM ${organizationMembers} AS pro_seat WHERE pro_seat.organizationId = ${organizations.id} AND pro_seat.hasProSeat = TRUE)`,
+				),
+			),
+		)
+		.limit(1);
+	return workspace?.id ?? null;
 }
 
 async function soloWorkspace(user: TeamPathUser) {
@@ -160,21 +221,22 @@ export async function findTeamPathTarget(
 	if (!user.emailVerified) return null;
 	if (teamPathSnoozed(user.preferences, now)) return null;
 
-	const domain = workEmailDomain(user.email);
-	if (!domain) return null;
+	const domain = viewerTeamDomain(user);
+	if (!domain || !workEmailDomain(domain)) return null;
 
-	const otherUsers = await countOtherVerifiedUsers(domain, user.id);
+	const otherUsers = await countOtherProvenUsers(domain, user.id);
 	if (otherUsers < TEAM_PATH_MIN_OTHER_USERS) return null;
+
+	if (!(await isTeamWorkDomain(domain))) return null;
 
 	const workspace = await soloWorkspace(user);
 	if (!workspace) return null;
 
-	if (await isDisposableEmailDomain(domain)) return null;
+	if (await findProWorkspaceForDomain(domain, user.id)) return null;
 
 	return {
 		domain,
-		otherUsers,
-		otherUsersCapped: otherUsers >= TEAM_PATH_COUNT_LIMIT,
+		people: coarsePeopleCount(otherUsers),
 		workspaceName: suggestedWorkspaceName(workspace.name, domain),
 		organizationId: workspace.organizationId,
 		organizationName: workspace.name,
@@ -189,8 +251,7 @@ export async function findTeamPathOffer(
 		if (!target) return null;
 		return {
 			domain: target.domain,
-			otherUsers: target.otherUsers,
-			otherUsersCapped: target.otherUsersCapped,
+			people: target.people,
 			workspaceName: target.workspaceName,
 		};
 	} catch (error) {

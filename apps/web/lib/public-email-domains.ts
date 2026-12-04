@@ -191,7 +191,7 @@ const INSTITUTION_LABELS = new Set([
 	"mil",
 ]);
 
-function isInstitutionDomain(domain: string) {
+export function isInstitutionDomain(domain: string) {
 	const labels = domain.split(".");
 	return labels.some(
 		(label, index) =>
@@ -200,9 +200,15 @@ function isInstitutionDomain(domain: string) {
 	);
 }
 
-export function workEmailDomain(email: string) {
-	const domain = getEmailDomain(email);
-	if (!domain || !domain.includes(".")) return null;
+export function storedEmailDomain(email: string) {
+	return email
+		.slice(email.lastIndexOf("@") + 1)
+		.replace(/^ +| +$/g, "")
+		.toLowerCase();
+}
+
+export function workEmailDomain(domain: string) {
+	if (!domain || !domain.includes(".") || /\s/.test(domain)) return null;
 	if (isPublicEmailDomain(domain) || isInstitutionDomain(domain)) return null;
 	return domain;
 }

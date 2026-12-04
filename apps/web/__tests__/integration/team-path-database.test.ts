@@ -10,6 +10,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const fixture = vi.hoisted(() => ({
 	database: undefined as unknown,
 	disposable: new Set<string>(),
+	env: {
+		CAP_TEAM_PATH_CARD: true,
+		CAP_TEAM_PATH_EXCLUDED_DOMAINS: undefined as string | undefined,
+	},
 }));
 
 vi.mock("server-only", () => ({}));
@@ -22,7 +26,7 @@ vi.mock("@cap/database", async (importOriginal) => ({
 }));
 vi.mock("@cap/env", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/env")>()),
-	serverEnv: () => ({ CAP_TEAM_PATH_CARD: true }),
+	serverEnv: () => fixture.env,
 }));
 vi.mock("@cap/utils", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/utils")>()),
@@ -37,6 +41,7 @@ vi.mock("@cap/database/auth/disposable-email", () => ({
 const { findTeamPathTarget, TEAM_PATH_SNOOZE_MS } = await import(
 	"@/lib/team-path"
 );
+const { storedEmailDomain } = await import("@/lib/public-email-domains");
 
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
@@ -144,8 +149,7 @@ describe.runIf(Boolean(databaseUrl))(
 			const target = await findTeamPathTarget(viewer);
 			expect(target).toEqual({
 				domain,
-				otherUsers: 3,
-				otherUsersCapped: false,
+				people: "3",
 				workspaceName:
 					domain.charAt(0).toUpperCase() + domain.split(".")[0]?.slice(1),
 				organizationId,
@@ -157,7 +161,7 @@ describe.runIf(Boolean(databaseUrl))(
 			const { domain, viewerId } = await company(2);
 			await createUser(`Mixed.Case@${domain.toUpperCase()}`);
 			const target = await findTeamPathTarget(await loadUser(viewerId));
-			expect(target?.otherUsers).toBe(3);
+			expect(target?.people).toBe("3");
 		});
 
 		it("needs at least three other verified users", async () => {
@@ -252,6 +256,75 @@ describe.runIf(Boolean(databaseUrl))(
 			const { domain, viewerId } = await company(3);
 			fixture.disposable.add(domain);
 			expect(await findTeamPathTarget(await loadUser(viewerId))).toBeNull();
+		});
+
+		it("shows coarse counts above nine", async () => {
+			const nine = await company(9);
+			expect(
+				(await findTeamPathTarget(await loadUser(nine.viewerId)))?.people,
+			).toBe("9");
+			const twelve = await company(12);
+			expect(
+				(await findTeamPathTarget(await loadUser(twelve.viewerId)))?.people,
+			).toBe("10+");
+		});
+
+		it("skips domains that already have a Pro workspace run by a proven teammate", async () => {
+			const { domain, viewerId } = await company(3);
+			const admin = await createUser(`admin@${domain}`);
+			const owner = await createUser(`owner-${id()}@agency.example`, {
+				subscription: "active",
+			});
+			const workspace = await createOrganization(owner, "Acme Team");
+			await addMember(workspace, admin, "admin");
+			expect(await findTeamPathTarget(await loadUser(viewerId))).toBeNull();
+		});
+
+		it("still shows the card when the domain's workspace has no Pro seat or no proven manager", async () => {
+			const freeTeam = await company(3);
+			const freeOwner = await createUser(`lead@${freeTeam.domain}`);
+			await createOrganization(freeOwner, "Free Team");
+			expect(
+				await findTeamPathTarget(await loadUser(freeTeam.viewerId)),
+			).not.toBeNull();
+
+			const unproven = await company(3);
+			const unprovenOwner = await createUser(`lead@${unproven.domain}`, {
+				verified: false,
+				subscription: "active",
+			});
+			await createOrganization(unprovenOwner, "Paid Team");
+			expect(
+				await findTeamPathTarget(await loadUser(unproven.viewerId)),
+			).not.toBeNull();
+		});
+
+		it("skips domains on the configured exclusion list", async () => {
+			const { domain, viewerId } = await company(3);
+			fixture.env.CAP_TEAM_PATH_EXCLUDED_DOMAINS = ` other.example, ${domain.toUpperCase()} `;
+			try {
+				expect(await findTeamPathTarget(await loadUser(viewerId))).toBeNull();
+			} finally {
+				fixture.env.CAP_TEAM_PATH_EXCLUDED_DOMAINS = undefined;
+			}
+		});
+
+		it("normalises the domain the same way in the database and in code", async () => {
+			const tag = id();
+			for (const email of [
+				`Alex@ACME-${tag}.Example`,
+				` padded-${tag}@pad-${tag}.example `,
+				`idn-${tag}@BÜCHER-${tag}.example`,
+				`puny-${tag}@xn--bcher-kva-${tag}.example`,
+				`two@at-${tag}@last-${tag}.example`,
+			]) {
+				const userId = await createUser(email);
+				const [row] = await database()
+					.select({ email: Db.users.email, emailDomain: Db.users.emailDomain })
+					.from(Db.users)
+					.where(eq(Db.users.id, userId));
+				expect(row?.emailDomain).toBe(storedEmailDomain(row?.email ?? ""));
+			}
 		});
 	},
 );
