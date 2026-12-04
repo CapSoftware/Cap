@@ -26,6 +26,59 @@ pub fn set_click_through(window: &mut Window, click_through: bool) -> bool {
     true
 }
 
+/// Wayland: a one-pixel transparent window of Cap's own that asks for the
+/// keyboard, for a clipboard write when nothing of Cap's has it (a window
+/// picked in the desktop's own picker). Only a focused app may set the
+/// clipboard there. Closed by the caller once the clip is written, which
+/// hands the keyboard back to the window that had it.
+pub fn open_clipboard_window(cx: &mut gpui::App) -> Option<gpui::AnyWindowHandle> {
+    struct Nothing;
+    impl gpui::Render for Nothing {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    let opened = cx.open_window(
+        gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds {
+                origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+                size: gpui::size(gpui::px(1.), gpui::px(1.)),
+            })),
+            app_id: Some(crate::app_windows::app_id().into()),
+            titlebar: None,
+            kind: gpui::WindowKind::Normal,
+            focus: true,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| Nothing),
+    );
+    match opened {
+        Ok(handle) => {
+            handle
+                .update(cx, |_, window, _| {
+                    set_click_through(window, true);
+                    window.activate_window();
+                })
+                .ok();
+            tracing::info!("clipboard window opened for the copy");
+            Some(handle.into())
+        }
+        Err(error) => {
+            tracing::info!("the clipboard window did not open: {error:#}");
+            None
+        }
+    }
+}
+
 /// Wayland: has the compositor look again at what is under the pointer.
 /// GNOME keeps sending the pointer to the window it last found there for as
 /// long as the pointer stays inside the area that lookup covered, and a new

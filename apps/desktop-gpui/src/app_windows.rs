@@ -8548,6 +8548,30 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
+    // A "Capture Area & ..." shortcut adds its action to the after-capture
+    // settings for this one capture.
+    let mut card_settings = crate::screenshot_card::settings::Settings::load();
+    if let Some(after) = after_capture {
+        card_settings.after = after.card_actions(card_settings.after);
+    }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    let copies = card_settings.after.copy || options.copy_to_clipboard;
+    #[allow(unused_mut)]
+    let mut held_picker: Vec<gpui::AnyWindowHandle> =
+        held_picker.into_iter().map(Into::into).collect();
+    // Wayland, a copy with no picker of Cap's up (a window picked in the
+    // desktop's own picker): a one-pixel window of Cap's holds the keyboard
+    // the clipboard needs while the copy is written, in its place.
+    #[cfg(target_os = "linux")]
+    if held_picker.is_empty()
+        && copies
+        && captured.is_some()
+        && cap_recording::screenshot::uses_wayland_portal()
+        && let Some(window) = crate::linux_input::open_clipboard_window(cx)
+    {
+        held_picker.push(window);
+    }
     let picker_held = !held_picker.is_empty();
     if !picker_held {
         crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
@@ -8571,24 +8595,32 @@ pub fn screenshot_finished(
         return;
     };
 
-    // A "Capture Area & ..." shortcut adds its action to the after-capture
-    // settings for this one capture.
-    let mut card_settings = crate::screenshot_card::settings::Settings::load();
-    if let Some(after) = after_capture {
-        card_settings.after = after.card_actions(card_settings.after);
-    }
-    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
-    // setting says.
-    let copies = card_settings.after.copy || options.copy_to_clipboard;
     if picker_held && copies {
         // Wayland: the copy is written first, while the held picker keeps Cap
         // focused; a card or window opening now would take the focus. The
         // picker closes once it is written, or after the limit so a stalled
         // copy never leaves it over the desktop, and the capture carries on.
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
-        let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
         cx.spawn(async move |cx| {
+            // A window just opened gets the keyboard a frame or two after the
+            // desktop shows it; a held picker has it already.
+            for _ in 0..30 {
+                let focused = cx.update(|cx| {
+                    held_picker.iter().any(|handle| {
+                        handle
+                            .update(cx, |_, window, _| window.is_window_active())
+                            .unwrap_or(false)
+                    })
+                });
+                if focused {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+            }
+            let copied = cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx));
+            let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
             let mut copied = std::pin::pin!(copied);
             let written =
                 match futures_util::future::select(copied.as_mut(), std::pin::pin!(limit)).await {
@@ -8635,8 +8667,9 @@ pub fn screenshot_finished(
     );
 }
 
-/// This capture's held picker windows go, and the cards they hid come back.
-fn release_held_picker(held: Vec<WindowHandle<OverlayWindow>>, cx: &mut App) {
+/// This capture's held windows go, and the cards they hid come back.
+fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
+    tracing::info!(windows = held.len(), "held windows close after the copy");
     for handle in held {
         handle
             .update(cx, |_, window, _| window.remove_window())
