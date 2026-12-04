@@ -162,7 +162,12 @@ enum class GallerySection(
     RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
     StudioExport("Studio export", true, { StudioExportSample(null) }),
     StudioExporting("Studio exporting", true, { StudioExportSample(0.62f) }),
-    StudioRoot("Studio editor", true, { StudioEditorSample(null) { model -> model.seek(6.0) } }),
+    StudioDone("Studio done", true, { StudioDoneSample() }),
+    StudioRoot(
+        "Studio editor",
+        true,
+        { StudioEditorSample(null, prepare = { model -> model.seek(6.0) }) },
+    ),
     StudioBackground(
         "Studio editor, background",
         true,
@@ -177,20 +182,23 @@ enum class GallerySection(
         "Studio editor, zoom",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+            val prepare: (StudioEditorModel) -> Unit = { model ->
                 model.seek(6.0)
                 model.addZoom()
-                val index = model.selectedZoom ?: return@StudioEditorSample
-                model.change(
-                    model.project.replacingZoom(
-                        index,
-                        model.project.zoomSegments[index].copy(amount = 2.0, x = 0.3, y = 0.25),
+                val index = model.selectedZoom
+                if (index != null) {
+                    model.change(
+                        model.project.replacingZoom(
+                            index,
+                            model.project.zoomSegments[index].copy(amount = 2.0, x = 0.3, y = 0.25),
+                        )
                     )
-                )
-                model.seek(15.0)
-                model.addZoom()
-                model.selectZoom(index)
+                    model.seek(15.0)
+                    model.addZoom()
+                    model.selectZoom(index)
+                }
             }
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM, prepare = prepare)
         },
     ),
 }
