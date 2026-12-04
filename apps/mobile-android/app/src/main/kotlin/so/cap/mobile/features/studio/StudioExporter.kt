@@ -514,6 +514,15 @@ private fun backgroundWithHole(
     val hole =
         Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
     canvas.drawRoundRect(left, top, right, bottom, corner, corner, hole)
+    if (project.background.device.line) {
+        val line =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.rgb(0x1B, 0x1B, 0x1B)
+                style = Paint.Style.STROKE
+                strokeWidth = (width * 3f / 412f).coerceAtLeast(1f)
+            }
+        canvas.drawRoundRect(left, top, right, bottom, corner, corner, line)
+    }
     if (device != null) {
         draw(image, width, height) { drawDeviceBody(device, project.background.device.finish) }
     }

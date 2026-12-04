@@ -43,13 +43,14 @@ class StudioExportModel(
 
     fun open() {
         editor.pause()
-        format = ExportFormat.of(editor.reframe)
+        format = if (editor.exportAll) ExportFormat.ALL else ExportFormat.of(editor.reframe)
         isOpen = true
     }
 
     fun choose(next: ExportFormat) {
         format = next
         unsaved = emptyList()
+        editor.exportAll(next == ExportFormat.ALL)
         if (next != ExportFormat.ALL) editor.showReframe(next.aspects.single())
     }
 
