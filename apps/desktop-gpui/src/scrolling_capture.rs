@@ -225,6 +225,8 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             let first = first_frame(&region, cx);
             // The backdrop ends it from its first frame on screen.
             HANDING_OFF.store(true, Ordering::Release);
+            #[cfg(target_os = "windows")]
+            hide_pickers_from_frames(cx);
             open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
@@ -308,6 +310,29 @@ fn end_handoff(cx: &mut App) {
     // Closing the picker released Escape, which the session needs.
     if cx.has_global::<SessionWindows>() {
         platform::register_escape_hotkey();
+    }
+}
+
+/// Windows grabs frames from the screen as shown, and a slow renderer can
+/// still be opening the capture's panels when the first frames are taken, so
+/// the picker leaves the frames as soon as it hands over: its hover fill
+/// would otherwise be stitched in.
+#[cfg(target_os = "windows")]
+fn hide_pickers_from_frames(cx: &mut App) {
+    let pickers: Vec<gpui::AnyWindowHandle> = cx
+        .global::<app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| (*handle).into())
+        .collect();
+    for handle in pickers {
+        if let Some(native) = handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+        {
+            platform::set_window_capture_hidden(&native, true);
+        }
     }
 }
 
