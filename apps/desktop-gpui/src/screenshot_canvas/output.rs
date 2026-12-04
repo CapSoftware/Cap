@@ -421,7 +421,9 @@ impl ScreenshotEditorWindow {
     /// editable project), the card is told, and the window closes in the
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(true, window, cx, |this, _, window, cx| this.close_editor(window, cx));
+        self.commit_edit(true, window, cx, |this, _, window, cx| {
+            this.close_editor(window, cx)
+        });
     }
 
     /// A card about to hand the capture on (Get link, Copy, Save, a drag):

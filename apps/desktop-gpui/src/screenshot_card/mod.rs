@@ -267,6 +267,8 @@ pub(crate) struct Stack {
     /// Space was pressed for this card and its preview is about to open.
     preview_opening: Option<u64>,
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
+    /// The window is watching which display the pointer is on.
+    following: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -274,6 +276,8 @@ struct Placed {
     bounds: gpui::Bounds<gpui::Pixels>,
     work_area: gpui::Bounds<gpui::Pixels>,
     display_id: Option<gpui::DisplayId>,
+    /// The display it opened on, as [`display_key`].
+    on: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -283,6 +287,52 @@ struct Shape {
     card_width: f32,
     side: settings::Side,
     lifted: f32,
+    /// The display asked for, as [`display_key`]: a change moves the window.
+    display: Option<u64>,
+}
+
+/// A display, compared by its id.
+fn display_key(display: Option<&scap_targets::Display>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    display.map(|display| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        display.id().to_string().hash(&mut hasher);
+        hasher.finish()
+    })
+}
+
+/// How often a showing stack checks which display the pointer is on.
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
+/// While the stack window is open, moves it to the display the pointer is
+/// on whenever "Follow the pointer to other displays" asks for it.
+fn follow_pointer(model: &Entity<Stack>, cx: &mut App) {
+    if model.update(cx, |stack, _| std::mem::replace(&mut stack.following, true)) {
+        return;
+    }
+    let model = model.downgrade();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(FOLLOW_EVERY).await;
+            let open = cx.update(|cx| {
+                let Some(model) = model.upgrade() else {
+                    return false;
+                };
+                if model.read(cx).window.is_none() {
+                    model.update(cx, |stack, _| stack.following = false);
+                    return false;
+                }
+                if model.update(cx, |stack, _| stack.move_to_pointer()) {
+                    sync_window(&model, cx);
+                }
+                true
+            });
+            if !open {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 struct StackGlobal(Entity<Stack>);
@@ -1860,6 +1910,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             bounds,
             work_area,
             display_id,
+            on: display_key(display.as_ref()),
         });
     });
     tracing::info!(cards = shape.cards, folded = shape.folded, "screenshot cards shown");
@@ -1884,6 +1935,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         platform::set_window_capture_hidden(native, true);
     }
     crate::app_windows::remove_popup_window_chrome(native, cx);
+    follow_pointer(model, cx);
 }
 
 /// Grows the window downward by `extra` points (shrinks it for a negative
@@ -2003,7 +2055,32 @@ impl Stack {
             card_width: self.prefs.card_width(),
             side: self.prefs.side,
             lifted,
+            display: display_key(self.display.as_ref()),
         })
+    }
+
+    /// Takes the stack to the display the pointer is on, if the setting asks
+    /// for it and no card is in use. True when it changed displays.
+    fn move_to_pointer(&mut self) -> bool {
+        if !self.prefs.follow_active_screen
+            || self.hovered.is_some()
+            || self.dragging.is_some()
+            || self.fold_anim.is_some()
+            || self.preview.is_some()
+            || self.hidden()
+        {
+            return false;
+        }
+        let Some(placed) = self.placed else {
+            return false;
+        };
+        let active = active_display();
+        let key = display_key(active.as_ref());
+        if key.is_none() || key == placed.on {
+            return false;
+        }
+        self.display = active;
+        true
     }
 
     fn set_hidden(&mut self, capture: Capture, hidden: bool, cx: &mut Context<Self>) {
@@ -2887,7 +2964,10 @@ impl Stack {
         let task = cx.spawn(async move |this, cx| {
             let result = match take_open_edits(&bundle, cx).await {
                 // Through the output settings: format, scale, border and sRGB.
-                Ok(()) => cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx)).await,
+                Ok(()) => {
+                    cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx))
+                        .await
+                }
                 Err(error) => Err(error),
             };
             this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
@@ -3019,13 +3099,13 @@ impl Stack {
         let task = cx.spawn(async move |this, cx| {
             let result = match take_open_edits(&bundle, cx).await {
                 Ok(()) => match target {
-                    SaveTarget::File(file) => {
-                        cx.update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
-                            .await
-                            .map(Some)
-                    }
+                    SaveTarget::File(file) => cx
+                        .update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                        .await
+                        .map(Some),
                     SaveTarget::Folder(_) => {
-                        cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx)).await
+                        cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx))
+                            .await
                     }
                 },
                 Err(error) => Err(error),
@@ -3293,7 +3373,10 @@ impl Stack {
         self.committing.insert(id);
         cx.spawn(async move |this, cx| {
             if let Err(error) = take_open_edits(&bundle, cx).await {
-                tracing::warn!(error, "the open editor's edits were not written before a drag");
+                tracing::warn!(
+                    error,
+                    "the open editor's edits were not written before a drag"
+                );
             }
             this.update(cx, |stack, cx| {
                 stack.committing.remove(&id);
