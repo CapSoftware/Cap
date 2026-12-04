@@ -4756,15 +4756,15 @@ set_up = "Configurar"
 title = "¿Usar Cap para tus capturas de pantalla?"
 
 [url_api.prompt]
-allow = "Abrir y permitir"
+allow = "Permitir"
 deny = "No permitir"
-message = "Cap ha recibido una solicitud de comando de una app externa:\n\n«{command}»\n\n¿Quieres permitir que apps de terceros ejecuten comandos y accedan a tu pantalla?"
-title = "Una app externa quiere controlar Cap"
+message = "Otra app ha pedido a Cap que ejecute:\n\n«{command}»\n\n¿Permitir que otras apps controlen Cap y capturen tu pantalla?"
+title = "¿Dejar que otra app controle Cap?"
 
 [url_api.settings]
-description = "Desactiva esta opción para impedir que apps externas controlen Cap mediante la API de esquema de URL."
-label = "Permitir la API de esquema de URL"
-title = "API"
+description = "Permite que otras apps inicien capturas y grabaciones con enlaces cap-desktop://."
+label = "Permitir que otras apps controlen Cap"
+title = "Automatización"
 
 [screenshot_output.output]
 background = "Fondo predefinido"

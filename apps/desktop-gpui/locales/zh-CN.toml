@@ -4756,15 +4756,15 @@ set_up = "设置"
 title = "将 Cap 设为你的截图工具？"
 
 [url_api.prompt]
-allow = "启动并允许"
+allow = "允许"
 deny = "不允许"
-message = "Cap 收到了来自外部应用的命令请求：\n\n“{command}”\n\n要允许第三方应用执行命令并访问你的屏幕吗？"
-title = "外部应用想要控制 Cap"
+message = "另一个应用请求 Cap 运行：\n\n“{command}”\n\n要允许其他应用控制 Cap 并截取你的屏幕吗？"
+title = "允许其他应用控制 Cap 吗？"
 
 [url_api.settings]
-description = "关闭此选项可阻止外部应用通过 URL Scheme API 控制 Cap。"
-label = "允许 URL Scheme API"
-title = "API"
+description = "其他应用可以通过 cap-desktop:// 链接开始截图和录制。"
+label = "允许其他应用控制 Cap"
+title = "自动化"
 
 [screenshot_output.output]
 background = "背景预设"

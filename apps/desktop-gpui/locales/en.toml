@@ -4758,15 +4758,15 @@ set_up = { text = "Set Up", context = "Button on the onboarding card that sets C
 title = "Set Cap as your screenshot tool?"
 
 [url_api.prompt]
-allow = "Launch & Allow"
+allow = "Allow"
 deny = "Don't Allow"
-message = { text = "Cap has received a command request from an external app:\n\n\"{command}\"\n\nDo you want to allow third-party apps to execute commands and access your screen?", context = "{command} is the command another app sent, shown as it arrived." }
-title = "An external application wants to control Cap"
+message = { text = "Another app asked Cap to run:\n\n“{command}”\n\nAllow other apps to control Cap and capture your screen?", context = "{command} is the link another app opened, shown as it arrived." }
+title = "Let another app control Cap?"
 
 [url_api.settings]
-description = "Disable this option to prevent external apps from controlling Cap via URL scheme API."
-label = "Allow URL scheme API"
-title = "API"
+description = "Lets other apps start captures and recordings with cap-desktop:// links."
+label = "Allow other apps to control Cap"
+title = "Automation"
 
 [screenshot_output.output]
 background = "Background preset"
