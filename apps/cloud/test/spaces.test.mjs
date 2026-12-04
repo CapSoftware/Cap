@@ -752,3 +752,120 @@ test("spaces: a version share gives no preview through /s/ID", async () => {
 	const viewer = await (await request(`/s/${v1.id}`)).text();
 	assert.equal(viewer.includes("Synthetic schedule"), false);
 });
+
+test("spaces: answered comments stop counting toward the cap, and a ceiling still bounds the space", async () => {
+	const { slug, key } = await newSpace();
+	await publishSpace(api, ORIGIN, slug, page("v1"));
+	const { id } = await api(`/api/v1/spaces/${slug}`);
+	const bucket = await runtime.getR2Bucket("MEDIA");
+	const seed = async (from, count, state) => {
+		for (let n = from; n < from + count; n += 1) {
+			const cid = `${String(1_000_000_000_000 + n)}-${n.toString(16).padStart(16, "0")}`;
+			await bucket.put(
+				`comments/${id}/${cid}.json`,
+				JSON.stringify({
+					shareId: id,
+					id: cid,
+					anchor: "general",
+					text: `seeded ${n}`,
+					createdAt: 1_000_000_000_000 + n,
+					workItem: BINDING.workItem,
+					contact: BINDING.contact,
+					space: slug,
+					version: 1,
+					...(state === "addressed"
+						? { recordedAt: 1, reply: "done", addressedAt: 1 }
+						: {}),
+				}),
+				{ customMetadata: { state, reader: "space" } },
+			);
+		}
+	};
+	await seed(0, 600, "addressed");
+	await publishSpace(api, ORIGIN, slug, page("v2"));
+	await seed(600, 199, "pending");
+	const one = await comment(slug, key, { anchor: "general", text: "fits" });
+	assert.equal(one.status, 201, "600 answered comments do not count");
+	const read = (await readComments(slug, key)).body.comments;
+	assert.equal(
+		read.length,
+		200,
+		"the answered ones from before v2 are not read",
+	);
+	assert.ok(read.some((c) => c.text === "fits"));
+	assert.equal(
+		(await comment(slug, key, { anchor: "general", text: "over" })).status,
+		429,
+		"200 waiting is the cap",
+	);
+	await seed(799, 1201, "addressed");
+	// Answer one waiting comment: under the waiting cap, but at the ceiling.
+	const waitingKey = `comments/${id}/${String(1_000_000_000_600)}-${(600).toString(16).padStart(16, "0")}.json`;
+	await bucket.put(waitingKey, "{}", {
+		customMetadata: { state: "addressed" },
+	});
+	assert.equal(
+		(await comment(slug, key, { anchor: "general", text: "flood" })).status,
+		429,
+		"2,000 held in all is the ceiling",
+	);
+});
+
+test("spaces: other readers' answered comments never crowd a reader's own out of their list", async () => {
+	const { slug } = await newSpace();
+	await publishSpace(api, ORIGIN, slug, page("v1"));
+	const alpha = await spaceReader(api, slug, "Reader Alpha");
+	const beta = await spaceReader(api, slug, "Reader Beta");
+	const alphaKey = alpha.url.split("#")[1];
+	await comment(slug, alphaKey, { anchor: "general", text: "alpha on v1" });
+	await publishSpace(api, ORIGIN, slug, page("v2"));
+	const answeredId = (
+		await (
+			await comment(slug, alphaKey, { anchor: "general", text: "alpha on v2" })
+		).json()
+	).id;
+	await comment(slug, alphaKey, { anchor: "general", text: "alpha waiting" });
+	const { zm, post } = fakeZm();
+	await relayComments(api, zm, { log: () => {} });
+	post(
+		BINDING.workItem,
+		`REPLY [space comment ${slug}/${answeredId}]: answered`,
+	);
+	await relayReplies(api, zm, { log: () => {}, machines: MACHINES });
+	const { id } = await api(`/api/v1/spaces/${slug}`);
+	const bucket = await runtime.getR2Bucket("MEDIA");
+	const now = Date.now();
+	for (let n = 0; n < 450; n += 1) {
+		const cid = `${now + 1000 + n}-${n.toString(16).padStart(16, "0")}`;
+		await bucket.put(
+			`comments/${id}/${cid}.json`,
+			JSON.stringify({
+				shareId: id,
+				id: cid,
+				anchor: "general",
+				text: `beta ${n}`,
+				createdAt: now + 1000 + n,
+				workItem: BINDING.workItem,
+				contact: "Reader Beta",
+				space: slug,
+				version: 2,
+				by: beta.id,
+				recordedAt: now,
+				reply: "done",
+				addressedAt: now + 2000 + n,
+			}),
+			{ customMetadata: { state: "addressed", reader: beta.id } },
+		);
+	}
+	const seen = (await readComments(slug, alphaKey)).body.comments;
+	assert.deepEqual(seen.map((c) => c.text).sort(), [
+		"alpha on v1",
+		"alpha on v2",
+		"alpha waiting",
+	]);
+	assert.equal(
+		seen.find((c) => c.id === answeredId).state,
+		"addressed",
+		"the answered one is what others' answers would crowd out",
+	);
+});

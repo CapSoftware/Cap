@@ -65,7 +65,11 @@ export const COMMENT_LIMITS = {
 	text: 4000,
 	voice: 3 * 1024 * 1024,
 	perShare: 200,
-	perSpace: 500,
+	// A space counts only the comments still waiting for a reply, so a long-
+	// lived space keeps taking comments as they are answered; the ceiling caps
+	// everything it holds, answered or not, against a flood.
+	waitingPerSpace: 200,
+	spaceCeiling: 2000,
 	list: 40,
 	reply: 4000,
 };
@@ -194,15 +198,55 @@ async function voicePart(
 	};
 }
 
-const capacity = (share: CommentShare) =>
-	share.space ? COMMENT_LIMITS.perSpace : COMMENT_LIMITS.perShare;
+// reader is the key that wrote it (SPACE_KEY for the space's own key, so the
+// value is never empty); absent on comments written before it was recorded.
+const SPACE_KEY = "space";
+const readerOf = (by?: string) => by || SPACE_KEY;
 
-async function countFor(env: CommentEnv, share: CommentShare): Promise<number> {
-	const page = await env.MEDIA.list({
-		prefix: `comments/${share.id}/`,
-		limit: capacity(share) + 1,
-	});
-	return page.objects.length;
+type Listed = {
+	key: string;
+	waiting: boolean;
+	uploaded: Date;
+	reader?: string;
+};
+
+// Every comment object of a space, up to one past its ceiling, with whether
+// each still waits for a reply (from metadata, without reading the body).
+async function listSpace(env: CommentEnv, share: CommentShare) {
+	const listed: Listed[] = [];
+	let cursor: string | undefined;
+	do {
+		const page = await env.MEDIA.list({
+			prefix: `comments/${share.id}/`,
+			cursor,
+			include: ["customMetadata"],
+		});
+		for (const object of page.objects)
+			listed.push({
+				key: object.key,
+				waiting: object.customMetadata?.state !== "addressed",
+				uploaded: object.uploaded,
+				reader: object.customMetadata?.reader,
+			});
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor && listed.length <= COMMENT_LIMITS.spaceCeiling);
+	return listed;
+}
+
+async function full(env: CommentEnv, share: CommentShare): Promise<boolean> {
+	if (!share.space) {
+		const page = await env.MEDIA.list({
+			prefix: `comments/${share.id}/`,
+			limit: COMMENT_LIMITS.perShare + 1,
+		});
+		return page.objects.length >= COMMENT_LIMITS.perShare;
+	}
+	const listed = await listSpace(env, share);
+	return (
+		listed.length >= COMMENT_LIMITS.spaceCeiling ||
+		listed.filter((each) => each.waiting).length >=
+			COMMENT_LIMITS.waitingPerSpace
+	);
 }
 
 async function submit(
@@ -224,7 +268,7 @@ async function submit(
 	const voice = await voicePart(form);
 	if (text === undefined && !voice)
 		throw new HttpError(400, "Write a comment or record a voice memo.");
-	if ((await countFor(env, share)) >= capacity(share))
+	if (await full(env, share))
 		throw new HttpError(
 			429,
 			"This page has taken all the comments it can. Reply to the message that sent it.",
@@ -254,7 +298,7 @@ async function submit(
 		objectKey(share.id, comment.id),
 		JSON.stringify(comment),
 		{
-			customMetadata: { state: "pending" },
+			customMetadata: { state: "pending", reader: readerOf(comment.by) },
 			onlyIf: { etagDoesNotMatch: "*" },
 		},
 	);
@@ -278,18 +322,53 @@ function visible(
 	);
 }
 
+// The keys worth reading for one reader. Only their own comments are read (by
+// the reader recorded in metadata; one written before that is always read and
+// left to visible(), as the old 500 cap bounded those). In a space an answered comment last written well before the
+// current version was published cannot be visible (its reply is its last
+// write), so all their waiting comments are read, and of the answered ones
+// only the newest written since, bounded; visible() decides exactly.
+const SKEW_MS = 5 * 60 * 1000;
+async function candidates(
+	env: CommentEnv,
+	share: CommentShare,
+	author: CommentAuthor,
+): Promise<string[]> {
+	if (!share.space) {
+		const page = await env.MEDIA.list({
+			prefix: `comments/${share.id}/`,
+			limit: COMMENT_LIMITS.perShare,
+		});
+		return page.objects.map((object) => object.key);
+	}
+	const since = share.space.publishedAt - SKEW_MS;
+	const by = readerOf(author.by);
+	const listed = await listSpace(env, share);
+	const answered = listed
+		.filter(
+			(each) =>
+				each.reader === by && !each.waiting && each.uploaded.getTime() >= since,
+		)
+		.slice(-COMMENT_LIMITS.waitingPerSpace);
+	const keep = new Set(answered.map((each) => each.key));
+	return listed
+		.filter(
+			(each) =>
+				each.reader === undefined ||
+				keep.has(each.key) ||
+				(each.reader === by && each.waiting),
+		)
+		.map((each) => each.key);
+}
+
 async function ownComments(
 	env: CommentEnv,
 	share: CommentShare,
 	author: CommentAuthor,
 ) {
-	const page = await env.MEDIA.list({
-		prefix: `comments/${share.id}/`,
-		limit: capacity(share),
-	});
 	const comments = await Promise.all(
-		page.objects.map(async (object) => {
-			const stored = await env.MEDIA.get(object.key);
+		(await candidates(env, share, author)).map(async (key) => {
+			const stored = await env.MEDIA.get(key);
 			return stored ? await stored.json<Comment>() : undefined;
 		}),
 	);
@@ -452,7 +531,7 @@ async function markRecorded(
 		objectKey(shareId, id),
 		JSON.stringify(recorded),
 		{
-			customMetadata: { state: "recorded" },
+			customMetadata: { state: "recorded", reader: readerOf(comment.by) },
 			onlyIf: { etagMatches: etag },
 		},
 	);
@@ -494,7 +573,7 @@ async function replyTo(
 		objectKey(shareId, id),
 		JSON.stringify(addressed),
 		{
-			customMetadata: { state: "addressed" },
+			customMetadata: { state: "addressed", reader: readerOf(comment.by) },
 			onlyIf: { etagMatches: etag },
 		},
 	);

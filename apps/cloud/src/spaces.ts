@@ -1,5 +1,6 @@
 import { answerToken, recipientAnswers } from "./answers";
 import {
+	COMMENT_LIMITS,
 	type CommentAuthor,
 	type CommentBinding,
 	parseCommentBinding,
@@ -486,7 +487,7 @@ export async function checkPublishable(
 
 // R2's retention rule counts from each object's last write, so publishing
 // rewrites the comments still waiting for a reply to keep them past 31 days.
-const REFRESH_LIMIT = 200;
+const REFRESH_LIMIT = COMMENT_LIMITS.waitingPerSpace;
 
 async function refreshWaiting(env: SpaceDeps, space: Space): Promise<void> {
 	let cursor: string | undefined;
