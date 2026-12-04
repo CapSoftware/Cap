@@ -1449,9 +1449,8 @@ pub fn window_tint() -> Hsla {
 }
 
 /// How far the pointer may move between press and release, in points on
-/// either axis, and still be a click: the same rule as Quick Capture's
-/// (`all_in_one::CLICK_SLOP`), so both pickers tell a click from a drag
-/// alike.
+/// either axis, and still be a click. Quick Capture uses it too, so both
+/// pickers tell a click from a drag alike.
 pub const CLICK_SLOP: f32 = 4.;
 
 /// Whether a press at `anchor` released at `point` is a click, not a drag.
