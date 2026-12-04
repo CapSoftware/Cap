@@ -38,6 +38,8 @@ pub struct SegmentOption {
     pub icon: Option<SharedString>,
     pub selected: bool,
     pub disabled: bool,
+    /// Hover text and its keys, for a segment that shows only an icon.
+    pub tooltip: Option<(&'static str, &'static [&'static str])>,
 }
 
 impl SegmentOption {
@@ -47,6 +49,7 @@ impl SegmentOption {
             icon: None,
             selected,
             disabled: false,
+            tooltip: None,
         }
     }
 
@@ -56,11 +59,17 @@ impl SegmentOption {
             icon: Some(icon.into()),
             selected,
             disabled: false,
+            tooltip: None,
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, label: &'static str, keys: &'static [&'static str]) -> Self {
+        self.tooltip = Some((label, keys));
         self
     }
 }
@@ -79,6 +88,7 @@ type SegmentHandler = Box<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct SegmentedControl {
+    theme: Theme,
     id: ElementId,
     options: Vec<SegmentOption>,
     container_padding: Pixels,
@@ -110,6 +120,7 @@ pub struct SegmentedControl {
 impl SegmentedControl {
     fn base(theme: &Theme, id: impl Into<ElementId>, options: Vec<SegmentOption>) -> Self {
         Self {
+            theme: *theme,
             id: id.into(),
             options,
             container_padding: px(2.),
@@ -268,6 +279,7 @@ impl SegmentedControl {
 impl RenderOnce for SegmentedControl {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let SegmentedControl {
+            theme,
             id,
             options,
             container_padding,
@@ -517,6 +529,14 @@ impl RenderOnce for SegmentedControl {
                                 cx.notify();
                             });
                         }
+                    })
+                    .when_some(option.tooltip, |this, (label, keys)| {
+                        this.tooltip_show_delay(crate::ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |_, cx| {
+                                crate::ui::Tooltip::new(&theme, label)
+                                    .keys(keys.iter().copied())
+                                    .view(cx)
+                            })
                     })
                     .when_some(handler.filter(|_| !disabled), |this, handler| {
                         this.on_click(move |_, window, cx| handler(&index, window, cx))
