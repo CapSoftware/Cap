@@ -485,8 +485,6 @@ fn annotate_last(cx: &mut App) {
 mod tests {
     use super::*;
 
-    /// Save As on a card or a pin starts in the export folder with the
-    /// output settings' name and extension.
     #[test]
     fn save_as_starts_where_save_writes() {
         let bundle = tempfile::tempdir().unwrap();
@@ -500,7 +498,6 @@ mod tests {
         assert!(name.len() > settings.file_format.extension().len() + 1);
     }
 
-    /// Open From Clipboard takes an image and ignores text.
     #[test]
     fn open_from_clipboard_takes_only_an_image() {
         assert!(clipboard_image(None).is_none());
@@ -523,8 +520,6 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    /// The Annotate slots run through hooks, so the menu and the shortcuts
-    /// reach the editor.
     #[gpui::test]
     fn the_annotate_slots_are_wired(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
