@@ -723,6 +723,9 @@ impl gpui::Global for ScreenshotModeHooks {}
 
 pub fn register_screenshot_mode(hooks: ScreenshotModeHooks, cx: &mut gpui::App) {
     cx.set_global(hooks);
+    // Registration can land after the main window first drew screenshot
+    // mode, so it reads the hooks' state again now.
+    app_windows::reload_main_screenshot_prefs(cx);
 }
 
 fn screenshot_mode_hooks(cx: &gpui::App) -> Option<ScreenshotModeHooks> {
@@ -8747,26 +8750,17 @@ impl MainWindow {
         Some(self.shortcut_chip(hotkey, if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
     }
 
+    /// A tile's shortcut as quiet text in the corner across from its number.
     fn shortcut_chip(&self, hotkey: &crate::store::Hotkey, right: f32) -> gpui::Div {
-        let theme = self.theme;
-        {
-            div()
-                .absolute()
-                .top(px(4.))
-                .right(px(right))
-                .h(px(13.))
-                .px(px(3.))
-                .flex()
-                .items_center()
-                .rounded(px(3.))
-                .border_1()
-                .border_color(Theme::with_alpha(theme.gray_9, 0.35))
-                .text_size(px(9.))
-                .line_height(px(11.))
-                .text_color(theme.gray_10)
-                .opacity(self.tile_morph_level)
-                .child(crate::settings_pages::hotkey_inline_text(hotkey))
-        }
+        div()
+            .absolute()
+            .top(px(4.))
+            .right(px(right))
+            .text_size(px(9.5))
+            .line_height(px(12.))
+            .text_color(self.theme.gray_9)
+            .opacity(self.tile_morph_level)
+            .child(crate::settings_pages::hotkey_inline_text(hotkey))
     }
 
     /// Screenshot mode cannot use Camera or Audio: put either aside while it

@@ -1446,7 +1446,9 @@ pub(crate) fn refresh_settings(cx: &mut App) {
 /// choice and the screenshot shortcuts; Settings calls this after changing
 /// either.
 pub fn reload_main_screenshot_prefs(cx: &mut App) {
-    let main = cx.global::<AppWindows>().main;
+    let Some(main) = cx.try_global::<AppWindows>().map(|windows| windows.main) else {
+        return;
+    };
     main.update(cx, |view, _, cx| view.reload_screenshot_prefs(cx))
         .ok();
 }
