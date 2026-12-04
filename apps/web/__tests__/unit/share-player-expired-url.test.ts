@@ -928,6 +928,155 @@ describe("share MP4 playback after its initial signature expires", () => {
 			}
 		});
 
+		describe("a connection that stalls mid-playback", () => {
+			async function stallAt(
+				video: HTMLVideoElement,
+				state: { currentTime: number; paused: boolean; readyState: number },
+				time: number,
+			) {
+				state.currentTime = time;
+				state.paused = false;
+				state.readyState = 2;
+				await act(async () => {
+					video.dispatchEvent(new Event("waiting"));
+				});
+			}
+
+			async function advance(
+				now: ReturnType<typeof vi.spyOn>,
+				start: number,
+				ms: number,
+			) {
+				now.mockReturnValue(start + ms);
+				await act(async () => {
+					vi.advanceTimersByTime(1000);
+				});
+			}
+
+			it("nudges, then reloads at the same time, speed and play state", async () => {
+				const now = vi.spyOn(Date, "now");
+				const start = Date.UTC(2026, 10, 23, 12);
+				now.mockReturnValue(start);
+				const fetchImpl = vi
+					.fn<typeof fetch>()
+					.mockResolvedValueOnce(response(signed("second"), 206, true));
+				const { player, video, state, play } = await renderPlaying(
+					fetchImpl,
+					signed("first"),
+				);
+				vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+				try {
+					video.playbackRate = 1.25;
+					await stallAt(video, state, 42);
+
+					await advance(now, start, 5000);
+					expect(state.currentTime).toBe(42);
+					await advance(now, start, 6000);
+					expect(state.currentTime).toBeCloseTo(42.001, 5);
+					await act(async () => {
+						video.dispatchEvent(new Event("seeking"));
+						video.dispatchEvent(new Event("waiting"));
+					});
+					expect(fetchImpl).not.toHaveBeenCalled();
+
+					await advance(now, start, 12_000);
+					await settleFetch(fetchImpl, 1);
+					expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
+						/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+					);
+					await vi.waitFor(() => {
+						expect(video.getAttribute("src")).toBe(signed("second"));
+					});
+					expect(
+						player.container.querySelector(
+							'[data-testid="media-player-error"]',
+						),
+					).toBeNull();
+
+					await act(async () => {
+						state.currentTime = 0;
+						state.paused = true;
+						video.playbackRate = 1;
+						video.dispatchEvent(new Event("loadedmetadata"));
+					});
+					expect(state.currentTime).toBeCloseTo(42.001, 5);
+					await act(async () => {
+						state.readyState = 4;
+						video.dispatchEvent(new Event("loadeddata"));
+						video.dispatchEvent(new Event("seeked"));
+					});
+					expect(video.playbackRate).toBe(1.25);
+					expect(play).toHaveBeenCalledOnce();
+				} finally {
+					vi.useRealTimers();
+					now.mockRestore();
+					await act(async () => player.root.unmount());
+					player.client.clear();
+				}
+			});
+
+			it("leaves playback alone once the playhead moves again", async () => {
+				const now = vi.spyOn(Date, "now");
+				const start = Date.UTC(2026, 10, 23, 12);
+				now.mockReturnValue(start);
+				const fetchImpl = vi.fn<typeof fetch>();
+				const { player, video, state } = await renderPlaying(
+					fetchImpl,
+					signed("first"),
+				);
+				vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+				try {
+					await stallAt(video, state, 10);
+					await advance(now, start, 3000);
+					await act(async () => {
+						state.currentTime = 11;
+						state.readyState = 4;
+						video.dispatchEvent(new Event("timeupdate"));
+					});
+					await advance(now, start, 13_000);
+					expect(state.currentTime).toBe(11);
+					expect(fetchImpl).not.toHaveBeenCalled();
+				} finally {
+					vi.useRealTimers();
+					now.mockRestore();
+					await act(async () => player.root.unmount());
+					player.client.clear();
+				}
+			});
+
+			it("keeps playing the current source when the route returns the same URL", async () => {
+				const now = vi.spyOn(Date, "now");
+				const start = Date.UTC(2026, 10, 23, 12);
+				now.mockReturnValue(start);
+				const fetchImpl = vi
+					.fn<typeof fetch>()
+					.mockResolvedValue(response(signed("first"), 206, true));
+				const { player, video, state } = await renderPlaying(
+					fetchImpl,
+					signed("first"),
+				);
+				vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+				try {
+					await stallAt(video, state, 5);
+					await advance(now, start, 6000);
+					await act(async () => {
+						video.dispatchEvent(new Event("seeking"));
+					});
+					await advance(now, start, 12_000);
+					await settleFetch(fetchImpl, 1);
+					expect(video.getAttribute("src")).toBe(signed("first"));
+					expect(player.container.textContent).not.toContain(
+						"Could not load a playable video source",
+					);
+				} finally {
+					vi.useRealTimers();
+					now.mockRestore();
+					await act(async () => player.root.unmount());
+					player.client.clear();
+				}
+			});
+		});
+
 		describe("before the URL expires", () => {
 			const HOUR = 60 * MINUTE;
 			const policyUrl = (name: string, expiresAtMs: number) => {

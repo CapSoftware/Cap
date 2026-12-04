@@ -166,9 +166,34 @@ interface Props {
 }
 
 const FRAME_COVER_LEAD_MS = 100;
+const STALL_NUDGE_DELAY_MS = 6_000;
+const STALL_RELOAD_DELAY_MS = 12_000;
+const STALL_WATCH_INTERVAL_MS = 1_000;
+const STALL_TIME_ADVANCE_TOLERANCE_SECONDS = 0.05;
+const STALL_NUDGE_SECONDS = 0.001;
+const HAVE_FUTURE_DATA = 3;
 const MEDIA_ERR_ABORTED = 1;
 const MEDIA_ERR_NETWORK = 2;
 const IOS_DECODE_CHECK_SECONDS = 1.5;
+
+function trackPlaybackEvent(
+	eventName: string,
+	properties: Record<string, unknown>,
+) {
+	void import("@/app/utils/analytics")
+		.then(({ trackEvent }) => trackEvent(eventName, properties))
+		.catch(() => undefined);
+}
+
+function bufferedAheadSeconds(video: HTMLVideoElement): number {
+	const time = video.currentTime;
+	for (let index = 0; index < video.buffered.length; index++) {
+		const start = video.buffered.start(index);
+		const end = video.buffered.end(index);
+		if (time >= start && time <= end) return Math.max(0, end - time);
+	}
+	return 0;
+}
 
 function isUnprobedRouteSource(
 	source: ResolvedPlaybackSource | null | undefined,
@@ -608,6 +633,7 @@ export function CapVideoPlayer({
 			sourceUrl: string,
 			sourceType: ResolvedPlaybackSource["type"],
 			keepPlayerVisible: boolean,
+			{ fallBackWhenUnchanged = true } = {},
 		) => {
 			initialPlaybackSourceRetryPending.current = true;
 			const snapshot = capturePlayback(video, playbackIntent.isPlaying());
@@ -628,6 +654,8 @@ export function CapVideoPlayer({
 				playbackToRestore.current = null;
 				releaseHeldTime(heldTime);
 				setIsRefreshingInitialPlaybackSource(false);
+				// A stalled source that can't be replaced keeps playing what it has.
+				if (!fallBackWhenUnchanged) return;
 				if (
 					shouldFallbackToRawPlaybackSource(
 						sourceType,
@@ -862,6 +890,117 @@ export function CapVideoPlayer({
 			if (restore?.loadStarted) restore.wasPlaying = false;
 		};
 
+		// A progressive MP4 whose connection hangs leaves the element waiting
+		// without ever reporting an error. After a while the playhead is nudged
+		// to make the browser request the range again, and if that doesn't help
+		// the source is loaded again at the same time, speed and play state.
+		let stallStartedAt: number | null = null;
+		let stallTime = 0;
+		let stallNudged = false;
+		let nudgeSeekPending = false;
+		let stallInterval: number | null = null;
+
+		const clearStallInterval = () => {
+			if (stallInterval !== null) window.clearInterval(stallInterval);
+			stallInterval = null;
+		};
+		const resetStallRecovery = () => {
+			stallStartedAt = null;
+			stallNudged = false;
+			clearStallInterval();
+		};
+		const playbackLooksStalled = () =>
+			!video.paused && !video.ended && video.readyState < HAVE_FUTURE_DATA;
+		const playheadMovedSinceStall = () =>
+			Math.abs(video.currentTime - stallTime) >
+			STALL_TIME_ADVANCE_TOLERANCE_SECONDS;
+		const emitStallTelemetry = (recovery: string, stallDurationMs: number) => {
+			trackPlaybackEvent("video_stall", {
+				videoId,
+				sourceType: resolvedSrc.data?.type,
+				playbackRate: video.playbackRate,
+				bufferedAheadSec: bufferedAheadSeconds(video),
+				stallDurationMs,
+				recovery,
+			});
+		};
+		const checkStallRecovery = () => {
+			if (stallStartedAt === null) return;
+			if (!playbackLooksStalled() || playheadMovedSinceStall()) {
+				resetStallRecovery();
+				return;
+			}
+			// A source swap already in flight owns the element until it settles.
+			if (
+				isRefreshingInitialPlaybackSource ||
+				initialPlaybackSourceRetryPending.current
+			)
+				return;
+
+			const elapsed = Date.now() - stallStartedAt;
+			if (elapsed >= STALL_RELOAD_DELAY_MS && stallNudged) {
+				emitStallTelemetry("reload", elapsed);
+				resetStallRecovery();
+				const sourceUrl = resolvedSrc.data?.url;
+				const sourceType = resolvedSrc.data?.type;
+				if (
+					sourceUrl &&
+					sourceType &&
+					!video.currentSrc.startsWith("blob:") &&
+					signedSourceRefreshes.current.tryStart()
+				) {
+					refreshPlaybackSource(sourceUrl, sourceType, true, {
+						fallBackWhenUnchanged: false,
+					});
+				}
+				return;
+			}
+
+			if (elapsed >= STALL_NUDGE_DELAY_MS && !stallNudged) {
+				stallNudged = true;
+				emitStallTelemetry("nudge", elapsed);
+				const duration = video.duration;
+				const step =
+					Number.isFinite(duration) &&
+					video.currentTime + STALL_NUDGE_SECONDS >= duration
+						? -STALL_NUDGE_SECONDS
+						: STALL_NUDGE_SECONDS;
+				nudgeSeekPending = true;
+				try {
+					video.currentTime = Math.max(0, video.currentTime + step);
+				} catch {
+					nudgeSeekPending = false;
+				}
+			}
+		};
+		const startStallRecovery = () => {
+			if (!playbackLooksStalled()) return;
+			if (stallStartedAt === null) {
+				stallStartedAt = Date.now();
+				stallTime = video.currentTime;
+				stallNudged = false;
+			}
+			if (stallInterval === null) {
+				stallInterval = window.setInterval(
+					checkStallRecovery,
+					STALL_WATCH_INTERVAL_MS,
+				);
+			}
+		};
+		const handleStallProgress = () => {
+			if (stallStartedAt !== null && playheadMovedSinceStall()) {
+				resetStallRecovery();
+			}
+		};
+		// The nudge is a seek of its own, so only the viewer's seeks start over.
+		const handleStallSeeking = () => {
+			if (nudgeSeekPending) {
+				nudgeSeekPending = false;
+				return;
+			}
+			resetStallRecovery();
+		};
+
 		// iOS can play the audio of a level it won't decode without reporting an
 		// error, so a source that plays a while without a decoded frame is
 		// checked too.
@@ -904,6 +1043,11 @@ export function CapVideoPlayer({
 		video.addEventListener("error", handleError as EventListener);
 		video.addEventListener("loadstart", handleRestoreLoadStart);
 		video.addEventListener("pause", handleRestorePause);
+		video.addEventListener("waiting", startStallRecovery);
+		video.addEventListener("stalled", startStallRecovery);
+		video.addEventListener("playing", resetStallRecovery);
+		video.addEventListener("timeupdate", handleStallProgress);
+		video.addEventListener("seeking", handleStallSeeking);
 		video.addEventListener("timeupdate", checkIosDecode);
 		video.addEventListener("seeking", handleIosDecodeSeeking);
 
@@ -919,8 +1063,14 @@ export function CapVideoPlayer({
 			video.removeEventListener("seeked", handleSeeked);
 			video.removeEventListener("loadstart", handleRestoreLoadStart);
 			video.removeEventListener("pause", handleRestorePause);
+			video.removeEventListener("waiting", startStallRecovery);
+			video.removeEventListener("stalled", startStallRecovery);
+			video.removeEventListener("playing", resetStallRecovery);
+			video.removeEventListener("timeupdate", handleStallProgress);
+			video.removeEventListener("seeking", handleStallSeeking);
 			video.removeEventListener("timeupdate", checkIosDecode);
 			video.removeEventListener("seeking", handleIosDecodeSeeking);
+			clearStallInterval();
 			video.removeEventListener(
 				"loadedmetadata",
 				handleLoadedMetadataWithTracks,
@@ -938,6 +1088,7 @@ export function CapVideoPlayer({
 		resolvedSrc.data?.url,
 		resolvedSrc.refetch,
 		resolvedSrc.isPending,
+		videoId,
 		videoRef.current,
 	]);
 
