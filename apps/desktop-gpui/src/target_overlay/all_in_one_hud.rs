@@ -178,11 +178,11 @@ impl OverlayWindow {
             return false;
         }
         // Looked up at the release, where the click landed, as the area
-        // picker's click-to-fit does.
+        // picker's click-to-fit does. A window across two displays counts as
+        // on the one holding most of it, so the click's display is not checked.
         let window = crate::devices::topmost_foreign_window_at_cursor()
             .as_ref()
-            .and_then(HoveredWindow::from_window)
-            .filter(|window| window.display_id == self.display_id);
+            .and_then(HoveredWindow::from_window);
         if let Some(window) = window {
             self.hints.dismiss();
             let target = ScreenCaptureTarget::Window {

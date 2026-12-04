@@ -713,11 +713,17 @@ pub fn open_window_picker(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(WINDOW_PICKER_SETTLE).await;
         let armed = cx.update(|cx| {
+            // A picker another request opened during the pause wins.
+            let taken = TargetSelect::global(cx).read(cx).mode.is_some();
             let session = cx.global_mut::<Session>();
             if session.window_pending != Some(token) {
                 return false;
             }
             session.window_pending = None;
+            if taken {
+                session.window_reveal_at = None;
+                return false;
+            }
             crate::app_windows::arm_screenshot_picker(TargetType::Window, cx);
             true
         });
