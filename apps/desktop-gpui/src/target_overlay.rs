@@ -4473,7 +4473,11 @@ impl OverlayWindow {
             if !self.all_in_one_shown(cx) {
                 root = root.children(self.render_capture_aids(window, cx));
                 if self.key_hints && self.is_active_display(window, cx) {
-                    root = root.child(crate::capture_overlay::key_hint_strip(self.display_size));
+                    let usable = self.controls_work_area;
+                    root = root.child(crate::capture_overlay::key_hint_strip(
+                        self.display_size,
+                        usable.y + usable.height,
+                    ));
                 }
             }
         }

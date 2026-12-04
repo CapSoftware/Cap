@@ -170,7 +170,6 @@ impl CaptureSettings {
         }
     }
 
-    /// The magnifier needs the crosshair, the way the setting says.
     /// The magnifier shows on its own setting: it no longer needs the
     /// crosshair lines.
     pub fn magnifier_enabled(&self) -> bool {
@@ -1475,9 +1474,8 @@ pub fn window_tint() -> Hsla {
 }
 
 /// How far the pointer may move between press and release, in points on
-/// either axis, and still be a click: the same rule as Quick Capture's
-/// (`all_in_one::CLICK_SLOP`), so both pickers tell a click from a drag
-/// alike.
+/// either axis, and still be a click. Quick Capture uses it too, so both
+/// pickers tell a click from a drag alike.
 pub const CLICK_SLOP: f32 = 4.;
 
 /// Whether a press at `anchor` released at `point` is a click, not a drag.
@@ -1716,9 +1714,17 @@ const KEY_HINT_FILL: gpui::Rgba = gpui::Rgba {
     a: 0.82,
 };
 
-/// The keys the Area picker answers to, one line at the bottom edge of the
-/// display, text only.
-pub fn key_hint_strip(display: (f32, f32)) -> impl IntoElement {
+/// How far above the display's bottom edge the key hint strip sits: just
+/// clear of whatever covers the bottom (the Dock, a taskbar), given as the
+/// bottom of the usable area `usable_bottom`.
+pub fn key_hint_bottom(display_height: f32, usable_bottom: f32) -> f32 {
+    let covered = (display_height - usable_bottom).clamp(0., display_height);
+    covered + 16.
+}
+
+/// The keys the Area picker answers to, one line just above the bottom of
+/// the display's usable area, text only.
+pub fn key_hint_strip(display: (f32, f32), usable_bottom: f32) -> impl IntoElement {
     let keys = if cfg!(target_os = "macos") {
         tr::capture_overlay::hints::keys_mac()
     } else {
@@ -1728,7 +1734,7 @@ pub fn key_hint_strip(display: (f32, f32)) -> impl IntoElement {
         .absolute()
         .left_0()
         .w(px(display.0))
-        .bottom(px((display.1 * 0.04).max(24.)))
+        .bottom(px(key_hint_bottom(display.1, usable_bottom)))
         .flex()
         .justify_center()
         .child(
