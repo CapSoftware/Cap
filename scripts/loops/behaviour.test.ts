@@ -142,11 +142,27 @@ describe("behaviour experiment assignment", () => {
 		expect(enrolled).not.toHaveProperty("capBehaviourExperiment");
 	});
 
-	test("with the switch off nothing changes for launch signups", () => {
+	test("turning the switch off stops new assignments without restarting the previous experiment", () => {
 		const off = { ...config, behaviourExperimentEnrollmentEnabled: false };
 		const update = lifecycleUpdate(source(), remote(), off, customerCopy);
 		expect(update).not.toHaveProperty("capBehaviourExperiment");
+		expect(update).not.toHaveProperty("capFreeOnboardingExperiment");
+		expect(update.capLifecycleStage).toBe("free");
+	});
+
+	test("without a start date the previous experiment is unchanged", () => {
+		const update = lifecycleUpdate(
+			source(),
+			remote(),
+			{
+				...config,
+				behaviourExperimentAfter: undefined,
+				behaviourExperimentEnrollmentEnabled: false,
+			},
+			customerCopy,
+		);
 		expect(update.capFreeOnboardingExperiment).toBe(freeOnboardingExperiment);
+		expect(update).not.toHaveProperty("capNeedsFirstViewer");
 	});
 
 	test("contacts outside the launch window receive no new properties", () => {

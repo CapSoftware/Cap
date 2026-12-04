@@ -167,7 +167,7 @@ export function lifecycleUpdate(
 	const behaviourOpen = behaviourEnrollmentOpen(profile.capSignupAt, config);
 	const canAssign =
 		config.freeExperimentEnrollmentEnabled === true &&
-		!behaviourOpen &&
+		!inBehaviourWindow(profile.capSignupAt, config) &&
 		eligible &&
 		audience === "free" &&
 		!teammate &&
