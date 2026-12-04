@@ -228,6 +228,7 @@ function HostedFallback({
 	seats,
 	onboarding,
 	promo,
+	source,
 	priceIds,
 	onRetry,
 }: Omit<CheckoutViewProps, "session"> & { onRetry: () => void }) {
@@ -251,6 +252,7 @@ function HostedFallback({
 						isOnBoarding: onboarding,
 						hosted: true,
 						promo,
+						source,
 					}),
 				},
 			);

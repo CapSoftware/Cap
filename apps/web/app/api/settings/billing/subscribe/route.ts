@@ -23,14 +23,19 @@ import {
 	referralDiscountMetadata,
 	referralDiscountParams,
 } from "@/lib/checkout/referral";
+import {
+	CHECKOUT_SOURCE_METADATA_KEY,
+	parseCheckoutSource,
+} from "@/lib/checkout/source";
 import { parseCheckoutQuantity } from "@/lib/checkout-quantity";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	const user = isCrossSiteCookieWrite(request) ? null : await getCurrentUser();
-	const { priceId, quantity, isOnBoarding, hosted, promo } =
+	const { priceId, quantity, isOnBoarding, hosted, promo, source } =
 		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 
 	const environment =
 		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
@@ -141,6 +146,9 @@ export async function POST(request: NextRequest) {
 							platform: "web",
 							dubCustomerId: user.id,
 							isOnBoarding: isOnBoarding ? "true" : "false",
+							...(checkoutSource
+								? { [CHECKOUT_SOURCE_METADATA_KEY]: checkoutSource }
+								: {}),
 							...referralDiscountMetadata(discount),
 						},
 					}),
@@ -152,6 +160,7 @@ export async function POST(request: NextRequest) {
 				price_id: priceId,
 				quantity: safeQuantity,
 				platform: "web",
+				...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 			});
 
 			return Response.json({ url: checkoutSession.url }, { status: 200 });

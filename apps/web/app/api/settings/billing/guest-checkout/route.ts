@@ -14,6 +14,10 @@ import {
 	promotionParams,
 } from "@/lib/checkout/promotion";
 import { guestReferralParams } from "@/lib/checkout/referral";
+import {
+	CHECKOUT_SOURCE_METADATA_KEY,
+	parseCheckoutSource,
+} from "@/lib/checkout/source";
 import { parseCheckoutQuantity } from "@/lib/checkout-quantity";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -21,7 +25,9 @@ import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	console.log("Starting guest checkout process");
-	const { priceId, quantity, platform, hosted, promo } = await request.json();
+	const { priceId, quantity, platform, hosted, promo, source } =
+		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 	const checkoutPlatform = platform === "mobile" ? "mobile" : "web";
 
 	console.log("Received guest checkout request:", { priceId, quantity });
@@ -89,6 +95,9 @@ export async function POST(request: NextRequest) {
 					metadata: {
 						platform: checkoutPlatform,
 						guestCheckout: "true",
+						...(checkoutSource
+							? { [CHECKOUT_SOURCE_METADATA_KEY]: checkoutSource }
+							: {}),
 					},
 				}),
 		);
@@ -104,6 +113,7 @@ export async function POST(request: NextRequest) {
 					quantity: safeQuantity,
 					platform: checkoutPlatform,
 					session_id: checkoutSession.id,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 				},
 			);
 
