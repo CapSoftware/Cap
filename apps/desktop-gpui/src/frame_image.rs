@@ -1,11 +1,3 @@
-//! Frame to image: the video editor's current frame as an image.
-//!
-//! The frame goes through the export's render loop at the size and frame
-//! rate an export would use now ([`cap_export::still`]), so it has the same
-//! background, cursor, zoom and camera as that export's frame. The image then
-//! goes to the screenshot pieces: the clipboard, a capture in the library
-//! (Recent, the image editor, pins) and text recognition.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,8 +21,6 @@ pub enum Action {
 impl Action {
     const ALL: [Self; 4] = [Self::Copy, Self::Edit, Self::CopyText, Self::Pin];
 
-    /// The menu's rows on this platform, in order. Text recognition and pins
-    /// only exist on macOS and Windows.
     pub fn available() -> Vec<Self> {
         Self::ALL
             .into_iter()
@@ -55,7 +45,6 @@ impl Action {
         }
     }
 
-    /// The letter that runs it with ⇧⌘ (Ctrl+Shift elsewhere).
     fn key(self) -> &'static str {
         match self {
             Self::Copy => "c",
@@ -65,8 +54,6 @@ impl Action {
         }
     }
 
-    /// The action a keystroke runs: the letter with Shift and Cmd (Ctrl
-    /// elsewhere), and nothing else held.
     pub fn for_keystroke(keystroke: &gpui::Keystroke) -> Option<Self> {
         let modifiers = keystroke.modifiers;
         let primary = if cfg!(target_os = "macos") {
@@ -95,8 +82,8 @@ impl Action {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Held while a frame is being rendered and handed on. Each render builds
-/// its own decoders and GPU pipelines, so requests do not stack up.
+/// Each render builds its own decoders and GPU pipelines, so requests made
+/// while one runs are dropped rather than queued.
 pub struct Running(());
 
 impl Running {
@@ -114,8 +101,6 @@ impl Drop for Running {
     }
 }
 
-/// What the export would render with right now; see
-/// `EditorWindow::still_export_settings`.
 #[derive(Clone)]
 pub struct StillSettings {
     pub project: ProjectConfiguration,
@@ -124,7 +109,6 @@ pub struct StillSettings {
     pub force_ffmpeg_decoder: bool,
 }
 
-/// Renders the export frame shown at `time` seconds.
 pub fn render(
     project_path: PathBuf,
     settings: StillSettings,
@@ -163,14 +147,22 @@ pub fn render(
     })
 }
 
-/// The frame as a lossless PNG marked sRGB, which the renderer's output is.
+/// Marked sRGB because that is what the renderer writes.
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     screenshot_output::encode::encode(image, FileFormat::Png, 100, true)
 }
 
-/// Puts the frame on the clipboard: PNG, plus TIFF on macOS.
-pub fn copy(image: RgbaImage, cx: &mut App) -> Task<Result<(), String>> {
-    let copy = screenshot_output::clipboard::begin_copy();
+/// Claimed when the action starts, so a copy made while the frame renders
+/// is not replaced by this older one.
+pub fn begin_copy() -> u64 {
+    screenshot_output::clipboard::begin_copy()
+}
+
+pub fn is_latest_copy(copy: u64) -> bool {
+    screenshot_output::clipboard::is_latest(copy)
+}
+
+pub fn copy(image: RgbaImage, copy: u64, cx: &mut App) -> Task<Result<(), String>> {
     cx.spawn(async move |cx| {
         let png = cx
             .background_executor()
@@ -198,12 +190,10 @@ pub fn copy(image: RgbaImage, cx: &mut App) -> Task<Result<(), String>> {
     })
 }
 
-/// The capture's name: the recording's name and where in it the frame is.
 pub fn capture_name(recording: &str, time: f64) -> String {
     tr::editor::window::frame_image::capture_name(recording, timecode(time))
 }
 
-/// `m:ss`, or `h:mm:ss` from an hour on.
 fn timecode(time: f64) -> String {
     let total = if time.is_finite() {
         time.max(0.0).floor() as u64
@@ -218,9 +208,7 @@ fn timecode(time: f64) -> String {
     }
 }
 
-/// Writes the frame as a screenshot capture in `dir`, the shape the library,
-/// Recent and the image editor read. Returns the capture's PNG. No
-/// background preset is applied: the frame already has the video's look.
+/// No background preset is applied: the frame already has the video's look.
 pub fn write_capture(dir: &Path, pretty_name: &str, image: &RgbaImage) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
@@ -290,7 +278,6 @@ fn write_bundle(bundle: &Path, pretty_name: &str, image: &RgbaImage) -> Result<P
     Ok(png)
 }
 
-/// A new capture is in the library: the lists that show captures pick it up.
 pub fn capture_added(cx: &mut App) {
     crate::tray::refresh_previous(cx);
     let main = cx.global::<crate::app_windows::AppWindows>().main;
@@ -298,8 +285,6 @@ pub fn capture_added(cx: &mut App) {
         .ok();
 }
 
-/// Reads the text in the frame with the text capture settings (language,
-/// line breaks, links). `Ok(None)` when there is no text.
 pub fn recognize(image: &RgbaImage) -> Result<Option<Clip>, String> {
     let dir = tempfile::Builder::new()
         .prefix("cap-frame-text")
@@ -311,7 +296,6 @@ pub fn recognize(image: &RgbaImage) -> Result<Option<Clip>, String> {
     crate::text_capture::clip_from_file(&path)
 }
 
-/// What the editor says after Copy Text in Frame.
 pub fn text_result(clip: &Clip) -> String {
     match clip {
         Clip::Link(_) | Clip::CodeLink(_) => tr::editor::window::frame_image::link_copied().into(),

@@ -1,7 +1,3 @@
-//! Frame to image in the video editor: the Still button in the player
-//! toolbar, the same menu on a right-click on the preview, and ⇧⌘C / ⇧⌘E /
-//! ⇧⌘T / ⇧⌘P (Ctrl+Shift elsewhere).
-
 use gpui::{Bounds, Context, IntoElement, Pixels, Point, Window, prelude::FluentBuilder};
 
 use super::{EditorWindow, OpenToolbarMenu, ToolbarMenu};
@@ -9,7 +5,6 @@ use crate::frame_image::{self, Action};
 use crate::{i18n::tr, ui};
 
 impl EditorWindow {
-    /// There is a picture to take: the project is open and shows video.
     pub(super) fn frame_image_available(&self) -> bool {
         self.project_ready()
             && !self.blank_start_shown()
@@ -45,7 +40,6 @@ impl EditorWindow {
             }))
     }
 
-    /// The right-click on the preview: the same menu, at the pointer.
     pub(super) fn open_frame_image_menu_at(
         &mut self,
         position: Point<Pixels>,
@@ -76,9 +70,6 @@ impl EditorWindow {
         }
     }
 
-    /// Renders the frame under the playhead the way the export does, then
-    /// copies it, opens it in the image editor, reads its text or pins it.
-    /// One at a time; a second request while one runs is dropped.
     pub(super) fn run_frame_image_action(
         &mut self,
         action: Action,
@@ -109,6 +100,7 @@ impl EditorWindow {
             time,
             cx,
         );
+        let copy = matches!(action, Action::Copy | Action::CopyText).then(frame_image::begin_copy);
         if action == Action::CopyText {
             self.show_notice(tr::editor::window::frame_image::reading(), window, cx);
         }
@@ -131,7 +123,8 @@ impl EditorWindow {
             };
             match action {
                 Action::Copy => {
-                    let copied = match cx.update(|_, cx| frame_image::copy(image, cx)) {
+                    let Some(copy) = copy else { return };
+                    let copied = match cx.update(|_, cx| frame_image::copy(image, copy, cx)) {
                         Ok(task) => task.await,
                         Err(_) => return,
                     };
@@ -183,6 +176,7 @@ impl EditorWindow {
                         .spawn(async move { frame_image::recognize(&image) })
                         .await;
                     match found {
+                        Ok(Some(_)) if !copy.is_some_and(frame_image::is_latest_copy) => {}
                         Ok(Some(clip)) => {
                             let written = cx
                                 .update(|_, cx| crate::text_capture::write_clip(&clip, cx))
