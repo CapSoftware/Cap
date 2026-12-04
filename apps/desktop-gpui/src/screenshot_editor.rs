@@ -1166,6 +1166,21 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    /// A new editor that already has its image: its first frame is drawn
+    /// with it, so the window opens complete.
+    pub(crate) fn prime_first_frame(
+        &mut self,
+        image: Arc<RenderImage>,
+        size: (u32, u32),
+        config: ProjectConfiguration,
+    ) {
+        self.project = config;
+        self.image_size = Some(size);
+        self.frame_size = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.frame = Some(image);
+        self.ready = true;
+    }
+
     pub fn frame_arrived(
         &mut self,
         image: Arc<RenderImage>,
@@ -4786,13 +4801,23 @@ pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedS
     cx.background_executor().spawn(async move { load_source(&bundle) })
 }
 
+/// The decoded source to show as a new editor's first frame, when the
+/// still's render is that image itself.
+pub fn first_frame_source(source: &LoadedSource) -> Option<(Vec<u8>, (u32, u32))> {
+    renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
+}
+
+/// [`first_frame_source`] as a displayable image (BGRA, as frames are).
+pub fn first_frame_image(rgba: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    source_image(rgba, size.0, size.1)
+}
+
 pub fn load_screenshot_project(
-    source: gpui::Task<Result<LoadedSource, String>>,
+    source: Result<LoadedSource, String>,
     handle: WindowHandle<ScreenshotEditorWindow>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let source = source.await;
         tracing::info!("screenshot editor source ready");
         let source = match source {
             Ok(source) => source,
@@ -4842,9 +4867,9 @@ pub(crate) async fn run_renderer(
     restart: bool,
     cx: &mut gpui::AsyncApp,
 ) {
-    let Ok((generation, project)) = handle.update(cx, |view, _window, _cx| {
+    let Ok((generation, project, has_frame)) = handle.update(cx, |view, _window, _cx| {
         view.canvas.renderer_generation += 1;
-        (view.canvas.renderer_generation, view.project.clone())
+        (view.canvas.renderer_generation, view.project.clone(), view.frame.is_some())
     }) else {
         return;
     };
@@ -4882,7 +4907,7 @@ pub(crate) async fn run_renderer(
         return;
     }
 
-    let placeholder = (!restart && renders_as_source(&source.config))
+    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
         .then(|| (source.rgba.clone(), source.width, source.height));
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(
