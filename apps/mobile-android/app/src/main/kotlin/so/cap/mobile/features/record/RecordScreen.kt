@@ -259,6 +259,7 @@ fun RecordScreen(
             OverlayStep.OpenSettings -> {
                 overlaySheet = false
                 overlayInSettings = true
+                coordinator.pendingOverlayMode = overlayFor
                 try {
                     context.startActivity(
                         Intent(
@@ -273,6 +274,7 @@ fun RecordScreen(
             is OverlayStep.Record -> {
                 overlaySheet = false
                 overlayInSettings = false
+                coordinator.pendingOverlayMode = null
                 overlayFlow = null
                 overlayGranted = Settings.canDrawOverlays(context)
                 withOverlay = step.overlay
@@ -293,6 +295,13 @@ fun RecordScreen(
             overlayFor = mode
             proceed(flow.start(Settings.canDrawOverlays(context)))
         }
+    }
+    LaunchedEffect(coordinator.pendingOverlayMode) {
+        val pending = coordinator.pendingOverlayMode ?: return@LaunchedEffect
+        if (overlayFor == null) overlayFor = pending
+        if (overlayFlow == null) overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
+        overlayInSettings = true
+        overlayReturned = true
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         overlayGranted = Settings.canDrawOverlays(context)
