@@ -79,6 +79,7 @@
     <string name="comments_order_video">Video order</string>
     <string name="comments_sort_label">Sort comments, %1$s</string>
     <string name="composer_add">Add a comment…</string>
+    <string name="composer_comment_at">Comment at %1$s</string>
     <string name="composer_cancel_reply">Cancel reply</string>
     <string name="composer_not_pinned">Not pinned to a time</string>
     <string name="composer_pin_to">Pin to %1$s</string>
