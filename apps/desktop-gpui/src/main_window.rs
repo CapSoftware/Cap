@@ -7401,6 +7401,32 @@ impl MainWindow {
             .on_click(on_click)
     }
 
+    fn render_upload_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let result = crate::upload_health::current_scope().and_then(|scope| {
+            self.session.read(cx).upload_health_service.snapshot(&scope, std::time::Instant::now())
+        });
+        let theme = self.theme;
+        let (label, color) = match result {
+            Some(Ok(speed)) => (format!("{speed:.1} Mbps"), theme.gray_11),
+            Some(Err(_)) => (tr::main::upload_health::failed().to_string(), theme.amber_11),
+            None => (tr::main::upload_health::unknown().to_string(), theme.gray_11),
+        };
+        div()
+            .id("upload-health-status")
+            .ml(px(8.))
+            .w(px(94.))
+            .h(px(14.))
+            .truncate()
+            .overflow_hidden()
+            .text_size(px(10.))
+            .text_color(color)
+            .child(label)
+            .tooltip(move |_, cx| {
+                ui::Tooltip::new(&theme, tr::main::upload_health::probe_description()).view(cx)
+            })
+            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+    }
+
     fn render_logo_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let recording_clip = self.session.read(cx).editor_recording_target().is_some();
         div()
@@ -7419,6 +7445,9 @@ impl MainWindow {
                     .items_center()
                     .h(px(MODE_PILL_HEIGHT))
                     .when(!recording_clip, |this| this.child(self.render_logo()))
+                    .when(!recording_clip && self.effective_mode(cx) == Mode::Instant, |this| {
+                        this.child(self.render_upload_status(cx))
+                    })
                     .when(recording_clip, |this| {
                         this.child(
                             div()

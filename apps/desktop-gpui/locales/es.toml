@@ -1,3 +1,8 @@
+[main.upload_health]
+unknown = "Subida sin probar"
+failed = "Falló la prueba de subida"
+probe_description = "Velocidad de subida a la API de Cap; destino de almacenamiento sin verificar."
+
 [common]
 add = "Añadir"
 back = "Atrás"

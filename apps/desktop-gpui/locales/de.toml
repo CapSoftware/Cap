@@ -1,3 +1,8 @@
+[main.upload_health]
+unknown = "Upload ungeprüft"
+failed = "Upload-Test fehlgeschlagen"
+probe_description = "Upload-Geschwindigkeit zur Cap-API; Zustand des Speicherziels nicht geprüft."
+
 [common]
 add = "Hinzufügen"
 back = "Zurück"

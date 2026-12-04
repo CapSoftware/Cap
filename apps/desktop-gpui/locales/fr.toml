@@ -1,3 +1,8 @@
+[main.upload_health]
+unknown = "Envoi non testé"
+failed = "Échec du test d’envoi"
+probe_description = "Vitesse d’envoi vers l’API Cap ; état de la destination de stockage non vérifié."
+
 [common]
 add = "Ajouter"
 back = "Retour"
