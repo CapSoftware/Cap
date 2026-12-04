@@ -27,7 +27,10 @@
     <string name="recording_defaults_title">Recording defaults</string>
     <string name="recording_defaults_subtitle">What the shutter does when you haven\'t said otherwise.</string>
     <string name="recording_defaults_countdown_label">Countdown, in seconds</string>
-    <string name="recording_defaults_frame_rate_limit">This device will record at %1$d frames a second at this quality.</string>
+    <plurals name="recording_defaults_frame_rate_limit">
+        <item quantity="one">This device will record at %1$d frame a second at this quality.</item>
+        <item quantity="other">This device will record at %1$d frames a second at this quality.</item>
+    </plurals>
     <string name="recording_defaults_camera">Start screen and studio recordings with the camera on</string>
     <string name="recording_defaults_microphone">Start with the microphone on</string>
 
