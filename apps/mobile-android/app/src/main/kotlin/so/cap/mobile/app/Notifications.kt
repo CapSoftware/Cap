@@ -39,7 +39,12 @@ class Notifications(private val context: Context) {
         )
     }
 
-    fun recording(startedAtMillis: Long, withCamera: Boolean, stopping: Boolean): Notification =
+    fun recording(
+        startedAtMillis: Long,
+        withCamera: Boolean,
+        stopping: Boolean,
+        paused: Boolean = false,
+    ): Notification =
         builder(
                 RECORDING,
                 RecordingCopy.title(withCamera, stopping),
@@ -56,12 +61,12 @@ class Notifications(private val context: Context) {
             .setSmallIcon(
                 if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
             )
-            .setContentText(RecordingCopy.detail(stopping))
+            .setContentText(RecordingCopy.detail(stopping, paused))
             .setOngoing(true)
             .setGroup(RECORDING)
-            .setShowWhen(true)
+            .setShowWhen(!paused)
             .setWhen(startedAtMillis)
-            .setUsesChronometer(true)
+            .setUsesChronometer(!paused)
             .also {
                 if (!stopping) {
                     it.addAction(
