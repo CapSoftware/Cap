@@ -5,7 +5,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,13 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
+import java.io.File
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
@@ -54,8 +52,7 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.ScreenshotShareContent
 import so.cap.mobile.features.screenshot.textSize
-import so.cap.mobile.features.studio.ExportQuality
-import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportHandle
 
 @Composable
 fun RecordModeSample(initial: CaptureMode) {
@@ -269,27 +266,26 @@ fun ScreenshotShareSample() {
 
 @Composable
 fun StudioExportSample(progress: Float?) {
-    CapTheme(darkTheme = true) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            StudioEditorSample(so.cap.mobile.features.studio.StudioEditorModel.Tool.BACKGROUND)
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
-                StudioExportContent(
-                    quality = ExportQuality.FULL_HD,
-                    progress = progress,
-                    duration = "0:42",
-                    onQuality = {},
-                    onUpload = {},
-                    onShare = {},
-                    onSave = {},
-                    onCancel = {},
-                    modifier =
-                        Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                            .background(Color(0xFF1C1C1E))
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(top = 16.dp, bottom = 16.dp),
-                )
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            if (progress != null) {
+                exports.start { StudioExportHandle {} }
+                exports.progressed(progress)
             }
-        }
-    }
+        },
+    )
+}
+
+@Composable
+fun StudioDoneSample() {
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            exports.start { StudioExportHandle {} }
+            exports.finished(File("walkthrough.mp4"))
+        },
+    )
 }
