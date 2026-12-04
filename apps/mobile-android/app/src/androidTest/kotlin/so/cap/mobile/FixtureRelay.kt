@@ -61,6 +61,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusal: Hold? = null
 
+    @Volatile var uploadHold: Hold? = null
+
     @Volatile var folderHold: Hold? = null
 
     @Volatile var createsFolders = false
@@ -217,6 +219,7 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 else """{"success":true}"""
             return Reply(200, "application/json", answer.toByteArray())
         }
+        if (method == "POST" && target == "/api/mobile/uploads") uploadHold?.await()
         if (method == "POST" && target == "/api/mobile/folders") folderHold?.await()
         if (method == "POST" && target.endsWith("/comments")) {
             commentHold?.await()
