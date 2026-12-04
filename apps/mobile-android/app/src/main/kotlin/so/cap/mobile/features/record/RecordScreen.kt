@@ -180,7 +180,6 @@ fun RecordScreen(
         }
     var overlayFor by rememberSaveable { mutableStateOf<CaptureMode?>(null) }
     var overlayInSettings by rememberSaveable { mutableStateOf(false) }
-    var overlayReturned by rememberSaveable { mutableStateOf(false) }
     var overlaySheet by rememberSaveable { mutableStateOf(false) }
     val studio by StudioRecordingService.current.collectAsState()
     val view = LocalView.current
@@ -302,20 +301,14 @@ fun RecordScreen(
         if (overlayFlow == null)
             overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
         overlayInSettings = true
-        overlayReturned = true
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         overlayGranted = Settings.canDrawOverlays(context)
-        if (overlayInSettings) overlayReturned = true
-    }
-    LaunchedEffect(overlayReturned) {
-        if (!overlayReturned) return@LaunchedEffect
-        overlayReturned = false
-        if (overlayFlow == null)
-            overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
-        val granted = Settings.canDrawOverlays(context)
-        overlayFlow?.returned(granted)?.let { step ->
-            if (granted) capture.setOverlayDeclined(false)
+        if (!overlayInSettings) return@LifecycleEventEffect
+        val flow = overlayFlow ?: OverlayPermissionFlow(declined = false, inSettings = true)
+        overlayFlow = flow
+        flow.returned(overlayGranted)?.let { step ->
+            if (overlayGranted) capture.setOverlayDeclined(false)
             proceed(step)
         }
     }
