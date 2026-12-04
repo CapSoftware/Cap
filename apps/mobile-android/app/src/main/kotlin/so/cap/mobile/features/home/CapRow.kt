@@ -46,10 +46,10 @@ import so.cap.mobile.designsystem.thumbnailBucket
 fun CapRow(
     cap: CapSummary,
     userId: String,
-    isSelected: Boolean = false,
     onClick: () -> Unit,
     onAction: (CapAction) -> Unit,
     modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
     bottomHairline: Boolean = true,
 ) {
     val owned = cap.isOwned(userId)
