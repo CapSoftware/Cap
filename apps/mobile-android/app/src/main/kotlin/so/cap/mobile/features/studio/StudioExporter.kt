@@ -97,6 +97,10 @@ import so.cap.mobile.features.edit.CameraSequencePiece
 import so.cap.mobile.features.edit.cameraCovers
 import so.cap.mobile.features.edit.cameraSequencePieces
 
+fun interface StudioExportHandle {
+    fun cancel()
+}
+
 sealed interface StudioExportResult {
     data class Done(val file: File) : StudioExportResult
 
@@ -108,8 +112,8 @@ class StudioExport
 internal constructor(
     private val transformer: Transformer,
     private val polling: kotlinx.coroutines.Job,
-) {
-    fun cancel() {
+) : StudioExportHandle {
+    override fun cancel() {
         polling.cancel()
         transformer.cancel()
     }

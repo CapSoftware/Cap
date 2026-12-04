@@ -185,6 +185,7 @@ enum class GallerySection(
             )
         },
     ),
+    StudioDone("Studio done", true, { StudioDoneSample() }),
     ScreenshotEditor(
         "Screenshot editor",
         true,
@@ -226,7 +227,11 @@ enum class GallerySection(
         },
     ),
     ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
-    StudioRoot("Studio editor", true, { StudioEditorSample(null) { model -> model.seek(6.0) } }),
+    StudioRoot(
+        "Studio editor",
+        true,
+        { StudioEditorSample(null, prepare = { model -> model.seek(6.0) }) },
+    ),
     StudioBackground(
         "Studio editor, background",
         true,
@@ -273,69 +278,89 @@ enum class GallerySection(
         "Studio editor, zoom",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
+            val prepare: (StudioEditorModel) -> Unit = { model ->
                 model.seek(6.0)
                 model.addZoom()
-                val index = model.selectedZoom ?: return@StudioEditorSample
-                model.change(
-                    model.project.replacingZoom(
-                        index,
-                        model.project.zoomSegments[index].copy(amount = 2.0, x = 0.3, y = 0.25),
+                val index = model.selectedZoom
+                if (index != null) {
+                    model.change(
+                        model.project.replacingZoom(
+                            index,
+                            model.project.zoomSegments[index].copy(amount = 2.0, x = 0.3, y = 0.25),
+                        )
                     )
-                )
-                model.seek(15.0)
-                model.addZoom()
-                model.selectZoom(index)
+                    model.seek(15.0)
+                    model.addZoom()
+                    model.selectZoom(index)
+                }
             }
+            StudioEditorSample(StudioEditorModel.Tool.ZOOM, prepare = prepare)
         },
     ),
     StudioZoomAnalysing(
         "Studio editor, finding zooms",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
-                model.suggestZooms { report ->
-                    report(0.42f)
-                    awaitCancellation()
-                }
-            }
+            StudioEditorSample(
+                StudioEditorModel.Tool.ZOOM,
+                prepare = { model ->
+                    model.suggestZooms { report ->
+                        report(0.42f)
+                        awaitCancellation()
+                    }
+                },
+            )
         },
     ),
     StudioZoomSuggested(
         "Studio editor, suggested zooms",
         true,
-        { StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model -> suggestSampleZooms(model) } },
+        {
+            StudioEditorSample(
+                StudioEditorModel.Tool.ZOOM,
+                prepare = { model -> suggestSampleZooms(model) },
+            )
+        },
     ),
     StudioZoomSuggestion(
         "Studio editor, a suggested zoom",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
-                suggestSampleZooms(model)
-                model.selectZoom(1)
-            }
+            StudioEditorSample(
+                StudioEditorModel.Tool.ZOOM,
+                prepare = { model ->
+                    suggestSampleZooms(model)
+                    model.selectZoom(1)
+                },
+            )
         },
     ),
     StudioZoomKept(
         "Studio editor, a kept suggestion",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
-                suggestSampleZooms(model)
-                model.selectZoom(1)
-                model.keepZoom()
-            }
+            StudioEditorSample(
+                StudioEditorModel.Tool.ZOOM,
+                prepare = { model ->
+                    suggestSampleZooms(model)
+                    model.selectZoom(1)
+                    model.keepZoom()
+                },
+            )
         },
     ),
     StudioZoomDeleted(
         "Studio editor, a deleted suggestion",
         true,
         {
-            StudioEditorSample(StudioEditorModel.Tool.ZOOM) { model ->
-                suggestSampleZooms(model)
-                model.selectZoom(1)
-                model.deleteZoom()
-            }
+            StudioEditorSample(
+                StudioEditorModel.Tool.ZOOM,
+                prepare = { model ->
+                    suggestSampleZooms(model)
+                    model.selectZoom(1)
+                    model.deleteZoom()
+                },
+            )
         },
     ),
 }
