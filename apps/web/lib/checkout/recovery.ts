@@ -95,7 +95,7 @@ export type RecoveryDeps = {
 		customerIds: string[],
 		since: Date,
 		sessionId: string,
-	) => Promise<"purchased" | "open" | null>;
+	) => Promise<"purchased" | "newer" | null>;
 	consent: (email: string) => Promise<MarketingConsent>;
 	claim: (
 		userId: string,
@@ -185,7 +185,7 @@ export async function recoverExpiredCheckout(
 		session.id,
 	);
 	if (later === "purchased") return { sent: false, reason: "purchased_since" };
-	if (later === "open") return { sent: false, reason: "newer_checkout" };
+	if (later === "newer") return { sent: false, reason: "newer_checkout" };
 
 	if ((await deps.consent(user.email)) !== "subscribed") {
 		return { sent: false, reason: "no_consent" };
@@ -337,29 +337,23 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		const created = { gte: Math.floor(since.getTime() / 1000) };
 		const results = await Promise.all(
 			customerIds.map(async (customer) => {
-				const [complete, open, live] = await Promise.all([
+				const [sessions, live] = await Promise.all([
 					checkoutStripe().checkout.sessions.list({
 						customer,
-						status: "complete",
 						created,
-						limit: 1,
-					}),
-					checkoutStripe().checkout.sessions.list({
-						customer,
-						status: "open",
-						created,
-						limit: 2,
+						limit: 3,
 					}),
 					hasLiveProSubscription(customer),
 				]);
-				if (complete.data.length > 0 || live) return "purchased" as const;
-				return open.data.some((other) => other.id !== sessionId)
-					? ("open" as const)
-					: null;
+				const others = sessions.data.filter((other) => other.id !== sessionId);
+				if (live || others.some((other) => other.status === "complete")) {
+					return "purchased" as const;
+				}
+				return others.length > 0 ? ("newer" as const) : null;
 			}),
 		);
 		if (results.includes("purchased")) return "purchased";
-		return results.includes("open") ? "open" : null;
+		return results.includes("newer") ? "newer" : null;
 	},
 	consent: (email) => marketingConsent(email),
 	claim: async (userId, sessionId, now, cutoff) => {
