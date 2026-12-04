@@ -991,6 +991,24 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 
+				// A plan change made with pending_if_incomplete leaves the
+				// subscription unchanged when its charge fails, and the decline is
+				// shown where the change was made, so nothing is overdue.
+				if (invoice.billing_reason === "subscription_update") {
+					const changedSubscriptionId =
+						typeof invoice.subscription === "string"
+							? invoice.subscription
+							: invoice.subscription?.id;
+					if (changedSubscriptionId) {
+						const changedSubscription = await stripe().subscriptions.retrieve(
+							changedSubscriptionId,
+						);
+						if (changedSubscription.pending_update) {
+							return NextResponse.json({ received: true });
+						}
+					}
+				}
+
 				// Signed BAA renewals must not trigger the Cap Pro dunning email;
 				// its status is tracked via customer.subscription.updated instead.
 				if (
