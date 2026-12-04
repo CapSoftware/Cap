@@ -4684,7 +4684,7 @@ self_timer = "Capture avec minuteur"
 show_desktop_icons = "Afficher les icônes du bureau"
 
 [shot_entry.label]
-all_in_one = "Tout-en-un"
+all_in_one = "Capture rapide"
 area_annotate = "Capturer une zone et annoter"
 area_copy = "Capturer une zone et copier dans le presse-papiers"
 area_pin = "Capturer une zone et épingler à l’écran"
@@ -4702,7 +4702,7 @@ scrolling = "Capture défilante"
 self_timer = "Retardateur"
 
 [shot_entry.effect]
-all_in_one = "choisir une zone, une fenêtre ou un écran et ce qu’il faut en faire"
+all_in_one = "choisir une zone, une fenêtre ou un écran, puis le capturer ou l'enregistrer"
 area_annotate = "sélectionner une zone et l’ouvrir dans l’éditeur"
 area_copy = "sélectionner une zone et la copier dans le presse-papiers"
 area_pin = "sélectionner une zone et l’épingler au-dessus de vos fenêtres"
@@ -4720,7 +4720,7 @@ scrolling = "capturer une page plus longue que votre écran"
 self_timer = "capturer votre écran après un court compte à rebours"
 
 [shot_entry.sentence]
-all_in_one = "Choisir une zone, une fenêtre ou un écran et ce qu’il faut en faire."
+all_in_one = "Choisir une zone, une fenêtre ou un écran, puis le capturer ou l'enregistrer."
 area_annotate = "Sélectionner une zone et l’ouvrir dans l’éditeur."
 area_copy = "Sélectionner une zone et la copier dans le presse-papiers."
 area_pin = "Sélectionner une zone et l’épingler au-dessus de vos fenêtres."
@@ -5193,9 +5193,13 @@ next = "Suivant"
 start_capturing = "Commencer la capture"
 grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur Terminé pour garder ce qui a été capturé."
 
+[all_in_one]
+capture = "Capturer"
+help = "Faites glisser pour une zone · cliquez sur une fenêtre · R enregistre · Échap"
+
 [all_in_one.mode]
 area = "Zone"
-fullscreen = "Plein écran"
+fullscreen = "Écran"
 record = "Enregistrer"
 scrolling = "Défilement"
 text_capture = "Texte"
@@ -5203,16 +5207,16 @@ timer = "Minuteur"
 window = "Fenêtre"
 
 [all_in_one.hint]
-area = "Capturer une zone"
-fullscreen = "Capturer le plein écran"
-toggle_fullscreen = "Basculer en plein écran"
+area = "Zone"
+fullscreen = "Écran entier"
+toggle_fullscreen = "Écran entier"
 with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
-record = "Enregistrer l'écran"
-scrolling = "Capture avec défilement"
-text_capture = "Capturer du texte"
-timer = "Retardateur"
-window = "Capturer une fenêtre"
+record = "Enregistrer"
+scrolling = "Capture d'écran défilante"
+text_capture = "Copier le texte"
+timer = "Minuteur"
+window = "Fenêtre"
 
 [all_in_one.ratio]
 freeform = "Libre"
@@ -5221,9 +5225,9 @@ title = "Format"
 
 [all_in_one.settings]
 description = "Un raccourci ouvre une sélection de zone avec tous les modes de capture à côté."
-remember = "Mémoriser la dernière sélection"
+remember = "Partir de la dernière zone"
 remember_description = "Ouvrir avec la zone de la dernière fois déjà sélectionnée."
-title = "All-In-One"
+title = "Capture rapide"
 
 [screenshot_tools.arrow]
 curved = "Courbe"

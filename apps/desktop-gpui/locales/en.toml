@@ -4686,7 +4686,7 @@ self_timer = "Screenshot with Timer"
 show_desktop_icons = "Show Desktop Icons"
 
 [shot_entry.label]
-all_in_one = "All-In-One"
+all_in_one = "Quick capture"
 area_annotate = "Capture area & annotate"
 area_copy = "Capture area & copy to clipboard"
 area_pin = "Capture area & pin to the screen"
@@ -4704,7 +4704,7 @@ scrolling = "Scrolling capture"
 self_timer = "Self-timer"
 
 [shot_entry.effect]
-all_in_one = { text = "choose an area, window or display and what to do with it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+all_in_one = { text = "pick an area, window or display, then screenshot or record it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
 area_annotate = "select an area and open it in the editor"
 area_copy = "select an area and copy it to your clipboard"
 area_pin = "select an area and pin it above your windows"
@@ -4722,7 +4722,7 @@ scrolling = "capture a page longer than your screen"
 self_timer = "capture your screen after a short countdown"
 
 [shot_entry.sentence]
-all_in_one = "Choose an area, window or display and what to do with it."
+all_in_one = "Pick an area, window or display, then screenshot or record it."
 area_annotate = "Select an area and open it in the editor."
 area_copy = "Select an area and copy it to your clipboard."
 area_pin = "Select an area and pin it above your windows."
@@ -5195,9 +5195,13 @@ next = "Next"
 start_capturing = "Start capturing"
 grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
 
+[all_in_one]
+capture = "Capture"
+help = "Drag for an area · click a window · R records · Esc"
+
 [all_in_one.mode]
 area = "Area"
-fullscreen = "Fullscreen"
+fullscreen = "Display"
 record = "Record"
 scrolling = "Scrolling"
 text_capture = "Text"
@@ -5205,16 +5209,16 @@ timer = "Timer"
 window = "Window"
 
 [all_in_one.hint]
-area = "Capture Area"
-fullscreen = "Capture Fullscreen"
-toggle_fullscreen = "Toggle fullscreen"
-with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Capture Area (A) or Capture Window (Space/W)." }
+area = "Area"
+fullscreen = "Whole display"
+toggle_fullscreen = "Whole display"
+with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
-record = "Record Screen"
-scrolling = "Scrolling Capture"
-text_capture = "Capture Text"
-timer = "Self-Timer"
-window = "Capture Window"
+record = "Record"
+scrolling = "Scrolling screenshot"
+text_capture = "Copy text"
+timer = "Timer"
+window = "Window"
 
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
@@ -5223,9 +5227,9 @@ title = "Aspect ratio"
 
 [all_in_one.settings]
 description = "One shortcut opens an area selection with every capture mode next to it."
-remember = "Remember last selection"
+remember = "Start from the last area"
 remember_description = "Open with last time's area already selected."
-title = "All-In-One"
+title = "Quick Capture"
 
 [screenshot_tools.arrow]
 curved = "Curved"

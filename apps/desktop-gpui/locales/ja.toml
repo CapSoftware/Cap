@@ -4684,7 +4684,7 @@ self_timer = "タイマー付きスクリーンショット"
 show_desktop_icons = "デスクトップアイコンを表示"
 
 [shot_entry.label]
-all_in_one = "オールインワン"
+all_in_one = "クイックキャプチャ"
 area_annotate = "範囲をキャプチャして注釈"
 area_copy = "範囲をキャプチャしてクリップボードにコピー"
 area_pin = "範囲をキャプチャして画面にピン留め"
@@ -4702,7 +4702,7 @@ scrolling = "スクロールキャプチャ"
 self_timer = "セルフタイマー"
 
 [shot_entry.effect]
-all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ"
+all_in_one = "範囲、ウィンドウ、ディスプレイを選んでスクリーンショットまたは録画できます"
 area_annotate = "範囲を選択してエディタで開く"
 area_copy = "範囲を選択してクリップボードにコピーする"
 area_pin = "範囲を選択してウインドウの最前面にピン留めする"
@@ -4720,7 +4720,7 @@ scrolling = "画面より長いページを撮影する"
 self_timer = "短いカウントダウンの後に画面を撮影する"
 
 [shot_entry.sentence]
-all_in_one = "範囲・ウインドウ・ディスプレイと、その後の操作を選ぶ。"
+all_in_one = "範囲、ウィンドウ、ディスプレイを選んでスクリーンショットまたは録画します。"
 area_annotate = "範囲を選択してエディタで開く。"
 area_copy = "範囲を選択してクリップボードにコピーする。"
 area_pin = "範囲を選択してウインドウの最前面にピン留めする。"
@@ -5193,9 +5193,13 @@ next = "次へ"
 start_capturing = "キャプチャを開始"
 grab_failed = "現在この範囲をキャプチャできません。「完了」をクリックすると、ここまでの内容を保存します。"
 
+[all_in_one]
+capture = "キャプチャ"
+help = "ドラッグで範囲 · クリックでウィンドウ · R で録画 · Esc"
+
 [all_in_one.mode]
 area = "範囲"
-fullscreen = "全画面"
+fullscreen = "ディスプレイ"
 record = "録画"
 scrolling = "スクロール"
 text_capture = "テキスト"
@@ -5203,16 +5207,16 @@ timer = "タイマー"
 window = "ウィンドウ"
 
 [all_in_one.hint]
-area = "範囲をキャプチャ"
-fullscreen = "全画面をキャプチャ"
-toggle_fullscreen = "全画面の切り替え"
+area = "範囲"
+fullscreen = "ディスプレイ全体"
+toggle_fullscreen = "ディスプレイ全体"
 with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
-record = "画面を録画"
-scrolling = "スクロールキャプチャ"
-text_capture = "テキストをキャプチャ"
-timer = "セルフタイマー"
-window = "ウィンドウをキャプチャ"
+record = "録画"
+scrolling = "スクロールスクリーンショット"
+text_capture = "テキストをコピー"
+timer = "タイマー"
+window = "ウィンドウ"
 
 [all_in_one.ratio]
 freeform = "フリー"
@@ -5221,9 +5225,9 @@ title = "縦横比"
 
 [all_in_one.settings]
 description = "1つのショートカットで、すべてのキャプチャモードを備えた範囲選択を開きます。"
-remember = "前回の選択を記憶"
+remember = "前回の範囲から始める"
 remember_description = "前回の範囲を選択した状態で開きます。"
-title = "All-In-One"
+title = "クイックキャプチャ"
 
 [screenshot_tools.arrow]
 curved = "曲線"
