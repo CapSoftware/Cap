@@ -998,6 +998,9 @@ async fn upload_segments(
                     let uploaded = transport.manifest(video_id, &manifest, &cancel).await;
                     check_segment_cancelled(&cancel)?;
                     if let Err(error) = uploaded {
+                        if error == GOOGLE_DRIVE_FULL {
+                            return Err(error);
+                        }
                         tracing::warn!("Instant progress manifest upload failed; retrying at the next interval: {error}");
                     }
                     last_manifest_upload = Some(tokio::time::Instant::now());
@@ -1254,6 +1257,7 @@ async fn upload_segment_manifest(
                 transport.keep_manifest_target(Some(reusable));
                 return Ok(());
             }
+            Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
             Err(error @ AuthApiError::Status(..)) => {
                 check_segment_cancelled(cancel)?;
                 tracing::debug!(
@@ -1295,6 +1299,9 @@ async fn upload_segment_manifest_with_retry(
         .await
         {
             Ok(()) => return Ok(()),
+            Err(error) if error.contains(GOOGLE_DRIVE_FULL) => {
+                return Err(GOOGLE_DRIVE_FULL.into());
+            }
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => return Err(error),
             Err(error) => {
                 tracing::warn!(
