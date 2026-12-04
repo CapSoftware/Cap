@@ -52,7 +52,7 @@ impl TipView {
 }
 
 impl Render for TipView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.empty {
             return div().size_full();
         }
@@ -62,10 +62,7 @@ impl Render for TipView {
             Some((since, _)) => anim::progress(since, now, OUT) < 1.,
             None => anim::progress(self.shown_at, now, anim::TOOLTIP_IN) < 1.,
         };
-        if moving {
-            window.request_animation_frame();
-        }
-        anim::tick_while(moving, &mut self.ticker, cx);
+        anim::redraw_while(moving, None, &mut self.ticker, cx);
         div()
             .size_full()
             .flex()

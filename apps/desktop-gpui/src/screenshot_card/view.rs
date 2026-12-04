@@ -122,7 +122,7 @@ pub struct CardView {
     /// the pointer as it goes, so the rest of the gesture is followed from
     /// the window, not the card.
     swiping: Option<u64>,
-    /// Redraws while anything moves (see `anim::tick_while`).
+    /// Wakes the view when a steady phase ends (see `anim::redraw_while`).
     ticker: Option<gpui::Task<()>>,
     /// Replaced by a new window (stack to tab or back): keeps its last frame
     /// until it closes.
@@ -433,7 +433,7 @@ impl CardView {
 
         let since_added = now.saturating_duration_since(card.added);
         let outline = if newest && !reduce {
-            animating |= !anim::outline_done(since_added);
+            animating |= anim::outline_changing(since_added);
             anim::outline(since_added)
         } else {
             0.
@@ -1015,10 +1015,14 @@ impl Render for CardView {
                 element
             })
             .collect();
-        if animating {
-            window.request_animation_frame();
-        }
-        anim::tick_while(animating, &mut self.ticker, cx);
+        // The newest card's outline holds steady for a while: no frames then,
+        // just a wake when it starts to fade.
+        let wake_at = cards
+            .first()
+            .filter(|_| !reduce)
+            .and_then(|card| anim::outline_hold_left(now.saturating_duration_since(card.added)))
+            .map(|left| now + left);
+        anim::redraw_while(animating, wake_at, &mut self.ticker, cx);
         let (inset_left, inset_right) = match card_layout.2 {
             settings::Side::Left => (layout::EDGE, layout::PADDING),
             settings::Side::Right => (layout::PADDING, layout::EDGE),
