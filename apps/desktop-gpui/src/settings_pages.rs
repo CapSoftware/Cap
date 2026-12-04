@@ -912,6 +912,8 @@ impl SettingsWindow {
 
 const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
 
+const CAPTURE_HISTORY_SHORTCUTS: [&str; 1] = [crate::hotkeys::CAPTURE_HISTORY_HOTKEY];
+
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
     "startStudioRecording",
@@ -952,6 +954,7 @@ const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_sec
 fn page_shortcuts() -> impl Iterator<Item = &'static str> {
     SCREENSHOT_SHORTCUTS
         .iter()
+        .chain(CAPTURE_HISTORY_SHORTCUTS.iter())
         .chain(RECORDING_SHORTCUTS.iter())
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
@@ -1145,6 +1148,7 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::hotkeys::CAPTURE_HISTORY_HOTKEY => tr::capture_history::shortcut_label(),
         _ => tr::settings::shortcuts::label::fallback(),
     }
 }
@@ -1305,6 +1309,10 @@ fn shortcut_effect(
         crate::hotkeys::NEW_NOTE_HOTKEY => ShortcutEffect {
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
+        },
+        crate::hotkeys::CAPTURE_HISTORY_HOTKEY => ShortcutEffect {
+            phrase: tr::capture_history::shortcut_effect,
+            sentence: tr::capture_history::shortcut_sentence,
         },
         _ => return None,
     };
@@ -1755,6 +1763,7 @@ impl SettingsWindow {
         };
 
         let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
+        screenshots.extend(rows_for(&CAPTURE_HISTORY_SHORTCUTS, cx));
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
@@ -8487,12 +8496,13 @@ mod tests {
     fn every_hotkey_action_appears_once_with_a_label_and_effect() {
         let shown: Vec<&str> = SCREENSHOT_SHORTCUTS
             .iter()
+            .chain(CAPTURE_HISTORY_SHORTCUTS.iter())
             .chain(RECORDING_SHORTCUTS.iter())
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(shown.len(), 19 + usize::from(crate::live_draw::SUPPORTED));
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);

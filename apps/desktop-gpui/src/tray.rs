@@ -76,6 +76,7 @@ pub enum TrayItem {
     ImportMedia,
     ViewAllRecordings,
     ViewAllScreenshots,
+    CaptureHistory,
     OpenSettings,
     UploadLogs,
     StreamingMode,
@@ -626,6 +627,10 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         tr::tray::view_all_screenshots(),
         TrayItem::ViewAllScreenshots,
     ));
+    entries.push(Entry::item(
+        tr::capture_history::tray_item(),
+        TrayItem::CaptureHistory,
+    ));
 
     entries.push(Entry::Separator);
     entries.push(Entry::icon_item(
@@ -684,6 +689,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::MeetingToggle => Some(HotkeyAction::ToggleMeetingNotes),
         TrayItem::MeetingOpenNotes => Some(HotkeyAction::OpenMeetingNotes),
         TrayItem::MeetingNewNote => Some(HotkeyAction::NewNote),
+        TrayItem::CaptureHistory => Some(HotkeyAction::OpenCaptureHistory),
         _ => None,
     }
 }
@@ -811,6 +817,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             app_windows::open_settings(Page::Screenshots, cx);
             cx.activate(true);
         }
+        TrayItem::CaptureHistory => crate::capture_history::open(cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
@@ -1113,6 +1120,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "import_media" => TrayItem::ImportMedia,
         "recordings" => TrayItem::ViewAllRecordings,
         "screenshots" => TrayItem::ViewAllScreenshots,
+        "capture_history" => TrayItem::CaptureHistory,
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
         "streaming_mode" => TrayItem::StreamingMode,
@@ -2492,6 +2500,7 @@ mod tests {
             "Previous",
             "View all recordings",
             "View all screenshots",
+            "Recent Captures…",
             "-",
             "Import Media...",
             "Settings",

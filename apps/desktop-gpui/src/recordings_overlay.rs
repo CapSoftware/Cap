@@ -277,6 +277,84 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+/// A screenshot brought back from capture history.
+pub fn show_screenshot(png: PathBuf, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(png, MediaKind::Screenshot, cx)
+    });
+}
+
+/// Recent Captures' L for a screenshot: shows its card and gets its link,
+/// with the card's progress, sign-in and upgrade handling.
+pub fn share_screenshot_from(png: PathBuf, cx: &mut App) {
+    show_and_share(png, MediaKind::Screenshot, cx);
+}
+
+/// Recent Captures' L for a Studio recording, as [`share_screenshot_from`].
+pub fn share_recording_from(project_dir: PathBuf, cx: &mut App) {
+    show_and_share(project_dir, MediaKind::Recording, cx);
+}
+
+fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(path.clone(), kind, cx);
+        let Some(id) = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.id)
+        else {
+            return;
+        };
+        // A recording's length decides the plan check. The card is marked
+        // busy (so the card limit keeps it) while the length is read in the
+        // background, then the share takes over.
+        if kind == MediaKind::Recording
+            && overlay
+                .entry(id)
+                .is_some_and(|entry| entry.details.is_none())
+        {
+            let first = Stage::Rendering {
+                rendered: 0,
+                total: 0,
+            };
+            if !overlay.begin(id, ActionKind::Share, first, cx) {
+                return;
+            }
+            let project = path.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { recording_duration_secs(&project) });
+            cx.spawn(async move |this, cx| {
+                let duration_secs = task.await;
+                this.update(cx, |overlay, cx| {
+                    let Some(entry) = overlay.entry_mut(id) else {
+                        return;
+                    };
+                    if entry.details.is_none() {
+                        entry.details = Some(Details {
+                            duration_secs,
+                            size_bytes: 0,
+                        });
+                    }
+                    // Unless it was cancelled meanwhile, hand over to the
+                    // share, which takes the busy state again.
+                    if matches!(entry.state, ActionState::Busy(ActionKind::Share, _)) {
+                        entry.state = ActionState::Idle;
+                        overlay.share(id, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        overlay.share(id, cx);
+    });
+}
+
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
     let model = model(cx);
     model.update(cx, |overlay, cx| {
@@ -1329,7 +1407,14 @@ async fn share_screenshot(
 }
 
 fn load_details(project: &Path) -> Details {
-    let duration_secs = RecordingMeta::load_for_project(project)
+    Details {
+        duration_secs: recording_duration_secs(project),
+        size_bytes: directory_size(project),
+    }
+}
+
+fn recording_duration_secs(project: &Path) -> Option<f64> {
+    RecordingMeta::load_for_project(project)
         .ok()
         .and_then(|meta| {
             let displays: Vec<PathBuf> = match meta.studio_meta()? {
@@ -1351,11 +1436,7 @@ fn load_details(project: &Path) -> Details {
                 }
             }
             (total > 0.).then_some(total)
-        });
-    Details {
-        duration_secs,
-        size_bytes: directory_size(project),
-    }
+        })
 }
 
 fn directory_size(path: &Path) -> u64 {
