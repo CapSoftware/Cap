@@ -91,8 +91,15 @@ fun LibraryContent(
     var isRefreshing by remember { mutableStateOf(false) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val folderInsertionStamp = library.folderInsertionStamp
+    LaunchedEffect(folderInsertionStamp) {
+        if (folderInsertionStamp > 0) listState.scrollToItem(0)
+    }
     val folders = library.folders
     val showsFolders = library.key.folderId == null && folders.isNotEmpty()
+    val loadedEmpty =
+        status == LibraryModel.Status.Loaded && library.isEmpty && library.loadMoreError == null
+    val showsDesignedEmpty = loadedEmpty && showsLibraryChrome && library.key.folderId == null
     caps
         .firstOrNull { it.id == pendingDeleteId }
         ?.let { cap ->
@@ -107,7 +114,7 @@ fun LibraryContent(
         }
     Column(modifier.fillMaxSize()) {
         if (showsLibraryChrome) {
-            LibraryHeader(session, library, onAdd)
+            LibraryHeader(session, library, onAdd, showsDetails = !showsDesignedEmpty)
         }
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -123,12 +130,8 @@ fun LibraryContent(
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            val loadedEmpty =
-                status == LibraryModel.Status.Loaded &&
-                    library.isEmpty &&
-                    library.loadMoreError == null
             when {
-                loadedEmpty && showsLibraryChrome && library.key.folderId == null -> {
+                showsDesignedEmpty -> {
                     LibraryEmptyState(Modifier.fillMaxSize())
                 }
                 loadedEmpty -> {
@@ -248,6 +251,7 @@ private fun LibraryHeader(
     session: SessionModel,
     library: LibraryModel,
     onAdd: (AddAction) -> Unit,
+    showsDetails: Boolean = true,
 ) {
     var sortOpen by rememberSaveable { mutableStateOf(false) }
     Column {
@@ -262,41 +266,46 @@ private fun LibraryHeader(
                 onAction = onAdd,
             )
         }
-        Row(
-            modifier =
-                Modifier.fillMaxWidth().padding(horizontal = CapTheme.pageMargin).height(104.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            if (library.isEmpty && library.status == LibraryModel.Status.Loading) {
-                SkeletonBlock(Modifier.width(168.dp).height(72.dp).shimmering())
-            } else {
+        if (showsDetails) {
+            Row(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = CapTheme.pageMargin)
+                        .height(104.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                if (library.isEmpty && library.status == LibraryModel.Status.Loading) {
+                    SkeletonBlock(Modifier.width(168.dp).height(72.dp).shimmering())
+                } else {
+                    Text(
+                        text = CapFormat.count(library.total),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        style = CapType.libraryCount,
+                    )
+                }
                 Text(
-                    text = CapFormat.count(library.total),
+                    text = stringResource(R.string.library_caps_label),
+                    modifier =
+                        Modifier.padding(start = 10.dp, bottom = 10.dp).semantics { heading() },
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    style = CapType.libraryCount,
+                    style = CapType.panelTitle,
                 )
             }
-            Text(
-                text = stringResource(R.string.library_caps_label),
-                modifier = Modifier.padding(start = 10.dp, bottom = 10.dp),
-                color = MaterialTheme.colorScheme.onBackground,
-                style = CapType.panelTitle,
-            )
-        }
-        Box(Modifier.padding(horizontal = CapTheme.pageMargin)) {
-            ScopeBar(
-                session = session,
-                trailing = {
-                    val sorts = library.availableSorts
-                    if (sorts.size > 1) {
-                        SortControl(
-                            sort = library.sort,
-                            onClick = { sortOpen = true },
-                        )
-                    }
-                },
-            )
+            Box(Modifier.padding(horizontal = CapTheme.pageMargin)) {
+                ScopeBar(
+                    session = session,
+                    trailing = {
+                        val sorts = library.availableSorts
+                        if (sorts.size > 1) {
+                            SortControl(
+                                sort = library.sort,
+                                onClick = { sortOpen = true },
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
     if (sortOpen) {

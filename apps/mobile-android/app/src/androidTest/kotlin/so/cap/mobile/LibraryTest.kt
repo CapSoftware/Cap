@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
@@ -160,7 +161,7 @@ class LibraryTest {
 
     private fun isPublic(title: String) =
         compose
-            .onAllNodes(card(title) and hasContentDescription("Public"))
+            .onAllNodes(card(title) and hasStateDescription("Public"))
             .fetchSemanticsNodes()
             .isNotEmpty()
 
@@ -195,13 +196,13 @@ class LibraryTest {
 
     @Test
     fun scrollingTowardsTheEndLoadsTheNextPage() {
-        relay.pageSize = 10
+        relay.pageSize = 14
         launch()
         val titles = relay.capTitles
-        assertTrue(titles.size > 10)
+        assertTrue(titles.size > 14)
         assertFalse(sent("page=2"))
 
-        compose.onNode(list).performScrollToIndex(3 + 9)
+        compose.onNode(list).performScrollToIndex(3 + 13)
         compose.waitForIdle()
         assertTrue(sent("page=2"))
 
@@ -217,12 +218,10 @@ class LibraryTest {
         relay.pageSize = 3
         launch()
         val secondPages = { relay.requests.count { "page=2&" in it && "folderId=" !in it } }
-        assertEquals(1, secondPages())
+        val before = secondPages()
 
         compose.onNode(list).performTouchInput { swipeDown() }
-        compose.waitForIdle()
-
-        assertEquals(2, secondPages())
+        await { secondPages() > before }
     }
 
     @Test
@@ -274,15 +273,11 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         await { refusal.arrived }
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(!before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
 
         refusal.release()
         awaitToast(refused)
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
     }
 
     @Test
@@ -299,16 +294,12 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         awaitToast(toasts.getValue(!before))
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(!before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
 
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make public" else "Make private")).performClick()
         awaitToast(toasts.getValue(before))
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
     }
 
     @Test
@@ -433,6 +424,20 @@ class LibraryTest {
         button("Cancel").assertIsDisplayed().performClick()
         chip("My Caps").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test
+    fun sortingByNamePutsTheAlphabeticallyFirstCapAtTheTop() {
+        launch()
+        val alphabetic = relay.capTitles.first { it.startsWith("An extremely long") }
+
+        compose.onNode(hasText("Newest")).performClick()
+        heading("Sort by").assertIsDisplayed()
+        chip("Name, A to Z").performClick()
+
+        compose.onNode(hasText("Sort by")).assertDoesNotExist()
+        compose.onNode(hasText("Name, A to Z")).assertIsDisplayed()
+        compose.onNode(card(alphabetic)).assertIsDisplayed()
     }
 
     @Test

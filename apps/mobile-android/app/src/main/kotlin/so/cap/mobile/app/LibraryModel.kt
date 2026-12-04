@@ -78,6 +78,9 @@ class LibraryModel(
     var folders: List<Folder> by mutableStateOf(emptyList())
         private set
 
+    var folderInsertionStamp: Int by mutableIntStateOf(0)
+        private set
+
     var status: Status by mutableStateOf(Status.Idle)
         private set
 
@@ -265,6 +268,7 @@ class LibraryModel(
         if (folders.any { it.id == folder.id }) return
         added = listOf(generation to folder) + added
         folders = listOf(folder) + folders
+        folderInsertionStamp += 1
     }
 
     internal fun update(id: String, change: (CapSummary) -> CapSummary) {
