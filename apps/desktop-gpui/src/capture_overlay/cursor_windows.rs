@@ -4,22 +4,51 @@
 //!
 //! Positions are in the same space `target_frame` uses on Windows: each
 //! display's physical pixels divided by that display's own scale.
+//!
+//! The cursor Windows hands out is made for the system DPI, and Windows
+//! scales it on a display whose DPI differs, so it is redrawn at that
+//! display's size: from the cursor file's own larger image where it has one
+//! (the cursor scheme's file for the standard cursors).
 
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetObjectW, HBITMAP, HDC, MONITOR_DEFAULTTONULL, MonitorFromPoint,
-    SelectObject,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetObjectW, HBITMAP, HDC, MONITOR_DEFAULTTONULL,
+    MonitorFromPoint, SelectObject,
 };
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON, ICONINFO,
+    CURSOR_SHOWING, CURSORINFO, CopyImage, DI_NORMAL, DestroyCursor, DrawIconEx, GetCursorInfo,
+    GetIconInfo, HICON, ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP,
+    IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+    IDC_UPARROW, IDC_WAIT, IMAGE_CURSOR, LR_COPYFROMRESOURCE, LR_LOADFROMFILE, LoadCursorW,
+    LoadImageW,
 };
 
 use super::CursorShot;
 
 /// The largest cursor drawn (the accessibility sizes reach 256 px at 100%).
 const MAX_SIDE: i32 = 1024;
+
+/// The standard cursors, with the value the cursor scheme keeps each file
+/// under in `HKCU\Control Panel\Cursors`.
+const SCHEME: [(windows_sys::core::PCWSTR, &str); 14] = [
+    (IDC_ARROW, "Arrow"),
+    (IDC_IBEAM, "IBeam"),
+    (IDC_WAIT, "Wait"),
+    (IDC_CROSS, "Crosshair"),
+    (IDC_UPARROW, "UpArrow"),
+    (IDC_SIZENWSE, "SizeNWSE"),
+    (IDC_SIZENESW, "SizeNESW"),
+    (IDC_SIZEWE, "SizeWE"),
+    (IDC_SIZENS, "SizeNS"),
+    (IDC_SIZEALL, "SizeAll"),
+    (IDC_NO, "No"),
+    (IDC_HAND, "Hand"),
+    (IDC_APPSTARTING, "AppStarting"),
+    (IDC_HELP, "Help"),
+];
 
 pub fn snapshot() -> Option<CursorShot> {
     let mut info = CURSORINFO {
@@ -29,13 +58,33 @@ pub fn snapshot() -> Option<CursorShot> {
         ptScreenPos: POINT { x: 0, y: 0 },
     };
     // SAFETY: `info` is sized for the call.
-    if unsafe { GetCursorInfo(&mut info) } == 0 || info.flags & CURSOR_SHOWING == 0 || info.hCursor.is_null()
+    if unsafe { GetCursorInfo(&mut info) } == 0
+        || info.flags & CURSOR_SHOWING == 0
+        || info.hCursor.is_null()
     {
         return None;
     }
-    let scale = scale_at(info.ptScreenPos);
-    let (width, height, hotspot) = cursor_geometry(info.hCursor)?;
-    let pixels = render(info.hCursor, width, height)?;
+    let dpi = dpi_at(info.ptScreenPos);
+    let scale = f64::from(dpi) / 96.;
+    // SAFETY: plain query.
+    let system_dpi = unsafe { GetDpiForSystem() }.max(1);
+    let (cursor, owned) = for_display(info.hCursor, dpi, system_dpi);
+    let drawn = cursor_geometry(cursor).and_then(|(width, height, hotspot)| {
+        let (width, height, hotspot) = if owned.is_some() {
+            (width, height, hotspot)
+        } else {
+            stretched(
+                (width, height, hotspot),
+                f64::from(dpi) / f64::from(system_dpi),
+            )
+        };
+        render(cursor, width, height).map(|pixels| (width, height, hotspot, pixels))
+    });
+    if let Some(copy) = owned {
+        // SAFETY: the copy CopyImage made for this snapshot.
+        unsafe { DestroyCursor(copy) };
+    }
+    let (width, height, hotspot, pixels) = drawn?;
     let (x, y) = (f64::from(info.ptScreenPos.x), f64::from(info.ptScreenPos.y));
     Some(CursorShot {
         pixels,
@@ -46,19 +95,134 @@ pub fn snapshot() -> Option<CursorShot> {
     })
 }
 
-fn scale_at(point: POINT) -> f64 {
+fn dpi_at(point: POINT) -> u32 {
     // SAFETY: plain queries.
     unsafe {
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONULL);
         if monitor.is_null() {
-            return 1.;
+            return 96;
         }
         let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
         if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) != 0 || dpi_x == 0 {
-            return 1.;
+            return 96;
         }
-        f64::from(dpi_x) / 96.
+        dpi_x
     }
+}
+
+/// The cursor as Windows shows it on a display of `dpi`: the same handle
+/// when that is the system DPI, else the cursor reloaded at the scaled size
+/// from the scheme's file or its own resource (owned, destroyed by the
+/// caller), else the same handle for [`stretched`] to draw larger.
+fn for_display(cursor: HICON, dpi: u32, system_dpi: u32) -> (HICON, Option<HICON>) {
+    if dpi == system_dpi {
+        return (cursor, None);
+    }
+    let Some((width, height, _)) = cursor_geometry(cursor) else {
+        return (cursor, None);
+    };
+    let factor = f64::from(dpi) / f64::from(system_dpi);
+    let (width, height) = (scaled(width, factor), scaled(height, factor));
+    let from_scheme = scheme_file(cursor).and_then(|path| {
+        // SAFETY: a new cursor from the file or null; destroyed by the caller.
+        let loaded = unsafe {
+            LoadImageW(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                IMAGE_CURSOR,
+                width,
+                height,
+                LR_LOADFROMFILE,
+            )
+        };
+        sized(loaded, width, height)
+    });
+    let reloaded = from_scheme.or_else(|| {
+        // SAFETY: a new cursor or null; destroyed by the caller.
+        let copy = unsafe { CopyImage(cursor, IMAGE_CURSOR, width, height, LR_COPYFROMRESOURCE) };
+        sized(copy, width, height)
+    });
+    match reloaded {
+        Some(copy) => (copy, Some(copy)),
+        None => (cursor, None),
+    }
+}
+
+/// `cursor` when it came out at `width` x `height`; destroyed otherwise.
+fn sized(cursor: HICON, width: i32, height: i32) -> Option<HICON> {
+    if cursor.is_null() {
+        return None;
+    }
+    match cursor_geometry(cursor) {
+        Some((w, h, _)) if w == width && h == height => Some(cursor),
+        _ => {
+            // SAFETY: a cursor made for this snapshot.
+            unsafe { DestroyCursor(cursor) };
+            None
+        }
+    }
+}
+
+/// The scheme's file for a standard cursor, null-terminated.
+fn scheme_file(cursor: HICON) -> Option<Vec<u16>> {
+    // SAFETY: the shared system cursors; never destroyed.
+    let (_, name) = SCHEME.iter().find(|(id, _)| {
+        let shared = unsafe { LoadCursorW(std::ptr::null_mut(), *id) };
+        !shared.is_null() && shared == cursor
+    })?;
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, value) = (wide(r"Control Panel\Cursors"), wide(name));
+    let mut buffer = vec![0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: `buffer` holds `size` bytes; REG_EXPAND_SZ comes back expanded.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    buffer.truncate(end);
+    if buffer
+        .iter()
+        .all(|unit| char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace))
+    {
+        return None;
+    }
+    buffer.push(0);
+    Some(buffer)
+}
+
+fn scaled(length: i32, factor: f64) -> i32 {
+    ((f64::from(length) * factor).round() as i32).clamp(1, MAX_SIDE)
+}
+
+fn stretched(
+    (width, height, hotspot): (i32, i32, (i32, i32)),
+    factor: f64,
+) -> (i32, i32, (i32, i32)) {
+    if (factor - 1.).abs() < f64::EPSILON {
+        return (width, height, hotspot);
+    }
+    (
+        scaled(width, factor),
+        scaled(height, factor),
+        (
+            (f64::from(hotspot.0) * factor).round() as i32,
+            (f64::from(hotspot.1) * factor).round() as i32,
+        ),
+    )
 }
 
 /// A monochrome cursor's mask holds the AND and XOR halves stacked.
@@ -173,15 +337,33 @@ fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec
             return None;
         }
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let section = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let section = CreateDIBSection(
+            dc,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if section.is_null() || bits.is_null() {
             DeleteDC(dc);
             return None;
         }
         let previous = SelectObject(dc, section);
         std::ptr::write_bytes(bits.cast::<u8>(), background, len);
-        let drawn = DrawIconEx(dc, 0, 0, cursor, width, height, 0, std::ptr::null_mut(), DI_NORMAL);
-        let pixels = (drawn != 0).then(|| std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec());
+        let drawn = DrawIconEx(
+            dc,
+            0,
+            0,
+            cursor,
+            width,
+            height,
+            0,
+            std::ptr::null_mut(),
+            DI_NORMAL,
+        );
+        let pixels =
+            (drawn != 0).then(|| std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec());
         SelectObject(dc, previous);
         DeleteObject(section);
         DeleteDC(dc);
@@ -191,7 +373,17 @@ fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::unmix;
+    use super::{stretched, unmix};
+
+    #[test]
+    fn a_system_dpi_cursor_grows_by_the_displays_share_of_it() {
+        assert_eq!(stretched((32, 32, (0, 0)), 144. / 96.), (48, 48, (0, 0)));
+        assert_eq!(
+            stretched((32, 32, (16, 16)), 96. / 144.),
+            (21, 21, (11, 11))
+        );
+        assert_eq!(stretched((32, 32, (5, 7)), 1.), (32, 32, (5, 7)));
+    }
 
     #[test]
     fn opaque_pixels_keep_their_colour() {
