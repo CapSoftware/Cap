@@ -97,7 +97,9 @@ describe("checkGuestCheckoutEmail", () => {
 			String(query).includes("from `organization_members`"),
 		);
 		expect(seatLookup?.[0]).toContain("`organization_members`.`userId` = ?");
-		expect(seatLookup?.[0]).toContain("`organization_members`.`hasProSeat` = ?");
+		expect(seatLookup?.[0]).toContain(
+			"`organization_members`.`hasProSeat` = ?",
+		);
 	});
 
 	it("blocks an account whose Stripe customer has a live Pro subscription", async () => {

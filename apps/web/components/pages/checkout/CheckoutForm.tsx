@@ -1034,17 +1034,17 @@ function PaymentForm({
 										to manage it.
 									</>
 								) : (
-								<>
-									You'll sign in to Cap with this email. Already have an
-									account?{" "}
-									<Link
-										href={loginHref}
-										className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
-									>
-										Sign in
-									</Link>
-								</>
-							))}
+									<>
+										You'll sign in to Cap with this email. Already have an
+										account?{" "}
+										<Link
+											href={loginHref}
+											className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
+										>
+											Sign in
+										</Link>
+									</>
+								))}
 						</p>
 					</>
 				)}
