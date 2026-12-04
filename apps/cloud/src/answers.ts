@@ -18,6 +18,7 @@ export interface AnswerShare {
 	ready: boolean;
 	questions?: Question[];
 	answerHash?: string;
+	authorize?: (token: string) => Promise<{ by?: string } | undefined>;
 }
 
 interface Answer {
@@ -277,10 +278,19 @@ export async function recipientAnswers(
 		if (limit?.success === false)
 			throw new HttpError(429, "Too many answers at once. Wait a minute.");
 		const share = await load();
-		if (!share.ready || !share.questions?.length || !share.answerHash)
+		if (!share.ready || !share.questions?.length)
 			throw new HttpError(404, "Share unavailable.");
-		if (!(await equal(await hash(bearer(request)), share.answerHash)))
-			throw new HttpError(401, "Open the full link to answer.");
+		const token = bearer(request);
+		const author = share.authorize
+			? await share.authorize(token)
+			: share.answerHash && (await equal(await hash(token), share.answerHash))
+				? {}
+				: undefined;
+		if (!author) throw new HttpError(401, "Open the full link to answer.");
+		// The asks are held for the space's one contact; a reader's own key can
+		// comment but never answer for them.
+		if (author.by)
+			throw new HttpError(403, "Only the main link answers these questions.");
 		const result =
 			request.method === "POST"
 				? await submit(request, env, share, share.questions)

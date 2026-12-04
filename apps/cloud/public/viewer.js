@@ -218,8 +218,10 @@ function offerVoice(frame) {
 }
 
 async function openShare() {
-	const id = trimStray(location.pathname).split("/").at(-1);
-	const base = `/api/v1/shares/${id}`;
+	const path = trimStray(location.pathname);
+	const space = !path.startsWith("/s/");
+	const id = path.split("/").at(-1);
+	const base = space ? `/api/v1/spaces/${id}` : `/api/v1/shares/${id}`;
 	const token = trimStray(location.hash.slice(1));
 	if (token) {
 		const access = await fetch(`${base}/access`, {

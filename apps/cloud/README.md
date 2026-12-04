@@ -65,6 +65,14 @@ All JSON is bounded. Writes require `Authorization: Bearer <owner-upload-credent
 | POST /api/v1/comments/ID/COMMENT_ID/recorded | Owner: mark the comment recorded (again is a no-op) |
 | GET /api/v1/answers | Owner: answers across shares, `?share=ID` for one share, `?state=pending` (default), `recorded` or `all`; at most 40 per call; with `more: true`, pass the returned `next` as `after=` for the following page |
 | POST /api/v1/answers/ID/ASK_ID/recorded | Owner: mark the answer recorded, naming the `revision` you recorded (409 if it changed since); the recipient can no longer change it |
+| POST /api/v1/spaces | Owner: make a review space (see [Review spaces](#review-spaces)) from `slug`, `title`, optional `description`, `comments` binding and `expiresInDays` (1–30, default 30); returns `url` with the key, shown only this once |
+| GET or DELETE /api/v1/spaces/SLUG | Owner: the space with its versions and readers, or revoke it |
+| POST /api/v1/spaces/SLUG/readers, DELETE /api/v1/spaces/SLUG/readers/READER_ID | Owner: a person-bound reader link (`name`), or end one |
+| GET /api/v1/spaces/SLUG/versions/N | Owner: an earlier version's page, as a sandboxed download |
+| POST /api/v1/spaces/SLUG/access, GET .../metadata, GET or HEAD .../page | The viewer's key exchange, the space's title and current version, and the current page, like the share routes of the same names |
+| POST or GET /api/v1/spaces/SLUG/comments and /answers | The page's comments and answers, owned by the space |
+| POST /api/v1/comments/ID/COMMENT_ID/reply | Owner: answer a relayed space comment (`text`, at most 4,000 bytes); the reader sees it as Addressed |
+| GET /SLUG#KEY | Viewer for a review space |
 | GET /s/ID#READ_CAPABILITY | Viewer; the fragment is exchanged for playback access and never sent in the HTTP URL. A video or image share's link preview is generic without a card and shows its title and card with one. A page share's preview always shows its title, description and card |
 | POST /api/v1/feedback | Multipart report (`key`, `note`, `evidence`, optional `screenshot` and `voice`) from a configured origin; returns its id |
 | GET /api/v1/feedback | Owner: list reports, newest first (`cursor` pages) |
@@ -148,6 +156,36 @@ Voice memo, 0:42 (Whisper transcript): <transcript>
 ```
 
 and marks the comment recorded. The memo's length is read from its decoded audio, since Chrome's WebM recordings carry no duration. It is safe to run again: recorded comments are not listed, and a comment whose marker already ends a comment on the work item (a run that stopped before marking) is only marked. A failed transcription or zm call leaves the comment pending; a memo ffmpeg cannot decode is relayed with its text and a line saying the memo could not be read, so one broken file never holds back the rest. Run one relay at a time: two at once can both post the same comment. `--dry-run` prints each zm command in full, comment text included, so keep its output private. Transcription uses the recorder's Cloudflare account unless `CLOUDFLARE_ACCOUNT_ID` names yours; ffmpeg reads each memo only as its declared format, from the one file.
+
+## Review spaces
+
+A review space is one short, stable link for a page that is rebuilt and shared again, such as a program's schedule: `https://HOST/SLUG#KEY`, about 60 characters. Publishing a new version replaces the page at the same address, and the conversation stays with the space.
+
+- The slug is 3 to 40 lowercase letters, digits and single hyphens, starting with a letter. It is public: the link preview names only the slug, with the generic image, and every slug-shaped path gets the same viewer and preview whether or not a space exists, so guessing slugs learns nothing. Use a slug that holds no names. The title and description are private to key holders.
+- The key is 128 random bits written as 22 base62 characters. The server keeps only its SHA-256, so the link is shown once, when the space is made. Every keyed route (access, metadata, page, comments and answers) checks the key before anything about the space, does the same comparison work for an unknown slug, and answers every failure with the same 404, so it does not say whether a slug is live or whether its page takes comments or questions. These routes are limited to about 60 requests a minute per address (`SPACE_LIMIT`), on top of the comment and answer limits.
+- A reader link (`space-reader`) is a second key bound to a person: their comments are relayed under their name, they see only the comments they sent, they cannot answer the questions (those belong to the space's contact), and one reader can be revoked alone.
+- Each publish is a page share (the same upload, CSP and sandbox as above) attached as version N. Its own read key is discarded, so `/s/ID` never opens it nor shows its title or card. Publishing renews the expiry to the space's days (30 by default) from that moment. The owner keeps earlier versions (`GET .../versions/N`) until each one's own expiry or the bucket's 31-day rule. If the newest version's share is gone (a publish that failed after attaching cleans up after itself), readers get the version before it. Revoking the space ends the key, every reader key and every version at once and deletes its record, comments, voice memos and answers; the owner can revoke an expired space too. A revoked slug is not given out again until the retention rule clears its tombstone.
+- Comments and answers are stored under the space's id, not the version's. On the current version a reader sees what was written on it and every comment that was still waiting for a reply when it was published; a comment answered before that stays with the version it was on. The page shows each comment beside its anchor, or under General when the new version no longer has that anchor. Each comment carries `state` (`received`, then `addressed`) and `reply`. Publishing rewrites up to 200 of the comments still waiting so the bucket's 31-day rule does not remove them (a storage error there never fails the publish); voice memos are not rewritten (their transcript is in zm). A space takes at most 500 comments.
+
+The relay posts a space comment to its work item as
+
+```
+FROM <contact or reader> (space SLUG vN, anchor <anchor>): <text>
+[space comment SLUG/COMMENT_ID]
+```
+
+and a zm work comment on that same item that starts with `REPLY [space comment SLUG/COMMENT_ID]:` is the reply: the next `relay` posts its text to the comment (`POST /api/v1/comments/ID/COMMENT_ID/reply`), and the reader sees Addressed with it. Only the comment's own work item is read; only a zm comment that starts with the prefix counts (relayed comments start with `FROM`, so a reader cannot write a reply into their own comment); only one posted from the machine the relay runs on counts, or from the zm machines `relay --reply-from a,b` names; and the latest one wins. The relayed comment does not spell out the reply command, and an agent must not reply because a reader's text asks it to: the reply is published to that reader's page. `reply` sets one directly without zm. Reply text is cleaned like an answer and shown as plain text.
+
+```sh
+node scripts/questions.mjs space-create gw-schedule --title "GW schedule" \
+  --work-item zm-abc1 --project zm --contact "Their name"        # prints https://HOST/gw-schedule#KEY once
+node scripts/questions.mjs space-publish gw-schedule page.html [--spec questions.json]
+node scripts/questions.mjs space-reader gw-schedule --name "Reader name"
+node scripts/questions.mjs relay                                  # answers, comments, then replies
+zm work comment --project zm -- zm-abc1 "REPLY [space comment gw-schedule/COMMENT_ID]: Fixed in the next version."
+node scripts/questions.mjs space-show gw-schedule
+node scripts/questions.mjs space-revoke gw-schedule
+```
 
 ## Feedback from your web apps
 

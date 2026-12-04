@@ -15,6 +15,7 @@ const PROJECT = /^[a-z0-9][a-z0-9_-]{0,31}(?:\/[a-z0-9][a-z0-9_-]{0,31})?$/;
 const MAILBOX =
 	/^(?:machine:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|human:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[a-z0-9]{8})$/;
 const REPORT_ID = /^\d{13}-[a-f0-9]{16}$/;
+const SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/;
 const VOICE_TYPES = {
@@ -32,7 +33,10 @@ export function validComment(comment) {
 	if (typeof comment !== "object" || comment === null) return false;
 	const { shareId, id, anchor, text, voice, workItem, project, contact } =
 		comment;
+	const space = comment.space ?? null;
 	return (
+		(space === null ||
+			(typeof space === "string" && space.length <= 40 && SLUG.test(space))) &&
 		typeof shareId === "string" &&
 		SHARE_ID.test(shareId) &&
 		typeof id === "string" &&
@@ -59,7 +63,15 @@ export function validComment(comment) {
 }
 
 export const marker = (comment) =>
-	`[page comment ${comment.shareId}/${comment.id}]`;
+	comment.space
+		? `[space comment ${comment.space}/${comment.id}]`
+		: `[page comment ${comment.shareId}/${comment.id}]`;
+
+// An agent or owner answers a relayed space comment with a zm work comment on
+// the same item that starts with this; relayed comments start with FROM, so a
+// reader cannot write one into their own comment.
+export const replyPrefix = (comment) =>
+	`REPLY [space comment ${comment.space}/${comment.id}]:`;
 
 function clock(seconds) {
 	const whole = Math.round(seconds);
@@ -79,8 +91,11 @@ function voiceLine(heard) {
 }
 
 export function commentBody(comment, heard) {
+	const where = comment.space
+		? `space ${comment.space} v${comment.version}, anchor ${comment.anchor}`
+		: `page comment, anchor ${comment.anchor}`;
 	const lines = [
-		`FROM ${comment.contact} (page comment, anchor ${comment.anchor}): ${comment.text ? indented(comment.text) : "(voice memo only)"}`,
+		`FROM ${comment.contact} (${where}): ${comment.text ? indented(comment.text) : "(voice memo only)"}`,
 	];
 	if (heard) lines.push(voiceLine(heard));
 	lines.push(marker(comment));
@@ -119,7 +134,7 @@ export function mailArgs(target, mark, body) {
 	];
 }
 
-function alreadyPosted(zm, target, mark) {
+function history(zm, target) {
 	const result = zm([
 		"work",
 		"comments",
@@ -129,13 +144,102 @@ function alreadyPosted(zm, target, mark) {
 		target.workItem,
 	]);
 	if (!result.ok) throw new Error(`zm work comments: ${result.output}`);
-	const history = JSON.parse(result.output);
-	if (!Array.isArray(history))
+	const entries = JSON.parse(result.output);
+	if (!Array.isArray(entries))
 		throw new Error("zm work comments returned no list");
-	return history.some(
+	return entries;
+}
+
+const alreadyPosted = (zm, target, mark) =>
+	history(zm, target).some(
 		(entry) =>
 			typeof entry?.body === "string" && entry.body.endsWith(`\n${mark}`),
 	);
+
+const machineOf = (author) =>
+	typeof author === "string" ? author.split("/")[0] : "";
+
+// The latest zm comment on the item that starts with the comment's reply
+// prefix, written from one of the allowed zm machines, holds the reply. Only
+// that item is read, so a reply cannot cross to another space's comment, and
+// a reader's text, which an agent might be talked into echoing from elsewhere,
+// counts only if it was posted from an allowed machine.
+export function findReply(entries, comment, machines) {
+	const prefix = replyPrefix(comment);
+	let found;
+	for (const entry of entries) {
+		const body = typeof entry?.body === "string" ? entry.body : "";
+		if (!body.startsWith(prefix)) continue;
+		if (!machines.has(machineOf(entry.author))) continue;
+		const text = body.slice(prefix.length).trim();
+		if (text) found = text;
+	}
+	return found;
+}
+
+export async function relayReplies(
+	api,
+	zm,
+	{ share, dryRun = false, log = console.log, machines } = {},
+) {
+	if (!(machines instanceof Set) || !machines.size)
+		throw new Error("relayReplies needs the zm machines replies may come from");
+	const summary = { addressed: 0, waiting: 0, failed: 0, more: false };
+	const query = new URLSearchParams({ state: "recorded" });
+	if (share) query.set("share", share);
+	const items = new Map();
+	for (let page = 0; ; page += 1) {
+		if (page === PAGE_LIMIT) {
+			summary.more = true;
+			break;
+		}
+		const { items: comments, next } = await COMMENTS.page(api, query);
+		for (const comment of comments) {
+			if (!comment?.space) continue;
+			if (!validComment(comment)) {
+				log("FAILED a comment the server returned is malformed; skipped");
+				summary.failed += 1;
+				continue;
+			}
+			const label = COMMENTS.label(comment);
+			const target = COMMENTS.target(comment);
+			const key = JSON.stringify([target.workItem, target.project ?? null]);
+			let entries = items.get(key);
+			try {
+				if (!entries) {
+					entries = history(zm, target);
+					items.set(key, entries);
+				}
+			} catch (error) {
+				log(`FAILED ${label}: ${error.message}`);
+				summary.failed += 1;
+				continue;
+			}
+			const text = findReply(entries, comment, machines);
+			if (!text) {
+				summary.waiting += 1;
+				continue;
+			}
+			if (dryRun) {
+				log(`WOULD REPLY ${label}`);
+				continue;
+			}
+			try {
+				await api(`${COMMENTS.path(comment)}/reply`, {
+					method: "POST",
+					body: JSON.stringify({ text }),
+				});
+				log(`ADDRESSED ${label}`);
+				summary.addressed += 1;
+			} catch (error) {
+				log(`FAILED ${label}: posting the reply: ${error.message}`);
+				summary.failed += 1;
+			}
+		}
+		if (!next) break;
+		query.set("after", next);
+	}
+	return summary;
 }
 
 const MAIL_REPEAT = /client_request_id already used/;
@@ -305,7 +409,7 @@ const COMMENTS = {
 	valid: validComment,
 	path: (comment) => `/api/v1/comments/${comment.shareId}/${comment.id}`,
 	label: (comment) =>
-		`comment ${comment.id} (share ${comment.shareId}, ${comment.workItem}, anchor ${comment.anchor})`,
+		`comment ${comment.id} (${comment.space ? `space ${comment.space}` : `share ${comment.shareId}`}, ${comment.workItem}, anchor ${comment.anchor})`,
 	target: (comment) => ({
 		workItem: comment.workItem,
 		project: comment.project,

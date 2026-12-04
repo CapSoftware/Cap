@@ -15,11 +15,24 @@ export interface CommentBinding {
 	contact: string;
 }
 
+export interface CommentAuthor {
+	by?: string;
+	contact?: string;
+}
+
+export interface CommentSpace {
+	slug: string;
+	version: number;
+	publishedAt: number;
+}
+
 export interface CommentShare {
 	id: string;
 	ready: boolean;
 	comments?: CommentBinding;
 	answerHash?: string;
+	space?: CommentSpace;
+	authorize?: (token: string) => Promise<CommentAuthor | undefined>;
 }
 
 interface Voice {
@@ -39,6 +52,11 @@ interface Comment {
 	project?: string;
 	contact: string;
 	recordedAt?: number;
+	space?: string;
+	version?: number;
+	by?: string;
+	reply?: string;
+	addressedAt?: number;
 }
 
 type CommentEnv = { MEDIA: R2Bucket; COMMENT_LIMIT?: RateLimit };
@@ -47,7 +65,9 @@ export const COMMENT_LIMITS = {
 	text: 4000,
 	voice: 3 * 1024 * 1024,
 	perShare: 200,
+	perSpace: 500,
 	list: 40,
+	reply: 4000,
 };
 const BODY_LIMIT = COMMENT_LIMITS.voice + 64 * 1024;
 const WORK_ITEM =
@@ -56,7 +76,7 @@ const PROJECT = /^[a-z0-9][a-z0-9_-]{0,31}(?:\/[a-z0-9][a-z0-9_-]{0,31})?$/;
 const CONTACT_LIMIT = 80;
 export const ANCHOR = /^[A-Za-z0-9][A-Za-z0-9 :#._/()-]{0,79}$/;
 const SHARE_ID = /^[a-f0-9-]{36}$/;
-const COMMENT_ID = /^\d{13}-[a-f0-9]{16}$/;
+export const COMMENT_ID = /^\d{13}-[a-f0-9]{16}$/;
 const COMMENT_KEY = /^comments\/[a-f0-9-]{36}\/\d{13}-[a-f0-9]{16}\.json$/;
 
 const objectKey = (shareId: string, id: string) =>
@@ -107,6 +127,9 @@ function recipientView(comment: Comment) {
 		voice: comment.voice !== undefined,
 		createdAt: comment.createdAt,
 		recorded: comment.recordedAt !== undefined,
+		state: comment.addressedAt === undefined ? "received" : "addressed",
+		reply: comment.reply ?? null,
+		...(comment.version === undefined ? {} : { version: comment.version }),
 	};
 }
 
@@ -122,6 +145,11 @@ function ownerView(comment: Comment) {
 		project: comment.project ?? null,
 		contact: comment.contact,
 		recordedAt: comment.recordedAt ?? null,
+		space: comment.space ?? null,
+		version: comment.version ?? null,
+		reader: comment.by ?? null,
+		reply: comment.reply ?? null,
+		addressedAt: comment.addressedAt ?? null,
 	};
 }
 
@@ -166,10 +194,13 @@ async function voicePart(
 	};
 }
 
-async function countFor(env: CommentEnv, shareId: string): Promise<number> {
+const capacity = (share: CommentShare) =>
+	share.space ? COMMENT_LIMITS.perSpace : COMMENT_LIMITS.perShare;
+
+async function countFor(env: CommentEnv, share: CommentShare): Promise<number> {
 	const page = await env.MEDIA.list({
-		prefix: `comments/${shareId}/`,
-		limit: COMMENT_LIMITS.perShare + 1,
+		prefix: `comments/${share.id}/`,
+		limit: capacity(share) + 1,
 	});
 	return page.objects.length;
 }
@@ -179,6 +210,7 @@ async function submit(
 	env: CommentEnv,
 	share: CommentShare,
 	binding: CommentBinding,
+	author: CommentAuthor,
 ): Promise<Response> {
 	const form = await readForm(request);
 	const anchor = form.get("anchor");
@@ -192,7 +224,7 @@ async function submit(
 	const voice = await voicePart(form);
 	if (text === undefined && !voice)
 		throw new HttpError(400, "Write a comment or record a voice memo.");
-	if ((await countFor(env, share.id)) >= COMMENT_LIMITS.perShare)
+	if ((await countFor(env, share)) >= capacity(share))
 		throw new HttpError(
 			429,
 			"This page has taken all the comments it can. Reply to the message that sent it.",
@@ -207,7 +239,11 @@ async function submit(
 		createdAt: now,
 		workItem: binding.workItem,
 		...(binding.project ? { project: binding.project } : {}),
-		contact: binding.contact,
+		contact: author.contact ?? binding.contact,
+		...(share.space
+			? { space: share.space.slug, version: share.space.version }
+			: {}),
+		...(author.by ? { by: author.by } : {}),
 	};
 	if (voice)
 		await env.MEDIA.put(voiceKey(share.id, comment.id), voice.bytes, {
@@ -225,10 +261,31 @@ async function submit(
 	return response(recipientView(comment), 201);
 }
 
-async function ownComments(env: CommentEnv, share: CommentShare) {
+// In a space a reader sees only what their own key sent, and on the current
+// version only what was written on it or still waited for a reply when it was
+// published; earlier answered comments stay with the versions they were on.
+function visible(
+	comment: Comment,
+	share: CommentShare,
+	author: CommentAuthor,
+): boolean {
+	if (!share.space) return true;
+	if ((comment.by ?? "") !== (author.by ?? "")) return false;
+	return (
+		comment.version === share.space.version ||
+		comment.addressedAt === undefined ||
+		comment.addressedAt > share.space.publishedAt
+	);
+}
+
+async function ownComments(
+	env: CommentEnv,
+	share: CommentShare,
+	author: CommentAuthor,
+) {
 	const page = await env.MEDIA.list({
 		prefix: `comments/${share.id}/`,
-		limit: COMMENT_LIMITS.perShare,
+		limit: capacity(share),
 	});
 	const comments = await Promise.all(
 		page.objects.map(async (object) => {
@@ -238,9 +295,20 @@ async function ownComments(env: CommentEnv, share: CommentShare) {
 	);
 	return response({
 		comments: comments.flatMap((comment) =>
-			comment ? [recipientView(comment)] : [],
+			comment && visible(comment, share, author)
+				? [recipientView(comment)]
+				: [],
 		),
 	});
+}
+
+async function authorize(
+	share: CommentShare,
+	token: string,
+): Promise<CommentAuthor | undefined> {
+	if (share.authorize) return share.authorize(token);
+	if (share.answerHash && (await equal(await hash(token), share.answerHash)))
+		return {};
 }
 
 export async function recipientComments(
@@ -277,14 +345,14 @@ export async function recipientComments(
 		if (limit?.success === false)
 			throw new HttpError(429, "Too many comments at once. Wait a minute.");
 		const share = await load();
-		if (!share.ready || !share.comments || !share.answerHash)
+		if (!share.ready || !share.comments)
 			throw new HttpError(404, "Share unavailable.");
-		if (!(await equal(await hash(bearer(request)), share.answerHash)))
-			throw new HttpError(401, "Open the full link to comment.");
+		const author = await authorize(share, bearer(request));
+		if (!author) throw new HttpError(401, "Open the full link to comment.");
 		const result =
 			request.method === "POST"
-				? await submit(request, env, share, share.comments)
-				: await ownComments(env, share);
+				? await submit(request, env, share, share.comments, author)
+				: await ownComments(env, share, author);
 		return withCors(result, origin);
 	} catch (error) {
 		if (error instanceof HttpError)
@@ -310,11 +378,11 @@ async function list(env: CommentEnv, url: URL): Promise<Response> {
 	if (
 		(share !== null && !SHARE_ID.test(share)) ||
 		(after !== null && !COMMENT_KEY.test(after)) ||
-		!["pending", "recorded", "all"].includes(state)
+		!["pending", "recorded", "addressed", "all"].includes(state)
 	)
 		throw new HttpError(
 			400,
-			"Use share=ID, state=pending, recorded or all, and after=the next value from a previous page.",
+			"Use share=ID, state=pending, recorded, addressed or all, and after=the next value from a previous page.",
 		);
 	const prefix = share ? `comments/${share}/` : "comments/";
 	const keys: string[] = [];
@@ -393,6 +461,48 @@ async function markRecorded(
 	return response(ownerView(recorded));
 }
 
+async function replyTo(
+	request: Request,
+	env: CommentEnv,
+	shareId: string,
+	id: string,
+): Promise<Response> {
+	let value: unknown;
+	try {
+		const body: unknown = JSON.parse(
+			new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+				await boundedBody(request, COMMENT_LIMITS.reply * 4 + 1024),
+			),
+		);
+		if (typeof body !== "object" || body === null || Array.isArray(body))
+			throw new Error();
+		value = (body as Record<string, unknown>).text;
+	} catch (error) {
+		if (error instanceof HttpError) throw error;
+		throw new HttpError(400, "Invalid JSON request.");
+	}
+	const text = cleanText(value, COMMENT_LIMITS.reply, "reply");
+	if (text === undefined) throw new HttpError(400, "Write the reply text.");
+	const { comment, etag } = await stored(env, shareId, id);
+	if (!comment.space)
+		throw new HttpError(409, "Only a comment in a space takes a reply.");
+	if (comment.recordedAt === undefined)
+		throw new HttpError(409, "Relay the comment to zm before replying.");
+	if (comment.reply === text) return response(ownerView(comment));
+	const addressed = { ...comment, reply: text, addressedAt: Date.now() };
+	const written = await env.MEDIA.put(
+		objectKey(shareId, id),
+		JSON.stringify(addressed),
+		{
+			customMetadata: { state: "addressed" },
+			onlyIf: { etagMatches: etag },
+		},
+	);
+	if (!written)
+		throw new HttpError(409, "The comment changed meanwhile. Try again.");
+	return response(ownerView(addressed));
+}
+
 export async function ownerComments(
 	request: Request,
 	env: CommentEnv,
@@ -404,7 +514,7 @@ export async function ownerComments(
 		return list(env, url);
 	}
 	const match =
-		/^\/api\/v1\/comments\/([a-f0-9-]{36})\/([0-9a-f-]{1,40})(?:\/(voice|recorded))?$/.exec(
+		/^\/api\/v1\/comments\/([a-f0-9-]{36})\/([0-9a-f-]{1,40})(?:\/(voice|recorded|reply))?$/.exec(
 			url.pathname,
 		);
 	if (!match || !COMMENT_ID.test(match[2]))
@@ -414,6 +524,11 @@ export async function ownerComments(
 		if (request.method !== "POST")
 			throw new HttpError(405, "Method not allowed.");
 		return markRecorded(env, shareId, id);
+	}
+	if (action === "reply") {
+		if (request.method !== "POST")
+			throw new HttpError(405, "Method not allowed.");
+		return replyTo(request, env, shareId, id);
 	}
 	if (request.method !== "GET") throw new HttpError(405, "Method not allowed.");
 	if (action === "voice") return voice(env, shareId, id);

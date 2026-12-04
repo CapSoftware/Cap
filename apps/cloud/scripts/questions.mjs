@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { relayComments, relayFeedback } from "./notes-relay.mjs";
+import { relayComments, relayFeedback, relayReplies } from "./notes-relay.mjs";
 import { binding, render } from "./questions-page.mjs";
 import { relay, specFromAsks, zmCli } from "./relay.mjs";
 
@@ -15,9 +15,20 @@ const USAGE = `Usage: questions.mjs <command> [options]
   share-page <page.html> [--spec questions.json] [--work-item ID --contact name [--project slug]]
       [--days 1-30] [--title text] [--description text] [--card preview.png]
       share a page you built; questions bind its zm asks, a work item takes its comments
-  relay [--share ID] [--dry-run]   record each pending answer in zm as the contact's, then each
+  space-create <slug> --title text [--description text] [--work-item ID --contact name
+      [--project slug]] [--days 1-30, default 30]   make a review space; prints its link with the key
+  space-publish <slug> <page.html> [--title text] [--description text] [--spec questions.json]
+      [--work-item ID --contact name [--project slug]]   publish the page as the space's new version
+  space-reader <slug> --name text   a link of the reader's own; their comments carry their name
+  space-reader-revoke <slug> <reader id>   end one reader's link
+  space-show <slug>   the space, its versions and readers (JSON)
+  space-revoke <slug>   end the space and every link to it
+  reply <slug> <comment id> <text>   answer a relayed space comment directly, without zm
+  relay [--share ID] [--dry-run] [--reply-from machine,...]   record each pending answer in zm as the contact's, then each
       pending comment on its work item and, without --share, each pending feedback report on
-      its site's work item or mailbox (voice transcribed), marking each recorded
+      its site's work item or mailbox (voice transcribed), marking each recorded; then post
+      each REPLY [space comment SLUG/ID]: zm comment back to its space comment as Addressed
+      (only from this machine's zm sessions, or the machines --reply-from names)
   comments [--share ID] [--state pending|recorded|all]   comments waiting to be relayed (JSON)
   pending [--share ID] [--state pending|recorded|all]   answers waiting to be recorded (JSON)
   recorded <share id> <ask id> <revision>   mark one answer recorded
@@ -119,7 +130,15 @@ export async function shareHtml(
 	api,
 	origin,
 	html,
-	{ days = 1, title = "Page", description, questions, comments, card } = {},
+	{
+		days = 1,
+		title = "Page",
+		description,
+		questions,
+		comments,
+		card,
+		space,
+	} = {},
 ) {
 	const created = await api("/api/v1/shares", {
 		method: "POST",
@@ -131,8 +150,10 @@ export async function shareHtml(
 			...(description ? { description } : {}),
 			...(questions?.length ? { questions } : {}),
 			...(comments ? { comments } : {}),
+			...(space ? { space } : {}),
 		}),
 	});
+	let completed;
 	try {
 		if (card)
 			await api(`/api/v1/shares/${created.id}/card`, {
@@ -145,7 +166,7 @@ export async function shareHtml(
 			body: html,
 			headers: { "Content-Type": "application/octet-stream" },
 		});
-		await api(`/api/v1/shares/${created.id}/complete`, {
+		completed = await api(`/api/v1/shares/${created.id}/complete`, {
 			method: "POST",
 			body: JSON.stringify({ parts: [part] }),
 		});
@@ -157,9 +178,83 @@ export async function shareHtml(
 	}
 	return {
 		id: created.id,
-		expiresAt: new Date(created.expiresAt).toISOString(),
-		link: created.shareUrl ?? `${origin}${created.sharePath}`,
+		expiresAt: new Date(
+			completed?.expiresAt ?? created.expiresAt,
+		).toISOString(),
+		link:
+			completed?.link ?? created.shareUrl ?? `${origin}${created.sharePath}`,
+		...(completed?.version ? { version: completed.version } : {}),
 	};
+}
+
+const spacePath = (slug) => `/api/v1/spaces/${encodeURIComponent(slug)}`;
+
+export function createSpace(api, { slug, title, description, days, comments }) {
+	return api("/api/v1/spaces", {
+		method: "POST",
+		body: JSON.stringify({
+			slug,
+			title,
+			...(description ? { description } : {}),
+			...(days ? { expiresInDays: Number(days) } : {}),
+			...(comments ? { comments } : {}),
+		}),
+	});
+}
+
+export async function publishSpace(api, origin, slug, html, options = {}) {
+	const space = await api(spacePath(slug));
+	return shareHtml(api, origin, html, {
+		...options,
+		title: options.title ?? space.title,
+		description: options.description ?? space.description ?? undefined,
+		days: space.days,
+		card: undefined,
+		space: slug,
+	});
+}
+
+export const spaceReader = (api, slug, name) =>
+	api(`${spacePath(slug)}/readers`, {
+		method: "POST",
+		body: JSON.stringify({ name }),
+	});
+
+export async function replyTo(api, slug, commentId, text) {
+	const space = await api(spacePath(slug));
+	return api(
+		`/api/v1/comments/${encodeURIComponent(space.id)}/${encodeURIComponent(commentId)}/reply`,
+		{ method: "POST", body: JSON.stringify({ text }) },
+	);
+}
+
+// Replies count only from these zm machines: --reply-from a,b, or by default
+// the machine this relay runs on.
+export function replyMachines(zm, list) {
+	if (list)
+		return new Set(
+			list
+				.split(",")
+				.map((name) => name.trim())
+				.filter(Boolean),
+		);
+	const result = zm(["whoami"]);
+	const machine = result.ok ? result.output.trim().split("/")[0] : "";
+	if (!machine || /\s/.test(machine))
+		throw new Error("zm whoami named no machine; pass --reply-from");
+	return new Set([machine]);
+}
+
+function commentBinding(named) {
+	if (!!named["work-item"] !== !!named.contact)
+		throw new Error("--work-item and --contact go together.");
+	return named["work-item"]
+		? {
+				workItem: named["work-item"],
+				contact: named.contact,
+				...(named.project ? { project: named.project } : {}),
+			}
+		: undefined;
 }
 
 export async function pending(api, { share, state = "pending" } = {}) {
@@ -215,6 +310,10 @@ async function main() {
 		const scope = { share: named.share, dryRun: !!named["dry-run"] };
 		const answers = await relay(api, zm, scope);
 		const comments = await relayComments(api, zm, scope);
+		const replies = await relayReplies(api, zm, {
+			...scope,
+			machines: replyMachines(zm, named["reply-from"]),
+		});
 		const reports = named.share
 			? undefined
 			: await relayFeedback(api, zm, { dryRun: scope.dryRun });
@@ -224,16 +323,66 @@ async function main() {
 		console.log(
 			`comments: recorded ${comments.recorded}, failed ${comments.failed}${comments.more ? "; more are waiting, run it again" : ""}`,
 		);
+		console.log(
+			`replies: addressed ${replies.addressed}, waiting ${replies.waiting}, failed ${replies.failed}${replies.more ? "; more are waiting, run it again" : ""}`,
+		);
 		if (reports)
 			console.log(
 				`feedback reports: recorded ${reports.recorded}, failed ${reports.failed}${reports.more ? "; more are waiting, run it again" : ""}`,
 			);
-		if (answers.failed || comments.failed || reports?.failed)
+		if (answers.failed || comments.failed || replies.failed || reports?.failed)
 			process.exitCode = 1;
+	} else if (command === "space-create" && positional.length === 1) {
+		const comments = commentBinding(named);
+		const space = await createSpace(api, {
+			slug: positional[0],
+			title: named.title,
+			description: named.description,
+			days: named.days,
+			comments,
+		});
+		console.log(
+			`space: ${space.slug}\nexpires: ${new Date(space.expiresAt).toISOString()}\nlink: ${space.url}\nThe key after # is shown only now; keep the link private.`,
+		);
+	} else if (command === "space-publish" && positional.length === 2) {
+		const spec = named.spec && JSON.parse(readFileSync(named.spec, "utf8"));
+		const comments = commentBinding(named);
+		const shared = await publishSpace(
+			api,
+			origin,
+			positional[0],
+			readFileSync(positional[1]),
+			{
+				title: named.title,
+				description: named.description,
+				...(spec ? { questions: binding(spec) } : {}),
+				...(comments ? { comments } : {}),
+			},
+		);
+		console.log(
+			`version: ${shared.version}\nexpires: ${shared.expiresAt}\nlink: ${shared.link} (open it with the key you were given)`,
+		);
+	} else if (command === "space-reader" && positional.length === 1) {
+		if (!named.name) throw new Error("--name is required.");
+		const reader = await spaceReader(api, positional[0], named.name);
+		console.log(`reader: ${reader.id}\nlink: ${reader.url}`);
+	} else if (command === "space-reader-revoke" && positional.length === 2) {
+		await api(
+			`${spacePath(positional[0])}/readers/${encodeURIComponent(positional[1])}`,
+			{ method: "DELETE" },
+		);
+		console.log("revoked");
+	} else if (command === "space-show" && positional.length === 1)
+		console.log(JSON.stringify(await api(spacePath(positional[0])), null, 2));
+	else if (command === "space-revoke" && positional.length === 1) {
+		await api(spacePath(positional[0]), { method: "DELETE" });
+		console.log("revoked");
+	} else if (command === "reply" && positional.length === 3) {
+		const comment = await replyTo(api, ...positional);
+		console.log(`addressed: ${comment.id}`);
 	} else if (command === "share-page" && positional.length === 1) {
 		const spec = named.spec && JSON.parse(readFileSync(named.spec, "utf8"));
-		if (!!named["work-item"] !== !!named.contact)
-			throw new Error("--work-item and --contact go together.");
+		commentBinding(named);
 		const shared = await shareHtml(api, origin, readFileSync(positional[0]), {
 			days: named.days ?? 1,
 			title: named.title,

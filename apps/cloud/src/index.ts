@@ -24,6 +24,13 @@ import {
 	response,
 	trimStray,
 } from "./shared";
+import {
+	attachVersion,
+	checkPublishable,
+	spaceLink,
+	spaces,
+	validSlug,
+} from "./spaces";
 
 type RuntimeEnv = Env & {
 	UPLOAD_TOKEN?: string;
@@ -46,6 +53,7 @@ interface Share {
 	questions?: Question[];
 	comments?: CommentBinding;
 	answerHash?: string;
+	spaceSlug?: string;
 }
 
 const PART_SIZE = 8 * 1024 * 1024;
@@ -67,9 +75,13 @@ const REWIND_CSP =
 const rewindPage = (pathname: string) =>
 	pathname.startsWith("/rewind/") &&
 	FEEDBACK_ID.test(pathname.slice("/rewind/".length));
-const PAGE_RESPONSE_PATH = /^\/api\/v1\/shares\/[a-f0-9-]{36}\/(?:page|media)$/;
-const PAGE_PATH = /^\/api\/v1\/shares\/[a-f0-9-]{36}\/page$/;
+const PAGE_RESPONSE_PATH =
+	/^\/api\/v1\/(?:shares\/[a-f0-9-]{36}\/(?:page|media)|spaces\/[a-z0-9-]{1,40}\/(?:page|versions\/\d{1,6}))$/;
+const PAGE_PATH =
+	/^\/api\/v1\/(?:shares\/[a-f0-9-]{36}|spaces\/[a-z0-9-]{1,40})\/page$/;
 const VIEWER_PATH = /^\/s\/([a-f0-9-]{36})$/;
+const SPACE_PATH = /^\/([a-z0-9-]{3,40})$/;
+const SPACE_DESCRIPTION = "Open the full link to view this review.";
 const CARD_PATH = /^\/s\/([a-f0-9-]{36})\/card$/;
 const PAGE_TYPE = "text/html";
 const TYPES = new Set(["video/mp4", "image/png", "image/jpeg", PAGE_TYPE]);
@@ -247,6 +259,12 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 			: parseCommentBinding(body.comments);
 	const description = parseDescription(body.description, contentType);
 	const origin = shareOrigin(request, env);
+	const space =
+		body.space === undefined
+			? undefined
+			: await checkPublishable(env, body.space, ownerId);
+	if (space && contentType !== PAGE_TYPE)
+		throw new HttpError(400, "A space publishes HTML pages only.");
 	const id = crypto.randomUUID();
 	const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
 		byte.toString(16).padStart(2, "0"),
@@ -254,25 +272,30 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 	const upload = await env.MEDIA.createMultipartUpload(`media/${id}`, {
 		httpMetadata: { contentType },
 	});
+	// A space's version is read only through the space, so its own read key is
+	// thrown away and /s/ID never opens it.
 	const share: Share = {
 		id,
 		owner: ownerId,
-		readHash: await hash(token),
+		readHash: await hash(space ? crypto.randomUUID() + token : token),
 		title: title.trim() || `${brand.display_name} recording`,
 		...(description ? { description } : {}),
 		contentType,
 		size,
 		uploadId: upload.uploadId,
-		expiresAt: Date.now() + days * 86400000,
+		expiresAt: Date.now() + (space?.days ?? days) * 86400000,
 		ready: false,
 		...(questions ? { questions } : {}),
 		...(comments ? { comments } : {}),
-		...(questions || comments
+		...((questions || comments) && !space
 			? { answerHash: await hash(await answerToken(token)) }
 			: {}),
+		...(space ? { spaceSlug: space.slug } : {}),
 	};
-	const sharePath = `/s/${id}#${token}`;
-	const shareUrl = `${origin}${sharePath}`;
+	const sharePath = space ? `/${space.slug}` : `/s/${id}#${token}`;
+	const shareUrl = space
+		? spaceLink(origin, space.slug)
+		: `${origin}${sharePath}`;
 	await env.MEDIA.put(`shares/${id}.json`, JSON.stringify(share));
 	return response(
 		{
@@ -370,10 +393,18 @@ async function servePage(
 	share: Share,
 ): Promise<Response> {
 	await readable(request, share);
+	return pageResponse(env, share, request.method);
+}
+
+async function pageResponse(
+	env: RuntimeEnv,
+	share: Pick<Share, "id" | "contentType" | "pageCsp">,
+	method: string,
+): Promise<Response> {
 	if (share.contentType !== PAGE_TYPE || !share.pageCsp)
 		throw new HttpError(404, "Share unavailable.");
 	const object =
-		request.method === "HEAD"
+		method === "HEAD"
 			? await env.MEDIA.head(`media/${share.id}`)
 			: await env.MEDIA.get(`media/${share.id}`);
 	if (!object) throw new HttpError(404, "Share unavailable.");
@@ -394,6 +425,23 @@ async function servePage(
 			},
 		},
 	);
+}
+
+async function downloadPage(
+	env: RuntimeEnv,
+	share: Pick<Share, "id" | "contentType">,
+): Promise<Response> {
+	const object = await env.MEDIA.get(`media/${share.id}`);
+	if (!object || share.contentType !== PAGE_TYPE)
+		throw new HttpError(404, "No such version.");
+	return new Response(object.body, {
+		headers: {
+			"Content-Type": PAGE_TYPE,
+			"Content-Length": `${object.size}`,
+			"Content-Disposition": "attachment",
+			"Content-Security-Policy": MEDIA_PAGE_CSP,
+		},
+	});
 }
 
 async function publishPage(env: RuntimeEnv, share: Share): Promise<void> {
@@ -528,7 +576,7 @@ async function livePreview(
 ): Promise<Preview | undefined> {
 	try {
 		const share = await load(env, id);
-		if (!share.ready) return;
+		if (!share.ready || share.spaceSlug) return;
 		const card = await env.MEDIA.head(`cards/${id}`);
 		const type = card?.httpMetadata?.contentType;
 		if (card && type)
@@ -669,6 +717,32 @@ function withPreview(
 	return rewriter.transform(page);
 }
 
+// The slug is all a request without the key has, so every slug-shaped path,
+// live or not, gets the same preview naming only the slug.
+function withSpacePreview(page: Response, slug: string): Response {
+	const content = (value: string) => ({
+		element(element: Element) {
+			element.setAttribute("content", value);
+		},
+	});
+	const text = (value: string) => ({
+		element(element: Element) {
+			element.setInnerContent(value);
+		},
+	});
+	const title = `${slug} · ${brand.display_name}`;
+	return new HTMLRewriter()
+		.on("title", text(title))
+		.on('meta[property="og:title"]', content(slug))
+		.on('meta[name="twitter:title"]', content(slug))
+		.on('meta[name="description"]', content(SPACE_DESCRIPTION))
+		.on('meta[property="og:description"]', content(SPACE_DESCRIPTION))
+		.on('meta[name="twitter:description"]', content(SPACE_DESCRIPTION))
+		.on("#title", text(slug))
+		.on("#status", text("Opening the page…"))
+		.transform(page);
+}
+
 function unavailablePage(status: number): Response {
 	const app = brand.display_name;
 	return new Response(
@@ -714,6 +788,17 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		await owner(request, env);
 		return ownerComments(request, env, url);
 	}
+	if (
+		url.pathname === "/api/v1/spaces" ||
+		url.pathname.startsWith("/api/v1/spaces/")
+	)
+		return spaces(request, env, url, {
+			owner: () => owner(request, env),
+			origin: shareOrigin(request, env),
+			loadShare: (id) => load(env, id),
+			servePage: (share, method) => pageResponse(env, share, method),
+			downloadPage: (share) => downloadPage(env, share),
+		});
 	if (url.pathname === "/healthz")
 		return response({ product: "capux", protocol: 1 });
 	if (url.pathname === "/api/v1/shares" && request.method === "POST")
@@ -795,34 +880,49 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			);
 		}
 		if (request.method === "POST" && action === "complete") {
-			if (share.ready) return response({ id, ready: true });
-			const { parts } = await json(request);
-			if (
-				!Array.isArray(parts) ||
-				parts.length !== Math.ceil(share.size / PART_SIZE) ||
-				!parts.every(
-					(item, index) =>
-						item &&
-						item.partNumber === index + 1 &&
-						typeof item.etag === "string" &&
-						item.etag.length < 256,
+			if (!share.ready) {
+				const { parts } = await json(request);
+				if (
+					!Array.isArray(parts) ||
+					parts.length !== Math.ceil(share.size / PART_SIZE) ||
+					!parts.every(
+						(item, index) =>
+							item &&
+							item.partNumber === index + 1 &&
+							typeof item.etag === "string" &&
+							item.etag.length < 256,
+					)
 				)
-			)
-				throw new HttpError(
-					400,
-					"A complete ordered list of uploaded parts is required.",
-				);
-			const object = await env.MEDIA.resumeMultipartUpload(
-				`media/${id}`,
-				share.uploadId,
-			).complete(parts);
-			if (object.size !== share.size)
-				throw new HttpError(409, "Uploaded size does not match.");
-			await load(env, id);
-			if (share.contentType === PAGE_TYPE) await publishPage(env, share);
-			share.ready = true;
-			await env.MEDIA.put(`shares/${id}.json`, JSON.stringify(share));
-			return response({ id, ready: true });
+					throw new HttpError(
+						400,
+						"A complete ordered list of uploaded parts is required.",
+					);
+				const object = await env.MEDIA.resumeMultipartUpload(
+					`media/${id}`,
+					share.uploadId,
+				).complete(parts);
+				if (object.size !== share.size)
+					throw new HttpError(409, "Uploaded size does not match.");
+				await load(env, id);
+				if (share.contentType === PAGE_TYPE) await publishPage(env, share);
+				share.ready = true;
+				await env.MEDIA.put(`shares/${id}.json`, JSON.stringify(share));
+			}
+			if (!share.spaceSlug) return response({ id, ready: true });
+			const { space, version } = await attachVersion(
+				env,
+				share.spaceSlug,
+				share.owner,
+				share,
+			);
+			return response({
+				id,
+				ready: true,
+				space: space.slug,
+				version: version.n,
+				link: spaceLink(shareOrigin(request, env), space.slug),
+				expiresAt: space.expiresAt,
+			});
 		}
 		if (request.method === "POST" && action === "access") {
 			const token = await readable(request, share);
@@ -869,7 +969,19 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			headers: { Location: cleanPath },
 		});
 	const viewerId = VIEWER_PATH.exec(url.pathname)?.[1];
-	if (viewerId) url.pathname = "/viewer.html";
+	const spaceSlug = SPACE_PATH.exec(url.pathname)?.[1];
+	const spaceView = !!spaceSlug && validSlug(spaceSlug);
+	if (
+		!spaceView &&
+		cleanPath !== url.pathname &&
+		SPACE_PATH.test(cleanPath) &&
+		validSlug(cleanPath.slice(1))
+	)
+		return new Response(null, {
+			status: 302,
+			headers: { Location: cleanPath },
+		});
+	if (viewerId || spaceView) url.pathname = "/viewer.html";
 	if (rewindPage(url.pathname)) url.pathname = "/rewind.html";
 	if (url.pathname === "/") url.pathname = "/index.html";
 	if (url.pathname === "/favicon.ico") url.pathname = "/icon.png";
@@ -885,6 +997,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			.replaceAll("%origin%", url.origin),
 		{ status: asset.status, headers },
 	);
+	if (spaceView && spaceSlug) return withSpacePreview(page, spaceSlug);
 	const preview = viewerId ? await livePreview(env, viewerId) : undefined;
 	return viewerId && preview
 		? withPreview(page, url.origin, viewerId, preview)
