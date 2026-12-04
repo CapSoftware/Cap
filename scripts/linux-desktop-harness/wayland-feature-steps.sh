@@ -540,6 +540,8 @@ print(f"{d[-1] / max(len(b), 1):.4f}")' "$got" "$want_text")"
   done
   # The clipboard, after a person drags the area, read back from the desktop.
   if [[ $input == yes ]]; then
+    # The earlier captures left their own text on the clipboard.
+    clip_placeholder
     pointer "move-to 100 600"
     launch text-clipboard CAP_GPUI_AUTO_HOTKEY=wait,screenshotText
     if wait_log "overlays opened" 30; then
@@ -549,7 +551,7 @@ print(f"{d[-1] / max(len(b), 1):.4f}")' "$got" "$want_text")"
         sleep 1
         clip=$(timeout 5 wl-paste --no-newline 2>/dev/null | tr -s ' \n' ' ' | sed 's/^ *//; s/ *$//')
         note "text clipboard: $clip (types $(clip_types))"
-        result text_clipboard "$([[ -n $clip && $clip != placeholder ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo empty)"
+        result text_clipboard "$([[ $clip == "$want_text" ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo "not the text (${clip:0:40})")"
       elif [[ $(count "text recognised") -gt 0 ]]; then
         sleep 1
         gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
@@ -565,7 +567,7 @@ except ValueError:
 print(" ".join(text.split()))')
         types=$(shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)")
         note "text clipboard: $clip (types $types)"
-        result text_clipboard "$([[ -n $clip && $clip != placeholder ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo empty)"
+        result text_clipboard "$([[ $clip == "$want_text" ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo "not the text (${clip:0:40})")"
       else
         result text_clipboard not-recognised
       fi
