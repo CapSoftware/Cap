@@ -1,26 +1,28 @@
 package so.cap.mobile.features.auth
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -29,20 +31,17 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +55,6 @@ import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -64,10 +62,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -78,219 +78,200 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import java.util.Locale
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapSecondaryButton
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.ErrorText
-import so.cap.mobile.designsystem.InkButton
 import so.cap.mobile.designsystem.LocalCapEnvironment
-import so.cap.mobile.designsystem.ProviderButton
-import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.openInAppBrowser
 
-private val heroMinimum = 96.dp
-private val heroMaximum = 300.dp
-private val columnMaximum = 520.dp
-private val legalGap = 16.dp
-private val legalBottom = 8.dp
-private const val APPLE = "apple"
 private const val GOOGLE = "google"
-private val linkLabel = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold)
+private const val START_HEIGHT = 915f
+private const val START_HERO_HEIGHT = 610f
+private val body16 = CapType.rowTitle.copy(fontWeight = FontWeight.Normal, lineHeight = 24.sp)
 
 @Composable
 fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
     LaunchedEffect(model) { model.loadConfig() }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            SignInColumn(
-                viewport = maxHeight,
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            ) {
-                SignInHero()
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
-                ) {
-                    Header(model.step)
-                    AnimatedContent(
-                        targetState = model.step,
-                        transitionSpec = {
-                            val direction =
-                                if (targetState is SignInModel.Step.Code) SlideDirection.Start
-                                else SlideDirection.End
-                            slideIntoContainer(direction, CapMotion.signInStep()) +
-                                fadeIn(CapMotion.signInStep()) togetherWith
-                                slideOutOfContainer(direction, CapMotion.signInStep()) +
-                                    fadeOut(CapMotion.signInStep())
-                        },
-                        contentKey = { it is SignInModel.Step.Code },
-                    ) { step ->
-                        when (step) {
-                            SignInModel.Step.Start -> StartPanel(model, notice, onProvider)
-                            is SignInModel.Step.Code -> CodePanel(model, step.email)
-                        }
+            AnimatedContent(
+                targetState = model.step,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    val direction =
+                        if (targetState is SignInModel.Step.Start) SlideDirection.End
+                        else SlideDirection.Start
+                    slideIntoContainer(direction, CapMotion.signInStep()) +
+                        fadeIn(CapMotion.signInStep()) togetherWith
+                        slideOutOfContainer(direction, CapMotion.signInStep()) +
+                            fadeOut(CapMotion.signInStep())
+                },
+                contentKey = {
+                    when (it) {
+                        SignInModel.Step.Start -> 0
+                        SignInModel.Step.Email -> 1
+                        is SignInModel.Step.Code -> 2
                     }
+                },
+            ) { step ->
+                when (step) {
+                    SignInModel.Step.Start -> StartStep(model, notice, onProvider, maxHeight)
+                    SignInModel.Step.Email -> EmailStep(model, onProvider)
+                    is SignInModel.Step.Code -> CodeStep(model, step.email)
                 }
-                Legal()
             }
         }
     }
 }
 
 @Composable
-private fun SignInColumn(viewport: Dp, modifier: Modifier, content: @Composable () -> Unit) {
+private fun StartStep(
+    model: SignInModel,
+    notice: String?,
+    onProvider: (String) -> Unit,
+    viewport: Dp,
+) {
+    StartLayout(viewport, Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        SignInHero()
+        AuthHeader(
+            title = stringResource(R.string.sign_in_title),
+            subtitle = stringResource(R.string.sign_in_subtitle),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val message = model.errorMessage ?: notice
+            if (message != null) AuthStatusMessage(message, error = true)
+            if (model.config.googleAuthAvailable) {
+                CapPrimaryButton(
+                    onClick = { onProvider(GOOGLE) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = model.activity == null,
+                    height = 56.dp,
+                ) {
+                    if (model.activity == SignInModel.Activity.Provider(GOOGLE)) ButtonSpinner()
+                    Text(stringResource(R.string.sign_in_google))
+                }
+            }
+            CapSecondaryButton(
+                onClick = model::showEmail,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = model.activity == null,
+                height = 56.dp,
+            ) {
+                Text(stringResource(R.string.sign_in_continue_email))
+            }
+        }
+        Legal()
+    }
+}
+
+@Composable
+private fun StartLayout(viewport: Dp, modifier: Modifier, content: @Composable () -> Unit) {
     Layout(content, modifier) { measurables, constraints ->
-        val width = minOf(constraints.maxWidth, columnMaximum.roundToPx())
-        val form = measurables[1].measure(Constraints.fixedWidth(width))
-        val legal = measurables[2].measure(Constraints.fixedWidth(width))
-        val bottom = legalBottom.roundToPx()
-        val free = viewport.roundToPx() - form.height - legal.height - bottom
-        val heroHeight = (free / 2).coerceIn(heroMinimum.roundToPx(), heroMaximum.roundToPx())
+        val width = constraints.maxWidth
+        val margin = 24.dp.roundToPx()
+        val contentWidth = minOf(width - margin * 2, 364.dp.roundToPx()).coerceAtLeast(1)
+        val left = (width - contentWidth) / 2
+        val viewportPx = viewport.roundToPx()
+        val heroHeight = (viewportPx * (START_HERO_HEIGHT / START_HEIGHT)).toInt()
         val hero = measurables[0].measure(Constraints.fixed(width, heroHeight))
-        val gap = maxOf(legalGap.roundToPx(), free - heroHeight)
-        val left = (constraints.maxWidth - width) / 2
-        layout(constraints.maxWidth, heroHeight + form.height + gap + legal.height + bottom) {
-            hero.place(left, 0)
-            form.place(left, heroHeight)
-            legal.place(left, heroHeight + form.height + gap)
+        val header = measurables[1].measure(Constraints.fixedWidth(contentWidth))
+        val actions = measurables[2].measure(Constraints.fixedWidth(contentWidth))
+        val legal = measurables[3].measure(Constraints.fixedWidth(contentWidth))
+        val headerY = (viewportPx * (604f / START_HEIGHT)).toInt()
+        val actionGap = 10.dp.roundToPx()
+        val legalGap = 4.dp.roundToPx()
+        val bottom = 32.dp.roundToPx()
+        val actionsY =
+            maxOf(
+                (viewportPx * (722f / START_HEIGHT)).toInt(),
+                headerY + header.height + actionGap,
+            )
+        val legalY = actionsY + actions.height + legalGap
+        val height = maxOf(viewportPx, legalY + legal.height + bottom)
+        layout(width, height) {
+            hero.place(0, 0)
+            header.place(left, headerY)
+            actions.place(left, actionsY)
+            legal.place(left, legalY)
         }
     }
 }
 
 @Composable
-private fun Header(step: SignInModel.Step) {
-    val start = step == SignInModel.Step.Start
-    Column(
-        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text =
-                stringResource(if (start) R.string.sign_in_title else R.string.sign_in_code_title),
-            style = CapType.largeTitle.copy(fontWeight = FontWeight.Bold),
-            textAlign = TextAlign.Center,
+private fun EmailStep(model: SignInModel, onProvider: (String) -> Unit) {
+    AuthStepScaffold(onBack = model::showSignInOptions, backEnabled = model.activity == null) {
+        Spacer(Modifier.height(36.dp))
+        AuthHeader(
+            title = stringResource(R.string.sign_in_email_title),
+            subtitle = stringResource(R.string.sign_in_email_subtitle),
         )
-        Text(
-            text =
-                stringResource(
-                    if (start) R.string.sign_in_subtitle else R.string.sign_in_code_subtitle
-                ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = CapType.body,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun StartPanel(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (notice != null && model.errorMessage == null) ErrorText(notice)
+        Spacer(Modifier.height(26.dp))
         EmailForm(model)
-        model.errorMessage?.let { RevealedError(it) }
-        if (model.config.appleAuthAvailable || model.config.googleAuthAvailable) {
-            Row(
-                modifier = Modifier.padding(vertical = 2.dp).clearAndSetSemantics {},
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Spacer(Modifier.height(42.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val focus = LocalFocusManager.current
+            CapPrimaryButton(
+                onClick = {
+                    focus.clearFocus()
+                    model.sendCode()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = model.canSubmitEmail,
+                height = 56.dp,
             ) {
-                HorizontalDivider(Modifier.weight(1f))
-                Text(
-                    text = stringResource(R.string.sign_in_or),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.footnote,
-                )
-                HorizontalDivider(Modifier.weight(1f))
+                if (model.activity == SignInModel.Activity.Email) ButtonSpinner()
+                Text(stringResource(R.string.sign_in_send_code))
             }
-        }
-        if (model.config.appleAuthAvailable) {
-            ProviderButton(
-                title = stringResource(R.string.sign_in_apple),
-                isLoading = model.activity == SignInModel.Activity.Provider(APPLE),
-                onClick = { onProvider(APPLE) },
-                enabled = model.activity == null,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_apple),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
+            if (model.config.googleAuthAvailable) {
+                AuthTextAction(
+                    text = stringResource(R.string.sign_in_use_google),
+                    onClick = { onProvider(GOOGLE) },
+                    enabled = model.activity == null,
                 )
             }
         }
-        if (model.config.googleAuthAvailable) {
-            ProviderButton(
-                title = stringResource(R.string.sign_in_google),
-                isLoading = model.activity == SignInModel.Activity.Provider(GOOGLE),
-                onClick = { onProvider(GOOGLE) },
-                enabled = model.activity == null,
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_google),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+        model.errorMessage?.let {
+            Spacer(Modifier.height(16.dp))
+            AuthStatusMessage(it, error = true)
         }
     }
 }
 
 @Composable
 private fun EmailForm(model: SignInModel) {
-    val focus = LocalFocusManager.current
     val view = remember { BringIntoViewRequester() }
     var focused by remember { mutableStateOf(false) }
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(focused, keyboard) { if (focused) view.bringIntoView() }
     Column(
-        modifier = Modifier.bringIntoViewRequester(view).onFocusChanged { focused = it.hasFocus },
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.bringIntoViewRequester(view).onFocusChanged { focused = it.hasFocus }
     ) {
+        Text(
+            text = stringResource(R.string.sign_in_email_field_label),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.small,
+        )
+        Spacer(Modifier.height(4.dp))
         EmailField(state = model.email, onSubmit = { model.sendCode() })
-        InkButton(
-            onClick = {
-                focus.clearFocus()
-                model.sendCode()
-            },
-            enabled = model.canSubmitEmail,
-        ) {
-            if (model.activity == SignInModel.Activity.Email) {
-                ButtonSpinner()
-            } else {
-                Icon(
-                    painter = painterResource(R.drawable.ic_mail),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Text(stringResource(R.string.sign_in_continue_email))
-        }
     }
-}
-
-@Composable
-private fun RevealedError(message: String) {
-    val view = remember { BringIntoViewRequester() }
-    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(message, keyboard) { view.bringIntoView() }
-    ErrorText(message, Modifier.bringIntoViewRequester(view))
 }
 
 @Composable
 private fun EmailField(state: TextFieldState, onSubmit: () -> Unit) {
     val label = stringResource(R.string.sign_in_email_label)
     val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
     val ink = MaterialTheme.colorScheme.onSurface
-    val ring by
-        animateColorAsState(
-            targetValue = if (focused) ink.copy(alpha = 0.25f) else Color.Transparent,
-            animationSpec = CapMotion.focus(),
-        )
     BasicTextField(
         state = state,
         modifier =
@@ -298,7 +279,13 @@ private fun EmailField(state: TextFieldState, onSubmit: () -> Unit) {
                 contentDescription = label
                 contentType = ContentType.Username + ContentType.EmailAddress
             },
-        textStyle = CapType.body.copy(color = ink),
+        textStyle =
+            CapType.detailTitle.copy(
+                color = ink,
+                fontSize = 22.sp,
+                lineHeight = 30.sp,
+                letterSpacing = (-0.01f).em,
+            ),
         keyboardOptions =
             KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
@@ -309,90 +296,203 @@ private fun EmailField(state: TextFieldState, onSubmit: () -> Unit) {
         onKeyboardAction = { onSubmit() },
         lineLimits = TextFieldLineLimits.SingleLine,
         interactionSource = interactions,
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        cursorBrush = SolidColor(CapTheme.colors.blue),
         decorator = { field ->
-            Box(
-                modifier =
-                    Modifier.defaultMinSize(minHeight = 52.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                        .border(1.dp, ring, CircleShape)
-                        .padding(horizontal = 18.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (state.text.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.sign_in_email_placeholder),
-                        color = MaterialTheme.colorScheme.outline,
-                        style = CapType.body,
-                    )
+            Column {
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp)) {
+                    if (state.text.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.sign_in_email_placeholder),
+                            color = CapTheme.colors.textSecondary,
+                            style = CapType.detailTitle.copy(fontSize = 22.sp, lineHeight = 30.sp),
+                        )
+                    }
+                    field()
                 }
-                field()
+                Box(Modifier.fillMaxWidth().height(2.dp).background(ink))
             }
         },
     )
 }
 
 @Composable
-private fun CodePanel(model: SignInModel, email: String) {
+private fun CodeStep(model: SignInModel, email: String) {
     val codeFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { codeFocus.requestFocus() }
     LaunchedEffect(model) {
         snapshotFlow { model.code.text.toString() }
             .collect { if (VerificationCode.isComplete(it)) model.verify() }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        val sentTo = stringResource(R.string.sign_in_code_sent_to, email)
-        Text(
-            text =
-                buildAnnotatedString {
-                    append(sentTo)
-                    val start = sentTo.indexOf(email)
-                    if (start >= 0) {
-                        addStyle(
-                            SpanStyle(fontWeight = FontWeight.Bold),
-                            start,
-                            start + email.length,
-                        )
-                    }
-                },
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = CapType.subheadline,
-            textAlign = TextAlign.Center,
+    AuthStepScaffold(onBack = model::useDifferentEmail, backEnabled = model.activity == null) {
+        Spacer(Modifier.height(36.dp))
+        AuthHeader(
+            title = stringResource(R.string.sign_in_code_title),
+            subtitle = stringResource(R.string.sign_in_code_sent_to, email),
         )
+        Spacer(Modifier.height(36.dp))
         OneTimeCodeField(
             state = model.code,
             enabled = model.activity != SignInModel.Activity.Verifying,
+            wrong = model.isWrongCodeError,
+            onEdited = model::noteCodeEdited,
             modifier = Modifier.focusRequester(codeFocus),
         )
-        model.errorMessage?.let { RevealedError(it) }
-        InkButton(onClick = { model.verify() }, enabled = model.canVerify) {
-            if (model.activity == SignInModel.Activity.Verifying) ButtonSpinner()
-            Text(stringResource(R.string.sign_in_verify))
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            val idle = model.activity == null
-            TextButton(onClick = model::useDifferentEmail, enabled = idle) {
-                Text(stringResource(R.string.sign_in_different_email), style = linkLabel)
+        Spacer(Modifier.height(28.dp))
+        Box(Modifier.fillMaxWidth().heightIn(min = 90.dp)) { CodeStatus(model) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CapPrimaryButton(
+                onClick = { model.verify() },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = model.canVerify,
+                height = 56.dp,
+            ) {
+                if (model.activity == SignInModel.Activity.Verifying) ButtonSpinner()
+                Text(stringResource(R.string.sign_in_continue))
             }
-            TextButton(onClick = { model.resend() }, enabled = idle && model.resendRemaining == 0) {
-                when {
-                    model.activity == SignInModel.Activity.Resending -> ButtonSpinner()
-                    model.resendRemaining > 0 ->
-                        Text(
-                            text =
-                                stringResource(R.string.sign_in_resend_in, model.resendRemaining),
-                            style = linkLabel.monospacedDigit(),
-                        )
-                    else -> Text(stringResource(R.string.sign_in_resend), style = linkLabel)
+            if (model.isWrongCodeError || model.resendRemaining == 0) {
+                CapSecondaryButton(
+                    onClick = { model.resend() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = model.activity == null && model.resendRemaining == 0,
+                    height = 56.dp,
+                ) {
+                    Text(stringResource(R.string.sign_in_send_new_code))
                 }
             }
+            val context = LocalContext.current
+            AuthTextAction(
+                text = stringResource(R.string.sign_in_open_email_app),
+                onClick = { openEmailApp(context) },
+            )
         }
     }
+}
+
+@Composable
+private fun CodeStatus(model: SignInModel) {
+    when {
+        model.errorMessage != null -> AuthStatusMessage(model.errorMessage.orEmpty(), error = true)
+        model.codeNotice == SignInModel.CodeNotice.Resent ->
+            AuthStatusMessage(stringResource(R.string.sign_in_resent))
+        model.resendRemaining > 0 -> {
+            val seconds = model.resendRemaining
+            val time = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
+            val text = stringResource(R.string.sign_in_resend_countdown, time)
+            val start = text.indexOf(time)
+            val annotated = buildAnnotatedString {
+                append(text)
+                if (start >= 0) {
+                    addStyle(
+                        SpanStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        start,
+                        start + time.length,
+                    )
+                }
+            }
+            Text(text = annotated, color = CapTheme.colors.textSecondary, style = body16)
+        }
+    }
+}
+
+@Composable
+private fun AuthStepScaffold(
+    onBack: () -> Unit,
+    backEnabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 14.dp)
+                    .height(44.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier =
+                    Modifier.size(44.dp)
+                        .clickable(enabled = backEnabled, onClick = onBack)
+                        .semantics { role = Role.Button },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_cap_back),
+                    contentDescription = stringResource(R.string.sign_in_back),
+                    tint =
+                        MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (backEnabled) 1f else 0.38f
+                        ),
+                )
+            }
+            Image(
+                painter = painterResource(R.drawable.ic_cap_glyph),
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.size(44.dp))
+        }
+        Column(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp),
+            content = { content() },
+        )
+    }
+}
+
+@Composable
+private fun AuthHeader(title: String, subtitle: String) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            modifier = Modifier.semantics { heading() },
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.screenTitle,
+        )
+        Text(text = subtitle, color = CapTheme.colors.textSecondary, style = body16)
+    }
+}
+
+@Composable
+private fun AuthTextAction(text: String, onClick: () -> Unit, enabled: Boolean = true) {
+    Box(
+        modifier =
+            Modifier.fillMaxWidth()
+                .height(48.dp)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics { role = Role.Button },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
+            style = CapType.body.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun AuthStatusMessage(message: String, error: Boolean = false) {
+    val label = stringResource(R.string.error_text_label, message)
+    Text(
+        text = message,
+        modifier =
+            Modifier.fillMaxWidth()
+                .then(
+                    if (error) Modifier.clearAndSetSemantics { contentDescription = label }
+                    else Modifier
+                ),
+        color = MaterialTheme.colorScheme.onSurface,
+        style = body16.copy(fontWeight = FontWeight.Medium),
+    )
 }
 
 @Composable
@@ -411,7 +511,13 @@ private fun Legal() {
     val terms = stringResource(R.string.sign_in_terms)
     val privacy = stringResource(R.string.sign_in_privacy)
     val text = stringResource(R.string.sign_in_legal, terms, privacy)
-    val linkStyles = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.onSurface))
+    val linkStyles =
+        TextLinkStyles(
+            SpanStyle(
+                color = MaterialTheme.colorScheme.onSurface,
+                textDecoration = TextDecoration.Underline,
+            )
+        )
     val links = listOf(terms to environment.termsUrl, privacy to environment.privacyUrl)
     val annotated = buildAnnotatedString {
         append(text)
@@ -427,9 +533,16 @@ private fun Legal() {
     }
     Text(
         text = annotated,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = CapType.footnote,
+        modifier = Modifier.fillMaxWidth(),
+        color = CapTheme.colors.textSecondary,
+        style = CapType.small,
         textAlign = TextAlign.Center,
     )
+}
+
+private fun openEmailApp(context: Context) {
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_EMAIL)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {}
 }
