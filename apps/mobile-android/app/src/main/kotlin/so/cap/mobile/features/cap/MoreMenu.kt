@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -67,17 +68,21 @@ internal fun CapMoreActions(
     var sheetOpen by rememberSaveable { mutableStateOf(false) }
     val isGone = management.isGone
     LaunchedEffect(isGone) { if (isGone) onClose() }
-    Text(
-        stringResource(R.string.cap_action_share),
+    Box(
         modifier =
             Modifier.defaultMinSize(minWidth = CapTheme.touchTarget)
                 .height(CapTheme.touchTarget)
                 .clickable(role = Role.Button) { sheetOpen = true }
                 .padding(horizontal = 12.dp)
                 .semantics { role = Role.Button },
-        color = MaterialTheme.colorScheme.onSurface,
-        style = CapType.bodyStrong,
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(R.string.cap_action_share),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.bodyStrong,
+        )
+    }
     if (sheetOpen) {
         CapShareSheet(
             model,
@@ -218,16 +223,14 @@ private fun CapShareSheet(
                     stringResource(R.string.cap_audience_anyone),
                     selected = cap.isPublic && !restricted,
                     onClick = {
-                        if (cap.isPublic) management.setLinkAccess(LinkAccess.ANYONE)
-                        else management.setPublic(true)
+                        management.setAudience(isPublic = true, LinkAccess.ANYONE)
                     },
                 )
                 CapRadioRow(
                     stringResource(R.string.cap_audience_organization),
                     selected = cap.isPublic && restricted,
                     onClick = {
-                        if (cap.isPublic) management.setLinkAccess(LinkAccess.RESTRICTED)
-                        else management.setPublic(true)
+                        management.setAudience(isPublic = true, LinkAccess.RESTRICTED)
                     },
                 )
                 CapRadioRow(
