@@ -1,6 +1,5 @@
 package so.cap.mobile.features.studio
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,13 +24,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -47,11 +44,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.CameraPosition
@@ -68,7 +61,6 @@ import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioZoom
 import so.cap.kit.ZoomSegment
-import so.cap.mobile.R
 
 @Composable
 fun StudioStage(
@@ -327,59 +319,4 @@ fun StudioBackground(background: BackgroundConfiguration, modifier: Modifier = M
             Wallpaper.of(source.id)?.let { ImageBitmap.imageResource(it.image) }
         }
     Canvas(modifier) { drawBackground(background.source, wallpaper) }
-}
-
-fun DrawScope.drawBackground(source: BackgroundSource, wallpaper: ImageBitmap?) {
-    when (source) {
-        is BackgroundSource.Color -> drawRect(Color(source.value.argb))
-        is BackgroundSource.Gradient -> drawRect(gradientBrush(source, size))
-        is BackgroundSource.Wallpaper -> {
-            if (wallpaper == null) {
-                drawRect(Color.Black)
-                return
-            }
-            val scale = maxOf(size.width / wallpaper.width, size.height / wallpaper.height)
-            val drawn =
-                IntSize(
-                    (wallpaper.width * scale).roundToInt(),
-                    (wallpaper.height * scale).roundToInt(),
-                )
-            drawImage(
-                wallpaper,
-                dstOffset =
-                    IntOffset(
-                        ((size.width - drawn.width) / 2).roundToInt(),
-                        ((size.height - drawn.height) / 2).roundToInt(),
-                    ),
-                dstSize = drawn,
-            )
-        }
-    }
-}
-
-fun gradientBrush(source: BackgroundSource.Gradient, size: Size): Brush {
-    val radians = source.angle * PI / 180
-    val direction = Offset(sin(radians).toFloat(), -cos(radians).toFloat())
-    val length = abs(size.width * direction.x) + abs(size.height * direction.y)
-    val centre = Offset(size.width / 2, size.height / 2)
-    return Brush.linearGradient(
-        listOf(Color(source.from.argb), Color(source.to.argb)),
-        start = centre - direction * (length / 2),
-        end = centre + direction * (length / 2),
-    )
-}
-
-enum class Wallpaper(val id: String, @DrawableRes val image: Int, @DrawableRes val thumbnail: Int) {
-    Blue1("blue/1", R.drawable.wallpaper_blue_1, R.drawable.wallpaper_blue_1_thumbnail),
-    Blue3("blue/3", R.drawable.wallpaper_blue_3, R.drawable.wallpaper_blue_3_thumbnail),
-    Purple2("purple/2", R.drawable.wallpaper_purple_2, R.drawable.wallpaper_purple_2_thumbnail),
-    Purple5("purple/5", R.drawable.wallpaper_purple_5, R.drawable.wallpaper_purple_5_thumbnail),
-    Orange1("orange/1", R.drawable.wallpaper_orange_1, R.drawable.wallpaper_orange_1_thumbnail),
-    Orange4("orange/4", R.drawable.wallpaper_orange_4, R.drawable.wallpaper_orange_4_thumbnail),
-    Dark2("dark/2", R.drawable.wallpaper_dark_2, R.drawable.wallpaper_dark_2_thumbnail),
-    Dark5("dark/5", R.drawable.wallpaper_dark_5, R.drawable.wallpaper_dark_5_thumbnail);
-
-    companion object {
-        fun of(id: String): Wallpaper? = entries.firstOrNull { it.id == id }
-    }
 }

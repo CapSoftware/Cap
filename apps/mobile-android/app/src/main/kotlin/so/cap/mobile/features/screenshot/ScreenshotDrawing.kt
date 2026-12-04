@@ -58,6 +58,7 @@ import so.cap.kit.StudioCircle
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
+import so.cap.mobile.features.studio.SkyClouds
 import so.cap.mobile.features.studio.Wallpaper
 import so.cap.mobile.features.studio.drawBackground
 import so.cap.mobile.features.studio.drawDeviceBody
@@ -190,7 +191,7 @@ fun DrawScope.drawScreenshot(
     geometry: ScreenshotGeometry,
     hidden: String? = null,
 ) {
-    drawBackground(project.background.source, wallpaper)
+    drawBackground(project.background.source, wallpaper, SkyClouds.SCREENSHOT)
     val display = geometry.display
     val card =
         RoundRect(
