@@ -423,6 +423,46 @@ class CapManagementTest {
     }
 
     @Test
+    fun theSharingAudienceUsesTheOrganisationRestrictionAndOverride() = runBlocking {
+        val model = loaded {
+            if (it.path == "/api/mobile/organization/settings") {
+                json(
+                    """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":"cap.so","allowPublicLinkOverride":true,"customDomain":null,"domainVerified":true}"""
+                )
+            } else {
+                null
+            }
+        }
+
+        model.management.loadSharingAudience()?.join()
+
+        assertEquals(
+            SharingAudience(hasOrganizationRestriction = true, canOpenToAnyone = true),
+            model.management.sharingAudience,
+        )
+    }
+
+    @Test
+    fun theSharingAudienceNeedsAnEmailRestriction() = runBlocking {
+        val model = loaded {
+            if (it.path == "/api/mobile/organization/settings") {
+                json(
+                    """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":null,"allowPublicLinkOverride":true,"customDomain":null,"domainVerified":true}"""
+                )
+            } else {
+                null
+            }
+        }
+
+        model.management.loadSharingAudience()?.join()
+
+        assertEquals(
+            SharingAudience(hasOrganizationRestriction = false, canOpenToAnyone = false),
+            model.management.sharingAudience,
+        )
+    }
+
+    @Test
     fun limitingTheLinkToTheOrganizationSaysSo() = runBlocking {
         val model =
             loaded(withLink(Samples.cap("cap_a"), "anyone", restricted = false)) {

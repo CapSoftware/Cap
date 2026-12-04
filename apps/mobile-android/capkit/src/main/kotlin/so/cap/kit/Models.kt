@@ -518,6 +518,8 @@ data class OrganizationSettings(
     val allowedEmailDomain: String?,
     val customDomain: String?,
     val domainVerified: Boolean,
+    @Serializable(with = LenientFalseSerializer::class)
+    val allowPublicLinkOverride: Boolean = false,
 )
 
 @Serializable data class LoomImportResult(val id: String, val shareUrl: String)

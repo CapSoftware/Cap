@@ -20,6 +20,11 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SharingResult
 import so.cap.mobile.app.Toast
 
+data class SharingAudience(
+    val hasOrganizationRestriction: Boolean,
+    val canOpenToAnyone: Boolean,
+)
+
 class CapManagement(
     private val model: CapDetailModel,
     private val api: CapApi,
@@ -41,6 +46,33 @@ class CapManagement(
 
     var passwordSaved by mutableStateOf(false)
         private set
+
+    var sharingAudience by mutableStateOf<SharingAudience?>(null)
+        private set
+
+    private var sharingAudienceLoad: Job? = null
+
+    fun loadSharingAudience(): Job? {
+        if (sharingAudience != null) return null
+        sharingAudienceLoad
+            ?.takeIf { it.isActive }
+            ?.let {
+                return it
+            }
+        val load = scope.launch {
+            try {
+                val settings = api.organizationSettings()
+                val restricted = !settings.allowedEmailDomain.isNullOrBlank()
+                sharingAudience =
+                    SharingAudience(
+                        hasOrganizationRestriction = restricted,
+                        canOpenToAnyone = restricted && settings.allowPublicLinkOverride,
+                    )
+            } catch (_: CapApiException) {}
+        }
+        sharingAudienceLoad = load
+        return load
+    }
 
     fun setPublic(isPublic: Boolean): Job? = updateSharing(isPublic, linkAccess = null)
 
