@@ -105,12 +105,13 @@ impl EditorWindow {
             self.show_notice(tr::editor::window::frame_image::reading(), window, cx);
         }
         cx.spawn_in(window, async move |this, cx| {
-            let _running = running;
             let notice = |message: String, cx: &mut gpui::AsyncWindowContext| {
                 this.update_in(cx, |this, window, cx| this.show_notice(message, window, cx))
                     .ok();
             };
-            let image = match render.await {
+            let rendered = render.await;
+            drop(running);
+            let image = match rendered {
                 Ok(image) => image,
                 Err(error) => {
                     tracing::error!("frame to image failed to render: {error:#}");
