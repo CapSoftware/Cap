@@ -2149,10 +2149,11 @@ impl Render for Preview {
                 .opacity(fade)
                 .shadow_md()
         });
-        let outer_side = |row: gpui::Div| {
+        // Under the image, on the side it hugs the selection from.
+        let image_side = |row: gpui::Div| {
             row.flex()
-                .when(side == Side::Left, |this| this.justify_start())
-                .when(side == Side::Right, |this| this.justify_end())
+                .when(side == Side::Left, |this| this.justify_end())
+                .when(side == Side::Right, |this| this.justify_start())
         };
         let images = div()
             .w(px(box_width))
@@ -2165,7 +2166,7 @@ impl Render for Preview {
             .when(side == Side::Right, |this| this.items_start())
             .children(element)
             .children(counter_inside.map(|counter| {
-                outer_side(
+                image_side(
                     div()
                         .absolute()
                         .left_0()
@@ -2177,7 +2178,7 @@ impl Render for Preview {
             }));
         div().size_full().flex().flex_col().child(images).children(
             counter_below
-                .map(|counter| outer_side(div().h(px(COUNTER_ROW)).items_end()).child(counter)),
+                .map(|counter| image_side(div().h(px(COUNTER_ROW)).pt(px(2.))).child(counter)),
         )
     }
 }
@@ -2185,7 +2186,7 @@ impl Render for Preview {
 /// The stitched image's length so far, as the label under the preview.
 fn height_counter(lines: usize) -> gpui::Div {
     div()
-        .h(px(20.))
+        .h(px(18.))
         .px(px(8.))
         .flex()
         .items_center()
