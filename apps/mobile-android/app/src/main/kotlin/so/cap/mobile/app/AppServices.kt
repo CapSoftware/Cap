@@ -47,6 +47,7 @@ class AppServices(
     val playback: PlaybackPreferences,
     val capture: CapturePreferences,
     val speechModels: SpeechModels,
+    val settings: SettingsPreferences,
 ) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {

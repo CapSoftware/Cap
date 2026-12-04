@@ -59,4 +59,7 @@
     <string name="settings_captions_mobile_data">Download over mobile data</string>
     <string name="settings_captions_mobile_data_detail">Otherwise the model waits for Wi-Fi.</string>
     <string name="settings_captions_footer">Studio transcribes recordings on this device with Whisper. The model is downloaded once and kept when you sign out; transcripts are deleted with your recordings.</string>
+    <string name="settings_captions_wifi_only">Download on Wi-Fi only</string>
+    <string name="settings_captions_model_phone_detail">Runs on this phone.</string>
+    <string name="settings_captions_model_downloading_detail">Downloading. Runs on this phone.</string>
 </resources>

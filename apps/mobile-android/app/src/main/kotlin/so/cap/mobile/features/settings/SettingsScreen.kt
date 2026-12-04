@@ -1,11 +1,11 @@
 package so.cap.mobile.features.settings
 
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
+import android.provider.Settings as AndroidSettings
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,12 +13,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,8 +34,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,11 +44,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,325 +66,552 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.serialization.Serializable
-import so.cap.kit.CapUser
-import so.cap.kit.Organization
-import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapHairlineRow
+import so.cap.mobile.designsystem.CapSwitch
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.capCardBackground
-import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.openInAppBrowser
-import so.cap.mobile.designsystem.openInBrowser
 
-@Serializable
 enum class SettingsDestination {
     Profile,
     Organization,
+    OrganizationSettings,
     Notifications,
     Captions,
+    RecordingDefaults,
     DeleteAccount,
 }
 
 @Composable
 fun SettingsScreen(
     session: SessionModel,
+    settings: SettingsPreferences,
     version: AppVersion,
     signingOut: Boolean,
     onSignOut: () -> Unit,
     onOpen: (SettingsDestination) -> Unit,
+    onClose: () -> Unit,
+    onOpenFolders: () -> Unit,
+    onImportLoom: () -> Unit,
+    extraSections: @Composable ColumnScope.() -> Unit = {},
 ) {
-    var confirming by rememberSaveable { mutableStateOf(false) }
+    val defaults by settings.recordingDefaults.collectAsState(initial = RecordingDefaults())
+    val appearance by settings.appearance.collectAsState(initial = Appearance.System)
+    val shareAnalytics by settings.shareUsageAnalytics.collectAsState(initial = false)
+    var confirmSignOut by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val environment = LocalCapEnvironment.current
     LifecycleResumeEffect(session) {
         if (session.plan?.upgraded == false) session.refreshPlan()
         onPauseOrDispose {}
     }
-    SettingsPage(
-        title = stringResource(R.string.tab_settings),
-        onRefresh = { joinAll(session.refreshBootstrap(), session.refreshPlan()) },
-    ) {
-        SettingsSection {
-            ProfileRow(session.bootstrap?.user) { onOpen(SettingsDestination.Profile) }
-            PlanRow(session)
-            if (BuildConfig.WEB_UPGRADE && session.plan?.upgraded == false) {
-                SettingsRow(
-                    icon = R.drawable.ic_open_in_new,
-                    label = stringResource(R.string.settings_upgrade),
-                    detail = stringResource(R.string.settings_upgrade_detail),
-                    onClick = { openInBrowser(context, environment.upgradeUrl) },
-                    onClickLabel = stringResource(R.string.settings_upgrade_action),
-                )
-            }
-        }
-        OrganizationSection(session) { onOpen(SettingsDestination.Organization) }
-        SettingsSection(title = stringResource(R.string.settings_app)) {
-            SettingsRow(
-                icon = R.drawable.ic_notifications,
-                label = stringResource(R.string.settings_notifications),
-                onClick = { onOpen(SettingsDestination.Notifications) },
-            ) {
-                SettingsChevron()
-            }
-            SettingsRow(
-                icon = R.drawable.ic_closed_caption,
-                label = stringResource(R.string.settings_captions),
-                onClick = { onOpen(SettingsDestination.Captions) },
-            ) {
-                SettingsChevron()
-            }
-            SettingsRow(
-                icon = R.drawable.ic_dashboard,
-                label = stringResource(R.string.settings_dashboard),
-                onClick = { openInBrowser(context, environment.dashboardUrl) },
-                onClickLabel = stringResource(R.string.settings_dashboard_action),
-            )
-            SettingsRow(
-                icon = R.drawable.ic_back_hand,
-                label = stringResource(R.string.settings_permissions),
-                onClick = { openAppSettings(context) },
-            )
-            SettingsRow(
-                icon = R.drawable.ic_info,
-                label = stringResource(R.string.settings_version),
-                modifier = Modifier.semantics(mergeDescendants = true) {},
-            ) {
-                Text(
-                    text =
-                        stringResource(
-                            R.string.settings_version_value,
-                            version.name,
-                            version.build,
-                        ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.body.monospacedDigit(),
-                )
-            }
-        }
-        SettingsSection(title = stringResource(R.string.settings_help_legal)) {
-            SettingsRow(
-                icon = R.drawable.ic_help,
-                label = stringResource(R.string.settings_help),
-                onClick = { openInAppBrowser(context, environment.supportUrl) },
-            )
-            SettingsRow(
-                icon = R.drawable.ic_policy,
-                label = stringResource(R.string.settings_privacy),
-                onClick = { openInAppBrowser(context, environment.privacyUrl) },
-            )
-            SettingsRow(
-                icon = R.drawable.ic_description,
-                label = stringResource(R.string.settings_terms),
-                onClick = { openInAppBrowser(context, environment.termsUrl) },
-            )
-        }
-        SettingsSection {
-            SettingsRow(
-                icon = R.drawable.ic_logout,
-                label = stringResource(R.string.settings_sign_out),
-                color = MaterialTheme.colorScheme.error,
-                onClick = { confirming = true },
-                enabled = !signingOut,
-            ) {
-                if (signingOut) SettingsSpinner()
-            }
-        }
-        SettingsSection {
-            SettingsRow(
-                icon = R.drawable.ic_person_remove,
-                label = stringResource(R.string.settings_delete_account),
-                color = MaterialTheme.colorScheme.error,
-                onClick = { onOpen(SettingsDestination.DeleteAccount) },
-            ) {
-                SettingsChevron()
-            }
-        }
-    }
-    if (confirming) {
+
+    if (confirmSignOut) {
         AlertDialog(
-            onDismissRequest = { confirming = false },
+            onDismissRequest = { confirmSignOut = false },
             title = { Text(stringResource(R.string.settings_sign_out_title)) },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        confirming = false
+                        confirmSignOut = false
                         onSignOut()
-                    }
+                    },
+                    enabled = !signingOut,
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_sign_out),
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    if (signingOut) SettingsSpinner()
+                    else Text(stringResource(R.string.settings_sign_out))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirming = false }) {
+                TextButton(onClick = { confirmSignOut = false }, enabled = !signingOut) {
                     Text(stringResource(R.string.settings_cancel))
                 }
             },
         )
     }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 92.dp, bottom = 32.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    modifier = Modifier.semantics { heading() },
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = CapType.screenTitle,
+                )
+                Spacer(Modifier.height(28.dp))
+                SettingsProfileRow(session) { onOpen(SettingsDestination.Profile) }
+                SettingsOrganisationRow(session) { onOpen(SettingsDestination.Organization) }
+
+                SettingsDesignSection(stringResource(R.string.settings_recording_defaults)) {
+                    SettingsValueRow(
+                        label = stringResource(R.string.settings_quality),
+                        value = "${defaults.quality}p",
+                        onClick = { onOpen(SettingsDestination.RecordingDefaults) },
+                    )
+                    SettingsValueRow(
+                        label = stringResource(R.string.settings_frames_a_second),
+                        value = defaults.framesPerSecond.toString(),
+                        onClick = { onOpen(SettingsDestination.RecordingDefaults) },
+                    )
+                    SettingsValueRow(
+                        label = stringResource(R.string.settings_countdown),
+                        value =
+                            stringResource(
+                                R.string.settings_countdown_seconds,
+                                defaults.countdownSeconds,
+                            ),
+                        onClick = { onOpen(SettingsDestination.RecordingDefaults) },
+                    )
+                    SettingsSwitchRow(
+                        label = stringResource(R.string.settings_camera_on),
+                        checked = defaults.cameraOn,
+                        onCheckedChange = settings::setRecordingCameraOn,
+                    )
+                    SettingsSwitchRow(
+                        label = stringResource(R.string.settings_microphone_on),
+                        checked = defaults.microphoneOn,
+                        onCheckedChange = settings::setRecordingMicrophoneOn,
+                        bottomHairline = true,
+                    )
+                }
+
+                extraSections()
+
+                SettingsDesignSection(stringResource(R.string.settings_appearance)) {
+                    AppearanceRow(
+                        selected = appearance,
+                        onSelected = settings::setAppearance,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_appearance_footer),
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                        color = CapTheme.colors.textSecondary,
+                        style = CapType.small,
+                    )
+                }
+
+                SettingsDesignSection(stringResource(R.string.settings_privacy_section)) {
+                    SettingsDetailSwitchRow(
+                        label = stringResource(R.string.settings_share_usage_analytics),
+                        detail = stringResource(R.string.settings_share_usage_analytics_detail),
+                        checked = shareAnalytics,
+                        onCheckedChange = settings::setShareUsageAnalytics,
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                CapHairline()
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clickable(
+                        enabled = !signingOut
+                    ) {
+                        confirmSignOut = true
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_sign_out),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = CapType.rowTitle,
+                    )
+                }
+
+                SettingsDesignSection(stringResource(R.string.settings_more)) {
+                    KeptSettingsRows(
+                        session = session,
+                        onOpen = onOpen,
+                        onOpenFolders = onOpenFolders,
+                        onImportLoom = onImportLoom,
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = stringResource(R.string.settings_version_footer, version.name),
+                    color = CapTheme.colors.textSecondary,
+                    style = CapType.small,
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 12.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_cap_close),
+                    contentDescription = stringResource(R.string.settings_close),
+                )
+            }
+        }
+    }
 }
 
 @Composable
-private fun ProfileRow(user: CapUser?, onClick: () -> Unit) {
+private fun SettingsProfileRow(session: SessionModel, onClick: () -> Unit) {
+    val user = session.bootstrap?.user
+    val name = user?.displayName ?: stringResource(R.string.settings_account_fallback)
+    Column {
+        Row(
+            Modifier.fillMaxWidth().defaultMinSize(minHeight = 88.dp).clickable(onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(name = name, imageUrl = user?.imageUrl, size = 56.dp)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = CapType.panelTitle,
+                )
+                Text(
+                    text = user?.email ?: "",
+                    color = CapTheme.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = CapType.metadata,
+                )
+            }
+        }
+        CapHairline()
+    }
+}
+
+@Composable
+private fun SettingsOrganisationRow(session: SessionModel, onClick: () -> Unit) {
+    val active = session.bootstrap?.organizations?.firstOrNull { it.id == session.organizationId }
     Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 64.dp).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(name = user?.displayName.orEmpty(), imageUrl = user?.imageUrl, size = 56.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = stringResource(R.string.organisation_title),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.body.copy(fontWeight = FontWeight.Medium),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = user?.displayName ?: stringResource(R.string.settings_account_fallback),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = CapType.title3.copy(fontWeight = FontWeight.SemiBold),
-            )
-            Text(
-                text = user?.email ?: " ",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = active?.name ?: stringResource(R.string.organization_fallback),
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = CapType.subheadline,
+                style = CapType.rowTitle,
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_cap_chevron_right),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = CapTheme.colors.textSecondary,
             )
         }
-        SettingsChevron()
     }
 }
 
-private fun openAppSettings(context: Context) {
-    try {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", context.packageName, null),
-            )
+@Composable
+internal fun SettingsDesignSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.padding(top = 28.dp)) {
+        Text(
+            text = title,
+            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
+            color = CapTheme.colors.textSecondary,
+            style = CapType.small.copy(fontWeight = FontWeight.Medium),
         )
-    } catch (_: ActivityNotFoundException) {}
-}
-
-@Composable
-private fun PlanRow(session: SessionModel) {
-    val plan = session.plan
-    SettingsRow(
-        icon = R.drawable.ic_star,
-        label = stringResource(R.string.settings_plan),
-        modifier = Modifier.semantics(mergeDescendants = true) {},
-        detail =
-            if (plan?.upgraded == false) stringResource(R.string.settings_plan_free_detail)
-            else null,
-    ) {
-        when {
-            plan != null ->
-                Text(
-                    text =
-                        stringResource(
-                            if (plan.upgraded) R.string.settings_plan_pro
-                            else R.string.settings_plan_free
-                        ),
-                    color =
-                        if (plan.upgraded) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = CapType.subheadline.copy(fontWeight = FontWeight.SemiBold),
-                )
-            session.planError != null ->
-                TextButton(onClick = { session.refreshPlan() }) {
-                    Text(stringResource(R.string.settings_retry))
-                }
-            else -> SettingsSpinner()
-        }
+        content()
     }
 }
 
 @Composable
-private fun OrganizationSection(session: SessionModel, onOpenSettings: () -> Unit) {
-    val organizations = session.bootstrap?.organizations.orEmpty()
-    val active = session.bootstrap?.activeOrganization
-    SettingsSection(title = stringResource(R.string.settings_organization)) {
-        if (organizations.size > 1) {
-            OrganizationPicker(session, organizations, active)
-        } else if (active != null) {
-            SettingsRow(
-                icon = R.drawable.ic_domain,
-                label = stringResource(R.string.settings_organization),
-                modifier = Modifier.semantics(mergeDescendants = true) {},
-            ) {
-                SettingsValue(active.name)
-            }
-        }
-        SettingsRow(
-            icon = R.drawable.ic_tune,
-            label = stringResource(R.string.settings_organization_settings),
-            onClick = onOpenSettings,
-            enabled = !session.isSwitchingOrganization,
+private fun SettingsValueRow(label: String, value: String, onClick: () -> Unit) {
+    CapHairlineRow(topHairline = true) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SettingsChevron()
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = CapType.body.copy(fontWeight = FontWeight.Medium),
+            )
+            Text(
+                text = value,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = CapType.pickerNumber.copy(fontSize = 24.sp, lineHeight = 28.sp),
+            )
         }
     }
 }
 
 @Composable
-private fun OrganizationPicker(
-    session: SessionModel,
-    organizations: List<Organization>,
-    active: Organization?,
+private fun SettingsSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    bottomHairline: Boolean = false,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Box {
-        SettingsRow(
-            icon = R.drawable.ic_domain,
-            label = stringResource(R.string.settings_active_organization),
-            onClick = { expanded = true },
-            onClickLabel = stringResource(R.string.organization_switch_action),
-            enabled = !session.isSwitchingOrganization,
+    CapHairlineRow(topHairline = true, bottomHairline = bottomHairline) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.body.copy(fontWeight = FontWeight.Medium),
+        )
+        CapSwitch(checked = checked, onCheckedChange = onCheckedChange, contentDescription = label)
+    }
+}
+
+@Composable
+private fun SettingsDetailSwitchRow(
+    label: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    CapHairlineRow(minHeight = 76.dp, topHairline = true, bottomHairline = true) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = CapType.body.copy(fontWeight = FontWeight.Medium),
+            )
+            Text(text = detail, color = CapTheme.colors.textSecondary, style = CapType.metadata)
+        }
+        CapSwitch(checked = checked, onCheckedChange = onCheckedChange, contentDescription = label)
+    }
+}
+
+@Composable
+private fun AppearanceRow(selected: Appearance, onSelected: (Appearance) -> Unit) {
+    val choices =
+        listOf(
+            Appearance.System to stringResource(R.string.settings_appearance_system),
+            Appearance.Light to stringResource(R.string.settings_appearance_light),
+            Appearance.Dark to stringResource(R.string.settings_appearance_dark),
+        )
+    CapHairlineRow(topHairline = true, bottomHairline = true) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(30.dp)) {
+            choices.forEach { (choice, label) ->
+                val isSelected = choice == selected
+                Text(
+                    text = label,
+                    modifier =
+                        Modifier.defaultMinSize(minHeight = 44.dp)
+                            .selectable(
+                                selected = isSelected,
+                                onClick = { onSelected(choice) },
+                                role = Role.RadioButton,
+                            )
+                            .padding(vertical = 10.dp),
+                    color =
+                        if (isSelected) MaterialTheme.colorScheme.onSurface
+                        else CapTheme.colors.textSecondary,
+                    style =
+                        CapType.body.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeptSettingsRows(
+    session: SessionModel,
+    onOpen: (SettingsDestination) -> Unit,
+    onOpenFolders: () -> Unit,
+    onImportLoom: () -> Unit,
+    extraSections: @Composable ColumnScope.() -> Unit = {},
+) {
+    val context = LocalContext.current
+    val upgraded = session.plan?.upgraded
+    QuietRow(
+        label = stringResource(R.string.settings_plan),
+        value =
+            if (upgraded == null) ""
+            else if (upgraded) stringResource(R.string.settings_plan_pro)
+            else stringResource(R.string.settings_plan_free),
+        trailing = { if (upgraded == null) SettingsSpinner() },
+    )
+    if (upgraded == false) {
+        QuietRow(
+            label = stringResource(R.string.settings_upgrade),
+            onClick = { openInAppBrowser(context, "https://cap.so/dashboard") },
+        )
+    }
+    QuietRow(
+        label = stringResource(R.string.settings_folders),
+        onClickLabel = stringResource(R.string.settings_folders_action),
+        onClick = onOpenFolders,
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_import_loom),
+        onClickLabel = stringResource(R.string.settings_import_loom_action),
+        onClick = onImportLoom,
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_notifications),
+        onClick = { onOpen(SettingsDestination.Notifications) },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_dashboard),
+        onClick = { openInAppBrowser(context, "https://cap.so/dashboard") },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_permissions),
+        onClick = {
+            val intent =
+                Intent(
+                    AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                )
+            try {
+                context.startActivity(intent)
+            } catch (_: ActivityNotFoundException) {}
+        },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_help),
+        onClick = { openInAppBrowser(context, "https://cap.so/help") },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_privacy),
+        onClick = { openInAppBrowser(context, "https://cap.so/privacy") },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_terms),
+        onClick = { openInAppBrowser(context, "https://cap.so/terms") },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_delete_account),
+        color = MaterialTheme.colorScheme.error,
+        onClick = { onOpen(SettingsDestination.DeleteAccount) },
+    )
+}
+
+@Composable
+private fun QuietRow(
+    label: String,
+    modifier: Modifier = Modifier,
+    value: String? = null,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    onClickLabel: String? = null,
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    CapHairlineRow(minHeight = 52.dp, topHairline = true) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .then(
+                        if (onClick != null) {
+                            Modifier.clickable(onClickLabel = onClickLabel, onClick = onClick)
+                        } else Modifier
+                    )
+                    .then(modifier),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (session.isSwitchingOrganization) {
-                SettingsSpinner()
-            } else {
-                active?.let { SettingsValue(it.name) }
+            Text(
+                text = label,
+                color = color,
+                style = CapType.body.copy(fontWeight = FontWeight.Medium),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (value != null) {
+                    Text(text = value, color = CapTheme.colors.textSecondary, style = CapType.body)
+                    Spacer(Modifier.width(8.dp))
+                }
+                trailing()
+                if (onClick != null) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_cap_chevron_right),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = CapTheme.colors.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DesignedSettingsPage(
+    title: String,
+    description: String,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 92.dp, bottom = 32.dp)
+            ) {
+                Text(
+                    text = title,
+                    modifier = Modifier.semantics { heading() },
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = CapType.screenTitle,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = description,
+                    color = CapTheme.colors.textSecondary,
+                    style = CapType.body,
+                )
+                Spacer(Modifier.height(28.dp))
+                content()
+            }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 12.dp),
+            ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_unfold_more),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    painter = painterResource(R.drawable.ic_chevron_left),
+                    contentDescription = stringResource(R.string.navigate_back),
                 )
             }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            organizations.forEach { organization ->
-                DropdownMenuItem(
-                    text = { Text(organization.name) },
-                    onClick = {
-                        expanded = false
-                        session.switchOrganization(organization)
-                    },
-                    trailingIcon =
-                        if (organization.id == active?.id) {
-                            {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_check),
-                                    contentDescription =
-                                        stringResource(R.string.organization_current),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                )
-            }
-        }
+    }
+}
+
+@Composable
+internal fun SettingsDetailSwitchLine(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    CapHairlineRow(minHeight = 64.dp, topHairline = true, bottomHairline = true) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.body.copy(fontWeight = FontWeight.Medium),
+        )
+        CapSwitch(checked = checked, onCheckedChange = onCheckedChange, contentDescription = label)
     }
 }
 
