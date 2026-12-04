@@ -90,6 +90,14 @@ export async function startTeamWorkspace(input: {
 		const failed = new Set(result.failedEmails);
 		const invited = emails.filter((email) => !failed.has(email));
 
+		if (invited.length === 0) {
+			return {
+				ok: false,
+				reason: "error",
+				message: `Invites couldn't be sent to ${result.failedEmails.join(", ")}. Try again.`,
+			};
+		}
+
 		trackServerEvent(user.id, "team_path_invites_sent", {
 			invites: invited.length,
 			failed: failed.size,
