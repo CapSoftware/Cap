@@ -689,13 +689,14 @@ pub async fn capture(
     .context("the window placement task died")
 }
 
-/// Each file is written under a temporary name and moved into place whole:
-/// the window, then the wallpaper it was composed on, and the placement last.
-/// A reader that finds the placement finds every file it names beside it.
-pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) {
+/// The window and its placement are written under temporary names and moved
+/// into place whole, the placement last. The wallpaper the placement names is
+/// returned to be written after the bundle is handed on: only a later reopen
+/// needs it, and the editor falls back to the desktop picture without it.
+pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) -> Option<PendingWallpaper> {
     let Sidecar {
         window,
-        mut meta,
+        meta,
         wallpaper,
     } = sidecar;
     let write_window = || -> anyhow::Result<()> {
@@ -716,34 +717,94 @@ pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) {
     };
     if let Err(error) = write_window() {
         tracing::warn!("keeping the bare window beside the screenshot failed: {error:#}");
-        return;
+        return None;
     }
-    if let (Some(wallpaper), Some(name)) = (wallpaper, meta.wallpaper_image.clone()) {
-        let path = bundle.join(&name);
-        let pending = bundle.join(format!("{name}.pending"));
-        if let Err(error) = wallpaper
+    if let Err(error) = write_meta(bundle, &meta) {
+        tracing::warn!("keeping the window shot's metadata failed: {error:#}");
+        return None;
+    }
+    let (Some(wallpaper), Some(name)) = (wallpaper, meta.wallpaper_image.clone()) else {
+        return None;
+    };
+    Some(PendingWallpaper {
+        bundle: bundle.to_path_buf(),
+        name,
+        wallpaper,
+        meta,
+    })
+}
+
+fn write_meta(bundle: &Path, meta: &SidecarMeta) -> anyhow::Result<()> {
+    let meta_part = bundle.join(format!("{SIDECAR_META}.part"));
+    std::fs::write(&meta_part, serde_json::to_vec_pretty(meta)?)?;
+    std::fs::rename(&meta_part, bundle.join(SIDECAR_META))?;
+    Ok(())
+}
+
+pub struct PendingWallpaper {
+    bundle: std::path::PathBuf,
+    name: String,
+    wallpaper: SavedWallpaper,
+    meta: SidecarMeta,
+}
+
+impl PendingWallpaper {
+    /// Moved into place whole; when it cannot be written the placement stops
+    /// naming it, so a reopen uses the desktop picture instead of waiting.
+    pub fn write(mut self) {
+        let path = self.bundle.join(&self.name);
+        let pending = self.bundle.join(format!("{}.pending", self.name));
+        if let Err(error) = self
+            .wallpaper
             .write(&pending)
             .and_then(|()| std::fs::rename(&pending, &path).map_err(Into::into))
         {
             tracing::warn!("keeping the window shot's wallpaper failed: {error:#}");
             let _ = std::fs::remove_file(&pending);
-            meta.wallpaper_image = None;
+            self.meta.wallpaper_image = None;
+            if let Err(error) = write_meta(&self.bundle, &self.meta) {
+                tracing::warn!("updating the window shot's metadata failed: {error:#}");
+            }
         }
-    }
-    let write_meta = || -> anyhow::Result<()> {
-        let meta_part = bundle.join(format!("{SIDECAR_META}.part"));
-        std::fs::write(&meta_part, serde_json::to_vec_pretty(&meta)?)?;
-        std::fs::rename(&meta_part, bundle.join(SIDECAR_META))?;
-        Ok(())
-    };
-    if let Err(error) = write_meta() {
-        tracing::warn!("keeping the window shot's metadata failed: {error:#}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wallpaper_lands_after_the_window_and_its_placement() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = SidecarMeta {
+            background: "wallpaper".into(),
+            padding_px: 8,
+            shadow: false,
+            system_shadow: false,
+            window_x: 8,
+            window_y: 8,
+            wallpaper_color: None,
+            wallpaper_image: Some("window-wallpaper.jpg".into()),
+        };
+        let sidecar = Sidecar {
+            window: RgbaImage::from_pixel(40, 30, image::Rgba([9, 9, 9, 255])),
+            meta: meta.clone(),
+            wallpaper: Some(SavedWallpaper {
+                pixels: RgbImage::from_pixel(60, 40, image::Rgb([0, 128, 255])),
+                lossless: false,
+            }),
+        };
+        let pending = write_sidecar(dir.path(), sidecar).expect("a wallpaper to write");
+        assert!(dir.path().join(SIDECAR_IMAGE).is_file());
+        let written: SidecarMeta =
+            serde_json::from_slice(&std::fs::read(dir.path().join(SIDECAR_META)).unwrap()).unwrap();
+        assert_eq!(written, meta);
+        assert!(!dir.path().join("window-wallpaper.jpg").exists());
+
+        pending.write();
+        assert!(dir.path().join("window-wallpaper.jpg").is_file());
+        assert!(!dir.path().join("window-wallpaper.jpg.pending").exists());
+    }
 
     /// A desktop clicked in the window picker gets the window shot's margin:
     /// the padding share of its shorter side plus the drawn shadow, with the
