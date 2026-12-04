@@ -165,7 +165,10 @@ vi.mock("@/app/s/[videoId]/_components/video/media-player", async () => {
 	};
 });
 
-import { HLSVideoPlayer } from "@/app/s/[videoId]/_components/HLSVideoPlayer";
+import {
+	HLSVideoPlayer,
+	type HlsQuality,
+} from "@/app/s/[videoId]/_components/HLSVideoPlayer";
 import { displayedMediaTime } from "@/app/s/[videoId]/_components/media-source-refresh";
 
 describe("Instant player readiness and failure UX", () => {
@@ -548,7 +551,14 @@ describe("Instant player readiness and failure UX", () => {
 				loadLevel: number;
 				mainForwardBufferInfo: { len: number };
 			};
-		const renderVod = (defaultPlaybackSpeed?: number) =>
+		const parseManifest = (levels = ladder) =>
+			act(async () =>
+				mocks.handlers.get("manifestParsed")?.("manifestParsed", { levels }),
+			);
+		const renderVod = (
+			defaultPlaybackSpeed?: number,
+			onQualityChange?: (quality: HlsQuality | null) => void,
+		) =>
 			act(async () => {
 				root.render(
 					createElement(HLSVideoPlayer, {
@@ -560,6 +570,7 @@ describe("Instant player readiness and failure UX", () => {
 						chaptersSrc: "",
 						captionsSrc: "",
 						defaultPlaybackSpeed,
+						onQualityChange,
 					}),
 				);
 			});
@@ -657,6 +668,86 @@ describe("Instant player readiness and failure UX", () => {
 			);
 			expect(mocks.swapAudioCodec).toHaveBeenCalledOnce();
 			expect(mocks.recoverMediaError).toHaveBeenCalledOnce();
+		});
+
+		it("publishes levels and applies quality picks through onQualityChange", async () => {
+			const onQualityChange = vi.fn<(quality: HlsQuality | null) => void>();
+			await renderVod(undefined, onQualityChange);
+			instance().levels = ladder;
+			instance().bandwidthEstimate = 10_000_000;
+			await parseManifest();
+
+			const latest = () => onQualityChange.mock.lastCall?.[0] ?? null;
+			expect(latest()?.qualityLevels.map((level) => level.id)).toEqual([1, 0]);
+			expect(latest()?.currentQualityLevel).toBe("auto");
+
+			await act(async () => latest()?.onQualityLevelChange(1));
+			expect(instance().currentLevel).toBe(1);
+			expect(latest()?.currentQualityLevel).toBe(1);
+
+			await act(async () => latest()?.onQualityLevelChange("auto"));
+			expect(instance().nextLevel).toBe(-1);
+			expect(latest()?.currentQualityLevel).toBe("auto");
+
+			await act(async () =>
+				mocks.handlers.get("levelSwitched")?.("levelSwitched", { level: 0 }),
+			);
+			expect(latest()?.qualityLevels.find((level) => level.active)?.label).toBe(
+				"360p",
+			);
+		});
+
+		it("keeps a manual pick when a stall downshift finishes", async () => {
+			const onQualityChange = vi.fn<(quality: HlsQuality | null) => void>();
+			await renderVod(undefined, onQualityChange);
+			instance().levels = ladder;
+			instance().currentLevel = 1;
+			await parseManifest();
+
+			await stall(0);
+			expect(instance().currentLevel).toBe(0);
+			instance().bandwidthEstimate = 0;
+			await act(async () =>
+				onQualityChange.mock.lastCall?.[0]?.onQualityLevelChange(1),
+			);
+			expect(instance().nextLevel).toBe(1);
+			await act(async () =>
+				mocks.handlers.get("fragBuffered")?.("fragBuffered", {
+					frag: { type: "main", level: 0 },
+				}),
+			);
+			expect(instance().loadLevel).not.toBe(-1);
+		});
+
+		it("keeps the viewer's pick when the playlist reloads for fresh URLs", async () => {
+			const onQualityChange = vi.fn<(quality: HlsQuality | null) => void>();
+			await renderVod(undefined, onQualityChange);
+			instance().levels = ladder;
+			await parseManifest();
+			await act(async () =>
+				onQualityChange.mock.lastCall?.[0]?.onQualityLevelChange(0),
+			);
+
+			await act(async () =>
+				mocks.handlers.get("error")?.("hlsError", {
+					details: "fragLoadError",
+					fatal: false,
+					type: "network",
+					frag: { type: "main", sn: 4 },
+					response: { code: 403 },
+				}),
+			);
+			await parseManifest();
+
+			expect(instance().loadLevel).toBe(0);
+			expect(onQualityChange.mock.lastCall?.[0]?.currentQualityLevel).toBe(0);
+		});
+
+		it("offers no quality menu for a single rendition", async () => {
+			const onQualityChange = vi.fn<(quality: HlsQuality | null) => void>();
+			await renderVod(undefined, onQualityChange);
+			await parseManifest(ladder.slice(1));
+			expect(onQualityChange).toHaveBeenLastCalledWith(null);
 		});
 	});
 

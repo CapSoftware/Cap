@@ -17,7 +17,12 @@ import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import {
 	AUTO_LEVEL,
+	type CapPlayerLevel,
+	isSharper,
+	listLevels,
+	PICK_AT_ONCE_SHARE,
 	pickStartingLevel,
+	renditionLabel,
 	startingEstimate,
 } from "@/components/cap-player/source";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
@@ -29,10 +34,14 @@ import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
 import {
 	canUseMse,
+	type HlsQuality,
+	type HlsQualitySelection,
 	playerSize,
+	qualityLevelsFor,
 	rateAdjustedHlsConfig,
 	SHARE_BACK_BUFFER_SECONDS,
 	stallRecoveryAction,
+	toHlsLevel,
 } from "./hls-playback";
 import {
 	capturePlayback,
@@ -79,6 +88,12 @@ import {
 	MediaPlayerVolume,
 	MediaPlayerVolumeIndicator,
 } from "./video/media-player";
+
+export type {
+	HlsQuality,
+	HlsQualityLevel,
+	HlsQualitySelection,
+} from "./hls-playback";
 
 // Mounted only mid-upload; its RPC client drags the Effect runtime along, so
 // keeping it behind a dynamic import keeps that chunk off finished videos.
@@ -164,6 +179,12 @@ interface Props {
 	controlsPortalEl?: HTMLElement | null;
 	callToAction?: ShareCallToAction | null;
 	posterUrl?: string | null;
+	/**
+	 * Receives the hls.js renditions, the current pick and a setter whenever
+	 * they change, or null while there is nothing to choose between. The
+	 * fields match `MediaPlayerSettings`'s quality props.
+	 */
+	onQualityChange?: (quality: HlsQuality | null) => void;
 }
 
 export function HLSVideoPlayer({
@@ -197,6 +218,7 @@ export function HLSVideoPlayer({
 	controlsPortalEl = null,
 	callToAction = null,
 	posterUrl = null,
+	onQualityChange,
 }: Props) {
 	const hlsInstance = useRef<Hls | null>(null);
 	const [currentCue, setCurrentCue] = useState<string>("");
@@ -224,6 +246,18 @@ export function HLSVideoPlayer({
 	const [isPlaybackSourceReady, setIsPlaybackSourceReady] = useState(
 		!needsProbe,
 	);
+	const [qualityLevels, setQualityLevels] = useState<readonly CapPlayerLevel[]>(
+		[],
+	);
+	const [playingQualityLabel, setPlayingQualityLabel] = useState<string | null>(
+		null,
+	);
+	const [selectedQuality, setSelectedQuality] =
+		useState<HlsQualitySelection>("auto");
+	const selectQualityRef = useRef<((level: number) => void) | null>(null);
+	const pickedLevelRef = useRef(AUTO_LEVEL);
+	const onQualityChangeRef = useRef(onQualityChange);
+	onQualityChangeRef.current = onQualityChange;
 	const defaultPlaybackSpeedRef = useRef(defaultPlaybackSpeed);
 	defaultPlaybackSpeedRef.current = defaultPlaybackSpeed;
 	const [playerDuration, setPlayerDuration] = useState(fallbackDuration ?? 0);
@@ -268,6 +302,32 @@ export function HLSVideoPlayer({
 		},
 		[videoRef],
 	);
+
+	const handleQualityLevelChange = useCallback(
+		(selection: HlsQualitySelection) => {
+			setSelectedQuality(selection);
+			pickedLevelRef.current = toHlsLevel(selection);
+			selectQualityRef.current?.(pickedLevelRef.current);
+		},
+		[],
+	);
+
+	useEffect(() => {
+		onQualityChangeRef.current?.(
+			qualityLevels.length > 1
+				? {
+						qualityLevels: qualityLevelsFor(qualityLevels, playingQualityLabel),
+						currentQualityLevel: selectedQuality,
+						onQualityLevelChange: handleQualityLevelChange,
+					}
+				: null,
+		);
+	}, [
+		qualityLevels,
+		playingQualityLabel,
+		selectedQuality,
+		handleQualityLevelChange,
+	]);
 
 	useEffect(() => {
 		setPlayerDuration(fallbackDuration ?? 0);
@@ -583,6 +643,24 @@ export function HLSVideoPlayer({
 				};
 				video.addEventListener("ratechange", handleRateChange);
 
+				selectQualityRef.current = (level) => {
+					// A manual pick outranks the return to auto queued by a stall.
+					restoreAutoAfterDownshift = false;
+					if (level === AUTO_LEVEL) {
+						hls.nextLevel = AUTO_LEVEL;
+						return;
+					}
+					const target = hls.levels[level];
+					const fast =
+						!!target &&
+						hls.bandwidthEstimate * PICK_AT_ONCE_SHARE >= target.bitrate;
+					if (fast && isSharper(hls.levels, level, hls.currentLevel)) {
+						hls.currentLevel = level;
+					} else {
+						hls.nextLevel = level;
+					}
+				};
+
 				const noteStall = (level: number) => {
 					if (level <= 0) return;
 					const now = Date.now();
@@ -608,12 +686,24 @@ export function HLSVideoPlayer({
 				};
 
 				hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-					hls.startLevel = pickStartingLevel(
-						data.levels,
-						playerSize(video),
-						estimate,
-					);
+					setQualityLevels(listLevels(data.levels));
+					// A playlist reloaded for fresh URLs keeps the viewer's pick.
+					const picked = pickedLevelRef.current;
+					if (picked !== AUTO_LEVEL && data.levels[picked]) {
+						hls.loadLevel = picked;
+					} else {
+						hls.startLevel = pickStartingLevel(
+							data.levels,
+							playerSize(video),
+							estimate,
+						);
+					}
 					hls.startLoad(startPosition);
+				});
+
+				hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+					const level = hls.levels[data.level];
+					setPlayingQualityLabel(level ? renditionLabel(level) : null);
 				});
 
 				hls.on(Hls.Events.ERROR, (event, data) => {
@@ -787,6 +877,11 @@ export function HLSVideoPlayer({
 					if (retryTimer) clearTimeout(retryTimer);
 					if (stallPenaltyTimer) clearTimeout(stallPenaltyTimer);
 					releaseHeldTime?.();
+					selectQualityRef.current = null;
+					pickedLevelRef.current = AUTO_LEVEL;
+					setQualityLevels([]);
+					setPlayingQualityLabel(null);
+					setSelectedQuality("auto");
 					if (hlsInstance.current) {
 						hlsInstance.current.destroy();
 						hlsInstance.current = null;
