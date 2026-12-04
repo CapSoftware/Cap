@@ -3,6 +3,7 @@ import {
 	behaviourExperiment,
 	behaviourVariant,
 	behaviourVariants,
+	behaviourWindow,
 	freeOnboardingExperiment,
 	freeOnboardingVariant,
 	inFreeExperiment,
@@ -72,7 +73,6 @@ export function activationFollowUps(input: LoopsProfileSource["input"]) {
 const hour = 60 * 60_000;
 export const firstViewerDelay = 48 * hour;
 export const teammateDelay = 24 * hour;
-export const behaviourWindow = 30 * 24 * hour;
 
 export function inBehaviourWindow(
 	signupAt: string,
@@ -172,6 +172,7 @@ export function lifecycleUpdate(
 		audience === "free" &&
 		!teammate &&
 		!remote.capFreeOnboardingExperiment &&
+		!remote.capBehaviourExperiment &&
 		(!remote.capLifecycleStage || remote.capLifecycleStage === "idle") &&
 		inFreeExperiment(profile.capSignupAt, config.freeExperimentAfter);
 	const assignment = canAssign

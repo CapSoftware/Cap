@@ -150,6 +150,26 @@ describe("behaviour experiment assignment", () => {
 		expect(update.capLifecycleStage).toBe("free");
 	});
 
+	test("a behaviour contact paused back to idle never joins the previous experiment", () => {
+		const update = lifecycleUpdate(
+			source(),
+			remote({
+				capBehaviourExperiment: behaviourExperiment,
+				capBehaviourVariant: "behaviour",
+				capBehaviourAssignedAt: "2026-12-10T10:00:00Z",
+				capLifecycleStage: "idle",
+			}),
+			{
+				...config,
+				behaviourExperimentAfter: undefined,
+				behaviourExperimentEnrollmentEnabled: false,
+			},
+			customerCopy,
+		);
+		expect(update).not.toHaveProperty("capFreeOnboardingExperiment");
+		expect(update.capLifecycleStage).toBe("free-behaviour");
+	});
+
 	test("without a start date the previous experiment is unchanged", () => {
 		const update = lifecycleUpdate(
 			source(),

@@ -4,6 +4,7 @@ export const freeOnboardingExperiment = "free-pro-v2-2026-09";
 export const activationSignalsAfter = new Date("2026-09-12T00:00:00Z");
 export const behaviourExperiment = "behaviour-v1-2026-12";
 export const behaviourVariants = ["holdout", "behaviour"] as const;
+export const behaviourWindow = 30 * 24 * 60 * 60_000;
 
 const bucket = (experiment: string, userId: string) =>
 	createHash("sha256")
