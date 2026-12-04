@@ -29,6 +29,7 @@ vi.mock("@cap/database/schema", () => ({
 
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_IS_CAP: true },
+	serverEnv: () => ({ VERCEL_ENV: "production" }),
 }));
 
 vi.mock("@cap/utils", async (importOriginal) => {
@@ -91,5 +92,55 @@ describe("getSubscriptionDetails", () => {
 			pricePerSeat: 12,
 			currentQuantity: 2,
 		});
+	});
+
+	const MONTHLY = "price_1S2akxFJxA1XpeSsfoAUUbpJ";
+
+	it.each([
+		["the current monthly price", {}, true],
+		["a legacy monthly price", { priceId: "price_legacy_monthly" }, false],
+		["the yearly price", { interval: "year" }, false],
+		["set to cancel", { cancel_at_period_end: true }, false],
+		["past due", { status: "past_due" }, false],
+		["more than one item", { extraItem: true }, false],
+	])("offers the yearly switch for %s", async (_label, overrides, expected) => {
+		const {
+			priceId = MONTHLY,
+			interval = "month",
+			extraItem = false,
+			...subscription
+		} = overrides as {
+			priceId?: string;
+			interval?: string;
+			extraItem?: boolean;
+		};
+		const item = {
+			quantity: 1,
+			price: {
+				id: priceId,
+				currency: "usd",
+				billing_scheme: "per_unit",
+				unit_amount: 1200,
+				recurring: { interval },
+			},
+		};
+		mockStripe.subscriptions.retrieve.mockResolvedValue({
+			id: "sub_1",
+			customer: "cus_1",
+			status: "active",
+			currency: "usd",
+			cancel_at_period_end: false,
+			current_period_end: 1_800_000_000,
+			metadata: {},
+			items: { data: extraItem ? [item, { ...item }] : [item] },
+			...subscription,
+		});
+
+		const { getSubscriptionDetails } = await import(
+			"@/actions/organization/get-subscription-details"
+		);
+		const details = await getSubscriptionDetails("org-1" as never);
+
+		expect(details?.canSwitchToYearly).toBe(expected);
 	});
 });

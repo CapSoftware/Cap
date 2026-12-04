@@ -176,11 +176,6 @@ export function ManagePlan({
 
 type ManagedDetails = Extract<CurrentPlan, { type: "managed" }>["details"];
 
-const canSwitchToYearly = (details: ManagedDetails) =>
-	details.billingInterval === "month" &&
-	details.status === "active" &&
-	!details.cancelAtPeriodEnd;
-
 function ManagedPlan({
 	details,
 	requestedSeats,
@@ -196,7 +191,7 @@ function ManagedPlan({
 	// brings back a yearly plan, and re-deciding would unmount the
 	// confirmation the customer just paid for.
 	const [showYearlySwitch] = useState(
-		() => requestedYearly && !capFriday && canSwitchToYearly(details),
+		() => requestedYearly && !capFriday && details.canSwitchToYearly,
 	);
 
 	if (showYearlySwitch) {
@@ -635,7 +630,7 @@ function AddSeats({
 							</Link>
 							.
 						</p>
-						{canSwitchToYearly(details) ? (
+						{details.canSwitchToYearly ? (
 							<Link
 								href="/checkout?plan=yearly"
 								className="mt-5 self-start text-[14px] font-medium text-[#3D77C2] underline decoration-[rgba(61,119,194,0.3)] underline-offset-[4px] transition-colors duration-200 hover:decoration-[#3D77C2]"

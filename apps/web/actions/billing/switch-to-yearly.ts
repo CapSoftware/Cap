@@ -8,6 +8,7 @@ import { isProSubscription, stripe } from "@cap/utils";
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { planPriceId } from "@/lib/checkout/plans";
+import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 
 export type YearlySwitchPreview =
 	| {
@@ -24,6 +25,9 @@ export type YearlySwitchResult = { ok: true } | { ok: false; message: string };
 
 const errorMessage = (error: unknown, fallback: string) =>
 	error instanceof Error && error.message ? error.message : fallback;
+
+const CANT_SWITCH_HERE =
+	"This plan can't switch to yearly here. Email hello@cap.so and we'll do it for you.";
 
 async function switchableSubscription() {
 	const user = await getCurrentUser();
@@ -42,14 +46,12 @@ async function switchableSubscription() {
 		throw new Error("No active Cap Pro subscription found.");
 	}
 
-	const yearlyPriceId = planPriceId(
-		"yearly",
-		serverEnv().VERCEL_ENV === "production" ? "production" : "development",
+	const environment =
+		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
+	const yearlyPriceId = planPriceId("yearly", environment);
+	const subscription = await stripe().subscriptions.retrieve(
+		owner.stripeSubscriptionId,
 	);
-	const [subscription, yearlyPrice] = await Promise.all([
-		stripe().subscriptions.retrieve(owner.stripeSubscriptionId),
-		stripe().prices.retrieve(yearlyPriceId),
-	]);
 	const customerId =
 		typeof subscription.customer === "string"
 			? subscription.customer
@@ -76,25 +78,13 @@ async function switchableSubscription() {
 
 	const item = subscription.items.data[0];
 	if (!item || subscription.items.data.length !== 1) {
-		throw new Error(
-			"This plan can't switch to yearly here. Email hello@cap.so and we'll do it for you.",
-		);
+		throw new Error(CANT_SWITCH_HERE);
 	}
 	if (item.price.recurring?.interval === "year") {
 		throw new Error("You're already billed yearly.");
 	}
-	const itemProduct =
-		typeof item.price.product === "string"
-			? item.price.product
-			: item.price.product.id;
-	const yearlyProduct =
-		typeof yearlyPrice.product === "string"
-			? yearlyPrice.product
-			: yearlyPrice.product.id;
-	if (itemProduct !== yearlyProduct) {
-		throw new Error(
-			"This plan can't switch to yearly here. Email hello@cap.so and we'll do it for you.",
-		);
+	if (item.price.id !== planPriceId("monthly", environment)) {
+		throw new Error(CANT_SWITCH_HERE);
 	}
 
 	return {
@@ -147,6 +137,18 @@ export async function previewYearlySwitch(): Promise<YearlySwitchPreview> {
 export async function switchToYearly(
 	quotedQuantity: number,
 ): Promise<YearlySwitchResult> {
+	const user = await getCurrentUser();
+	if (
+		user &&
+		(await isRateLimited(RATE_LIMIT_IDS.CHECKOUT, {
+			key: `checkout:${user.id}`,
+		}))
+	) {
+		return {
+			ok: false,
+			message: "Too many attempts. Wait a few minutes, then try again.",
+		};
+	}
 	try {
 		const { subscription, item, yearlyPriceId, quantity } =
 			await switchableSubscription();

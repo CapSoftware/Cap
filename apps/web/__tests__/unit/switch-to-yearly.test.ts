@@ -10,7 +10,6 @@ const mockDb = {
 
 const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), update: vi.fn() },
-	prices: { retrieve: vi.fn() },
 	invoices: { retrieveUpcoming: vi.fn() },
 };
 
@@ -36,6 +35,11 @@ vi.mock("drizzle-orm", () => ({
 }));
 const revalidatePathMock = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
+const isRateLimitedMock = vi.fn();
+vi.mock("@/lib/rate-limit", () => ({
+	isRateLimited: isRateLimitedMock,
+	RATE_LIMIT_IDS: { CHECKOUT: "rl_checkout" },
+}));
 
 const mockGetCurrentUser = getCurrentUser as ReturnType<typeof vi.fn>;
 
@@ -76,10 +80,7 @@ function setup(sub = subscription()) {
 		{ stripeSubscriptionId: "sub_1", stripeCustomerId: "cus_1" },
 	]);
 	mockStripe.subscriptions.retrieve.mockResolvedValue(sub);
-	mockStripe.prices.retrieve.mockResolvedValue({
-		id: YEARLY,
-		product: PRODUCT,
-	});
+	isRateLimitedMock.mockResolvedValue(false);
 }
 
 describe("switch to yearly", () => {
@@ -114,7 +115,6 @@ describe("switch to yearly", () => {
 			renewsOn: 1825965166,
 			currency: "usd",
 		});
-		expect(mockStripe.prices.retrieve).toHaveBeenCalledWith(YEARLY);
 		expect(mockStripe.invoices.retrieveUpcoming).toHaveBeenCalledWith({
 			customer: "cus_1",
 			subscription: "sub_1",
@@ -177,6 +177,51 @@ describe("switch to yearly", () => {
 			},
 		],
 		[
+			"split across more than one item",
+			{
+				items: {
+					data: [
+						{
+							id: "si_1",
+							quantity: 1,
+							price: {
+								id: MONTHLY,
+								product: PRODUCT,
+								recurring: { interval: "month" },
+							},
+						},
+						{
+							id: "si_2",
+							quantity: 1,
+							price: {
+								id: "price_addon",
+								product: "prod_addon",
+								recurring: { interval: "month" },
+							},
+						},
+					],
+				},
+			},
+		],
+		[
+			"on a legacy monthly price",
+			{
+				items: {
+					data: [
+						{
+							id: "si_1",
+							quantity: 1,
+							price: {
+								id: "price_legacy_monthly",
+								product: PRODUCT,
+								recurring: { interval: "month" },
+							},
+						},
+					],
+				},
+			},
+		],
+		[
 			"a different product",
 			{
 				items: {
@@ -215,6 +260,17 @@ describe("switch to yearly", () => {
 		const result = await switchToYearly(2);
 
 		expect(result.ok).toBe(false);
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+	});
+
+	it("refuses when rate limited", async () => {
+		setup();
+		isRateLimitedMock.mockResolvedValue(true);
+		const { switchToYearly } = await import(
+			"@/actions/billing/switch-to-yearly"
+		);
+
+		expect((await switchToYearly(3)).ok).toBe(false);
 		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 	});
 

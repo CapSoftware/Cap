@@ -101,10 +101,6 @@ export function BillingSummaryCard() {
 			: subscription.status === "trialing"
 				? "Trialing"
 				: "Active";
-	const canSwitchToYearly =
-		subscription.billingInterval === "month" &&
-		subscription.status === "active" &&
-		!subscription.cancelAtPeriodEnd;
 	const intervalLabel =
 		subscription.billingInterval === "year" ? "annually" : "monthly";
 	const totalAmount = subscription.pricePerSeat * subscription.currentQuantity;
@@ -148,7 +144,7 @@ export function BillingSummaryCard() {
 					) : (
 						<>Next billing date: {nextBillingDate}</>
 					)}
-					{canSwitchToYearly ? (
+					{subscription.canSwitchToYearly ? (
 						<>
 							{" · "}
 							<Link
