@@ -15,10 +15,14 @@ const USAGE = `Usage: questions.mjs <command> [options]
   share-page <page.html> [--spec questions.json] [--work-item ID --contact name [--project slug]]
       [--days 1-30] [--title text] [--description text] [--card preview.png]
       share a page you built; questions bind its zm asks, a work item takes its comments
-  space-create <slug> --title text [--description text] [--work-item ID --contact name
-      [--project slug]] [--days 1-30, default 30]   make a review space; prints its link with the key
-  space-publish <slug> <page.html> [--title text] [--description text] [--spec questions.json]
-      [--work-item ID --contact name [--project slug]]   publish the page as the space's new version
+  space-create <slug> --title text [--description text] [--preview card.png] [--work-item ID
+      --contact name [--project slug]] [--days 1-30, default 30]
+      make a review space; prints its link with the key
+  space-publish <slug> <page.html> [--title text] [--description text] [--preview card.png]
+      [--spec questions.json] [--work-item ID --contact name [--project slug]]
+      publish the page as the space's new version
+      (a space's title, description and preview PNG are its link preview, public to anyone with
+      the link's path; they stay across versions until replaced)
   space-reader <slug> --name text   a link of the reader's own; their comments carry their name
   space-reader-revoke <slug> <reader id>   end one reader's link
   space-show <slug>   the space, its versions and readers (JSON)
@@ -189,8 +193,26 @@ export async function shareHtml(
 
 const spacePath = (slug) => `/api/v1/spaces/${encodeURIComponent(slug)}`;
 
-export function createSpace(api, { slug, title, description, days, comments }) {
-	return api("/api/v1/spaces", {
+const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+
+function checkPreview(png) {
+	if (png.length > 1024 * 1024 || !PNG_SIGNATURE.equals(png.subarray(0, 8)))
+		throw new Error("A preview image must be a PNG of at most 1 MiB.");
+}
+
+const putSpacePreview = (api, slug, png) =>
+	api(`${spacePath(slug)}/card`, {
+		method: "PUT",
+		body: png,
+		headers: { "Content-Type": "image/png" },
+	});
+
+export async function createSpace(
+	api,
+	{ slug, title, description, days, comments, preview },
+) {
+	if (preview) checkPreview(preview);
+	const space = await api("/api/v1/spaces", {
 		method: "POST",
 		body: JSON.stringify({
 			slug,
@@ -200,18 +222,36 @@ export function createSpace(api, { slug, title, description, days, comments }) {
 			...(comments ? { comments } : {}),
 		}),
 	});
+	if (!preview) return space;
+	// The key is shown only once, so a failed image upload must not lose it.
+	try {
+		await putSpacePreview(api, slug, preview);
+	} catch (error) {
+		return { ...space, previewError: error.message };
+	}
+	return space;
 }
 
 export async function publishSpace(api, origin, slug, html, options = {}) {
+	const { preview, ...rest } = options;
+	if (preview) checkPreview(preview);
 	const space = await api(spacePath(slug));
-	return shareHtml(api, origin, html, {
-		...options,
-		title: options.title ?? space.title,
-		description: options.description ?? space.description ?? undefined,
+	const shared = await shareHtml(api, origin, html, {
+		...rest,
+		title: rest.title ?? space.title,
+		description: rest.description ?? space.description ?? undefined,
 		days: space.days,
 		card: undefined,
 		space: slug,
 	});
+	// The image is public at once, so it changes only after its page is live.
+	if (!preview) return shared;
+	try {
+		await putSpacePreview(api, slug, preview);
+	} catch (error) {
+		return { ...shared, previewError: error.message };
+	}
+	return shared;
 }
 
 export const spaceReader = (api, slug, name) =>
@@ -340,7 +380,14 @@ async function main() {
 			description: named.description,
 			days: named.days,
 			comments,
+			preview: named.preview && readFileSync(named.preview),
 		});
+		if (space.previewError) {
+			console.error(
+				`The space was made but its preview image was not stored (${space.previewError}). Set it with space-publish --preview.`,
+			);
+			process.exitCode = 1;
+		}
 		console.log(
 			`space: ${space.slug}\nexpires: ${new Date(space.expiresAt).toISOString()}\nlink: ${space.url}\nThe key after # is shown only now; keep the link private.`,
 		);
@@ -355,10 +402,17 @@ async function main() {
 			{
 				title: named.title,
 				description: named.description,
+				preview: named.preview && readFileSync(named.preview),
 				...(spec ? { questions: binding(spec) } : {}),
 				...(comments ? { comments } : {}),
 			},
 		);
+		if (shared.previewError) {
+			console.error(
+				`The version is live but its preview image was not stored (${shared.previewError}).`,
+			);
+			process.exitCode = 1;
+		}
 		console.log(
 			`version: ${shared.version}\nexpires: ${shared.expiresAt}\nlink: ${shared.link} (open it with the key you were given)`,
 		);

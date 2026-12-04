@@ -27,6 +27,7 @@ import {
 import {
 	attachVersion,
 	checkPublishable,
+	publicSpace,
 	spaceLink,
 	spaces,
 	validSlug,
@@ -83,6 +84,7 @@ const VIEWER_PATH = /^\/s\/([a-f0-9-]{36})$/;
 const SPACE_PATH = /^\/([a-z0-9-]{3,40})$/;
 const SPACE_DESCRIPTION = "Open the full link to view this review.";
 const CARD_PATH = /^\/s\/([a-f0-9-]{36})\/card$/;
+const SPACE_CARD_PATH = /^\/([a-z0-9-]{3,40})\/card$/;
 const PAGE_TYPE = "text/html";
 const TYPES = new Set(["video/mp4", "image/png", "image/jpeg", PAGE_TYPE]);
 const MEDIA_PAGE_CSP = "sandbox; default-src 'none'";
@@ -522,7 +524,7 @@ function pngSize(bytes: Uint8Array): { width: number; height: number } {
 		: { width: 0, height: 0 };
 }
 
-async function putCard(
+async function putShareCard(
 	request: Request,
 	env: RuntimeEnv,
 	share: Share,
@@ -533,6 +535,16 @@ async function putCard(
 			409,
 			"A preview card needs a published video or image share.",
 		);
+	return putCard(request, env, share.id, page, `revoked/${share.id}`);
+}
+
+async function putCard(
+	request: Request,
+	env: RuntimeEnv,
+	id: string,
+	page: boolean,
+	tombstone: string,
+): Promise<Response> {
 	const bytes = await boundedBody(request, page ? PAGE_CARD_LIMIT : CARD_LIMIT);
 	const type = cardType(bytes);
 	if (!type || (page && type !== "image/png"))
@@ -543,7 +555,7 @@ async function putCard(
 				: "A preview card must be a JPEG or PNG image.",
 		);
 	const size = type === "image/png" ? pngSize(bytes) : undefined;
-	await env.MEDIA.put(`cards/${share.id}`, bytes, {
+	await env.MEDIA.put(`cards/${id}`, bytes, {
 		httpMetadata: { contentType: type },
 		...(size?.width && size.height
 			? {
@@ -555,20 +567,51 @@ async function putCard(
 			: {}),
 	});
 	// A revoke that landed while the body streamed has already deleted cards/ID.
-	if (await env.MEDIA.head(`revoked/${share.id}`)) {
-		await env.MEDIA.delete(`cards/${share.id}`);
+	if (await env.MEDIA.head(tombstone)) {
+		await env.MEDIA.delete(`cards/${id}`);
 		throw new HttpError(404, "Share unavailable.");
 	}
 	return new Response(null, { status: 204 });
 }
 
 interface Preview {
-	share: Share;
+	title: string;
+	// Only a page's preview says what it is; a video or image keeps the default.
+	description?: string;
+	image: string;
+	card: string;
 	type: string;
 	width?: string;
 	height?: string;
-	generated: boolean;
+	generated?: string;
 }
+
+async function previewCard(
+	env: RuntimeEnv,
+	id: string,
+): Promise<
+	| (Pick<Preview, "card" | "type" | "width" | "height"> & { etag: string })
+	| undefined
+> {
+	const card = await env.MEDIA.head(`cards/${id}`);
+	const type = card?.httpMetadata?.contentType;
+	if (!card || !type) return;
+	return {
+		card: `cards/${id}`,
+		type,
+		width: card.customMetadata?.width,
+		height: card.customMetadata?.height,
+		etag: card.etag,
+	};
+}
+
+const drawnCard = (key: string) => ({
+	card: key,
+	generated: key,
+	type: "image/png",
+	width: `${CARD_WIDTH}`,
+	height: `${CARD_HEIGHT}`,
+});
 
 async function livePreview(
 	env: RuntimeEnv,
@@ -577,42 +620,63 @@ async function livePreview(
 	try {
 		const share = await load(env, id);
 		if (!share.ready || share.spaceSlug) return;
-		const card = await env.MEDIA.head(`cards/${id}`);
-		const type = card?.httpMetadata?.contentType;
-		if (card && type)
-			return {
-				share,
-				type,
-				width: card.customMetadata?.width,
-				height: card.customMetadata?.height,
-				generated: false,
-			};
-		if (share.contentType === PAGE_TYPE)
-			return {
-				share,
-				type: "image/png",
-				width: `${CARD_WIDTH}`,
-				height: `${CARD_HEIGHT}`,
-				generated: true,
-			};
+		const page = share.contentType === PAGE_TYPE;
+		const card =
+			(await previewCard(env, id)) ??
+			(page ? drawnCard(`generated-cards/${id}`) : undefined);
+		if (!card) return;
+		return {
+			...card,
+			title: share.title,
+			...(page ? { description: share.description ?? PAGE_DESCRIPTION } : {}),
+			image: `/s/${id}/card`,
+		};
 	} catch {
 		// A storage error must not fail the viewer page for people who hold the key.
 		return;
 	}
 }
 
+async function spacePreview(
+	env: RuntimeEnv,
+	slug: string,
+): Promise<Preview | undefined> {
+	try {
+		const space = await publicSpace(env, slug);
+		if (!space) return;
+		const description = space.description ?? PAGE_DESCRIPTION;
+		const words = (
+			await hash(JSON.stringify([space.title, description]))
+		).slice(0, 16);
+		const uploaded = await previewCard(env, space.id);
+		const card = uploaded ?? drawnCard(`generated-cards/${space.id}-${words}`);
+		// The link never changes, so the image's address does when its content
+		// does; chat apps cache an image by its address.
+		const version = uploaded ? uploaded.etag.slice(0, 16) : words;
+		return {
+			...card,
+			title: space.title,
+			description,
+			image: `/${slug}/card?v=${version}`,
+		};
+	} catch {
+		return;
+	}
+}
+
 async function generatedCard(
 	env: RuntimeEnv,
-	share: Share,
+	key: string,
+	title: string,
+	description: string,
 ): Promise<Uint8Array | undefined> {
-	const key = `generated-cards/${share.id}`;
 	const cached = await env.MEDIA.get(key);
 	if (cached) return new Uint8Array(await cached.arrayBuffer());
 	const image = await renderCard(
 		env.ASSETS,
 		brand.display_name,
-		share.title,
-		share.description ?? PAGE_DESCRIPTION,
+		title,
+		description,
 	);
 	if (image)
 		await env.MEDIA.put(key, image, {
@@ -624,12 +688,16 @@ async function generatedCard(
 async function cardImage(
 	request: Request,
 	env: RuntimeEnv,
-	id: string,
+	preview: Preview | undefined,
 ): Promise<Response> {
-	const preview = await livePreview(env, id);
 	if (!preview) throw new HttpError(404, "Share unavailable.");
 	if (preview.generated) {
-		const image = await generatedCard(env, preview.share);
+		const image = await generatedCard(
+			env,
+			preview.generated,
+			preview.title,
+			preview.description ?? PAGE_DESCRIPTION,
+		);
 		if (!image) {
 			const fallback = new URL("/card.png", request.url);
 			return env.ASSETS.fetch(new Request(fallback, request));
@@ -643,8 +711,8 @@ async function cardImage(
 	}
 	const object =
 		request.method === "HEAD"
-			? await env.MEDIA.head(`cards/${id}`)
-			: await env.MEDIA.get(`cards/${id}`);
+			? await env.MEDIA.head(preview.card)
+			: await env.MEDIA.get(preview.card);
 	if (!object) throw new HttpError(404, "Share unavailable.");
 	return new Response(
 		"body" in object && object.body instanceof ReadableStream
@@ -662,7 +730,6 @@ async function cardImage(
 function withPreview(
 	page: Response,
 	origin: string,
-	id: string,
 	preview: Preview,
 ): Response {
 	// The rewriter only escapes quotes in attribute values, so `&` would be read
@@ -688,12 +755,12 @@ function withPreview(
 			element.setInnerContent(value);
 		},
 	});
-	const { share } = preview;
-	const image = `${origin}/s/${id}/card`;
+	const { title, description } = preview;
+	const image = `${origin}${preview.image}`;
 	const rewriter = new HTMLRewriter()
-		.on("title", text(share.title))
-		.on('meta[property="og:title"]', content(share.title))
-		.on('meta[name="twitter:title"]', content(share.title))
+		.on("title", text(title))
+		.on('meta[property="og:title"]', content(title))
+		.on('meta[name="twitter:title"]', content(title))
 		.on('meta[property="og:image"]', content(image))
 		.on('meta[name="twitter:image"]', content(image))
 		.on('meta[property="og:image:type"]', content(preview.type))
@@ -705,21 +772,19 @@ function withPreview(
 			'meta[property="og:image:height"]',
 			preview.height ? content(preview.height) : drop,
 		);
-	if (share.contentType === PAGE_TYPE) {
-		const description = share.description ?? PAGE_DESCRIPTION;
+	if (description !== undefined) {
 		rewriter
 			.on('meta[name="description"]', content(description))
 			.on('meta[property="og:description"]', content(description))
 			.on('meta[name="twitter:description"]', content(description))
-			.on("#title", text(share.title))
+			.on("#title", text(title))
 			.on("#status", text("Opening the page…"));
 	}
 	return rewriter.transform(page);
 }
 
-// The slug is all a request without the key has, so every slug-shaped path,
-// live or not, gets the same preview naming only the slug.
-function withSpacePreview(page: Response, slug: string): Response {
+// A slug with no live space (unknown, revoked or expired) names only itself.
+function withSlugPreview(page: Response, slug: string): Response {
 	const content = (value: string) => ({
 		element(element: Element) {
 			element.setAttribute("content", value);
@@ -798,6 +863,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			loadShare: (id) => load(env, id),
 			servePage: (share, method) => pageResponse(env, share, method),
 			downloadPage: (share) => downloadPage(env, share),
+			putCard: (id, tombstone) => putCard(request, env, id, true, tombstone),
 		});
 	if (url.pathname === "/healthz")
 		return response({ product: "capux", protocol: 1 });
@@ -858,7 +924,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		if (request.method === "PUT" && action === "captions")
 			return putCaptions(request, env, share);
 		if (request.method === "PUT" && action === "card")
-			return putCard(request, env, share);
+			return putShareCard(request, env, share);
 		if (request.method === "GET" && action === "captions")
 			return captions(request, env, share);
 		if (request.method === "PUT" && part) {
@@ -961,7 +1027,10 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 	if (url.pathname.startsWith("/api/")) throw new HttpError(404, "Not found.");
 	const cardMatch = CARD_PATH.exec(url.pathname);
 	if (cardMatch && ["GET", "HEAD"].includes(request.method))
-		return cardImage(request, env, cardMatch[1]);
+		return cardImage(request, env, await livePreview(env, cardMatch[1]));
+	const spaceCard = SPACE_CARD_PATH.exec(url.pathname)?.[1];
+	if (spaceCard && ["GET", "HEAD"].includes(request.method))
+		return cardImage(request, env, await spacePreview(env, spaceCard));
 	const cleanPath = trimStray(url.pathname);
 	if (cleanPath !== url.pathname && VIEWER_PATH.test(cleanPath))
 		return new Response(null, {
@@ -997,11 +1066,13 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			.replaceAll("%origin%", url.origin),
 		{ status: asset.status, headers },
 	);
-	if (spaceView && spaceSlug) return withSpacePreview(page, spaceSlug);
-	const preview = viewerId ? await livePreview(env, viewerId) : undefined;
-	return viewerId && preview
-		? withPreview(page, url.origin, viewerId, preview)
-		: page;
+	const preview = viewerId
+		? await livePreview(env, viewerId)
+		: spaceView && spaceSlug
+			? await spacePreview(env, spaceSlug)
+			: undefined;
+	if (preview) return withPreview(page, url.origin, preview);
+	return spaceView && spaceSlug ? withSlugPreview(page, spaceSlug) : page;
 }
 
 export default {

@@ -70,6 +70,7 @@ export interface SpaceRoutes {
 	loadShare: (id: string) => Promise<SpaceShare>;
 	servePage: (share: SpaceShare, method: string) => Promise<Response>;
 	downloadPage: (share: SpaceShare) => Promise<Response>;
+	putCard: (id: string, tombstone: string) => Promise<Response>;
 }
 
 const UNAVAILABLE = "Space unavailable.";
@@ -237,6 +238,12 @@ async function match(
 
 const liveSpace = (found: { space: Space } | undefined) =>
 	found && found.space.expiresAt > Date.now() ? found.space : undefined;
+
+// What anyone holding the link's path may learn, for its link preview.
+export const publicSpace = async (
+	env: SpaceDeps,
+	slug: string,
+): Promise<Space | undefined> => liveSpace(await stored(env, slug));
 
 const readerOf = async (space: Space, key: string) =>
 	KEY.test(key) ? match(space, await hash(key), "keyHash") : undefined;
@@ -460,7 +467,8 @@ async function revokeSpace(
 	}
 	for (const prefix of ["comments", "comment-voice", "answers"])
 		await deletePrefix(env, `${prefix}/${space.id}/`);
-	await env.MEDIA.delete(spaceObject(slug));
+	await env.MEDIA.delete([spaceObject(slug), `cards/${space.id}`]);
+	await deletePrefix(env, `generated-cards/${space.id}-`);
 	return new Response(null, { status: 204 });
 }
 
@@ -513,6 +521,18 @@ async function refreshWaiting(env: SpaceDeps, space: Space): Promise<void> {
 	} while (cursor);
 }
 
+// An uploaded preview image outlives the retention rule the same way.
+async function refreshCard(env: SpaceDeps, space: Space): Promise<void> {
+	const key = `cards/${space.id}`;
+	const card = await env.MEDIA.get(key);
+	if (!card) return;
+	await env.MEDIA.put(key, await card.arrayBuffer(), {
+		httpMetadata: card.httpMetadata,
+		customMetadata: card.customMetadata,
+		onlyIf: { etagMatches: card.etag },
+	});
+}
+
 export async function attachVersion(
 	env: SpaceDeps,
 	slug: string,
@@ -540,6 +560,7 @@ export async function attachVersion(
 	if (!version) throw new HttpError(500, "The version was not recorded.");
 	// The version is already live; a storage error while extending comment
 	// retention must not fail the publish and leave the client revoking it.
+	await refreshCard(env, space).catch(() => undefined);
 	await refreshWaiting(env, space).catch(() => undefined);
 	return { space, version };
 }
@@ -591,12 +612,17 @@ export async function spaces(
 		return createSpace(request, env, await routes.owner(), routes.origin);
 	}
 	const found =
-		/^\/api\/v1\/spaces\/([a-z0-9-]{1,40})(?:\/(access|metadata|page|comments|answers|readers(?:\/([a-f0-9]{8}))?|versions\/(\d{1,6})))?$/.exec(
+		/^\/api\/v1\/spaces\/([a-z0-9-]{1,40})(?:\/(access|metadata|page|card|comments|answers|readers(?:\/([a-f0-9]{8}))?|versions\/(\d{1,6})))?$/.exec(
 			url.pathname,
 		);
 	if (!found) throw new HttpError(404, "Not found.");
 	const [, slug, action, reader, versionNumber] = found;
-	if (!action || action.startsWith("readers") || versionNumber) {
+	if (
+		!action ||
+		action === "card" ||
+		action.startsWith("readers") ||
+		versionNumber
+	) {
 		const ownerId = await routes.owner();
 		if (!action && request.method === "GET")
 			return response(
@@ -604,6 +630,13 @@ export async function spaces(
 			);
 		if (!action && request.method === "DELETE")
 			return revokeSpace(env, slug, ownerId);
+		if (action === "card" && ["PUT", "DELETE"].includes(request.method)) {
+			const { space } = await ownedSpace(env, slug, ownerId);
+			if (request.method === "PUT")
+				return routes.putCard(space.id, tombstone(slug));
+			await env.MEDIA.delete(`cards/${space.id}`);
+			return new Response(null, { status: 204 });
+		}
 		if (action === "readers" && request.method === "POST")
 			return addReader(request, env, slug, ownerId, routes.origin);
 		if (reader && READER_ID.test(reader) && request.method === "DELETE")

@@ -29,6 +29,19 @@ const BINDING = {
 	contact: "Synthetic Contact",
 };
 const MACHINES = new Set(["owner-mac"]);
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const pngOf = (width, height, extra = 0) => {
+	const bytes = new Uint8Array(33 + extra);
+	bytes.set(PNG_SIGNATURE);
+	const view = new DataView(bytes.buffer);
+	view.setUint32(8, 13);
+	bytes.set(new TextEncoder().encode("IHDR"), 12);
+	view.setUint32(16, width);
+	view.setUint32(20, height);
+	return Buffer.from(bytes);
+};
+const meta = (html, key, name) =>
+	new RegExp(`<meta ${key}="${name}" content="([^"]*)">`).exec(html)?.[1];
 let nextIp = 1;
 const freshIp = () => `198.51.100.${nextIp++}`;
 let nextSlug = 1;
@@ -252,17 +265,19 @@ test("spaces: publish, read with the key, and an unknown slug looks the same as 
 	assert.equal(top.headers.get("Location"), `/${slug}`);
 });
 
-test("spaces: the viewer at /slug is the same for a live and an unknown slug, naming only the slug", async () => {
-	const { slug } = await newSpace();
+test("spaces: the viewer at /slug previews a live space; an unknown or revoked slug names only itself", async () => {
+	const { slug, key } = await newSpace({ description: "Draft & rota" });
 	await publishSpace(api, ORIGIN, slug, page("secret body"));
 	const live = await (await request(`/${slug}`)).text();
-	const other = await (await request("/zz-unknown-space")).text();
-	assert.equal(
-		live.replaceAll(slug, "SLUG"),
-		other.replaceAll("zz-unknown-space", "SLUG"),
-	);
-	assert.equal(live.includes("Synthetic schedule"), false);
+	assert.equal(meta(live, "property", "og:title"), "Synthetic schedule");
+	assert.equal(meta(live, "property", "og:description"), "Draft &amp; rota");
+	assert.equal(live.includes("secret body"), false);
+	assert.equal(live.includes(key), false);
 	assert.match(live, /viewer\.js/);
+	const other = await (await request("/zz-unknown-space")).text();
+	assert.equal(meta(other, "property", "og:title"), "zz-unknown-space");
+	assert.equal(meta(other, "property", "og:image"), `${ORIGIN}/card.png`);
+	assert.equal((await request("/zz-unknown-space/card")).status, 404);
 	const stray = await request(`/${slug}).`);
 	assert.equal(stray.status, 302);
 	assert.equal(stray.headers.get("Location"), `/${slug}`);
@@ -868,4 +883,94 @@ test("spaces: other readers' answered comments never crowd a reader's own out of
 		"addressed",
 		"the answered one is what others' answers would crowd out",
 	);
+});
+
+const imageOf = async (slug) => {
+	const viewer = await (await request(`/${slug}`)).text();
+	const url = meta(viewer, "property", "og:image");
+	const response = await request(url.slice(ORIGIN.length));
+	return {
+		viewer,
+		url,
+		status: response.status,
+		bytes: Buffer.from(await response.arrayBuffer()),
+	};
+};
+
+test("spaces: a drawn card follows the title; an uploaded one stays across versions until replaced", async () => {
+	const { slug } = await newSpace();
+	const drawn = await imageOf(slug);
+	assert.match(drawn.url, new RegExp(`/${slug}/card\\?v=[a-f0-9]{16}$`));
+	assert.equal(drawn.status, 200);
+	assert.equal(meta(drawn.viewer, "property", "og:image:width"), "1200");
+	await publishSpace(api, ORIGIN, slug, page("v1"), { title: "Renamed" });
+	const renamed = await imageOf(slug);
+	assert.notEqual(renamed.url, drawn.url);
+	assert.notDeepEqual(renamed.bytes, drawn.bytes);
+
+	const first = pngOf(600, 315);
+	await publishSpace(api, ORIGIN, slug, page("v2"), {
+		preview: first,
+		description: "Set once",
+	});
+	await publishSpace(api, ORIGIN, slug, page("v3"));
+	const kept = await imageOf(slug);
+	assert.deepEqual(kept.bytes, first);
+	assert.equal(meta(kept.viewer, "property", "og:image:width"), "600");
+	assert.equal(meta(kept.viewer, "property", "og:title"), "Renamed");
+	assert.equal(meta(kept.viewer, "property", "og:description"), "Set once");
+
+	const second = pngOf(1200, 630);
+	await publishSpace(api, ORIGIN, slug, page("v4"), { preview: second });
+	const replaced = await imageOf(slug);
+	assert.deepEqual(replaced.bytes, second);
+	assert.notEqual(replaced.url, kept.url);
+
+	const { id } = await api(`/api/v1/spaces/${slug}`);
+	await api(`/api/v1/spaces/${slug}/card`, { method: "DELETE" });
+	const removed = await imageOf(slug);
+	assert.equal(meta(removed.viewer, "property", "og:image:width"), "1200");
+	assert.equal(removed.status, 200);
+	await api(`/api/v1/spaces/${slug}`, { method: "DELETE" });
+	assert.equal((await request(`/${slug}/card`)).status, 404);
+	const bucket = await runtime.getR2Bucket("MEDIA");
+	for (const prefix of [`cards/${id}`, `generated-cards/${id}`])
+		assert.equal((await bucket.list({ prefix })).objects.length, 0, prefix);
+});
+
+test("spaces: a preview image is owner-only, a PNG of at most 1 MiB, and can be given at create", async () => {
+	const { slug, key } = await newSpace({ preview: pngOf(1200, 630) });
+	assert.deepEqual((await imageOf(slug)).bytes, pngOf(1200, 630));
+	const put = (body, headers) =>
+		request(`/api/v1/spaces/${slug}/card`, { method: "PUT", headers, body });
+	assert.equal((await put(pngOf(1, 1), {})).status, 401);
+	assert.equal(
+		(await put(pngOf(1, 1), { Authorization: `Bearer ${key}` })).status,
+		401,
+	);
+	assert.equal(
+		(await put(new Uint8Array([0xff, 0xd8, 0xff]), ownerHeaders)).status,
+		400,
+	);
+	assert.equal((await put(pngOf(1, 1, 1024 * 1024), ownerHeaders)).status, 413);
+	await assert.rejects(
+		createSpace(api, {
+			slug: freshSlug(),
+			title: "t",
+			preview: Buffer.from("no"),
+		}),
+		/PNG/,
+	);
+	assert.deepEqual((await imageOf(slug)).bytes, pngOf(1200, 630));
+});
+
+test("spaces: a publish that fails leaves the public image as it was", async () => {
+	const { slug } = await newSpace({ preview: pngOf(600, 315) });
+	await assert.rejects(
+		publishSpace(api, ORIGIN, slug, new Uint8Array([0xff, 0xfe, 0xfd]), {
+			preview: pngOf(1200, 630),
+		}),
+		(error) => error.status === 415,
+	);
+	assert.deepEqual((await imageOf(slug)).bytes, pngOf(600, 315));
 });
