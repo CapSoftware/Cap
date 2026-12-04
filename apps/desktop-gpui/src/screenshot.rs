@@ -20,6 +20,9 @@ use gpui::App;
 use crate::app_windows;
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
+    if crate::scrolling_capture::claim(&target, cx) {
+        return;
+    }
     if matches!(
         target,
         ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
@@ -102,7 +105,23 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
         }
         capture_and_write(target).await
     });
+    deliver(task, automation_target, cx);
+}
 
+pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
+    let automation_target = crate::automation::screenshot_target(&target);
+    let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        crate::app_sounds::AppSound::Notification.play();
+        write_bundle(&target, image).await
+    });
+    deliver(task, automation_target, cx);
+}
+
+fn deliver(
+    task: gpui::Task<anyhow::Result<PathBuf>>,
+    automation_target: Option<crate::automation::ScreenshotTarget>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let captured = match task.await {
             Ok(png) => {
@@ -137,7 +156,13 @@ async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBu
         .context("capturing the screenshot")?;
 
     crate::app_sounds::AppSound::Notification.play();
+    write_bundle(&target, image).await
+}
 
+async fn write_bundle(
+    target: &ScreenCaptureTarget,
+    image: image::DynamicImage,
+) -> anyhow::Result<PathBuf> {
     let base = crate::library::screenshots_dir();
     std::fs::create_dir_all(&base)
         .with_context(|| format!("creating screenshots dir {}", base.display()))?;

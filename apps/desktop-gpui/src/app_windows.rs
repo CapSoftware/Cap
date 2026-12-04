@@ -602,7 +602,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
     cx.spawn(async move |cx| {
         while escape.recv_async().await.is_ok() {
             cx.update(|cx| {
-                if crate::live_draw::escape(cx) {
+                if crate::live_draw::escape(cx) || crate::scrolling_capture::escape(cx) {
                     return;
                 }
                 if TargetSelect::global(cx).read(cx).mode.is_some() && !cancel_area_drags(cx) {
@@ -2411,6 +2411,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -3044,20 +3045,36 @@ fn open_overlay(
                     return;
                 }
                 if let Some(native) = &native {
-                    platform::place_overlay_panel(
-                        native,
-                        x,
-                        y,
-                        width,
-                        height,
-                        platform::target_overlay_level(),
-                    );
+                    let place = || {
+                        platform::place_overlay_panel(
+                            native,
+                            x,
+                            y,
+                            width,
+                            height,
+                            platform::target_overlay_level(),
+                        )
+                    };
+                    #[cfg(target_os = "macos")]
+                    if crate::scrolling_capture::picker_armed() {
+                        platform::fade_in_native(
+                            native,
+                            crate::scrolling_capture::OVERLAY_FADE,
+                            crate::scrolling_capture::OVERLAY_EASE,
+                            place,
+                        );
+                    } else {
+                        place();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    place();
                 }
                 handle
                     .update(cx, |view, window, cx| {
                         // Restart the macOS 26 display link now that the
                         // window is visible (the unit-3 finding).
                         platform::kick_display_link(window);
+                        crate::scrolling_capture::picker_placed();
                         if focus {
                             // Escape is a key handler on the overlay here
                             // rather than the Tauri app's global shortcut, so
@@ -7735,6 +7752,7 @@ pub fn abort_editor_recording_flow(cx: &mut App) {
 /// sets the target mode on the main window and opens the overlays; here the
 /// main window owns that state, so it is armed there, as its tiles arm it.
 pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         let mode = view.mode().for_recording();
@@ -7744,6 +7762,7 @@ pub fn arm_record_picker(kind: TargetType, cx: &mut App) {
 }
 
 pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| view.arm_overlay_for(kind, mode, cx))
         .ok();
@@ -7752,6 +7771,7 @@ pub fn arm_picker(kind: TargetType, mode: Mode, cx: &mut App) {
 /// The "Screenshot …" shortcuts and tray items that need a picker: it takes
 /// a screenshot, and the saved mode stays as it is.
 pub fn arm_screenshot_picker(kind: TargetType, cx: &mut App) {
+    crate::scrolling_capture::disarm_picker();
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| {
         view.arm_overlay_for(kind, Mode::Screenshot, cx)
@@ -8126,12 +8146,21 @@ pub fn screenshot_finished(
     }
 
     if editor_choice.unwrap_or_else(|| behaviour.opens_editor()) {
-        // The editor owns the foreground now, the way a stopped studio
-        // recording hands off to the video editor; `screenshot_editor_closed`
-        // brings the main window back.
-        cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
-        open_screenshot_editor(png, cx);
-        return;
+        // An image too tall for the editor opens in the system viewer, which
+        // never brings the main window back, so that case falls through to
+        // the copy-or-save rule below.
+        let oversized = screenshot_editor::resolve_bundle(&png)
+            .and_then(|bundle| crate::scrolling_capture::too_large_for_editor(&bundle))
+            .is_some();
+        if !oversized {
+            // The editor owns the foreground now, the way a stopped studio
+            // recording hands off to the video editor;
+            // `screenshot_editor_closed` brings the main window back.
+            cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
+            open_screenshot_editor(png, cx);
+            return;
+        }
+        open_screenshot_editor(png.clone(), cx);
     }
 
     // Copy or save only: put the main window back only if it was actually on
@@ -8205,6 +8234,10 @@ pub fn open_screenshot_editor(path: PathBuf, cx: &mut App) {
         tracing::error!(path = %path.display(), "not a screenshot bundle; not opening the editor");
         return;
     };
+    if let Some(image) = crate::scrolling_capture::too_large_for_editor(&bundle) {
+        crate::library::open_with_system(&image, cx);
+        return;
+    }
     let key = editor_key(&bundle);
 
     cx.add_recent_document(&bundle);

@@ -50,6 +50,7 @@ mod glass_switch;
 mod hint;
 mod hover_fade;
 pub mod hover_label;
+pub mod hud;
 mod kbd;
 mod kept_text;
 pub mod keyboard_nav;

@@ -910,7 +910,12 @@ impl SettingsWindow {
 // Shortcuts
 // ---------------------------------------------------------------------------
 
-const SCREENSHOT_SHORTCUTS: [&str; 3] = ["screenshotArea", "screenshotWindow", "screenshotDisplay"];
+const SCREENSHOT_SHORTCUTS: [&str; 4] = [
+    "screenshotArea",
+    "screenshotWindow",
+    "screenshotDisplay",
+    crate::scrolling_capture::HOTKEY,
+];
 
 const RECORDING_SHORTCUTS: [&str; 8] = [
     "startRecording",
@@ -1145,6 +1150,7 @@ fn shortcut_label(action: &str) -> &'static str {
         crate::hotkeys::MEETING_TOGGLE_HOTKEY => tr::meeting::shortcuts::toggle(),
         crate::hotkeys::MEETING_OPEN_HOTKEY => tr::meeting::shortcuts::open(),
         crate::hotkeys::NEW_NOTE_HOTKEY => tr::meeting::shortcuts::new_note(),
+        crate::scrolling_capture::HOTKEY => tr::scrolling_capture::shortcut_label(),
         _ => tr::settings::shortcuts::label::fallback(),
     }
 }
@@ -1306,6 +1312,10 @@ fn shortcut_effect(
             phrase: tr::meeting::shortcuts::new_note_effect,
             sentence: tr::meeting::shortcuts::new_note_sentence,
         },
+        crate::scrolling_capture::HOTKEY => ShortcutEffect {
+            phrase: tr::scrolling_capture::shortcut_effect,
+            sentence: tr::scrolling_capture::shortcut_sentence,
+        },
         _ => return None,
     };
     Some(effect)
@@ -1341,7 +1351,7 @@ fn instant_start_effect(settings: &store::GeneralSettings) -> ShortcutEffect {
 }
 
 fn description_follows_outcome(action: &str) -> bool {
-    SCREENSHOT_SHORTCUTS.contains(&action)
+    (SCREENSHOT_SHORTCUTS.contains(&action) && action != crate::scrolling_capture::HOTKEY)
         || matches!(action, "startStudioRecording" | "startInstantRecording")
 }
 
@@ -1754,7 +1764,13 @@ impl SettingsWindow {
                 .collect::<Vec<_>>()
         };
 
-        let mut screenshots = rows_for(&SCREENSHOT_SHORTCUTS, cx);
+        let screenshot_actions: Vec<&'static str> = SCREENSHOT_SHORTCUTS
+            .into_iter()
+            .filter(|action| {
+                *action != crate::scrolling_capture::HOTKEY || crate::scrolling_capture::supported()
+            })
+            .collect();
+        let mut screenshots = rows_for(&screenshot_actions, cx);
         screenshots.push(
             self.render_outcome_panel(
                 "outcome-screenshot",
@@ -8492,7 +8508,7 @@ mod tests {
             .chain(MEETING_SHORTCUTS.iter())
             .copied()
             .collect();
-        assert_eq!(shown.len(), 18 + usize::from(crate::live_draw::SUPPORTED));
+        assert_eq!(shown.len(), 19 + usize::from(crate::live_draw::SUPPORTED));
         let settings = store::GeneralSettings::default();
         for action in &shown {
             assert_eq!(shown.iter().filter(|other| *other == action).count(), 1);
@@ -8684,6 +8700,9 @@ mod tests {
             "restartRecording" => "throw away the current take and start again".into(),
             "addRecordingMarker" => "mark this moment in a Studio recording".into(),
             "toggleDrawing" => "start or stop drawing on screen while recording".into(),
+            "scrollingCapture" => {
+                "select an area, scroll through it and save it as one long image".into()
+            }
             _ => String::new(),
         }
     }
@@ -8825,7 +8844,7 @@ mod tests {
         }
         assert_eq!(
             checked.len(),
-            29 + usize::from(crate::live_draw::SUPPORTED),
+            30 + usize::from(crate::live_draw::SUPPORTED),
             "every effect message is reachable"
         );
         assert!(shortcut_effect("nope", &settings, Mode::Studio).is_none());
