@@ -2198,9 +2198,13 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    let screenshot = request.recording_mode == Mode::Screenshot;
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
+    }
+    if screenshot {
+        crate::screenshot_output::prime_shutter();
     }
 
     // `pickerActive && !hasHidden && !recording` -> `getCurrentWindow().hide()`
@@ -2411,6 +2415,7 @@ fn keep_arranged_windows(cx: &mut App) {
 /// `new-main/index.tsx:2047-2058`). With `keepMainHiddenOnCancel` it only
 /// comes back if it was on screen when the picker opened.
 pub fn dismiss_target_overlays(cx: &mut App) {
+    crate::screenshot_output::release_shutter();
     restore_arranged_windows(cx);
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx)
@@ -8116,7 +8121,8 @@ pub fn screenshot_finished(
 
     let behaviour = crate::store::GeneralSettings::load().post_screenshot_behaviour;
     if behaviour.copies() {
-        let copied = platform::copy_image_to_clipboard(png.clone(), cx);
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         cx.spawn(async move |_| {
             if let Err(error) = copied.await {
                 tracing::error!("copying the screenshot to the clipboard failed: {error}");

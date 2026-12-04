@@ -1,0 +1,711 @@
+//! Screenshot output: what Save writes and Copy puts on the clipboard.
+//!
+//! Every capture still lands in its `.cap` bundle in the library, unchanged.
+//! Save is the step that turns a capture into a file the user keeps: it goes
+//! to the export location, named from the file name template, in the chosen
+//! format, with the Retina, colour and border options applied. Copy follows
+//! the clipboard setting.
+//!
+//! Entry points for other surfaces: [`save_bundle`] and [`copy_bundle`] for a
+//! capture as it is in the library (the post-capture card, After Capture),
+//! [`save_image`] and [`copy_image`] for pixels the caller already rendered
+//! (the screenshot editor), [`prepare_capture`] and
+//! [`skip_background_preset_for_next_capture`] for the capture itself.
+
+pub mod clipboard;
+pub mod encode;
+pub mod name_prompt;
+pub mod naming;
+pub mod presets;
+pub mod settings;
+pub mod shutter;
+pub mod template_edit;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cap_project::ProjectConfiguration;
+use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use chrono::{DateTime, FixedOffset, Local, Utc};
+use gpui::{App, Task};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+
+pub use settings::{ClipboardFormat, FileFormat, OutputSettings};
+pub use shutter::{ScreenshotSound, play_screenshot_sound, prime_shutter, release_shutter};
+
+/// The sidecar every new capture writes into its bundle, so a file saved
+/// later is still named after the moment and window it was taken from.
+pub const CAPTURE_INFO_FILE: &str = "capture.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    /// The name typed in the ask-for-name prompt; it replaces the template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl CaptureInfo {
+    pub fn load(bundle: &Path) -> Self {
+        let mut info: Self = std::fs::read(bundle.join(CAPTURE_INFO_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        if info.captured_at.is_none() {
+            info.captured_at = crate::screenshot_editor::bundle_image_path(bundle)
+                .and_then(|path| std::fs::metadata(path).ok())
+                .and_then(|meta| meta.modified().ok())
+                .map(|time| DateTime::<Local>::from(time).fixed_offset().to_rfc3339());
+        }
+        info
+    }
+
+    pub fn time(&self) -> DateTime<FixedOffset> {
+        self.captured_at
+            .as_deref()
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .unwrap_or_else(|| Local::now().fixed_offset())
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0)
+    }
+}
+
+pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
+    let display = target.display();
+    let scale = display.as_ref().and_then(|display| {
+        let physical = display.physical_size()?.width();
+        let logical = display.logical_size()?.width();
+        (logical > 0.).then(|| physical / logical)
+    });
+    let window = match target {
+        ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(id),
+        _ => crate::devices::topmost_foreign_window_at_cursor(),
+    };
+    CaptureInfo {
+        captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
+        scale,
+        display_id: display.map(|display| display.id().to_string()),
+        window_title: window.as_ref().and_then(|window| window.name()),
+        app_name: window.as_ref().and_then(|window| window.owner_name()),
+        name: None,
+    }
+}
+
+/// When Shift was last held at a capture action. The capture that follows
+/// within [`SKIP_PRESET_WINDOW`] skips the preset; an older press, such as a
+/// Shift release that only moved the selection, is ignored.
+static SKIP_PRESET: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+const SKIP_PRESET_WINDOW: Duration = Duration::from_secs(3);
+
+pub fn skip_background_preset_for_next_capture() {
+    if let Ok(mut skip) = SKIP_PRESET.lock() {
+        *skip = Some(Instant::now());
+    }
+}
+
+fn take_skip_preset() -> bool {
+    SKIP_PRESET
+        .lock()
+        .ok()
+        .and_then(|mut skip| skip.take())
+        .is_some_and(|at| at.elapsed() <= SKIP_PRESET_WINDOW)
+}
+
+pub fn prepare_capture(bundle: &Path, info: &CaptureInfo, config: &mut ProjectConfiguration) {
+    let skip = take_skip_preset();
+    if !skip
+        && let Some(preset) = OutputSettings::load()
+            .background_preset
+            .as_deref()
+            .and_then(presets::BackgroundPreset::from_id)
+        && !preset.apply(config)
+    {
+        tracing::warn!(preset = preset.id(), "background preset unavailable; skipped");
+    }
+    match serde_json::to_vec_pretty(info) {
+        Ok(bytes) => {
+            if let Err(error) = std::fs::write(bundle.join(CAPTURE_INFO_FILE), bytes) {
+                tracing::warn!("could not write the capture details: {error}");
+            }
+        }
+        Err(error) => tracing::warn!("could not encode the capture details: {error}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Naming
+// ---------------------------------------------------------------------------
+
+pub fn name_time(info: &CaptureInfo, use_utc: bool) -> DateTime<FixedOffset> {
+    let time = info.time();
+    if use_utc {
+        time.with_timezone(&Utc).fixed_offset()
+    } else {
+        time.with_timezone(&Local).fixed_offset()
+    }
+}
+
+pub fn file_name(settings: &OutputSettings, info: &CaptureInfo, increment: u64, random: &str) -> String {
+    let inputs = naming::NameInputs {
+        time: name_time(info, settings.use_utc),
+        window_title: info.window_title.as_deref().unwrap_or(""),
+        app_name: info.app_name.as_deref().unwrap_or(""),
+        increment,
+        random,
+    };
+    let expanded = match info.name.as_deref().filter(|name| !name.trim().is_empty()) {
+        Some(name) => name.to_string(),
+        None => naming::expand(&settings.file_name_template, &inputs),
+    };
+    let stem = naming::file_stem(&expanded, settings.remove_illegal);
+    let suffix = naming::retina_suffix(
+        info.scale(),
+        settings.retina_suffix,
+        settings.scale_retina_to_1x,
+    );
+    format!("{stem}{suffix}.{}", settings.file_format.extension())
+}
+
+/// The name the template gives this capture, without suffix or extension:
+/// what the ask-for-name prompt starts with.
+pub fn template_stem(settings: &OutputSettings, info: &CaptureInfo) -> String {
+    let unnamed = CaptureInfo {
+        name: None,
+        ..info.clone()
+    };
+    let named = file_name(
+        &OutputSettings {
+            retina_suffix: false,
+            ..settings.clone()
+        },
+        &unnamed,
+        settings.increment_next,
+        &naming::random_characters(),
+    );
+    named
+        .strip_suffix(&format!(".{}", settings.file_format.extension()))
+        .unwrap_or(&named)
+        .to_string()
+}
+
+pub fn preview_stem(settings: &OutputSettings) -> String {
+    let info = CaptureInfo {
+        captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
+        window_title: Some("Inbox".into()),
+        app_name: Some("Mail".into()),
+        ..CaptureInfo::default()
+    };
+    let inputs = naming::NameInputs {
+        time: name_time(&info, settings.use_utc),
+        window_title: "Inbox",
+        app_name: "Mail",
+        increment: settings.increment_next,
+        random: "a1B2c3",
+    };
+    naming::file_stem(
+        &naming::expand(&settings.file_name_template, &inputs),
+        settings.remove_illegal,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Pixels
+// ---------------------------------------------------------------------------
+
+pub fn capture_config() -> ProjectConfiguration {
+    let mut config = ProjectConfiguration::default();
+    config.background.source = cap_project::BackgroundSource::Color {
+        value: [255, 255, 255],
+        alpha: 0,
+    };
+    config.background.shadow = 0.0;
+    config
+}
+
+pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
+    match (
+        serde_json::to_value(config),
+        serde_json::to_value(capture_config()),
+    ) {
+        (Ok(config), Ok(plain)) => config == plain,
+        _ => false,
+    }
+}
+
+pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
+    let config = ProjectConfiguration::load(&bundle).ok();
+    if config.as_ref().is_none_or(is_unstyled) {
+        let path = crate::screenshot_editor::bundle_image_path(&bundle)
+            .ok_or_else(|| format!("No image in {}", bundle.display()))?;
+        return tokio::task::spawn_blocking(move || {
+            image::open(&path)
+                .map(|image| image.to_rgba8())
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    render_bundle(bundle).await
+}
+
+async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
+    use cap_rendering::{DecodedFrame, FrameRenderer, RenderOptions, RenderVideoConstants, RendererLayers};
+
+    let source = tokio::task::spawn_blocking(move || crate::screenshot_editor::load_source(&bundle))
+        .await
+        .map_err(|error| error.to_string())??;
+    let options = RenderOptions {
+        screen_size: cap_project::XY::new(source.width, source.height),
+        camera_size: None,
+        preserve_screen_alpha: true,
+    };
+    let constants = match crate::app_windows::shared_wgpu_device().await {
+        Some(shared) => Ok(RenderVideoConstants::from_shared_device(
+            shared,
+            options,
+            source.studio_meta,
+            source.meta,
+            Arc::new(cap_rendering::BackgroundTextureCache::default()),
+        )),
+        None => RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await,
+    }
+    .map_err(|error| format!("{error}"))?;
+    let config = source.config;
+    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let mut frame_renderer = FrameRenderer::new(&constants);
+    let mut layers = RendererLayers::new_with_options(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+    );
+    let raw = crate::screenshot_editor::render_export_rgba(
+        &constants,
+        &mut frame_renderer,
+        &mut layers,
+        &decoded,
+        &config,
+    )
+    .await?;
+    let out = crate::screenshot_export::composite(&raw, &config);
+    RgbaImage::from_raw(out.width, out.height, out.rgba)
+        .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
+}
+
+pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> RgbaImage {
+    let mut image = image;
+    if settings.scale_retina_to_1x {
+        image = encode::scale_to_1x(image, info.scale());
+    }
+    if settings.convert_to_srgb {
+        image = encode::convert_to_srgb(image, info.display_id.as_deref());
+    }
+    if settings.add_border {
+        image = encode::add_border(&image);
+    }
+    image
+}
+
+pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
+    !settings.add_border
+        && !settings.convert_to_srgb
+        && !(settings.scale_retina_to_1x && info.scale() > 1.0)
+}
+
+pub fn encode_file(image: &RgbaImage, settings: &OutputSettings) -> Result<Vec<u8>, String> {
+    encode::encode(
+        image,
+        settings.file_format,
+        settings.jpeg_quality,
+        settings.convert_to_srgb,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Save
+// ---------------------------------------------------------------------------
+
+pub enum Source {
+    Bundle(PathBuf),
+    Rendered {
+        image: RgbaImage,
+        bundle: Option<PathBuf>,
+    },
+}
+
+impl Source {
+    fn bundle(&self) -> Option<&Path> {
+        match self {
+            Self::Bundle(bundle) => Some(bundle),
+            Self::Rendered { bundle, .. } => bundle.as_deref(),
+        }
+    }
+}
+
+pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
+    save(Source::Bundle(bundle), cx)
+}
+
+pub fn save_image(
+    image: RgbaImage,
+    bundle: Option<PathBuf>,
+    cx: &mut App,
+) -> Task<Result<Option<PathBuf>, String>> {
+    save(Source::Rendered { image, bundle }, cx)
+}
+
+fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
+    let settings = OutputSettings::load();
+    let info = source.bundle().map(CaptureInfo::load).unwrap_or_default();
+    let pixels: Task<anyhow::Result<RgbaImage>> = match source {
+        Source::Bundle(bundle) => gpui_tokio::Tokio::spawn_result(cx, async move {
+            bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+        }),
+        Source::Rendered { image, .. } => Task::ready(Ok(image)),
+    };
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        let dir = settings.export_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
+
+        let increment = if naming::uses_token(&settings.file_name_template, naming::Token::Increment) {
+            settings::take_increment()
+        } else {
+            settings.increment_next
+        };
+        let name = file_name(&settings, &info, increment, &naming::random_characters());
+
+        let encode_settings = settings.clone();
+        let dest = cx
+            .background_executor()
+            .spawn(async move {
+                let image = finish_pixels(image, &encode_settings, &info);
+                let bytes = encode_file(&image, &encode_settings)?;
+                write_new_file(&dir, &name, &bytes)
+            })
+            .await?;
+        tracing::info!(path = %dest.display(), "screenshot saved");
+        Ok(Some(dest))
+    })
+}
+
+/// Writes `bytes` under `name` in `dir`, or under the next free variant of
+/// it. The file is claimed with `create_new`, so two saves racing for the
+/// same name each get their own file instead of one replacing the other.
+pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+
+    for _ in 0..50 {
+        let unique = cap_utils::ensure_unique_filename(name, dir)?;
+        let path = dir.join(unique);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                return file
+                    .write_all(bytes)
+                    .map(|()| path.clone())
+                    .map_err(|error| format!("Could not write {}: {error}", path.display()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not write {}: {error}", path.display())),
+        }
+    }
+    Err(format!("No free file name for {name} in {}", dir.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Copy
+// ---------------------------------------------------------------------------
+
+pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
+    let settings = OutputSettings::load();
+    let info = CaptureInfo::load(&bundle);
+    let plain = ProjectConfiguration::load(&bundle)
+        .ok()
+        .as_ref()
+        .is_none_or(is_unstyled);
+    // Unchanged from before these settings: the source image as it is.
+    if plain
+        && settings.clipboard_format == ClipboardFormat::Image
+        && leaves_pixels_alone(&settings, &info)
+        && let Some(png) = crate::screenshot_editor::bundle_image_path(&bundle)
+    {
+        return crate::platform::copy_image_to_clipboard(png, cx);
+    }
+    let pixels = gpui_tokio::Tokio::spawn_result(cx, async move {
+        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+    });
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        copy_pixels(image, settings, info, cx).await
+    })
+}
+
+pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Task<Result<(), String>> {
+    let settings = OutputSettings::load();
+    let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
+    cx.spawn(async move |cx| copy_pixels(image, settings, info, cx).await)
+}
+
+async fn copy_pixels(
+    image: RgbaImage,
+    settings: OutputSettings,
+    info: CaptureInfo,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
+    let format = settings.clipboard_format;
+    let copy = clipboard::begin_copy();
+    let name = file_name(&settings, &info, settings.increment_next, &naming::random_characters());
+    let (png, file) = cx
+        .background_executor()
+        .spawn(async move {
+            let image = finish_pixels(image, &settings, &info);
+            let png = if format.includes_image() {
+                Some(crate::screenshot_export::encode_rgba_png(
+                    image.as_raw(),
+                    image.width(),
+                    image.height(),
+                )?)
+            } else {
+                None
+            };
+            let file = if format.includes_file() {
+                let bytes = encode_file(&image, &settings)?;
+                Some(clipboard::write_clipboard_file(copy, &name, &bytes)?)
+            } else {
+                None
+            };
+            Ok::<_, String>((png, file))
+        })
+        .await?;
+    let image = match &png {
+        Some(png) if file.is_none() => Some(
+            cx.background_executor()
+                .spawn({
+                    let png = png.clone();
+                    async move { crate::platform::prepare_clipboard_image(png) }
+                })
+                .await?,
+        ),
+        _ => None,
+    };
+    if !clipboard::is_latest(copy) {
+        return Ok(());
+    }
+    cx.update(|cx| match (png, file, image) {
+        (_, None, Some(image)) => crate::platform::write_clipboard_image(image, cx),
+        (Some(png), Some(file), _) => clipboard::write_file_and_image(&file, &png, cx),
+        (None, Some(file), _) => crate::platform::copy_file_to_clipboard(&file, cx),
+        _ => Err("Nothing to copy".to_string()),
+    })
+}
+
+pub fn migrate_settings() {
+    settings::migrate();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> CaptureInfo {
+        CaptureInfo {
+            captured_at: Some("2026-08-04T13:05:09+02:00".into()),
+            scale: Some(2.0),
+            display_id: None,
+            window_title: Some("Inbox: Mail".into()),
+            app_name: Some("Mail".into()),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn a_typed_name_replaces_the_template() {
+        let settings = OutputSettings {
+            retina_suffix: true,
+            file_format: FileFormat::WebP,
+            ..OutputSettings::default()
+        };
+        let named = CaptureInfo {
+            name: Some("Launch: hero shot".into()),
+            ..info()
+        };
+        assert_eq!(file_name(&settings, &named, 1, "r"), "Launch hero shot@2x.webp");
+        let blank = CaptureInfo {
+            name: Some("   ".into()),
+            ..info()
+        };
+        assert!(file_name(&settings, &blank, 1, "r").starts_with("Cap "));
+    }
+
+    #[test]
+    fn shift_skips_only_the_capture_right_after_it() {
+        skip_background_preset_for_next_capture();
+        assert!(take_skip_preset());
+        assert!(!take_skip_preset(), "one capture per press");
+        if let Ok(mut skip) = SKIP_PRESET.lock() {
+            *skip = Instant::now().checked_sub(SKIP_PRESET_WINDOW + Duration::from_secs(1));
+        }
+        assert!(!take_skip_preset(), "a stale press is ignored");
+    }
+
+    #[test]
+    fn saves_racing_for_one_name_both_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_new_file(dir.path(), "Shot.png", b"one").unwrap();
+        let second = write_new_file(dir.path(), "Shot.png", b"two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+    }
+
+    #[test]
+    fn default_name_is_the_template_in_local_time() {
+        let settings = OutputSettings::default();
+        let local = name_time(&info(), false);
+        let expected = format!(
+            "Cap {} at {}.png",
+            local.format("%Y-%m-%d"),
+            local.format("%H.%M.%S")
+        );
+        assert_eq!(file_name(&settings, &info(), 1, "r"), expected);
+    }
+
+    #[test]
+    fn utc_names_use_utc() {
+        let settings = OutputSettings {
+            use_utc: true,
+            ..OutputSettings::default()
+        };
+        assert_eq!(
+            file_name(&settings, &info(), 1, "r"),
+            "Cap 2026-08-04 at 11.05.09.png"
+        );
+    }
+
+    #[test]
+    fn custom_name_format_and_suffix() {
+        let settings = OutputSettings {
+            file_name_template: "%a - %t #%i".into(),
+            file_format: FileFormat::Jpeg,
+            retina_suffix: true,
+            use_utc: true,
+            ..OutputSettings::default()
+        };
+        assert_eq!(file_name(&settings, &info(), 12, "r"), "Mail - Inbox Mail #12@2x.jpg");
+        let scaled = OutputSettings {
+            scale_retina_to_1x: true,
+            ..settings.clone()
+        };
+        assert_eq!(file_name(&scaled, &info(), 12, "r"), "Mail - Inbox Mail #12.jpg");
+        let keep = OutputSettings {
+            remove_illegal: false,
+            ..settings
+        };
+        assert_eq!(file_name(&keep, &info(), 3, "r"), "Mail - Inbox: Mail #3@2x.jpg");
+    }
+
+    #[test]
+    fn missing_details_fall_back() {
+        let blank = CaptureInfo::default();
+        assert_eq!(blank.scale(), 1.0);
+        let settings = OutputSettings {
+            file_name_template: "%t".into(),
+            retina_suffix: true,
+            ..OutputSettings::default()
+        };
+        assert_eq!(file_name(&settings, &blank, 1, "r"), "Cap.png");
+        let odd = CaptureInfo {
+            scale: Some(f64::NAN),
+            captured_at: Some("not a time".into()),
+            ..CaptureInfo::default()
+        };
+        assert_eq!(odd.scale(), 1.0);
+        let _ = odd.time();
+    }
+
+    #[test]
+    fn capture_info_round_trips_and_old_bundles_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(CaptureInfo::load(dir.path()).scale, None);
+        std::fs::write(
+            dir.path().join(CAPTURE_INFO_FILE),
+            serde_json::to_vec(&info()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(CaptureInfo::load(dir.path()), info());
+        let json = serde_json::to_value(CaptureInfo::default()).unwrap();
+        assert_eq!(json, serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_fresh_capture_config_is_unstyled() {
+        assert!(is_unstyled(&capture_config()));
+        let mut styled = capture_config();
+        presets::BackgroundPreset::White.apply(&mut styled);
+        assert!(!is_unstyled(&styled));
+        let mut padded = capture_config();
+        padded.background.padding = 5.;
+        assert!(!is_unstyled(&padded));
+    }
+
+    #[test]
+    fn finishing_pixels_follows_the_settings() {
+        let image = RgbaImage::from_pixel(40, 20, image::Rgba([10, 20, 30, 255]));
+        let defaults = OutputSettings::default();
+        assert!(leaves_pixels_alone(&defaults, &info()));
+        assert_eq!(finish_pixels(image.clone(), &defaults, &info()), image);
+
+        let both = OutputSettings {
+            scale_retina_to_1x: true,
+            add_border: true,
+            ..OutputSettings::default()
+        };
+        assert!(!leaves_pixels_alone(&both, &info()));
+        assert_eq!(finish_pixels(image.clone(), &both, &info()).dimensions(), (22, 12));
+        let at_1x = CaptureInfo {
+            scale: Some(1.0),
+            ..info()
+        };
+        let scale_only = OutputSettings {
+            scale_retina_to_1x: true,
+            ..OutputSettings::default()
+        };
+        assert!(leaves_pixels_alone(&scale_only, &at_1x));
+    }
+
+    #[test]
+    fn the_preview_never_uses_up_a_number() {
+        let settings = OutputSettings {
+            file_name_template: "Shot %i".into(),
+            increment_next: 41,
+            ..OutputSettings::default()
+        };
+        assert_eq!(preview_stem(&settings), "Shot 41");
+        assert_eq!(preview_stem(&settings), "Shot 41");
+        let suffixed = OutputSettings {
+            retina_suffix: true,
+            ..settings
+        };
+        assert_eq!(preview_stem(&suffixed), "Shot 41");
+    }
+}

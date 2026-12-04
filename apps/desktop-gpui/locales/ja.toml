@@ -4664,3 +4664,78 @@ editor = "エディタで開く"
 heading = "スクリーンショットの後"
 set_up = "設定"
 shortcuts = "キーボードショートカット"
+
+[screenshot_output.output]
+background = "背景"
+background_description = "すべてのスクリーンショットに背景を追加します。撮影時に⇧を押したままにすると適用しません。"
+border = "1pxの枠線を追加"
+format = "形式"
+more_options = "その他のオプション"
+none = "なし"
+quality = "画質"
+quality_value = "{value}%"
+scale = "Retinaスクリーンショットを1xで保存"
+srgb = "カラーをsRGBに変換"
+title = "ファイル"
+
+[screenshot_output.export]
+choose = "選択…"
+description = "「保存」でスクリーンショットを置く場所です。"
+desktop = "デスクトップ"
+location = "保存先"
+
+[screenshot_output.file_name]
+ask = "撮影するたびに名前を付ける"
+customize = "カスタマイズ…"
+format = "ファイル名"
+hint = "テキストを入力し、使いたい要素をドラッグします。"
+preview_label = "プレビュー："
+remove_illegal = "他のアプリで読めない文字を除く"
+restore = "デフォルトに戻す"
+retina_suffix = "Retinaのファイル名に@2xを付ける"
+retina_suffix_description = "他のアプリでRetinaスクリーンショットを正しいサイズで表示できます。"
+start_number = "連番の開始値"
+use_utc = "UTC時刻を使用"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "アプリ名"
+day = "日"
+hour = "時"
+increment = "連番"
+minutes = "分"
+month = "月（数字）"
+month_name = "月（名前）"
+random = "ランダムな文字"
+seconds = "秒"
+weekday = "曜日"
+window_title = "ウィンドウタイトル"
+with_colon = "{label}："
+year = "年"
+
+[screenshot_output.clipboard]
+description = "一部のアプリやクリップボード管理ツールへの貼り付けがうまくいかない場合に変更してください。"
+file = "ファイルのみ"
+file_and_image = "画像とファイル（デフォルト）"
+image = "画像のみ"
+label = "コピー形式"
+
+[screenshot_output.sounds]
+classic = "シャッター"
+eight_bit = "レトロ"
+play = "サウンドを再生"
+pop = "ポップ"
+shutter = "撮影音"
+subtle = "ソフト"
+system_default = "システムのデフォルト"
+title = "サウンド"
+
+[screenshot_output.preset]
+black = "黒"
+gradient = "グラデーション{number}"
+white = "白"
+
+[screenshot_output.name_prompt]
+discard = "破棄"
+label = "名前"
+title = "スクリーンショットに名前を付ける"

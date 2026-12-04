@@ -4664,3 +4664,78 @@ editor = "Im Editor öffnen"
 heading = "Nach einem Bildschirmfoto"
 set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
+
+[screenshot_output.output]
+background = "Hintergrund"
+background_description = "Fügt jedem Screenshot einen Hintergrund hinzu. Halten Sie beim Aufnehmen ⇧ gedrückt, um ihn auszulassen."
+border = "1-px-Rahmen hinzufügen"
+format = "Format"
+more_options = "Weitere Optionen"
+none = "Keine"
+quality = "Qualität"
+quality_value = "{value} %"
+scale = "Retina-Screenshots in 1x sichern"
+srgb = "Farben in sRGB umwandeln"
+title = "Dateien"
+
+[screenshot_output.export]
+choose = "Auswählen…"
+description = "Hier legt Sichern Ihre Screenshots ab."
+desktop = "Schreibtisch"
+location = "Sichern in"
+
+[screenshot_output.file_name]
+ask = "Jeden Screenshot direkt nach der Aufnahme benennen"
+customize = "Anpassen…"
+format = "Dateiname"
+hint = "Geben Sie Text ein und ziehen Sie die gewünschten Teile hinein."
+preview_label = "Vorschau:"
+remove_illegal = "Zeichen entfernen, die andere Apps nicht lesen können"
+restore = "Standard wiederherstellen"
+retina_suffix = "@2x an Retina-Dateinamen anhängen"
+retina_suffix_description = "Damit zeigen andere Apps Retina-Screenshots in der richtigen Größe an."
+start_number = "Fortlaufende Nummer beginnt bei"
+use_utc = "UTC-Zeit verwenden"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "App-Name"
+day = "Tag"
+hour = "Stunde"
+increment = "Fortlaufende Nummer"
+minutes = "Minuten"
+month = "Monat (Zahl)"
+month_name = "Monat (Name)"
+random = "Zufällige Zeichen"
+seconds = "Sekunden"
+weekday = "Wochentag"
+window_title = "Fenstertitel"
+with_colon = "{label}:"
+year = "Jahr"
+
+[screenshot_output.clipboard]
+description = "Ändern Sie dies, wenn das Einfügen in manche Apps oder Zwischenablage-Manager nicht klappt."
+file = "Nur Datei"
+file_and_image = "Bild und Datei (Standard)"
+image = "Nur Bild"
+label = "Kopieren als"
+
+[screenshot_output.sounds]
+classic = "Auslöser"
+eight_bit = "Retro"
+play = "Töne abspielen"
+pop = "Pop"
+shutter = "Aufnahmeton"
+subtle = "Sanft"
+system_default = "Systemstandard"
+title = "Töne"
+
+[screenshot_output.preset]
+black = "Schwarz"
+gradient = "Verlauf {number}"
+white = "Weiß"
+
+[screenshot_output.name_prompt]
+discard = "Verwerfen"
+label = "Name"
+title = "Screenshot benennen"

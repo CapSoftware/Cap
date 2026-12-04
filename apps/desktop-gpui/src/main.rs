@@ -109,6 +109,7 @@ mod screenshot_annotations;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_export;
+mod screenshot_output;
 mod script_text;
 mod session;
 mod settings_pages;
@@ -584,6 +585,7 @@ fn main() {
         }
         // The store's global shortcuts, after the registry they dispatch into.
         hotkeys::init(cx);
+        screenshot_output::migrate_settings();
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()

@@ -4664,3 +4664,78 @@ editor = "एडिटर में खोलें"
 heading = "स्क्रीनशॉट के बाद"
 set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
+
+[screenshot_output.output]
+background = "बैकग्राउंड"
+background_description = "हर स्क्रीनशॉट में बैकग्राउंड जोड़ता है। इसे छोड़ने के लिए कैप्चर करते समय ⇧ दबाए रखें।"
+border = "1 px बॉर्डर जोड़ें"
+format = "फ़ॉर्मैट"
+more_options = "और विकल्प"
+none = "कोई नहीं"
+quality = "क्वालिटी"
+quality_value = "{value}%"
+scale = "Retina स्क्रीनशॉट 1x पर सेव करें"
+srgb = "रंगों को sRGB में बदलें"
+title = "फ़ाइलें"
+
+[screenshot_output.export]
+choose = "चुनें…"
+description = "सेव करने पर आपके स्क्रीनशॉट यहाँ रखे जाते हैं।"
+desktop = "डेस्कटॉप"
+location = "यहाँ सेव करें"
+
+[screenshot_output.file_name]
+ask = "हर स्क्रीनशॉट लेते ही उसे नाम दें"
+customize = "कस्टमाइज़ करें…"
+format = "फ़ाइल नाम"
+hint = "टेक्स्ट लिखें और जो हिस्से चाहिए उन्हें खींचकर लाएँ।"
+preview_label = "प्रीव्यू:"
+remove_illegal = "ऐसे कैरेक्टर हटाएँ जिन्हें दूसरे ऐप्स नहीं पढ़ पाते"
+restore = "डिफ़ॉल्ट वापस लाएँ"
+retina_suffix = "Retina फ़ाइल नामों में @2x जोड़ें"
+retina_suffix_description = "दूसरे ऐप्स को Retina स्क्रीनशॉट सही साइज़ में दिखाने में मदद करता है।"
+start_number = "ऑटो-इंक्रीमेंट यहाँ से शुरू होता है"
+use_utc = "UTC समय इस्तेमाल करें"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "ऐप का नाम"
+day = "दिन"
+hour = "घंटा"
+increment = "ऑटो-इंक्रीमेंट"
+minutes = "मिनट"
+month = "महीना (संख्या)"
+month_name = "महीना (नाम)"
+random = "रैंडम कैरेक्टर"
+seconds = "सेकंड"
+weekday = "हफ़्ते का दिन"
+window_title = "विंडो टाइटल"
+with_colon = "{label}:"
+year = "साल"
+
+[screenshot_output.clipboard]
+description = "अगर कुछ ऐप्स या क्लिपबोर्ड मैनेजर में पेस्ट करने में दिक्कत हो, तो इसे बदलें।"
+file = "सिर्फ़ फ़ाइल"
+file_and_image = "इमेज और फ़ाइल (डिफ़ॉल्ट)"
+image = "सिर्फ़ इमेज"
+label = "इस रूप में कॉपी करें"
+
+[screenshot_output.sounds]
+classic = "शटर"
+eight_bit = "रेट्रो"
+play = "आवाज़ें चलाएँ"
+pop = "पॉप"
+shutter = "कैप्चर की आवाज़"
+subtle = "हल्की"
+system_default = "सिस्टम डिफ़ॉल्ट"
+title = "आवाज़ें"
+
+[screenshot_output.preset]
+black = "काला"
+gradient = "ग्रेडिएंट {number}"
+white = "सफ़ेद"
+
+[screenshot_output.name_prompt]
+discard = "हटाएँ"
+label = "नाम"
+title = "स्क्रीनशॉट का नाम दें"

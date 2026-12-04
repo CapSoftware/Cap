@@ -37,6 +37,7 @@ pub(crate) fn settings_fixture(
         #[cfg(target_os = "linux")]
         studio_resolution_task: None,
         pages: crate::settings_pages::PagesState::new(window, cx),
+        output: super::screenshot_output_page::OutputPageState::new(window, cx),
         project_name: String::new(),
         server_url: String::new(),
         project_name_input: input.clone(),

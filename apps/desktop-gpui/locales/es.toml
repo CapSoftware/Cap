@@ -4664,3 +4664,78 @@ editor = "Abrir en el editor"
 heading = "Después de una captura"
 set_up = "Configurar"
 shortcuts = "Atajos de teclado"
+
+[screenshot_output.output]
+background = "Fondo"
+background_description = "Añade un fondo a cada captura. Mantén ⇧ al capturar para omitirlo."
+border = "Añadir un borde de 1 px"
+format = "Formato"
+more_options = "Más opciones"
+none = "Ninguno"
+quality = "Calidad"
+quality_value = "{value} %"
+scale = "Guardar capturas Retina a 1x"
+srgb = "Convertir colores a sRGB"
+title = "Archivos"
+
+[screenshot_output.export]
+choose = "Elegir…"
+description = "Donde Guardar deja tus capturas."
+desktop = "Escritorio"
+location = "Guardar en"
+
+[screenshot_output.file_name]
+ask = "Poner nombre a cada captura al hacerla"
+customize = "Personalizar…"
+format = "Nombre de archivo"
+hint = "Escribe texto y arrastra las partes que quieras."
+preview_label = "Vista previa:"
+remove_illegal = "Quitar caracteres que otras apps no pueden leer"
+restore = "Restaurar valores"
+retina_suffix = "Añadir @2x a los nombres de archivos Retina"
+retina_suffix_description = "Ayuda a otras apps a mostrar las capturas Retina al tamaño correcto."
+start_number = "El autoincremento empieza en"
+use_utc = "Usar la hora UTC"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "Nombre de la app"
+day = "Día"
+hour = "Hora"
+increment = "Autoincremento"
+minutes = "Minutos"
+month = "Mes (número)"
+month_name = "Mes (nombre)"
+random = "Caracteres aleatorios"
+seconds = "Segundos"
+weekday = "Día de la semana"
+window_title = "Título de la ventana"
+with_colon = "{label}:"
+year = "Año"
+
+[screenshot_output.clipboard]
+description = "Cambia esto si al pegar en algunas apps o gestores de portapapeles algo falla."
+file = "Solo archivo"
+file_and_image = "Imagen y archivo (predeterminado)"
+image = "Solo imagen"
+label = "Copiar como"
+
+[screenshot_output.sounds]
+classic = "Obturador"
+eight_bit = "Retro"
+play = "Reproducir sonidos"
+pop = "Pop"
+shutter = "Sonido de captura"
+subtle = "Suave"
+system_default = "Predeterminado del sistema"
+title = "Sonidos"
+
+[screenshot_output.preset]
+black = "Negro"
+gradient = "Degradado {number}"
+white = "Blanco"
+
+[screenshot_output.name_prompt]
+discard = "Descartar"
+label = "Nombre"
+title = "Nombrar captura"

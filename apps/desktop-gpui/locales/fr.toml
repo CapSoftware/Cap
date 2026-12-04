@@ -4664,3 +4664,78 @@ editor = "Ouvrir dans l'éditeur"
 heading = "Après une capture"
 set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
+
+[screenshot_output.output]
+background = "Fond"
+background_description = "Ajoute un fond à chaque capture. Maintenez ⇧ pendant la capture pour l'ignorer."
+border = "Ajouter une bordure de 1 px"
+format = "Format"
+more_options = "Plus d'options"
+none = "Aucun"
+quality = "Qualité"
+quality_value = "{value} %"
+scale = "Enregistrer les captures Retina en 1x"
+srgb = "Convertir les couleurs en sRGB"
+title = "Fichiers"
+
+[screenshot_output.export]
+choose = "Choisir…"
+description = "L'endroit où Enregistrer place vos captures."
+desktop = "Bureau"
+location = "Enregistrer dans"
+
+[screenshot_output.file_name]
+ask = "Nommer chaque capture juste après la prise"
+customize = "Personnaliser…"
+format = "Nom de fichier"
+hint = "Saisissez du texte et faites glisser les éléments voulus."
+preview_label = "Aperçu :"
+remove_illegal = "Retirer les caractères que d'autres apps ne lisent pas"
+restore = "Rétablir les valeurs par défaut"
+retina_suffix = "Ajouter @2x aux noms des captures Retina"
+retina_suffix_description = "Aide les autres apps à afficher les captures Retina à la bonne taille."
+start_number = "Le numéro automatique commence à"
+use_utc = "Utiliser l'heure UTC"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "Nom de l'app"
+day = "Jour"
+hour = "Heure"
+increment = "Numéro automatique"
+minutes = "Minutes"
+month = "Mois (numérique)"
+month_name = "Mois (nom)"
+random = "Caractères aléatoires"
+seconds = "Secondes"
+weekday = "Jour de la semaine"
+window_title = "Titre de la fenêtre"
+with_colon = "{label} :"
+year = "Année"
+
+[screenshot_output.clipboard]
+description = "Modifiez ce réglage si le collage dans certaines apps ou gestionnaires de presse-papiers pose problème."
+file = "Fichier seul"
+file_and_image = "Image et fichier (par défaut)"
+image = "Image seule"
+label = "Copier en tant que"
+
+[screenshot_output.sounds]
+classic = "Obturateur"
+eight_bit = "Rétro"
+play = "Jouer les sons"
+pop = "Pop"
+shutter = "Son de capture"
+subtle = "Doux"
+system_default = "Par défaut du système"
+title = "Sons"
+
+[screenshot_output.preset]
+black = "Noir"
+gradient = "Dégradé {number}"
+white = "Blanc"
+
+[screenshot_output.name_prompt]
+discard = "Supprimer"
+label = "Nom"
+title = "Nommer la capture"
