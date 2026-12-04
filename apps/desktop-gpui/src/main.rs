@@ -158,6 +158,8 @@ mod updates;
 mod upload;
 mod url_api;
 #[cfg(target_os = "linux")]
+mod wayland_clipboard;
+#[cfg(target_os = "linux")]
 mod wayland_shortcuts;
 mod window_arrange;
 mod window_shot;

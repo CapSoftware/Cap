@@ -263,6 +263,9 @@ pipewire = "0.10.0"
 # GNOME's wallpapers are JPEG XL, which `image` cannot read.
 jxl-oxide = { version = "0.12", features = ["image"] }
 wayland-client = "0.31"
+# Clipboard writes with no window of Cap's focused (`src/wayland_clipboard.rs`).
+# Already in the tree through gpui.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"

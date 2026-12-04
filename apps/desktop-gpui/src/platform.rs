@@ -4236,10 +4236,13 @@ mod stub {
 
     pub fn copy_file_to_clipboard(path: &std::path::Path, cx: &gpui::App) -> Result<(), String> {
         let path = super::clipboard_file_path(path)?;
-        cx.try_write_to_clipboard(
-            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into(),
-        )
-        .map_err(crate::i18n::tr::dialog::clipboard::copy_file)
+        let item: gpui::ClipboardItem =
+            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into();
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(item, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(item);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_file)
     }
 
     pub struct ClipboardImage(gpui::ClipboardItem);
@@ -4261,8 +4264,11 @@ mod stub {
     }
 
     pub fn write_clipboard_image(image: ClipboardImage, cx: &gpui::App) -> Result<(), String> {
-        cx.try_write_to_clipboard(image.0)
-            .map_err(crate::i18n::tr::dialog::clipboard::copy_image)
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(image.0, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(image.0);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_image)
     }
     pub fn desktop_picture_path() -> Option<std::path::PathBuf> {
         #[cfg(target_os = "linux")]

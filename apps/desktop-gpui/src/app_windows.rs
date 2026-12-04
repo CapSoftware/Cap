@@ -8557,22 +8557,7 @@ pub fn screenshot_finished(
     // ⌃ held as the screenshot was taken: copy it whatever the after-capture
     // setting says.
     let copies = card_settings.after.copy || options.copy_to_clipboard;
-    #[allow(unused_mut)]
-    let mut held_picker: Vec<gpui::AnyWindowHandle> =
-        held_picker.into_iter().map(Into::into).collect();
-    // Wayland, a copy with no picker of Cap's up (a window picked in the
-    // desktop's own picker): a one-pixel window of Cap's holds the keyboard
-    // the clipboard needs while the copy is written, in its place.
-    #[cfg(target_os = "linux")]
-    if held_picker.is_empty()
-        && copies
-        && captured.is_some()
-        && cap_recording::screenshot::uses_wayland_portal()
-        && crate::linux_input::new_windows_get_the_keyboard()
-        && let Some(window) = crate::linux_input::open_clipboard_window(cx)
-    {
-        held_picker.push(window);
-    }
+    let held_picker: Vec<gpui::AnyWindowHandle> = held_picker.into_iter().map(Into::into).collect();
     let picker_held = !held_picker.is_empty();
     if !picker_held {
         crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
