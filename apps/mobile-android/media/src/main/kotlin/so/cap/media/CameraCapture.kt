@@ -336,9 +336,6 @@ internal object CameraChoice {
         ranges: List<Pair<Int, Int>>,
         target: Int = FRAME_RATE,
     ): Pair<Int, Int>? {
-        val exact = ranges.filter { it.second == target }.maxByOrNull { it.first }
-        if (exact != null) return exact
-        return ranges.filter { it.second < target }.maxByOrNull { it.second }
-            ?: ranges.minByOrNull { it.second }
+        return ranges.filter { it.second == target }.maxByOrNull { it.first }
     }
 }
