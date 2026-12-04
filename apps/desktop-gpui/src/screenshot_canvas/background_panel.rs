@@ -136,6 +136,41 @@ pub(crate) struct PanelState {
     value_press: Option<(PanelSlider, f32)>,
     /// The preset last applied or saved; its name shows in the popup.
     pub(crate) active_preset: Option<String>,
+    /// The tab picked while the panel is open; unset, the panel shows the
+    /// current background's tab.
+    pub(crate) tab: Option<PanelTab>,
+}
+
+/// The panel's source tabs, as the video editor shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelTab {
+    Wallpaper,
+    Gradient,
+    Color,
+    Image,
+}
+
+impl PanelTab {
+    pub(crate) const ALL: [PanelTab; 4] = [Self::Wallpaper, Self::Gradient, Self::Color, Self::Image];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Wallpaper => tr::editor::sidebar::source::wallpaper(),
+            Self::Gradient => tr::editor::sidebar::source::gradient(),
+            Self::Color => tr::editor::sidebar::source::color(),
+            Self::Image => tr::editor::sidebar::source::image(),
+        }
+    }
+
+    /// The tab that holds a background; no background starts on Wallpaper.
+    pub(crate) fn for_source(source: &BackgroundSource) -> Self {
+        match source {
+            BackgroundSource::Gradient { .. } | BackgroundSource::AnimatedGradient { .. } => Self::Gradient,
+            BackgroundSource::Color { alpha, .. } if *alpha > 0 => Self::Color,
+            BackgroundSource::Image { .. } => Self::Image,
+            _ => Self::Wallpaper,
+        }
+    }
 }
 
 /// The panel's sliders that show a typed value on hover.
@@ -1160,8 +1195,8 @@ impl ScreenshotEditorWindow {
                         cx,
                     );
                 }))
-            }))
-            .child(
+            }));
+        let image_add = div().flex().flex_row().flex_wrap().gap(px(10.)).child(
                 div()
                     .id("screenshot-canvas-wallpaper-add")
                     .size(px(SWATCH))
@@ -1178,7 +1213,7 @@ impl ScreenshotEditorWindow {
                         cx.stop_propagation();
                         this.pick_background_image(window, cx);
                     })),
-            );
+        );
 
         let original = self.bundle.join("original.png");
         let blurred_current = match &source {
@@ -1534,6 +1569,53 @@ impl ScreenshotEditorWindow {
                 Popover::Border.tooltip(),
             ));
 
+        let tab = self
+            .canvas
+            .panel
+            .tab
+            .unwrap_or_else(|| PanelTab::for_source(&source));
+        let tabs = ui::SegmentedControl::editor(
+            &theme,
+            "screenshot-canvas-bg-source",
+            PanelTab::ALL
+                .into_iter()
+                .map(|item| ui::SegmentOption::new(item.label(), tab == item))
+                .collect(),
+        )
+        .fill()
+        .item_height(px(28.))
+        .item_padding(px(8.), px(0.))
+        .tab_stops()
+        .on_select(cx.listener(|this, index: &usize, _window, cx| {
+            if let Some(item) = ui::option_at(&PanelTab::ALL, *index) {
+                this.canvas.panel.tab = Some(item);
+                cx.notify();
+            }
+        }));
+        let section = |title: Option<AnyElement>, gap: f32, body: AnyElement| {
+            div().flex().flex_col().gap(px(gap)).children(title).child(body).into_any_element()
+        };
+        let pane = match tab {
+            PanelTab::Wallpaper => section(None, 5., wallpapers.into_any_element()),
+            PanelTab::Gradient => section(
+                Some(div().flex().flex_row().justify_end().child(more).into_any_element()),
+                8.,
+                gradients.into_any_element(),
+            ),
+            PanelTab::Color => section(None, 8., colors.into_any_element()),
+            PanelTab::Image => div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(section(None, 5., image_add.into_any_element()))
+                .child(section(
+                    Some(heading(tr::screenshot_canvas::background::blurred()).into_any_element()),
+                    5.,
+                    blurred.into_any_element(),
+                ))
+                .into_any_element(),
+        };
+
         div()
             .id("screenshot-canvas-background-panel")
             .flex()
@@ -1552,46 +1634,8 @@ impl ScreenshotEditorWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(presets)
             .child(none)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_center()
-                            .child(heading(tr::screenshot_canvas::background::gradients()))
-                            .child(more),
-                    )
-                    .child(gradients),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(heading(tr::screenshot_canvas::background::wallpapers()))
-                    .child(wallpapers),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(heading(tr::screenshot_canvas::background::blurred()))
-                    .child(blurred),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(heading(tr::screenshot_canvas::background::plain_color()))
-                    .child(colors),
-            )
+            .child(tabs)
+            .child(pane)
             .child(
                 div()
                     .flex()
