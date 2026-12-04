@@ -313,11 +313,21 @@ class ScreenRecordingTest {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         assumeTrue(TALL_CUTOUT in shell("cmd overlay list android"))
         relay.createsRecordings = true
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
         }
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingUploads.jobs
+                .firstOrNull { it.id !in existingJobs }
+                ?.recordedDuration != null
+        }
+        val jobId =
+            checkNotNull(
+                app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }?.id
+            )
         val displays = app.getSystemService(DisplayManager::class.java)
         val cutout = CompletableDeferred<Unit>()
         val listener =
@@ -358,6 +368,9 @@ class ScreenRecordingTest {
             }
 
             assertNotNull(idle)
+            val saved = app.services.recordingUploads.job(jobId)
+            assertNotNull(saved)
+            assertTrue((saved?.durationSeconds ?: 0.0) > 0.0)
         } finally {
             displays.unregisterDisplayListener(listener)
             shell("cmd overlay disable $TALL_CUTOUT")
