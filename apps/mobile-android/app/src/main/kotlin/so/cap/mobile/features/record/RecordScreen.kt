@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -183,10 +182,6 @@ fun RecordScreen(
     var overlayInSettings by rememberSaveable { mutableStateOf(false) }
     var overlayReturned by rememberSaveable { mutableStateOf(false) }
     var overlaySheet by rememberSaveable { mutableStateOf(false) }
-    Log.d(
-        "OverlayFlow",
-        "compose inSettings=$overlayInSettings returned=$overlayReturned flow=$overlayFlow for=$overlayFor",
-    )
     val studio by StudioRecordingService.current.collectAsState()
     val view = LocalView.current
     val statusBar = {
@@ -277,7 +272,6 @@ fun RecordScreen(
                 }
             }
             is OverlayStep.Record -> {
-                Log.d("OverlayFlow", "record step for=$overlayFor overlay=${step.overlay}")
                 overlaySheet = false
                 overlayInSettings = false
                 coordinator.pendingOverlayMode = null
@@ -310,10 +304,6 @@ fun RecordScreen(
         overlayReturned = true
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        Log.d(
-            "OverlayFlow",
-            "resume inSettings=$overlayInSettings flow=$overlayFlow for=$overlayFor",
-        )
         overlayGranted = Settings.canDrawOverlays(context)
         if (overlayInSettings) overlayReturned = true
     }
