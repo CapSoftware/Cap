@@ -95,7 +95,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -153,8 +156,12 @@ fun RecordScreen(
             value = settings.recordingDefaults()
         }
     val defaults = loadedDefaults ?: return
-    val countdown = remember(scope) { RecordingCountdown(scope) }
-    DisposableEffect(countdown) { onDispose { countdown.cancel() } }
+    val countdownJob = remember { SupervisorJob() }
+    val countdown =
+        remember(countdownJob) {
+            RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
+        }
+    DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
     var captureMode by rememberSaveable { mutableStateOf(CaptureMode.INSTANT) }
     var modeRestored by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(capture) {
