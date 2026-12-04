@@ -15,13 +15,13 @@ permissions:
 
 jobs:
   seams:
-    name: seam + late-content runs, base 7e95312543 then head 6d3625b3e8
+    name: fling and scroll-back ABAB, base 7e95312543 and head 9109f129f8
     runs-on: macos-15
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       BASE_RUN: "47348179478"
-      HEAD_RUN: "47398978263"
+      HEAD_RUN: "47404242597"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,24 +76,23 @@ jobs:
           python3 $R/approvals.py $PWD/apps/Cap-base.app/Contents/MacOS/cap-gpui $PWD/apps/Cap-head.app/Contents/MacOS/cap-gpui \
             $R/bin/inp $R/bin/tw /usr/sbin/screencapture $(command -v python3)
           system_profiler SPDisplaysDataType | grep -E "Resolution|UI Looks" || true
-      - name: Seam runs (base, then head)
+      - name: Fling and scroll-back runs (base, head, base, head)
         run: |
           R=$PWD/probe-rig
-          for v in base head; do
-            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v seams || echo "seam run $v exited $?"
-          done
-          for v in base head; do
-            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v-late late || echo "late run $v exited $?"
+          for r in base-1 head-1 base-2 head-2; do
+            v=${r%-*}
+            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$r flingback || echo "run $r exited $?"
           done
       - name: Report
         if: always()
         run: |
           R=$PWD/probe-rig
-          for v in base head base-late head-late; do
-            mode=seams; case $v in *-late) mode=late ;; esac
-            [ -d out/$v ] && python3 $R/report.py $PWD/out/$v $v $mode | tee -a out/report.md
-            cat out/$v/display.txt 2>/dev/null || true
-            echo "alerts left after Start: $(cat out/$v/alerts-left.txt 2>/dev/null)"; tail -3 out/$v/allow.log 2>/dev/null || true
+          for r in base-1 head-1 base-2 head-2; do
+            [ -d out/$r ] || continue
+            python3 $R/report.py $PWD/out/$r $r seams | grep -v "^prompt " | tee -a out/report.md
+            python3 $R/segment.py $PWD/out/$r | grep -v " Still" | tee -a out/report.md
+            python3 $R/segment.py --after-big $PWD/out/$r | tee -a out/report.md
+            echo "alerts left after Start: $(cat out/$r/alerts-left.txt 2>/dev/null)" | tee -a out/report.md
           done
           cat out/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4

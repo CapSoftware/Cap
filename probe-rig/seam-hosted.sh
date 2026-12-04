@@ -1,5 +1,5 @@
 #!/bin/zsh
-# seam-hosted.sh <app> <out dir> [seams|late]: G's seam run on a hosted macOS runner (any display size).
+# seam-hosted.sh <app> <out dir> [seams|late|flingback]: G's seam run on a hosted macOS runner (any display size).
 # late: the lazy page that draws each row 900 ms after it scrolls in, slow steps only, then Return; the
 # saved image must hold no grey placeholder rows.
 # The barcode page in a window, a region from its left edge, 30 slow wheel steps, a fling well past the
@@ -57,7 +57,13 @@ $T/inp click $CX $START_Y ""; $T/inp mark start_click; $T/inp wait 1200
 allow
 osascript -e 'tell application "System Events" to count windows of process "UserNotificationCenter"' > $OUT/alerts-left.txt 2>&1
 $T/inp move $MX $MY; $T/inp wait 200; $T/inp move $(( MX + 1 )) $MY; $T/inp wait 200; $T/inp move $MX $MY; $T/inp wait 300
-if [ $MODE = late ]; then
+if [ $MODE = flingback ]; then
+  # Only the fling and the scroll back, with a few slow steps either side.
+  for i in $(seq 1 10); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 150; done
+  $T/inp gscroll 0 -400 6 fling; $T/inp wait 1500
+  $T/inp gscroll 0 350 6 back; $T/inp wait 1000
+  for i in $(seq 1 30); do $T/inp gscroll 0 -12 20 more$i; $T/inp wait 150; done
+elif [ $MODE = late ]; then
   for i in $(seq 1 40); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 300; done
   $T/inp wait 2000
 else
