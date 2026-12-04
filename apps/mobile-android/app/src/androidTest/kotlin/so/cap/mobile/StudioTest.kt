@@ -10,7 +10,6 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.SystemClock
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -370,19 +369,15 @@ class StudioTest {
     fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
         record()
         compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
-        val idle = app.getString(R.string.zoom_empty_hint)
+        val suggested = app.getString(R.string.zoom_suggested_label)
+        val none = app.getString(R.string.zoom_none_found)
+        val failed = app.getString(R.string.zoom_analysis_failed)
         compose.waitUntil(SAVE_MILLIS) {
-            compose.onAllNodes(hasTestTag("zoom-hint")).fetchSemanticsNodes().any { node ->
-                node.config[SemanticsProperties.Text].joinToString() != idle
+            listOf(suggested, none, failed).any { text ->
+                compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
             }
         }
-        val hint =
-            compose
-                .onNode(hasTestTag("zoom-hint"))
-                .fetchSemanticsNode()
-                .config[SemanticsProperties.Text]
-                .joinToString()
-        assertNotEquals(app.getString(R.string.zoom_analysis_failed), hint)
+        assertTrue(compose.onAllNodes(hasText(failed)).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
