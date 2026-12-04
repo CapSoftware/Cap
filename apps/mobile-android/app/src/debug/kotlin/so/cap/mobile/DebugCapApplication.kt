@@ -61,6 +61,7 @@ class DebugCapApplication :
             } ?: return
         try {
             services.vault.replace(session)
+            services.firstRun.setCompleted(true)
         } catch (_: IOException) {}
     }
 
