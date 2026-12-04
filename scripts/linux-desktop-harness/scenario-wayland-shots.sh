@@ -36,6 +36,12 @@ ok, value = ast.literal_eval(text) if text else (False, "")
 print(json.loads(value) if ok and value else "")'
 }
 
+# GNOME: the window whose surface takes the pointer at x, y (the Shell's own
+# pick, which honours input regions), or "none".
+picked_at() {
+  shell_json "(a => { const hit = a; for (; a; a = a.get_parent()) if (a.get_meta_window) return (a.get_meta_window().get_title() ?? 'untitled') + ' / ' + a.get_meta_window().get_wm_class(); return hit ? 'shell ' + hit.constructor.name : 'none'; })(global.stage.get_actor_at_pos(1, $1, $2))"
+}
+
 # KWin: a script that prints JSON, read back from the compositor's log.
 kwin_json() {
   local script=$HOME/probe-$RANDOM.js marker=capprobe$RANDOM id

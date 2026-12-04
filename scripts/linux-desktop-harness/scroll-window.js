@@ -29,6 +29,9 @@ app.connect("activate", () => {
 		hscrollbar_policy: Gtk.PolicyType.NEVER,
 	});
 	scrolled.set_child(area);
+	scrolled.get_vadjustment().connect("value-changed", (adjustment) => {
+		print(`scroll window scrolled to ${Math.round(adjustment.get_value())}`);
+	});
 	window.set_child(scrolled);
 	window.present();
 });

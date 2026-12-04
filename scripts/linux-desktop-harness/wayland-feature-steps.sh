@@ -198,7 +198,7 @@ if want magnifier && [[ $kde == no ]]; then
 fi
 
 if want timer && [[ $kde == no ]]; then
-  capture_settings '{"freezeScreen": true, "showMagnifier": false, "selfTimerSeconds": 3}'
+  capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 3}'
   # Control: with nothing over it, the harness click reaches the window.
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-control.log" 2>&1 &
   target=$!
@@ -228,15 +228,15 @@ if want timer && [[ $kde == no ]]; then
   if wait_log "overlays opened" 30; then
     sleep 1.5
     pointer "drag $((tx - 20)) $((ty - 20)) $((tx + tw + 20)) $((ty + th + 20))"
-    sleep 1
-    # During the countdown: a click on the window under Cap's overlay, left
-    # of Cap's own main window.
+    sleep 0.3
+    reference "$out/shots/timer-countdown.png"
+    note "timer pick at the click: $(picked_at $((tx + 60)) $((ty + th / 2)))"
+    # During the countdown: a click on the window under Cap's overlay.
     note "timer first click at $(date -u +%H:%M:%S.%N)"
     pointer "click-at $((tx + 60)) $((ty + th / 2))"
     sleep 0.5
     note "timer second click at $(date -u +%H:%M:%S.%N)"
     pointer "click-at $((tx + 60)) $((ty + th / 2 + 20))"
-    reference "$out/shots/timer-countdown.png"
     result timer_fired "$(wait_log "self-timer fired" 15 && echo yes || echo no)"
     if wait_log "screenshot captured" 20; then
       cp "$(captured_png)" "$out/shots/timer.png"
@@ -306,8 +306,9 @@ PY
   launch scroll CAP_GPUI_AUTO_SCROLLING="$((wx + 20)),$((wy + 80)),$((ww - 40)),400,done=30"
   if wait_log "scrolling capture region chosen" 40; then
     sleep 3
-    reference "$out/shots/scroll-running.png"
+    note "scroll pick at the wheel: $(picked_at $((wx + ww / 2)) $((wy + 280)))"
     pointer "scroll $((wx + ww / 2)) $((wy + 280)) 40 450" 30
+    result scroll_window_moved "$(grep -a 'scrolled to' "$out/scroll-window.log" | tail -1 | awk '{print $3}')"
     if wait_log "screenshot captured\|screenshot saved" 60; then
       sleep 1
       stitched=$(captured_png)
