@@ -52,7 +52,6 @@ pub const SUPPORTED: bool = cfg!(any(
     target_os = "linux"
 ));
 
-/// Whether pins work in this session. Where not, the entry points are hidden.
 pub fn available() -> bool {
     SUPPORTED
 }
@@ -737,8 +736,14 @@ fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App
     {
         handle
             .update(cx, |_, window, _| {
-                if let Err(error) = platform::set_x11_window_visible(window, visible) {
-                    tracing::debug!(%error, "pin could not be shown or hidden");
+                // Wayland: the surface is unmapped, and mapped again to show.
+                let changed = if window.wayland_surface().is_some() {
+                    window.set_retained_visibility(visible).map(|_| ())
+                } else {
+                    platform::set_x11_window_visible(window, visible)
+                };
+                if let Err(error) = changed {
+                    tracing::info!(%error, "pin could not be shown or hidden");
                 }
             })
             .ok();
@@ -931,7 +936,6 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
     finish_open(id, handle, png, zoom, cx);
 }
 
-/// Registers an opened pin and gives its window the panel behaviour.
 fn finish_open(
     id: u64,
     handle: WindowHandle<PinView>,
@@ -1401,6 +1405,9 @@ pub struct PinView {
     dim_armed: bool,
     /// What the native window was last told about click-through.
     click_through: bool,
+    /// Wayland: the size a locked pin's button-only input region was made for.
+    #[cfg(target_os = "linux")]
+    wayland_lock_size: Option<(f32, f32)>,
     lock_poll: Option<Task<()>>,
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
@@ -1489,6 +1496,8 @@ impl PinView {
             locked_hover: false,
             dim_armed: false,
             click_through: false,
+            #[cfg(target_os = "linux")]
+            wayland_lock_size: None,
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
@@ -2002,6 +2011,11 @@ impl PinView {
         if !self.locked {
             return false;
         }
+        #[cfg(target_os = "linux")]
+        if window.wayland_surface().is_some() {
+            self.poll_locked_wayland(window, cx);
+            return true;
+        }
         let Some(pointer) = global_pointer(window) else {
             return true;
         };
@@ -2025,7 +2039,55 @@ impl PinView {
         true
     }
 
+    /// Wayland tells a window nothing of a pointer outside its input region:
+    /// the locked pin takes input on its two buttons only, where it shows them
+    /// while the pointer is on one; every other click goes through it.
+    #[cfg(target_os = "linux")]
+    fn poll_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = window.bounds();
+        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if self.wayland_lock_size != Some(size) {
+            self.wayland_lock_size = Some(size);
+            self.click_through = true;
+            let buttons = controls_fit(size).buttons.then(|| {
+                let square = gpui::size(px(BUTTON_HIT), px(BUTTON_HIT));
+                [
+                    gpui::Bounds {
+                        origin: gpui::point(px(BUTTON_HIT_INSET), px(BUTTON_HIT_INSET)),
+                        size: square,
+                    },
+                    gpui::Bounds {
+                        origin: gpui::point(
+                            px(size.0 - BUTTON_HIT_INSET - BUTTON_HIT),
+                            px(BUTTON_HIT_INSET),
+                        ),
+                        size: square,
+                    },
+                ]
+            });
+            match buttons {
+                Some(buttons) => window.set_input_region(Some(&buttons[..])),
+                None => {
+                    crate::linux_input::set_click_through(window, true);
+                }
+            }
+        }
+        let inside = window.is_window_hovered();
+        if inside != self.locked_hover {
+            self.locked_hover = inside;
+            if !inside {
+                self.dim_armed = true;
+            }
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+    }
+
     fn apply_click_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if !through {
+            self.wayland_lock_size = None;
+        }
         if self.click_through == through {
             return;
         }
@@ -2239,7 +2301,6 @@ impl PinView {
         true
     }
 
-    /// A pin moving itself (X11), which keeps the drag's pointer listeners.
     fn moving_itself(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
