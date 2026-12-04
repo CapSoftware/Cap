@@ -32,6 +32,7 @@ class StudioEditorModel(
         BACKGROUND,
         CAMERA,
         ZOOM,
+        FRAME,
     }
 
     sealed interface ZoomAnalysis {
@@ -195,6 +196,11 @@ class StudioEditorModel(
     fun keepZoom() {
         val index = selectedZoom ?: return
         change(project.keepingZoom(index))
+    }
+
+    fun keepAllZooms() {
+        if (project.zoomSegments.none { it.suggested }) return
+        change(project.copy(zoomSegments = project.zoomSegments.map { it.copy(suggested = false) }))
     }
 
     fun deleteZoom() {
