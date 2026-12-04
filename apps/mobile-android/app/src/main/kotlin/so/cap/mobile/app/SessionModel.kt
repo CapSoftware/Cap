@@ -286,7 +286,7 @@ class SessionModel(
                         if (restricted) {
                             toasts.show(
                                 "Only your organization's emails can view",
-                                R.drawable.ic_group,
+                                R.drawable.ic_domain,
                             )
                         } else if (updated.isPublic) {
                             toasts.show("Anyone with the link can view", R.drawable.ic_public)
