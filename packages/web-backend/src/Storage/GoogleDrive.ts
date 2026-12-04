@@ -166,7 +166,6 @@ export class GoogleDriveRequestError extends Error {
 	}
 }
 
-// Walks a thrown Effect failure (Exit, FiberFailure or Cause) down to the Drive response.
 export const isGoogleDriveStorageFull = (error: unknown) => {
 	const pending: unknown[] = [error];
 	const visited = new Set<unknown>();
@@ -990,8 +989,6 @@ const waitForReservedGoogleDriveObject = (
 		}),
 	);
 
-// Runs a create-or-wait again when the reservation it waited on vanished, so
-// one of the waiters becomes the creator and reports Drive's own error.
 const retryAbandonedReservation = <A, E, R>(
 	attempt: Effect.Effect<Option.Option<A>, E, R>,
 ) => {
