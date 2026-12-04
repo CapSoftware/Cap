@@ -17,6 +17,7 @@ import {
 	pickMobileSafeH264Level,
 	probeVideoSourceTraits,
 	processVideo,
+	processVideoVbvCap,
 	requireVideoSourceTraits,
 	sourceHasAudio,
 } from "../../lib/media-video";
@@ -757,6 +758,30 @@ describe("process video args", () => {
 			"-an",
 			...outputTail.slice(2),
 		]);
+	});
+});
+
+describe("process video bitrate caps", () => {
+	test("caps each output at the tier its short side is nearest to", () => {
+		expect(processVideoVbvCap(2160)).toEqual({
+			maxrate: "14000k",
+			bufsize: "28000k",
+		});
+		expect(processVideoVbvCap(1080).maxrate).toBe("4500k");
+		expect(processVideoVbvCap(1050).maxrate).toBe("4500k");
+		expect(processVideoVbvCap(720).maxrate).toBe("2500k");
+		expect(processVideoVbvCap(480).maxrate).toBe("1200k");
+		expect(processVideoVbvCap(240).maxrate).toBe("700k");
+	});
+
+	test("caps a portrait output by its short side", () => {
+		const args = buildProcessVideoArgs(
+			processArgs(metadata(1080, 1920, "h264"), {
+				opts: { ...opts, maxWidth: 1920, maxHeight: 1920 },
+			}),
+		);
+		expect(args[args.indexOf("-maxrate") + 1]).toBe("4500k");
+		expect(args[args.indexOf("-g") + 1]).toBe("60");
 	});
 });
 

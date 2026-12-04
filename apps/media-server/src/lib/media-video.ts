@@ -2198,30 +2198,43 @@ export interface ProcessVideoArgsInput {
 }
 
 const PROCESS_VIDEO_VBV_TIERS = [
-	{ minShortSide: 2160, maxBitrateKbps: 14_000 },
-	{ minShortSide: 1440, maxBitrateKbps: 8_000 },
-	{ minShortSide: 1080, maxBitrateKbps: 4_500 },
-	{ minShortSide: 720, maxBitrateKbps: 2_500 },
-	{ minShortSide: 480, maxBitrateKbps: 1_200 },
-	{ minShortSide: 0, maxBitrateKbps: 700 },
+	{ shortSide: 2160, maxBitrateKbps: 14_000 },
+	{ shortSide: 1440, maxBitrateKbps: 8_000 },
+	{ shortSide: 1080, maxBitrateKbps: 4_500 },
+	{ shortSide: 720, maxBitrateKbps: 2_500 },
+	{ shortSide: 480, maxBitrateKbps: 1_200 },
+	{ shortSide: 360, maxBitrateKbps: 700 },
 ] as const;
 
-export function processVideoVbvCap(targetHeight: number): {
+// An output takes the cap of the tier it is nearest to (geometric midpoints,
+// as the HLS ladder picks its top rung), so a 1050-line crop is not held to
+// a 720p bitrate.
+export function processVideoVbvCap(shortSide: number): {
 	maxrate: string;
 	bufsize: string;
 } {
-	const tier =
-		PROCESS_VIDEO_VBV_TIERS.find(
-			(candidate) => targetHeight >= candidate.minShortSide,
-		) ?? PROCESS_VIDEO_VBV_TIERS[PROCESS_VIDEO_VBV_TIERS.length - 1];
-	const maxBitrateKbps = tier?.maxBitrateKbps ?? 700;
+	let maxBitrateKbps: number = PROCESS_VIDEO_VBV_TIERS[5].maxBitrateKbps;
+	for (let index = 0; index < PROCESS_VIDEO_VBV_TIERS.length - 1; index++) {
+		const upper = PROCESS_VIDEO_VBV_TIERS[index];
+		const lower = PROCESS_VIDEO_VBV_TIERS[index + 1];
+		if (
+			upper &&
+			lower &&
+			shortSide >= Math.sqrt(upper.shortSide * lower.shortSide)
+		) {
+			maxBitrateKbps = upper.maxBitrateKbps;
+			break;
+		}
+	}
 	return {
 		maxrate: `${maxBitrateKbps}k`,
 		bufsize: `${maxBitrateKbps * 2}k`,
 	};
 }
 
-function processVideoTargetHeight(input: ProcessVideoArgsInput): number {
+// Tiers follow the output's short side, as the HLS ladder's do, so a portrait
+// 1080x1920 output is capped like a landscape 1080p one.
+function processVideoTargetShortSide(input: ProcessVideoArgsInput): number {
 	const { opts } = input;
 	if (
 		input.sourceWidth !== undefined &&
@@ -2229,14 +2242,15 @@ function processVideoTargetHeight(input: ProcessVideoArgsInput): number {
 		input.sourceWidth > 0 &&
 		input.sourceHeight > 0
 	) {
-		return fitWithinEven(
+		const output = fitWithinEven(
 			input.sourceWidth,
 			input.sourceHeight,
 			opts.maxWidth,
 			opts.maxHeight,
-		).height;
+		);
+		return Math.min(output.width, output.height);
 	}
-	return opts.maxHeight;
+	return Math.min(opts.maxWidth, opts.maxHeight);
 }
 
 export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
@@ -2297,7 +2311,7 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 			`h264_metadata=level=${input.targetH264Level}`,
 		);
 	} else if (input.videoTranscode) {
-		const vbv = processVideoVbvCap(processVideoTargetHeight(input));
+		const vbv = processVideoVbvCap(processVideoTargetShortSide(input));
 		if (nvenc) {
 			ffmpegArgs.push(
 				...buildNvencEncodeArgs(nvenc.options, opts.crf, input.sourceFps),
