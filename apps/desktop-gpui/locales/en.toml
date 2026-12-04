@@ -4857,33 +4857,33 @@ label = "File name:"
 title = "Name screenshot"
 
 [capture_overlay.action]
-previous_area = "Capture Previous Area"
-self_timer = "Self-Timer"
+previous_area = "Same Area Again"
+self_timer = "Timer"
 
 [capture_overlay.crosshair]
-disabled = "Disabled"
-always = "Always enabled"
-hold_command = "When ⌘ Command is pressed"
-hold_windows = "When Win is pressed"
-hold_super = "When Super is pressed"
+disabled = "Off"
+always = "Always"
+hold_command = "While holding ⌘"
+hold_windows = "While holding Win"
+hold_super = "While holding Super"
 
 [capture_overlay.timer]
-hint_title = "Self-timer"
-hint_body = "Wait a few seconds after you select before the screenshot is taken."
+hint_title = "Timer"
+hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
 
 [capture_overlay.settings]
-capture_title = "Capture"
+capture_title = "Picker"
 crosshair_title = "Crosshair"
-timer_label = "Self-timer interval"
+timer_label = "Timer length"
 timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
-cursor_label = "Show cursor on screenshots"
-cursor_description = "This works in Fullscreen or Self-Timer modes only."
-freeze_label = "Freeze screen when taking a screenshot"
-freeze_description = "Useful for capturing hover states, menus, or dynamic content that changes or disappears while you select an area."
-coordinates_label = "Show coordinates"
-crosshair_label = "Crosshair mode"
-magnifier_label = "Show magnifier"
-magnifier_description = "To enable magnifier, you must enable crosshair mode first."
+cursor_label = "Include the pointer"
+cursor_description = "In display and timer screenshots."
+freeze_label = "Freeze the screen while you select"
+freeze_description = "Keeps menus and hover states still while you pick an area."
+coordinates_label = "Show position and size"
+crosshair_label = "Crosshair lines"
+magnifier_label = "Magnifier"
 
 [screenshot_card]
 annotate_tooltip = "Edit"
@@ -5012,35 +5012,42 @@ window_title = "Window screenshots"
 with_wallpaper = "With wallpaper"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Text"
 
 [text_capture.link]
-copy = "Copy to Clipboard"
-never = "Never open links"
-open = "Open Link in Browser"
-title = "Do you want to open this link?"
+copy = "Copy"
+open = "Open"
+title = "Found a link"
 
 [text_capture.settings]
-automatic_language = "Automatically detect language"
+ask_before_opening_links = "Ask before opening links"
+ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
+automatic_language = "Detect language"
 description = "How Capture Text reads a selection. Recognition runs on this device."
 detect_links = "Detect links"
 detect_links_description = "When the text is a single link, copy it as a link."
 keep_line_breaks = "Keep line breaks"
 keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
 language = "Language"
-title = "Text recognition"
+title = "Text from screen"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capture text with line breaks"
+with_line_breaks = "Copy text, keep lines"
 with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
 with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
-without_line_breaks = "Capture text without line breaks"
+without_line_breaks = "Copy text as paragraphs"
 without_line_breaks_effect = "copy the text in an area as joined paragraphs"
 without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
-failed = "Couldn't read the text"
-initializing = "Initializing text recognition. This may take up to a minute…"
+copied_link = "Copied a link"
+copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
+failed = "No text found there"
+initializing = "Getting text recognition ready. This happens after an install or macOS update."
+keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
+unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
 
 [pinned_screenshots]
 drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
@@ -5049,15 +5056,14 @@ error_save = "Cap couldn't save this screenshot."
 error_title = "Couldn't pin the screenshot"
 error_unreadable = "Cap couldn't open this image."
 zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
-tooltip_lock = "Lock and hide screenshot on mouse over"
-tooltip_unlock = "Unlock"
+tooltip_lock = "Click-through"
 
 [pinned_screenshots.menu]
 close = "Close"
-copy = "Copy to Clipboard"
+copy = "Copy"
 extract_text = "Extract text"
-lock = "Lock"
-open_annotation_tool = "Open Annotation Tool..."
+lock = "Click-Through"
+open_annotation_tool = "Edit"
 save = "Save As..."
 border = "Border"
 opacity = "Opacity"
@@ -5070,7 +5076,7 @@ border = "Border"
 description = "How screenshots you pin to the screen look."
 rounded_corners = "Rounded corners"
 shadow = "Shadow"
-title = "Pinned screenshots"
+title = "Pins"
 
 [pinned_screenshots.shortcuts]
 close_all = "Close all pins"
@@ -5408,3 +5414,14 @@ title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit"
+
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
+[capture_overlay.hints]
+keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }

@@ -432,6 +432,20 @@ fn hover_owner() -> Option<*mut AnyObject> {
     (owner != 0).then_some(owner as *mut AnyObject)
 }
 
+/// Keeps `child` (the hover bar) above `parent` and moving with it.
+pub fn attach_child(parent: &PinWindow, child: &PinWindow) {
+    const ABOVE: isize = 1;
+    unsafe {
+        let _: () = msg_send![&**parent, addChildWindow: &**child, ordered: ABOVE];
+    }
+}
+
+pub fn detach_child(parent: &PinWindow, child: &PinWindow) {
+    unsafe {
+        let _: () = msg_send![&**parent, removeChildWindow: &**child];
+    }
+}
+
 pub fn window_number(window: &PinWindow) -> isize {
     unsafe { msg_send![&**window, windowNumber] }
 }

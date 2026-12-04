@@ -4855,33 +4855,33 @@ label = "Nombre de archivo:"
 title = "Nombrar captura"
 
 [capture_overlay.action]
-previous_area = "Capturar área anterior"
+previous_area = "Misma área otra vez"
 self_timer = "Temporizador"
 
 [capture_overlay.crosshair]
-disabled = "Desactivada"
-always = "Siempre activado"
-hold_command = "Al pulsar ⌘ Comando"
-hold_windows = "Al pulsar Win"
-hold_super = "Al pulsar Super"
+disabled = "Desactivado"
+always = "Siempre"
+hold_command = "Mientras mantienes ⌘"
+hold_windows = "Mientras mantienes Win"
+hold_super = "Mientras mantienes Super"
 
 [capture_overlay.timer]
 hint_title = "Temporizador"
-hint_body = "Espera unos segundos después de seleccionar antes de tomar la captura."
+hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
+keys = "Espacio captura ya · Esc cancela"
 
 [capture_overlay.settings]
-capture_title = "Captura"
+capture_title = "Selector"
 crosshair_title = "Cruz"
-timer_label = "Intervalo del temporizador"
+timer_label = "Duración del temporizador"
 timer_value = "{seconds} segundos"
-cursor_label = "Mostrar el cursor en las capturas"
-cursor_description = "Solo funciona en los modos Pantalla completa y Temporizador."
-freeze_label = "Congelar la pantalla al hacer una captura"
-freeze_description = "Útil para capturar estados al pasar el ratón, menús o contenido dinámico que cambia o desaparece mientras seleccionas un área."
-coordinates_label = "Mostrar coordenadas"
-crosshair_label = "Modo de cruz"
-magnifier_label = "Mostrar lupa"
-magnifier_description = "Para activar la lupa, primero debes activar el modo de cruz."
+cursor_label = "Incluir el puntero"
+cursor_description = "En capturas de pantalla completa y con temporizador."
+freeze_label = "Congelar la pantalla mientras seleccionas"
+freeze_description = "Mantiene quietos los menús y los estados al pasar el ratón mientras eliges un área."
+coordinates_label = "Mostrar posición y tamaño"
+crosshair_label = "Líneas de cruz"
+magnifier_label = "Lupa"
 
 [screenshot_card]
 annotate_tooltip = "Editar"
@@ -5010,35 +5010,42 @@ window_title = "Capturas de ventanas"
 with_wallpaper = "Con fondo de pantalla"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "Texto"
 
 [text_capture.link]
-copy = "Copiar al portapapeles"
-never = "No abrir nunca los enlaces"
-open = "Abrir enlace en el navegador"
-title = "¿Quieres abrir este enlace?"
+copy = "Copiar"
+open = "Abrir"
+title = "Se encontró un enlace"
 
 [text_capture.settings]
-automatic_language = "Detectar el idioma automáticamente"
+ask_before_opening_links = "Preguntar antes de abrir enlaces"
+ask_before_opening_links_description = "Un enlace en un código QR ofrece Abrir y Copiar. Si está desactivado, el enlace se copia al instante."
+automatic_language = "Detectar idioma"
 description = "Cómo lee una selección «Capturar texto». El reconocimiento se hace en este dispositivo."
 detect_links = "Detectar enlaces"
 detect_links_description = "Si el texto es un único enlace, se copia como enlace."
 keep_line_breaks = "Mantener los saltos de línea"
 keep_line_breaks_description = "Copia cada línea tal como aparece. Si lo desactivas, las líneas se unen en párrafos."
 language = "Idioma"
-title = "Reconocimiento de texto"
+title = "Texto de la pantalla"
 
 [text_capture.shortcuts]
-with_line_breaks = "Capturar texto con saltos de línea"
+with_line_breaks = "Copiar texto, mantener líneas"
 with_line_breaks_effect = "copiar el texto de un área con sus saltos de línea"
 with_line_breaks_sentence = "Copiar el texto de un área con sus saltos de línea."
-without_line_breaks = "Capturar texto sin saltos de línea"
+without_line_breaks = "Copiar texto como párrafos"
 without_line_breaks_effect = "copiar el texto de un área en párrafos unidos"
 without_line_breaks_sentence = "Copiar el texto de un área en párrafos unidos."
 
 [text_capture.toast]
-failed = "No se pudo leer el texto"
-initializing = "Preparando el reconocimiento de texto. Puede tardar hasta un minuto…"
+copied_link = "Enlace copiado"
+copied_words = { one = "{count} palabra copiada", many = "{count} de palabras copiadas", other = "{count} palabras copiadas" }
+failed = "No se encontró texto ahí"
+initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
+keep_lines = "Mantener líneas"
+paragraphs = "Párrafos"
+undo = "Deshacer"
+unreadable = "No se pudo leer esa zona"
 
 [pinned_screenshots]
 drag_me = "Arrástrame"
@@ -5047,15 +5054,14 @@ error_save = "Cap no pudo guardar esta captura."
 error_title = "No se pudo fijar la captura"
 error_unreadable = "Cap no pudo abrir esta imagen."
 zoom_badge = "{percent} %"
-tooltip_lock = "Bloquear y ocultar la captura al pasar el ratón"
-tooltip_unlock = "Desbloquear"
+tooltip_lock = "Clic a través"
 
 [pinned_screenshots.menu]
 close = "Cerrar"
-copy = "Copiar al portapapeles"
+copy = "Copiar"
 extract_text = "Extraer texto"
-lock = "Bloquear"
-open_annotation_tool = "Abrir herramienta de anotación..."
+lock = "Clic a través"
+open_annotation_tool = "Editar"
 save = "Guardar como..."
 border = "Borde"
 opacity = "Opacidad"
@@ -5406,3 +5412,14 @@ title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar"
+
+[capture_overlay.picker]
+idle = "Arrastra para un área · haz clic en una ventana"
+
+[capture_overlay.hints]
+keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
+keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copia"
+hex_copied = "{hex} copiado"

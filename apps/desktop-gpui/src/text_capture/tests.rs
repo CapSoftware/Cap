@@ -546,29 +546,161 @@ fn vision_reads_rendered_text_from_an_image_file() {
 }
 
 #[test]
+fn words_are_counted_the_way_a_reader_counts_them() {
+    use super::format::word_count;
+    assert_eq!(word_count(""), 0);
+    assert_eq!(word_count("The quick brown fox."), 4);
+    assert_eq!(word_count("well-known  don't\n\n42 — https://cap.so"), 4);
+    assert_eq!(word_count("日本語のテキスト"), 8);
+    assert_eq!(word_count("中文 text"), 3);
+    assert_eq!(word_count("한국어 문장"), 2);
+}
+
+fn found(lines: Vec<TextLine>, keep_line_breaks: bool) -> super::Found {
+    super::Found {
+        recognized: Recognized {
+            lines,
+            codes: Vec::new(),
+        },
+        keep_line_breaks,
+        detect_links: true,
+    }
+}
+
+fn clipboard_text(cx: &mut gpui::TestAppContext) -> Option<String> {
+    cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[test]
+fn a_link_from_a_code_is_offered_unless_asking_is_off() {
+    let code = Clip::CodeLink("https://cap.so/download".into());
+    assert_eq!(offered_link(&code, false), Some("https://cap.so/download"));
+    assert_eq!(offered_link(&code, true), None);
+    let typed = Clip::Link("https://cap.so".into());
+    assert_eq!(offered_link(&typed, false), None);
+    assert_eq!(offered_link(&Clip::Text("cap.so".into()), false), None);
+}
+
+#[test]
+fn the_layout_switch_shows_only_when_the_layouts_differ() {
+    use super::toast::Copied;
+    let wrapped = Copied {
+        found: found(
+            vec![line("first line", 0., 0.), line("second line", 0., 1.)],
+            false,
+        ),
+        before: None,
+    };
+    assert!(wrapped.can_switch());
+    let single = Copied {
+        found: found(vec![line("one line only", 0., 0.)], false),
+        before: None,
+    };
+    assert!(!single.can_switch());
+}
+
+#[gpui::test]
+fn the_switch_recopies_the_text_and_undo_puts_back_the_clipboard(cx: &mut gpui::TestAppContext) {
+    use super::toast::{Copied, put_back, switch_layout};
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into())));
+    let before = cx.update(|cx| cx.read_from_clipboard());
+    let mut copied = Copied {
+        found: found(
+            vec![line("first line", 0., 0.), line("second line", 0., 1.)],
+            false,
+        ),
+        before,
+    };
+    cx.update(|cx| super::write_clip(&copied.found.clip().unwrap(), cx).unwrap());
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line second line")
+    );
+
+    cx.update(|cx| switch_layout(&mut copied, true, cx));
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line\nsecond line")
+    );
+    cx.update(|cx| switch_layout(&mut copied, false, cx));
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("first line second line")
+    );
+
+    cx.update(|cx| put_back(copied.before.clone(), cx));
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    cx.update(|cx| put_back(None, cx));
+    assert_eq!(clipboard_text(cx).unwrap_or_default(), "");
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(width), gpui::px(height)),
+    }
+}
+
+#[test]
+fn the_toast_sits_by_the_selection_and_stays_on_screen() {
+    use super::toast::place;
+    let screen = rect(0., 25., 1920., 1055.);
+    let pill = gpui::size(gpui::px(200.), gpui::px(40.));
+    let at = |selection| {
+        let point = place(selection, screen, pill);
+        (f32::from(point.x), f32::from(point.y))
+    };
+    // Centred under the selection.
+    assert_eq!(at(rect(500., 300., 400., 100.)), (600., 410.));
+    // No room below: above it.
+    assert_eq!(at(rect(500., 980., 400., 90.)), (600., 930.));
+    // Fills the screen: inside its bottom edge.
+    assert_eq!(at(rect(0., 25., 1920., 1055.)), (860., 1030.));
+    // Never past either side.
+    assert_eq!(at(rect(0., 300., 60., 40.)), (0., 350.));
+    assert_eq!(at(rect(1880., 300., 40., 40.)), (1720., 350.));
+    // Larger than the work area: pinned to its top-left, never a panic.
+    let huge = place(
+        rect(500., 300., 400., 100.),
+        screen,
+        gpui::size(gpui::px(3000.), gpui::px(2000.)),
+    );
+    assert_eq!((f32::from(huge.x), f32::from(huge.y)), (0., 25.));
+}
+
+#[test]
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
-        (t::overlay_pill(), "OCR"),
-        (t::link::title(), "Do you want to open this link?"),
-        (t::link::open(), "Open Link in Browser"),
-        (t::link::copy(), "Copy to Clipboard"),
-        (t::link::never(), "Never open links"),
-        (t::toast::failed(), "Couldn't read the text"),
+        (t::overlay_pill(), "Text"),
+        (t::link::title(), "Found a link"),
+        (t::link::open(), "Open"),
+        (t::link::copy(), "Copy"),
+        (t::toast::failed(), "No text found there"),
+        (t::toast::copied_link(), "Copied a link"),
+        (t::toast::unreadable(), "Couldn't read that area"),
+        (
+            t::settings::ask_before_opening_links(),
+            "Ask before opening links",
+        ),
+        (
+            t::settings::ask_before_opening_links_description(),
+            "A link in a QR code offers Open and Copy. When off, the link is copied right away.",
+        ),
+        (t::toast::paragraphs(), "Paragraphs"),
+        (t::toast::keep_lines(), "Keep lines"),
+        (t::toast::undo(), "Undo"),
         (
             t::toast::initializing(),
-            "Initializing text recognition. This may take up to a minute…",
+            "Getting text recognition ready. This happens after an install or macOS update.",
         ),
-        (t::settings::title(), "Text recognition"),
+        (t::settings::title(), "Text from screen"),
         (
             t::settings::description(),
             "How Capture Text reads a selection. Recognition runs on this device.",
         ),
         (t::settings::language(), "Language"),
-        (
-            t::settings::automatic_language(),
-            "Automatically detect language",
-        ),
+        (t::settings::automatic_language(), "Detect language"),
         (t::settings::keep_line_breaks(), "Keep line breaks"),
         (
             t::settings::keep_line_breaks_description(),
@@ -579,13 +711,10 @@ fn english_strings_read_as_written() {
             t::settings::detect_links_description(),
             "When the text is a single link, copy it as a link.",
         ),
-        (
-            t::shortcuts::with_line_breaks(),
-            "Capture text with line breaks",
-        ),
+        (t::shortcuts::with_line_breaks(), "Copy text, keep lines"),
         (
             t::shortcuts::without_line_breaks(),
-            "Capture text without line breaks",
+            "Copy text as paragraphs",
         ),
         (
             t::shortcuts::with_line_breaks_effect(),
@@ -606,6 +735,8 @@ fn english_strings_read_as_written() {
     ] {
         assert_eq!(actual, expected);
     }
+    assert_eq!(t::toast::copied_words(1), "Copied 1 word");
+    assert_eq!(t::toast::copied_words(42), "Copied 42 words");
 }
 
 #[cfg(target_os = "macos")]

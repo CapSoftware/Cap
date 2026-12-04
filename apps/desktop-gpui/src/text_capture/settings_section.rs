@@ -1,7 +1,7 @@
 use gpui::{Context, IntoElement as _};
 use serde_json::Value;
 
-use super::{DETECT_LINKS_KEY, KEEP_LINE_BREAKS_KEY, LANGUAGE_KEY, Settings};
+use super::{DETECT_LINKS_KEY, KEEP_LINE_BREAKS_KEY, LANGUAGE_KEY, NEVER_OPEN_LINKS_KEY, Settings};
 use crate::i18n::tr;
 use crate::settings_window::{MenuKind, SettingsWindow};
 use crate::ui;
@@ -15,6 +15,7 @@ impl SettingsWindow {
             return None;
         }
         let settings = Settings::load();
+        let ask_before_opening = !super::never_open_links();
         let language = match &settings.language {
             Some(code) => super::language_name(code),
             None => tr::text_capture::settings::automatic_language().to_string(),
@@ -69,7 +70,27 @@ impl SettingsWindow {
                             )
                             .into_any_element(),
                         ),
-                    ])
+                    ]
+                    .into_iter()
+                    .chain(super::READS_CODES.then(|| {
+                        self.setting_row(
+                            tr::text_capture::settings::ask_before_opening_links(),
+                            Some(tr::text_capture::settings::ask_before_opening_links_description()),
+                            self.toggle(
+                                "text-recognition-ask-before-opening",
+                                tr::text_capture::settings::ask_before_opening_links(),
+                                ask_before_opening,
+                                cx,
+                                |_, cx| {
+                                    let never = super::never_open_links();
+                                    super::save(NEVER_OPEN_LINKS_KEY, Value::Bool(!never));
+                                    cx.notify();
+                                },
+                            )
+                            .into_any_element(),
+                        )
+                    }))
+                    .collect())
                     .into_any_element(),
                 ],
             )
