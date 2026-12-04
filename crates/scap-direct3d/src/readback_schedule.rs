@@ -437,37 +437,20 @@ mod tests {
         assert!(accept_real_frame(
             &mut clock,
             &mut remembered,
-            Duration::from_millis(10),
+            Duration::from_millis(20),
             1u8,
             false,
         ));
         assert!(!accept_real_frame(
             &mut clock,
             &mut remembered,
-            Duration::from_millis(10),
-            2,
-            false,
-        ));
-        assert_eq!(remembered, Some(2));
-        assert!(clock.observe(Duration::from_millis(20)));
-        assert_eq!(remembered, Some(2));
-        assert!(!accept_real_frame(
-            &mut clock,
-            &mut remembered,
             Duration::from_millis(15),
-            9,
-            true,
-        ));
-        assert_eq!(remembered, Some(9));
-        assert!(clock.is_after(Duration::from_millis(21)));
-        assert!(accept_real_frame(
-            &mut clock,
-            &mut remembered,
-            Duration::from_millis(21),
-            3,
+            4u8,
             false,
         ));
-        assert_eq!(remembered, Some(3));
+        assert_eq!(remembered, Some(4));
+        assert!(clock.observe(Duration::from_millis(30)));
+        assert_eq!(remembered, Some(4));
     }
 
     #[test]

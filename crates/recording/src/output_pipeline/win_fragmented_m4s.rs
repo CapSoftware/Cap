@@ -19,7 +19,6 @@ use cap_enc_ffmpeg::segmented_stream::{
 use cap_media_info::{AudioInfo, Pixel, VideoInfo};
 use std::{
     cell::{Cell, RefCell},
-    error::Error,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -652,7 +651,8 @@ impl WindowsFragmentedM4SMuxer {
                         if let Err(e) =
                             super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                         {
-                            warn!("Failed to encode flushed frame: {e}");
+                            let discarded = readback.note_failed_final_submit();
+                            warn!(discarded, "Failed to encode flushed frame: {e}");
                         }
                         break;
                     }

@@ -16,7 +16,6 @@ use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::h264_packet::EncodePacketError;
 use cap_enc_ffmpeg::segmented_stream::{DiskSpaceCallback, SegmentCompletedEvent};
 use cap_media_info::{AudioInfo, VideoInfo};
-use std::error::Error;
 use std::{
     path::PathBuf,
     sync::{
@@ -394,6 +393,8 @@ impl WindowsOOPFragmentedM4SMuxer {
                         }
                     };
 
+                let tracker_finalized = std::cell::Cell::new(false);
+                let discarded_frames = readback.discarded_counter();
                 let encode_one =
                     |encoder: &mut cap_enc_ffmpeg::h264_packet::H264PacketEncoder,
                      subprocess: &mut RespawningMuxerSubprocess,
@@ -430,7 +431,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 Ok(())
                             }
                             Err(EncodePacketError::Converter(e)) => {
-                                warn!("Windows OOP encoder converter failure: {e}");
+                                let discarded =
+                                    discarded_frames.fetch_add(1, Ordering::Relaxed) + 1;
+                                warn!(discarded, "Windows OOP encoder converter failure: {e}");
                                 Ok(())
                             }
                             Err(EncodePacketError::RespawnExhausted { attempts }) => {
@@ -438,8 +441,11 @@ impl WindowsOOPFragmentedM4SMuxer {
                                     attempts,
                                     "Windows OOP subprocess respawn exhausted; aborting"
                                 );
-                                tracker.flush_pending_segments();
-                                tracker.finalize(normalized_ts);
+                                finalize_tracker_once(
+                                    tracker,
+                                    normalized_ts,
+                                    &tracker_finalized,
+                                );
                                 Err(SubprocessRespawnExhausted { attempts }.into())
                             }
                             Err(EncodePacketError::Encode(e)) => {
@@ -449,13 +455,18 @@ impl WindowsOOPFragmentedM4SMuxer {
                                         reason = %err_str,
                                         "Windows OOP subprocess crash propagated from encoder loop; aborting"
                                     );
-                                    tracker.flush_pending_segments();
-                                    tracker.finalize(normalized_ts);
+                                    finalize_tracker_once(
+                                        tracker,
+                                        normalized_ts,
+                                        &tracker_finalized,
+                                    );
                                     return Err(anyhow!(
                                         "Windows OOP subprocess crashed: {err_str}"
                                     ));
                                 }
-                                warn!("Windows OOP encoder ffmpeg error: {err_str}");
+                                let discarded =
+                                    discarded_frames.fetch_add(1, Ordering::Relaxed) + 1;
+                                warn!(discarded, "Windows OOP encoder ffmpeg error: {err_str}");
                                 Ok(())
                             }
                         }
@@ -487,13 +498,18 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                warn!("Failed to encode flushed frame: {e}");
+                                let discarded = readback.note_failed_final_submit();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
+                                if tracker_finalized.get() {
+                                    return Err(e);
+                                }
                             }
-                            tracker.flush_pending_segments();
-                            tracker.finalize(
+                            finalize_tracker_once(
+                                &mut tracker,
                                 last_timestamp
                                     .map(|t| normalize_timestamp(t, &mut first_timestamp))
                                     .unwrap_or(Duration::ZERO),
+                                &tracker_finalized,
                             );
                             break;
                         }
@@ -516,7 +532,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             {
                                 let discarded = readback.note_failed_final_submit();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
-                                if is_respawn_exhausted(&e) {
+                                if tracker_finalized.get() {
                                     return Err(e);
                                 }
                             }
@@ -532,6 +548,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                                             &mut submit,
                                         ) {
                                             warn!("Failed to encode drained frame: {e}");
+                                            if tracker_finalized.get() {
+                                                return Err(e);
+                                            }
                                             break;
                                         }
                                     }
@@ -550,6 +569,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                             {
                                 let discarded = readback.note_failed_final_submit();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
+                                if tracker_finalized.get() {
+                                    return Err(e);
+                                }
                             }
                             break;
                         }
@@ -587,8 +609,7 @@ impl WindowsOOPFragmentedM4SMuxer {
 
                 let subprocess_result = subprocess.finish();
 
-                tracker.flush_pending_segments();
-                tracker.finalize(final_ts);
+                finalize_tracker_once(&mut tracker, final_ts, &tracker_finalized);
 
                 let subprocess_report = match subprocess_result {
                     Ok(report) => Some(report),
@@ -640,6 +661,19 @@ impl WindowsOOPFragmentedM4SMuxer {
     }
 }
 
+fn finalize_tracker_once(
+    tracker: &mut FragmentManifestTracker,
+    timestamp: Duration,
+    finalized: &std::cell::Cell<bool>,
+) {
+    if finalized.get() {
+        return;
+    }
+    tracker.flush_pending_segments();
+    tracker.finalize(timestamp);
+    finalized.set(true);
+}
+
 #[derive(Debug)]
 struct SubprocessRespawnExhausted {
     attempts: u32,
@@ -656,14 +690,6 @@ impl std::fmt::Display for SubprocessRespawnExhausted {
 }
 
 impl std::error::Error for SubprocessRespawnExhausted {}
-
-fn is_respawn_exhausted(error: &anyhow::Error) -> bool {
-    error.chain().any(|source| {
-        source
-            .downcast_ref::<SubprocessRespawnExhausted>()
-            .is_some()
-    })
-}
 
 fn wire_codec_for(codec: &str) -> String {
     match codec {

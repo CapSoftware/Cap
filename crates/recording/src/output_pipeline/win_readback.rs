@@ -2,7 +2,13 @@ use super::win::reference_video_frame;
 use crate::screen_capture::ScreenFrame;
 use anyhow::{Context, anyhow};
 use scap_direct3d::{EmissionClock, OverlapQueue, Push, QueueCopy, accept_real_frame};
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tracing::warn;
 
 pub(super) struct DeliveredFrame {
@@ -36,7 +42,7 @@ pub(super) struct SoftwareFrameReadback {
     overlap: bool,
     duplicate_on_failure: bool,
     clock: EmissionClock,
-    discarded: u64,
+    discarded: Arc<AtomicU64>,
 }
 
 impl SoftwareFrameReadback {
@@ -47,8 +53,16 @@ impl SoftwareFrameReadback {
             overlap,
             duplicate_on_failure,
             clock: EmissionClock::new(),
-            discarded: 0,
+            discarded: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub(super) fn discarded_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.discarded)
+    }
+
+    fn count_discard(&self) -> u64 {
+        self.discarded.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(super) fn flush_for_pause(&mut self) -> ReadbackBatch {
@@ -61,15 +75,14 @@ impl SoftwareFrameReadback {
 
     pub(super) fn discard_pending(&mut self) -> Option<Duration> {
         let pending = self.pending.flush()?;
-        self.discarded += 1;
+        self.count_discard();
         let timestamp = pending.timestamp;
         drop(pending);
         Some(timestamp)
     }
 
     pub(super) fn note_failed_final_submit(&mut self) -> u64 {
-        self.discarded += 1;
-        self.discarded
+        self.count_discard()
     }
 
     pub(super) fn on_frame(&mut self, frame: ScreenFrame, timestamp: Duration) -> ReadbackBatch {
@@ -236,17 +249,17 @@ pub(super) fn submit_batch(
     };
     if result.is_err() {
         for dropped in frames {
-            readback.discarded += 1;
+            let discarded = readback.count_discard();
             warn!(
                 timestamp = ?dropped.timestamp,
-                discarded = readback.discarded,
+                discarded,
                 "discarded frame dropped after an earlier encode error"
             );
         }
         if let Some(timestamp) = readback.discard_pending() {
             warn!(
                 ?timestamp,
-                discarded = readback.discarded,
+                discarded = readback.discarded.load(Ordering::Relaxed),
                 "discarded overlapped frame after encoder error"
             );
         }
