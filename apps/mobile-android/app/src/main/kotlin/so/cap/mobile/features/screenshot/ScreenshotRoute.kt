@@ -24,7 +24,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,7 +36,6 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotProject
@@ -47,7 +45,6 @@ import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 
@@ -186,21 +183,12 @@ private fun ScreenshotSession(
                             }
                         },
                         onUpload = {
-                            val before = uploads.jobs.toSet()
-                            uploads.enqueue(uri, UploadSource.Files, null)
-                            val job = uploads.jobs.firstOrNull { it !in before }
-                            if (job != null) {
-                                scope.launch {
-                                    val outcome = snapshotFlow {
-                                        job.shareUrl to job.phase
-                                    }
-                                        .first { (link, phase) ->
-                                            !link.isNullOrBlank() || phase is UploadPhase.Failed
-                                        }
-                                    val link = outcome.first
-                                    if (!link.isNullOrBlank()) copyLink(context, link, toasts)
-                                }
-                            }
+                            uploads.enqueue(
+                                uri,
+                                UploadSource.Files,
+                                null,
+                                copyShareLink = true,
+                            )
                             toasts.show(
                                 resources.getString(R.string.screenshot_uploading),
                                 R.drawable.ic_arrow_upward,
@@ -257,15 +245,6 @@ private fun copy(context: Context, uri: Uri, toasts: ToastCenter) {
         )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         toasts.show(context.getString(R.string.screenshot_copied), R.drawable.ic_content_copy)
-    }
-}
-
-private fun copyLink(context: Context, link: String, toasts: ToastCenter) {
-    context
-        .getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.screenshot_title), link))
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.cap_link_copied), R.drawable.ic_link)
     }
 }
 
