@@ -12,7 +12,6 @@ use crate::capture_history::{self, HistoryItem, Kind};
 use crate::i18n::tr;
 use crate::screenshot_entry::{self, MENU_ALL, MENU_MORE, MENU_SCREENSHOT, ShotAction};
 
-/// How many captures Recent lists.
 pub const RECENT_COUNT: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +108,6 @@ fn shown(action: ShotAction, menu: &ShotMenu) -> Option<Entry> {
         .then(|| row(action, section_title(action, menu), menu))
 }
 
-/// A capture Recent lists, with its 32x32 thumbnail.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentCapture {
     pub item: HistoryItem,
@@ -152,7 +150,13 @@ pub fn open_recent(bundle: &Path, cx: &mut App) {
         .into_iter()
         .find(|recent| recent.item.bundle == bundle)
     {
-        Some(recent) => capture_history::restore(&recent.item, cx),
+        Some(recent) if capture_history::still_listed(&recent.item) => {
+            capture_history::restore(&recent.item, cx)
+        }
+        Some(_) => {
+            tracing::info!("menu Recent row left history; rescanning");
+            super::refresh_previous(cx);
+        }
         None => tracing::warn!("menu Recent row no longer in the list"),
     }
 }

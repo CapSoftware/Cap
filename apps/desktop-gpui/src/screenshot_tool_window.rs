@@ -344,7 +344,7 @@ impl ScreenshotToolWindow {
         action: &'static str,
         on_action: fn(&mut Self, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let theme = self.theme;
         let ticked = done == Some(true);
         let accent = Hsla::from(theme.blue_9);
@@ -418,14 +418,29 @@ impl ScreenshotToolWindow {
                     .into_any_element(),
                 None => div().into_any_element(),
             })
+            .into_any_element()
     }
 
     fn open_shortcuts_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         cx.open_url(screenshot_shortcuts::KEYBOARD_SETTINGS_URL);
     }
 
-    fn allow_screen(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        crate::permissions::request_permission(OSPermission::ScreenRecording);
+    /// The same choice onboarding makes: macOS's own prompt while it can still
+    /// grant access, otherwise System Settings with the guide (after a denial,
+    /// and always from macOS 27.3). The card's poll ticks the row once it lands.
+    fn allow_screen(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let permission = OSPermission::ScreenRecording;
+        let state = crate::permissions_ui::PermissionsState::initial();
+        match state.action(permission) {
+            Some(crate::permissions_ui::RowAction::Request) => {
+                crate::permissions::request_permission(permission)
+            }
+            Some(crate::permissions_ui::RowAction::OpenSettings) => {
+                crate::permissions::open_permission_settings(permission);
+                cx.defer(move |cx| crate::permission_guide::start(permission, cx));
+            }
+            None => {}
+        }
     }
 }
 
