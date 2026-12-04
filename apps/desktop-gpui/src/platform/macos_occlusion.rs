@@ -59,10 +59,33 @@ impl OcclusionShim {
             return 0;
         };
         let raw = unsafe { original(receiver, selector) };
+        if is_forced_visible(receiver) {
+            return raw | 0x2;
+        }
         reported_state(raw, ordered_out_windows_keep_raw_state(), || unsafe {
             is_visible(receiver)
         })
     }
+}
+
+/// Windows reported visible whatever AppKit says: a new screenshot editor
+/// drawing its first frames off every display, which AppKit calls occluded.
+static FORCED_VISIBLE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn set_forced_visible(window: *const AnyObject, forced: bool) {
+    let Ok(mut windows) = FORCED_VISIBLE.lock() else {
+        return;
+    };
+    windows.retain(|entry| *entry != window as usize);
+    if forced {
+        windows.push(window as usize);
+    }
+}
+
+fn is_forced_visible(window: *mut AnyObject) -> bool {
+    FORCED_VISIBLE
+        .lock()
+        .is_ok_and(|windows| windows.contains(&(window as usize)))
 }
 
 /// macOS 27 also reports the undocumented bit for ordered-out windows, so
