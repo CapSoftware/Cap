@@ -580,6 +580,16 @@ fn clipboard_text(cx: &mut gpui::TestAppContext) -> Option<String> {
 }
 
 #[test]
+fn a_link_from_a_code_is_offered_unless_asking_is_off() {
+    let code = Clip::CodeLink("https://cap.so/download".into());
+    assert_eq!(offered_link(&code, false), Some("https://cap.so/download"));
+    assert_eq!(offered_link(&code, true), None);
+    let typed = Clip::Link("https://cap.so".into());
+    assert_eq!(offered_link(&typed, false), None);
+    assert_eq!(offered_link(&Clip::Text("cap.so".into()), false), None);
+}
+
+#[test]
 fn the_layout_switch_shows_only_when_the_layouts_differ() {
     use super::toast::Copied;
     let wrapped = Copied {
@@ -668,9 +678,16 @@ fn english_strings_read_as_written() {
         (t::link::title(), "Found a link"),
         (t::link::open(), "Open"),
         (t::link::copy(), "Copy"),
-        (t::link::never(), "Never open links"),
         (t::toast::failed(), "No text found there"),
         (t::toast::copied_link(), "Copied a link"),
+        (
+            t::settings::ask_before_opening_links(),
+            "Ask before opening links",
+        ),
+        (
+            t::settings::ask_before_opening_links_description(),
+            "A link in a QR code offers Open and Copy. When off, the link is copied right away.",
+        ),
         (t::toast::paragraphs(), "Paragraphs"),
         (t::toast::keep_lines(), "Keep lines"),
         (t::toast::undo(), "Undo"),

@@ -4673,11 +4673,12 @@ overlay_pill = "Text"
 
 [text_capture.link]
 copy = "Copy"
-never = "Never open links"
 open = "Open"
 title = "Found a link"
 
 [text_capture.settings]
+ask_before_opening_links = "Ask before opening links"
+ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
 automatic_language = "Detect language"
 description = "How Capture Text reads a selection. Recognition runs on this device."
 detect_links = "Detect links"

@@ -4671,11 +4671,12 @@ overlay_pill = "文字"
 
 [text_capture.link]
 copy = "复制"
-never = "永不打开链接"
 open = "打开"
 title = "找到一个链接"
 
 [text_capture.settings]
+ask_before_opening_links = "打开链接前询问"
+ask_before_opening_links_description = "二维码中的链接会提供“打开”和“复制”。关闭后会直接复制链接。"
 automatic_language = "检测语言"
 description = "“提取文字”读取所选区域的方式。识别在此设备上完成。"
 detect_links = "检测链接"

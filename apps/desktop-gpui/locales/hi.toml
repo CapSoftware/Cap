@@ -4671,11 +4671,12 @@ overlay_pill = "टेक्स्ट"
 
 [text_capture.link]
 copy = "कॉपी करें"
-never = "लिंक कभी न खोलें"
 open = "खोलें"
 title = "एक लिंक मिला"
 
 [text_capture.settings]
+ask_before_opening_links = "लिंक खोलने से पहले पूछें"
+ask_before_opening_links_description = "QR कोड में मिले लिंक के लिए खोलें और कॉपी करें दिखते हैं। बंद होने पर लिंक तुरंत कॉपी हो जाता है।"
 automatic_language = "भाषा पहचानें"
 description = "टेक्स्ट कैप्चर करें किसी चुने हुए हिस्से को कैसे पढ़ता है। पहचान इसी डिवाइस पर होती है।"
 detect_links = "लिंक पहचानें"

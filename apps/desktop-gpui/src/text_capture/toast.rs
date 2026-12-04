@@ -1,7 +1,7 @@
 //! The bubble Copy Text from Screen answers with, next to the selection it
 //! read: what went on the clipboard (with a switch between paragraphs and
-//! kept lines, and Undo), that nothing was found there, or that recognition
-//! is getting ready.
+//! kept lines, and Undo), a link found in a code (Open, Copy), that nothing
+//! was found there, or that recognition is getting ready.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -32,6 +32,8 @@ const CONTROL_PAD_X: f32 = 8.;
 /// Inset of the switch's two options inside its track.
 const TRACK_PAD: f32 = 2.;
 const MAX_TEXT_WIDTH: f32 = 520.;
+/// A found link longer than this is cut short with an ellipsis.
+const MAX_LINK_WIDTH: f32 = 240.;
 /// Between the selection and the pill.
 const SELECTION_GAP: f32 = 10.;
 /// From the bottom of the work area, when there is no selection to sit by.
@@ -58,6 +60,10 @@ pub enum Kind {
     Copied(Copied),
     CopiedLink {
         before: Option<ClipboardItem>,
+    },
+    /// A link read from a code, not copied until the user picks Copy.
+    FoundLink {
+        link: String,
     },
 }
 
@@ -97,6 +103,7 @@ impl Kind {
             Self::NothingFound | Self::ClipboardFailed => Duration::from_millis(1800),
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
+            Self::FoundLink { .. } => Duration::from_secs(6),
         }
     }
 
@@ -107,6 +114,7 @@ impl Kind {
             Self::ClipboardFailed => tr::dialog::clipboard::unavailable().to_string(),
             Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
             Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
+            Self::FoundLink { .. } => tr::text_capture::link::title().to_string(),
         }
     }
 
@@ -117,12 +125,17 @@ impl Kind {
             }
             Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
             Self::Copied(_) => ("icons/check.svg", theme.blue_9.into()),
-            Self::CopiedLink { .. } => ("icons/link.svg", theme.blue_9.into()),
+            Self::CopiedLink { .. } | Self::FoundLink { .. } => {
+                ("icons/link.svg", theme.blue_9.into())
+            }
         }
     }
 
     fn interactive(&self) -> bool {
-        matches!(self, Self::Copied(_) | Self::CopiedLink { .. })
+        matches!(
+            self,
+            Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. }
+        )
     }
 
     fn before(&self) -> Option<Option<ClipboardItem>> {
@@ -236,14 +249,22 @@ fn pill_size(kind: &Kind, cx: &App) -> Size<Pixels> {
             + control_width(tr::text_capture::toast::paragraphs(), cx)
             + control_width(tr::text_capture::toast::keep_lines(), cx);
     }
-    if kind.interactive() {
+    if kind.before().is_some() {
         width += GAP + control_width(tr::text_capture::toast::undo(), cx);
+    }
+    if let Kind::FoundLink { link } = kind {
+        width += GAP
+            + text_width(link, CONTROL_FONT_SIZE, cx).min(MAX_LINK_WIDTH)
+            + GAP
+            + control_width(tr::text_capture::link::open(), cx)
+            + control_width(tr::text_capture::link::copy(), cx);
     }
     size(px(width), px(PILL_HEIGHT))
 }
 
 struct Toast {
     kind: Kind,
+    anchor: Option<Anchor>,
     generation: u64,
     theme: Theme,
     hovered: bool,
@@ -251,10 +272,17 @@ struct Toast {
 }
 
 impl Toast {
-    fn new(kind: Kind, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        kind: Kind,
+        anchor: Option<Anchor>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         crate::theme::bind_window(window, cx);
         let mut toast = Self {
             kind,
+            anchor,
             generation,
             theme: Theme::for_window(window, cx, false),
             hovered: false,
@@ -292,6 +320,32 @@ impl Toast {
         }
         let generation = self.generation;
         cx.defer(move |cx| close_generation(generation, cx));
+    }
+
+    fn open_link(&mut self, cx: &mut Context<Self>) {
+        if let Kind::FoundLink { link } = &self.kind {
+            tracing::info!("text capture link opened");
+            cx.open_url(link);
+        }
+        let generation = self.generation;
+        cx.defer(move |cx| close_generation(generation, cx));
+    }
+
+    /// Copies the found link, then says so in a bubble of its own size.
+    fn copy_link(&mut self, cx: &mut Context<Self>) {
+        let Kind::FoundLink { link } = &self.kind else {
+            return;
+        };
+        let before = cx.read_from_clipboard();
+        let kind = match super::write_clip(&super::Clip::CodeLink(link.clone()), cx) {
+            Ok(()) => Kind::CopiedLink { before },
+            Err(error) => {
+                tracing::error!("copying the found link failed: {error}");
+                Kind::ClipboardFailed
+            }
+        };
+        let anchor = self.anchor;
+        cx.defer(move |cx| show(kind, anchor, cx));
     }
 
     fn control(
@@ -346,10 +400,37 @@ impl Toast {
             )
     }
 
-    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn found_link(&self, link: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
-            .id("text-capture-undo")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(GAP))
+            .child(
+                div()
+                    .max_w(px(MAX_LINK_WIDTH))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(CONTROL_FONT_SIZE))
+                    .text_color(theme.gray_11)
+                    .child(link.to_string()),
+            )
+            .child(
+                self.button("text-capture-open-link", tr::text_capture::link::open())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_link(cx))),
+            )
+            .child(
+                self.button("text-capture-copy-link", tr::text_capture::link::copy())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx))),
+            )
+    }
+
+    fn button(&self, id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div()
+            .id(id)
             .flex_shrink_0()
             .h(px(CONTROL_HEIGHT))
             .px(px(CONTROL_PAD_X))
@@ -360,7 +441,11 @@ impl Toast {
             .text_size(px(CONTROL_FONT_SIZE))
             .text_color(theme.blue_9)
             .hover(|style| style.bg(theme.gray_3))
-            .child(tr::text_capture::toast::undo())
+            .child(label)
+    }
+
+    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.button("text-capture-undo", tr::text_capture::toast::undo())
             .on_click(cx.listener(|this, _, _, cx| this.undo(cx)))
     }
 }
@@ -373,7 +458,11 @@ impl Render for Toast {
             Kind::Copied(copied) if copied.can_switch() => Some(copied.found.keep_line_breaks),
             _ => None,
         };
-        let interactive = self.kind.interactive();
+        let undoable = self.kind.before().is_some();
+        let link = match &self.kind {
+            Kind::FoundLink { link } => Some(link.clone()),
+            _ => None,
+        };
         div()
             .size_full()
             .p(px(MARGIN))
@@ -421,7 +510,8 @@ impl Render for Toast {
                     .when_some(switch, |pill, keep| {
                         pill.child(self.layout_switch(keep, cx))
                     })
-                    .when(interactive, |pill| pill.child(self.undo_button(cx))),
+                    .when_some(link, |pill, link| pill.child(self.found_link(&link, cx)))
+                    .when(undoable, |pill| pill.child(self.undo_button(cx))),
             )
     }
 }
@@ -474,7 +564,7 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Toast::new(kind, generation, window, cx)),
+        move |window, cx| cx.new(|cx| Toast::new(kind, anchor, generation, window, cx)),
     );
     let handle = match opened {
         Ok(handle) => handle,
@@ -498,6 +588,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::ClipboardFailed => "clipboard failed",
         Kind::Copied(_) => "copied",
         Kind::CopiedLink { .. } => "copied link",
+        Kind::FoundLink { .. } => "found link",
     }
 }
 

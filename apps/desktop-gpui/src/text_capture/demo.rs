@@ -6,7 +6,6 @@
 //! `CAP_GPUI_TEXT_CAPTURE_DEMO_DELAY_MS` sets the wait before the first step.
 
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::App;
@@ -14,12 +13,6 @@ use gpui::App;
 use super::LineBreaks;
 use crate::app_windows;
 use crate::target_overlay::AreaRect;
-
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-pub(super) fn active() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
-}
 
 fn parse(spec: &str) -> Vec<(AreaRect, LineBreaks)> {
     spec.split(';')
@@ -44,7 +37,6 @@ pub fn drive_from_env(cx: &mut App) {
         tracing::error!(spec, "CAP_GPUI_TEXT_CAPTURE_DEMO: no areas");
         return;
     }
-    ACTIVE.store(true, Ordering::Relaxed);
     let out = std::env::var_os("CAP_GPUI_TEXT_CAPTURE_DEMO_OUT").map(std::path::PathBuf::from);
     let delay = std::env::var("CAP_GPUI_TEXT_CAPTURE_DEMO_DELAY_MS")
         .ok()
@@ -84,7 +76,6 @@ pub fn drive_from_env(cx: &mut App) {
                 let _ = writeln!(file, "{line}");
             }
         }
-        ACTIVE.store(false, Ordering::Relaxed);
         tracing::info!("text capture demo done");
     })
     .detach();
@@ -118,31 +109,4 @@ fn pasteboard_types() -> Vec<String> {
 #[cfg(not(target_os = "macos"))]
 fn pasteboard_types() -> Vec<String> {
     Vec::new()
-}
-
-/// The link prompt's modal loop blocks the demo, so in a demo it presses its
-/// own Copy to Clipboard after a beat, from inside that loop.
-#[cfg(target_os = "macos")]
-pub(super) unsafe fn press_copy_later(alert: &objc2::runtime::AnyObject) {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send, sel};
-    use objc2_foundation::NSString;
-
-    unsafe {
-        let buttons: *mut AnyObject = msg_send![alert, buttons];
-        let count: usize = msg_send![buttons, count];
-        if count < 2 {
-            return;
-        }
-        let copy: *mut AnyObject = msg_send![buttons, objectAtIndex: 1usize];
-        let mode = NSString::from_str("NSModalPanelRunLoopMode");
-        let modes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*mode];
-        let _: () = msg_send![
-            copy,
-            performSelector: sel!(performClick:),
-            withObject: std::ptr::null_mut::<AnyObject>(),
-            afterDelay: 2.5f64,
-            inModes: modes
-        ];
-    }
 }
