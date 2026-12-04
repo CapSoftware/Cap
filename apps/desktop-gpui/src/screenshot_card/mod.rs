@@ -666,7 +666,7 @@ pub fn close_all(cx: &mut App) {
 /// sharing type none, Windows display affinity), the cards never appear in
 /// one: a screenshot taken with cards up neither hides them nor waits for
 /// them to go, and a recording never shows them.
-const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+const ALWAYS_EXCLUDED: bool = false;
 
 /// Whether captures leave the cards out on their own, so a screenshot need
 /// not take them down first: every card window on screen has to report it

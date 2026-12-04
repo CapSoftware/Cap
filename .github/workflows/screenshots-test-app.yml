@@ -10,6 +10,7 @@ on:
       - shots064-probe/card-p14b
       - shots064-probe/card-p14d
       - shots064-probe/card-ownux
+      - shots064-probe/card-ownux-vis
   workflow_dispatch:
 
 concurrency:
