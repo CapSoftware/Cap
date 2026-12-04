@@ -584,6 +584,7 @@ fun MainShell(
                 capture = capture,
                 studioProjects = studioProjects,
                 screenshotProjects = screenshotProjects,
+                settings = settings,
                 onClose = leaveRecorder,
                 onOpenStudio = { id ->
                     recorderOpen = false

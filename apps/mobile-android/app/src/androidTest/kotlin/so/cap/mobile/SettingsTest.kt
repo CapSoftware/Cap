@@ -25,6 +25,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -193,13 +194,13 @@ class SettingsTest {
     }
 
     @Test
-    fun aFreeAccountShowsFreeAndKeepsUpgradeReachable() {
+    fun aFreeAccountShowsFreeWhileWebUpgradeIsDisabled() {
         launch(session = empty)
         tab("Settings").performClick()
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Free")).assertIsDisplayed()
-        compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
+        compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
     @Test
@@ -256,6 +257,21 @@ class SettingsTest {
         compose.onNode(hasText("Delete your Cap account?")).assertDoesNotExist()
         field.assertIsNotFocused()
         assertFalse(relay.requests.any { "account-deletion" in it })
+    }
+
+    @Test
+    fun theCaptionsWiFiOnlySwitchControlsMobileDataDownloads() {
+        launch()
+        tab("Settings").performClick()
+
+        val wifiOnly = compose.onNode(hasContentDescription("Download on Wi-Fi only"))
+        wifiOnly.performScrollTo().assertIsOn()
+        wifiOnly.performClick()
+
+        await {
+            runBlocking { app.services.speechModels.preferences.mobileData.first() }
+        }
+        compose.onNode(hasContentDescription("Download on Wi-Fi only")).assertIsOff()
     }
 
     @Test

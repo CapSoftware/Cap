@@ -75,7 +75,15 @@ class CameraRecorder(
         renderer.setDisplayRotation(rotation)
         renderer.setViewfinder(viewfinder)
         this.renderer = renderer
-        return CameraCapture(context, renderer) { event -> main.post { handle(event) } }
+        val short = model.recordingQuality
+        val long = short * 16 / 9
+        return CameraCapture(
+                context,
+                renderer,
+                targetWidth = long,
+                targetHeight = short,
+                targetFrameRate = model.recordingFramesPerSecond,
+            ) { event -> main.post { handle(event) } }
             .also { camera = it }
     }
 
