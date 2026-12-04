@@ -309,7 +309,13 @@ class SessionModel(
         return scope.async(start = CoroutineStart.UNDISPATCHED) {
             writes.withLock {
                 try {
-                    val updated = api.updateSharing(id, isPublic, linkAccess)
+                    val updated =
+                        if (linkAccess != null && isPublic && !cap.isPublic) {
+                            api.updateSharing(id, isPublic)
+                            api.updateSharing(id, isPublic, linkAccess)
+                        } else {
+                            api.updateSharing(id, isPublic, linkAccess)
+                        }
                     if (!edits.visibilitySaved(cap.id, token, updated.isPublic)) {
                         return@withLock SharingResult.Superseded(edits.latestVisibility(cap.id))
                     }
@@ -328,7 +334,7 @@ class SessionModel(
                         if (restricted) {
                             toasts.show(
                                 "Only your organization's emails can view",
-                                R.drawable.ic_group,
+                                R.drawable.ic_domain,
                             )
                         } else if (updated.isPublic) {
                             toasts.show("Anyone with the link can view", R.drawable.ic_public)

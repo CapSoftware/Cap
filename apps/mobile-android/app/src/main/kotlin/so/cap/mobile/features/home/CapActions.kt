@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.DpOffset
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
@@ -106,6 +107,7 @@ fun CapPressable(
 ) {
     val actions = CapAction.available(cap, owned)
     val actionLabels = actions.map { stringResource(it.label) }
+    val visibility = stringResource(if (cap.isPublic) R.string.cap_public else R.string.cap_private)
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     var pressedAt by remember { mutableStateOf(Offset.Zero) }
@@ -141,6 +143,7 @@ fun CapPressable(
                     onClick = onClick,
                 )
                 .semantics {
+                    stateDescription = visibility
                     customActions =
                         actions.zip(actionLabels) { action, label ->
                             CustomAccessibilityAction(label) {
