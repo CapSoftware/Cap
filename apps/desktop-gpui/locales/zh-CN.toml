@@ -4855,33 +4855,33 @@ label = "文件名："
 title = "命名截图"
 
 [capture_overlay.action]
-previous_area = "截取上次区域"
-self_timer = "自拍定时"
+previous_area = "再次截取同一区域"
+self_timer = "定时"
 
 [capture_overlay.crosshair]
-disabled = "禁用"
-always = "始终启用"
-hold_command = "按下 ⌘ Command 时"
-hold_windows = "按下 Win 时"
-hold_super = "按下 Super 时"
+disabled = "关闭"
+always = "始终"
+hold_command = "按住 ⌘ 时"
+hold_windows = "按住 Win 时"
+hold_super = "按住 Super 时"
 
 [capture_overlay.timer]
-hint_title = "自拍定时"
-hint_body = "选择后等待几秒再截图。"
+hint_title = "定时"
+hint_body = "选择后，Cap 会等待几秒再截取。"
+keys = "空格键立即截取 · Esc 取消"
 
 [capture_overlay.settings]
-capture_title = "截取"
+capture_title = "选择器"
 crosshair_title = "十字线"
-timer_label = "定时间隔"
+timer_label = "定时时长"
 timer_value = "{seconds} 秒"
-cursor_label = "在截图中显示光标"
-cursor_description = "仅在全屏和定时模式下有效。"
-freeze_label = "截图时冻结屏幕"
-freeze_description = "适合截取悬停状态、菜单，或在你选择区域时会变化或消失的动态内容。"
-coordinates_label = "显示坐标"
-crosshair_label = "十字线模式"
-magnifier_label = "显示放大镜"
-magnifier_description = "要启用放大镜，必须先启用十字线模式。"
+cursor_label = "包含指针"
+cursor_description = "用于显示器截图和定时截图。"
+freeze_label = "选择时冻结屏幕"
+freeze_description = "在你选择区域时，让菜单和悬停状态保持不动。"
+coordinates_label = "显示位置和大小"
+crosshair_label = "十字线"
+magnifier_label = "放大镜"
 
 [screenshot_card]
 annotate_tooltip = "编辑"
@@ -5408,3 +5408,14 @@ title = "窗口"
 
 [screenshot_canvas.zoom]
 fit = "适合"
+
+[capture_overlay.picker]
+idle = "拖动选择区域 · 点击选择窗口"
+
+[capture_overlay.hints]
+keys_mac = "按住 ⌃ 复制 · ⇧ 不加背景 · 方向键微移 1 pt"
+keys = "按住 Ctrl 复制 · Shift 不加背景 · 方向键微移 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · 按 C 复制"
+hex_copied = "已复制 {hex}"

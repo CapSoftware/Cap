@@ -4855,33 +4855,33 @@ label = "Nombre de archivo:"
 title = "Nombrar captura"
 
 [capture_overlay.action]
-previous_area = "Capturar área anterior"
+previous_area = "Misma área otra vez"
 self_timer = "Temporizador"
 
 [capture_overlay.crosshair]
-disabled = "Desactivada"
-always = "Siempre activado"
-hold_command = "Al pulsar ⌘ Comando"
-hold_windows = "Al pulsar Win"
-hold_super = "Al pulsar Super"
+disabled = "Desactivado"
+always = "Siempre"
+hold_command = "Mientras mantienes ⌘"
+hold_windows = "Mientras mantienes Win"
+hold_super = "Mientras mantienes Super"
 
 [capture_overlay.timer]
 hint_title = "Temporizador"
-hint_body = "Espera unos segundos después de seleccionar antes de tomar la captura."
+hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
+keys = "Espacio captura ya · Esc cancela"
 
 [capture_overlay.settings]
-capture_title = "Captura"
+capture_title = "Selector"
 crosshair_title = "Cruz"
-timer_label = "Intervalo del temporizador"
+timer_label = "Duración del temporizador"
 timer_value = "{seconds} segundos"
-cursor_label = "Mostrar el cursor en las capturas"
-cursor_description = "Solo funciona en los modos Pantalla completa y Temporizador."
-freeze_label = "Congelar la pantalla al hacer una captura"
-freeze_description = "Útil para capturar estados al pasar el ratón, menús o contenido dinámico que cambia o desaparece mientras seleccionas un área."
-coordinates_label = "Mostrar coordenadas"
-crosshair_label = "Modo de cruz"
-magnifier_label = "Mostrar lupa"
-magnifier_description = "Para activar la lupa, primero debes activar el modo de cruz."
+cursor_label = "Incluir el puntero"
+cursor_description = "En capturas de pantalla completa y con temporizador."
+freeze_label = "Congelar la pantalla mientras seleccionas"
+freeze_description = "Mantiene quietos los menús y los estados al pasar el ratón mientras eliges un área."
+coordinates_label = "Mostrar posición y tamaño"
+crosshair_label = "Líneas de cruz"
+magnifier_label = "Lupa"
 
 [screenshot_card]
 annotate_tooltip = "Editar"
@@ -5408,3 +5408,14 @@ title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar"
+
+[capture_overlay.picker]
+idle = "Arrastra para un área · haz clic en una ventana"
+
+[capture_overlay.hints]
+keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
+keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copia"
+hex_copied = "{hex} copiado"

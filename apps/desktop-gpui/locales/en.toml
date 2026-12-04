@@ -4857,33 +4857,33 @@ label = "File name:"
 title = "Name screenshot"
 
 [capture_overlay.action]
-previous_area = "Capture Previous Area"
-self_timer = "Self-Timer"
+previous_area = "Same Area Again"
+self_timer = "Timer"
 
 [capture_overlay.crosshair]
-disabled = "Disabled"
-always = "Always enabled"
-hold_command = "When ⌘ Command is pressed"
-hold_windows = "When Win is pressed"
-hold_super = "When Super is pressed"
+disabled = "Off"
+always = "Always"
+hold_command = "While holding ⌘"
+hold_windows = "While holding Win"
+hold_super = "While holding Super"
 
 [capture_overlay.timer]
-hint_title = "Self-timer"
-hint_body = "Wait a few seconds after you select before the screenshot is taken."
+hint_title = "Timer"
+hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
 
 [capture_overlay.settings]
-capture_title = "Capture"
+capture_title = "Picker"
 crosshair_title = "Crosshair"
-timer_label = "Self-timer interval"
+timer_label = "Timer length"
 timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
-cursor_label = "Show cursor on screenshots"
-cursor_description = "This works in Fullscreen or Self-Timer modes only."
-freeze_label = "Freeze screen when taking a screenshot"
-freeze_description = "Useful for capturing hover states, menus, or dynamic content that changes or disappears while you select an area."
-coordinates_label = "Show coordinates"
-crosshair_label = "Crosshair mode"
-magnifier_label = "Show magnifier"
-magnifier_description = "To enable magnifier, you must enable crosshair mode first."
+cursor_label = "Include the pointer"
+cursor_description = "In display and timer screenshots."
+freeze_label = "Freeze the screen while you select"
+freeze_description = "Keeps menus and hover states still while you pick an area."
+coordinates_label = "Show position and size"
+crosshair_label = "Crosshair lines"
+magnifier_label = "Magnifier"
 
 [screenshot_card]
 annotate_tooltip = "Edit"
@@ -5410,3 +5410,14 @@ title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit"
+
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
+[capture_overlay.hints]
+keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }

@@ -4855,33 +4855,33 @@ label = "फ़ाइल नाम:"
 title = "स्क्रीनशॉट का नाम दें"
 
 [capture_overlay.action]
-previous_area = "पिछला क्षेत्र कैप्चर करें"
-self_timer = "सेल्फ़-टाइमर"
+previous_area = "वही क्षेत्र फिर से"
+self_timer = "टाइमर"
 
 [capture_overlay.crosshair]
 disabled = "बंद"
-always = "हमेशा चालू"
-hold_command = "⌘ Command दबाने पर"
-hold_windows = "Win दबाने पर"
-hold_super = "Super दबाने पर"
+always = "हमेशा"
+hold_command = "⌘ दबाए रखने पर"
+hold_windows = "Win दबाए रखने पर"
+hold_super = "Super दबाए रखने पर"
 
 [capture_overlay.timer]
-hint_title = "सेल्फ़-टाइमर"
-hint_body = "चुनने के बाद स्क्रीनशॉट से पहले कुछ सेकंड रुकें।"
+hint_title = "टाइमर"
+hint_body = "चुनें, और Cap कैप्चर करने से पहले कुछ सेकंड रुकता है।"
+keys = "Space अभी कैप्चर · Esc रद्द करें"
 
 [capture_overlay.settings]
-capture_title = "कैप्चर"
+capture_title = "पिकर"
 crosshair_title = "क्रॉसहेयर"
-timer_label = "सेल्फ़-टाइमर अंतराल"
+timer_label = "टाइमर की अवधि"
 timer_value = "{seconds} सेकंड"
-cursor_label = "स्क्रीनशॉट में कर्सर दिखाएँ"
-cursor_description = "यह केवल फ़ुलस्क्रीन या सेल्फ़-टाइमर मोड में काम करता है।"
-freeze_label = "स्क्रीनशॉट लेते समय स्क्रीन रोकें"
-freeze_description = "होवर स्थितियाँ, मेन्यू या ऐसी गतिशील सामग्री पकड़ने में उपयोगी, जो क्षेत्र चुनते समय बदल जाती है या गायब हो जाती है।"
-coordinates_label = "निर्देशांक दिखाएँ"
-crosshair_label = "क्रॉसहेयर मोड"
-magnifier_label = "मैग्निफ़ायर दिखाएँ"
-magnifier_description = "मैग्निफ़ायर चालू करने के लिए, आपको पहले क्रॉसहेयर मोड चालू करना होगा।"
+cursor_label = "पॉइंटर शामिल करें"
+cursor_description = "डिस्प्ले और टाइमर स्क्रीनशॉट में।"
+freeze_label = "चुनते समय स्क्रीन रोकें"
+freeze_description = "क्षेत्र चुनते समय मेन्यू और होवर स्थितियाँ स्थिर रखता है।"
+coordinates_label = "स्थिति और आकार दिखाएँ"
+crosshair_label = "क्रॉसहेयर रेखाएँ"
+magnifier_label = "मैग्निफ़ायर"
 
 [screenshot_card]
 annotate_tooltip = "एडिट करें"
@@ -5408,3 +5408,14 @@ title = "विंडो"
 
 [screenshot_canvas.zoom]
 fit = "फ़िट करें"
+
+[capture_overlay.picker]
+idle = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें"
+
+[capture_overlay.hints]
+keys_mac = "कॉपी के लिए ⌃ दबाए रखें · ⇧ बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+keys = "कॉपी के लिए Ctrl दबाए रखें · Shift बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C से कॉपी करें"
+hex_copied = "{hex} कॉपी हुआ"
