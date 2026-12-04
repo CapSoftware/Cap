@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -63,9 +64,12 @@ fun CapRow(
         modifier =
             modifier.fillMaxWidth().background(highlight).semantics { selected = isSelected },
     ) {
-        Box(Modifier.fillMaxWidth().height(80.dp)) {
+        Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 80.dp)) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = CapTheme.pageMargin),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(horizontal = CapTheme.pageMargin, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
