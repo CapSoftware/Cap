@@ -84,6 +84,10 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 
 /// How long a new editor stays hidden waiting for its first image.
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
+/// How long the reveal waits for the image frame's presented callback before
+/// showing the window anyway.
+#[cfg(target_os = "macos")]
+const PRESENT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// A new editor window stays transparent until its image has been drawn, so
 /// chrome and image appear in the same frame; the main window goes away in
@@ -97,8 +101,12 @@ pub(crate) fn hide_until_first_frame(
     let Some(native) = fade_handle(window) else {
         return false;
     };
+    // AppKit's open animation draws the window as it orders in, whatever its
+    // alpha, which showed the editor's skeleton and "Loading" frames.
+    native.no_open_animation();
     native.set(0.);
     view.canvas.revealed = false;
+    view.canvas.window_shown = false;
     cx.spawn_in(window, async move |this, cx| {
         cx.background_executor().timer(REVEAL_FALLBACK).await;
         this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
@@ -116,24 +124,56 @@ impl ScreenshotEditorWindow {
         let Some(native) = fade_handle(window) else {
             return;
         };
+        tracing::info!("screenshot editor revealed");
         // The main window hides and the editor shows in one run-loop turn, so
         // they change on screen together.
         crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
     }
 
-    /// Reveal on the frame after the first image (or an error) was painted.
+    /// The hidden window is on screen now: draw again, so the frame with the
+    /// image is drawn to a window the screen shows.
+    pub(crate) fn window_now_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.window_shown = true;
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Called while a frame is drawn. Once that frame has the first image (or
+    /// an error) and the window is on screen, reveal: on macOS when that very
+    /// frame has reached the screen (the drawable's presented callback), so
+    /// the window never shows an earlier frame; elsewhere on the next frame.
     pub(crate) fn reveal_after_first_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.revealed || self.canvas.reveal_scheduled {
+        if self.canvas.revealed || self.canvas.reveal_scheduled || !self.canvas.window_shown {
             return;
         }
         if self.frame.is_none() && self.error.is_none() {
             return;
         }
         self.canvas.reveal_scheduled = true;
-        let entity = cx.entity().downgrade();
-        window.on_next_frame(move |window, cx| {
-            entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
-        });
+        #[cfg(target_os = "macos")]
+        {
+            let (presented_tx, presented_rx) = tokio::sync::oneshot::channel::<()>();
+            window.on_next_present(move || {
+                let _ = presented_tx.send(());
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let timeout = cx.background_executor().timer(PRESENT_TIMEOUT);
+                if let futures_util::future::Either::Right(_) =
+                    futures_util::future::select(presented_rx, timeout).await
+                {
+                    tracing::warn!("no presented callback for the first image; revealing anyway");
+                }
+                this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let entity = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                entity.update(cx, |this, cx| this.reveal_window(window, cx)).ok();
+            });
+        }
     }
 
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,6 +322,15 @@ impl FadeHandle {
             let _: () = objc2::msg_send![&*self.0, setAlphaValue: alpha];
         }
     }
+
+    /// `NSWindowAnimationBehaviorNone`: the window orders in without the
+    /// system's open animation.
+    pub(crate) fn no_open_animation(&self) {
+        const NS_WINDOW_ANIMATION_BEHAVIOR_NONE: isize = 2;
+        unsafe {
+            let _: () = objc2::msg_send![&*self.0, setAnimationBehavior: NS_WINDOW_ANIMATION_BEHAVIOR_NONE];
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -295,6 +344,7 @@ pub(crate) struct FadeHandle;
 #[cfg(not(target_os = "macos"))]
 impl FadeHandle {
     pub(crate) fn set(&self, _alpha: f64) {}
+    pub(crate) fn no_open_animation(&self) {}
 }
 
 #[cfg(not(target_os = "macos"))]
