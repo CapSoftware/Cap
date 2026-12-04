@@ -4672,10 +4672,8 @@ delete = "削除"
 delete_preset = "プリセットを削除"
 delete_preset_detail = "この操作は取り消せません。"
 delete_preset_title = "「{name}」を削除しますか？"
-gradients = "グラデーション"
 inset = "インセット"
 none = "なし"
-plain_color = "単色"
 preset_default_name = "マイプリセット"
 preset_name_prompt = "プリセットの名前"
 presets = "プリセット…"
@@ -4683,7 +4681,6 @@ ratio = "比率"
 save_preset = "プリセットを更新"
 show_less = "表示を減らす"
 show_more = "さらに表示"
-wallpapers = "壁紙"
 
 [screenshot_canvas.bottom]
 copy = "コピー"
@@ -4691,10 +4688,6 @@ drag_me = "ドラッグ"
 pin = "ピン留め"
 share = "共有"
 upload = "リンクを取得"
-
-[screenshot_canvas.close]
-detail = "編集内容はどちらの場合も Cap ライブラリに残ります。"
-title = "閉じる前にスクリーンショットを保存しますか？"
 
 [screenshot_canvas.crop]
 crop = "切り取り"

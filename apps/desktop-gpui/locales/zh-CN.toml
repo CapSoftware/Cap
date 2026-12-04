@@ -4672,10 +4672,8 @@ delete = "删除"
 delete_preset = "删除预设"
 delete_preset_detail = "此操作无法撤销。"
 delete_preset_title = "删除“{name}”？"
-gradients = "渐变"
 inset = "内边距"
 none = "无"
-plain_color = "纯色"
 preset_default_name = "我的预设"
 preset_name_prompt = "为此预设命名"
 presets = "预设…"
@@ -4683,7 +4681,6 @@ ratio = "比例"
 save_preset = "更新预设"
 show_less = "收起"
 show_more = "展开更多"
-wallpapers = "壁纸"
 
 [screenshot_canvas.bottom]
 copy = "复制"
@@ -4691,10 +4688,6 @@ drag_me = "拖动"
 pin = "置顶"
 share = "共享"
 upload = "获取链接"
-
-[screenshot_canvas.close]
-detail = "无论如何，你的编辑都会保留在 Cap 资料库中。"
-title = "关闭前保存截图吗？"
 
 [screenshot_canvas.crop]
 crop = "裁剪"

@@ -983,7 +983,20 @@ impl ScreenshotEditorWindow {
 
     pub fn new(bundle: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let close_bundle = bundle.clone();
-        window.on_window_should_close(cx, move |_window, cx| {
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // Edits save as the window closes ([`Self::close_saving_edits`]).
+            let saves = close_view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).can_save_edits_now());
+            if saves && let Some(handle) = window.window_handle().downcast::<Self>() {
+                cx.defer(move |cx| {
+                    handle
+                        .update(cx, |view, window, cx| view.close_saving_edits(window, cx))
+                        .ok();
+                });
+                return false;
+            }
             let bundle = close_bundle.clone();
             cx.defer(move |cx| crate::app_windows::screenshot_editor_closed(&bundle, cx));
             true

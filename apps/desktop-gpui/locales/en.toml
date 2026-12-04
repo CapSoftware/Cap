@@ -4674,10 +4674,8 @@ delete = "Delete"
 delete_preset = "Delete preset"
 delete_preset_detail = "This can't be undone."
 delete_preset_title = { text = "Delete “{name}”?", context = "{name} is the name of a background preset." }
-gradients = "Gradients"
 inset = "Inset"
 none = "None"
-plain_color = "Plain color"
 preset_default_name = "My preset"
 preset_name_prompt = "Name this preset"
 presets = "Presets…"
@@ -4685,7 +4683,6 @@ ratio = "Ratio"
 save_preset = "Update Preset"
 show_less = "Show less"
 show_more = "Show more"
-wallpapers = "Wallpapers"
 
 [screenshot_canvas.bottom]
 copy = "Copy"
@@ -4693,10 +4690,6 @@ drag_me = "Drag"
 pin = "Pin"
 share = "Share"
 upload = "Get Link"
-
-[screenshot_canvas.close]
-detail = "Your edits stay in your Cap library either way."
-title = "Save the screenshot before closing?"
 
 [screenshot_canvas.crop]
 crop = "Crop"

@@ -4672,10 +4672,8 @@ delete = "Löschen"
 delete_preset = "Vorlage löschen"
 delete_preset_detail = "Das lässt sich nicht rückgängig machen."
 delete_preset_title = "„{name}“ löschen?"
-gradients = "Verläufe"
 inset = "Einzug"
 none = "Keiner"
-plain_color = "Einfarbig"
 preset_default_name = "Meine Vorlage"
 preset_name_prompt = "Vorlage benennen"
 presets = "Vorlagen…"
@@ -4683,7 +4681,6 @@ ratio = "Seitenverhältnis"
 save_preset = "Vorlage aktualisieren"
 show_less = "Weniger anzeigen"
 show_more = "Mehr anzeigen"
-wallpapers = "Hintergrundbilder"
 
 [screenshot_canvas.bottom]
 copy = "Kopieren"
@@ -4691,10 +4688,6 @@ drag_me = "Ziehen"
 pin = "Anheften"
 share = "Teilen"
 upload = "Link holen"
-
-[screenshot_canvas.close]
-detail = "Deine Änderungen bleiben in jedem Fall in deiner Cap-Bibliothek."
-title = "Bildschirmfoto vor dem Schließen sichern?"
 
 [screenshot_canvas.crop]
 crop = "Zuschneiden"

@@ -4672,10 +4672,8 @@ delete = "Eliminar"
 delete_preset = "Eliminar preajuste"
 delete_preset_detail = "No se puede deshacer."
 delete_preset_title = "¿Eliminar «{name}»?"
-gradients = "Degradados"
 inset = "Margen interior"
 none = "Ninguno"
-plain_color = "Color sólido"
 preset_default_name = "Mi preajuste"
 preset_name_prompt = "Pon nombre al preajuste"
 presets = "Preajustes…"
@@ -4683,7 +4681,6 @@ ratio = "Proporción"
 save_preset = "Actualizar preajuste"
 show_less = "Mostrar menos"
 show_more = "Mostrar más"
-wallpapers = "Fondos de pantalla"
 
 [screenshot_canvas.bottom]
 copy = "Copiar"
@@ -4691,10 +4688,6 @@ drag_me = "Arrastrar"
 pin = "Fijar"
 share = "Compartir"
 upload = "Obtener enlace"
-
-[screenshot_canvas.close]
-detail = "Tus cambios se quedan en tu biblioteca de Cap de todos modos."
-title = "¿Guardar la captura antes de cerrar?"
 
 [screenshot_canvas.crop]
 crop = "Recortar"

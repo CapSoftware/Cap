@@ -4672,10 +4672,8 @@ delete = "हटाएँ"
 delete_preset = "प्रीसेट हटाएँ"
 delete_preset_detail = "इसे पूर्ववत नहीं किया जा सकता।"
 delete_preset_title = "“{name}” हटाएँ?"
-gradients = "ग्रेडिएंट"
 inset = "इनसेट"
 none = "कोई नहीं"
-plain_color = "सादा रंग"
 preset_default_name = "मेरा प्रीसेट"
 preset_name_prompt = "इस प्रीसेट का नाम रखें"
 presets = "प्रीसेट…"
@@ -4683,7 +4681,6 @@ ratio = "अनुपात"
 save_preset = "प्रीसेट अपडेट करें"
 show_less = "कम दिखाएँ"
 show_more = "और दिखाएँ"
-wallpapers = "वॉलपेपर"
 
 [screenshot_canvas.bottom]
 copy = "कॉपी करें"
@@ -4691,10 +4688,6 @@ drag_me = "खींचें"
 pin = "पिन करें"
 share = "शेयर करें"
 upload = "लिंक पाएँ"
-
-[screenshot_canvas.close]
-detail = "आपके बदलाव हर हाल में आपकी Cap लाइब्रेरी में रहते हैं।"
-title = "बंद करने से पहले स्क्रीनशॉट सेव करें?"
 
 [screenshot_canvas.crop]
 crop = "क्रॉप करें"

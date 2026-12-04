@@ -4672,10 +4672,8 @@ delete = "Supprimer"
 delete_preset = "Supprimer le préréglage"
 delete_preset_detail = "Cette action est irréversible."
 delete_preset_title = "Supprimer « {name} » ?"
-gradients = "Dégradés"
 inset = "Marge intérieure"
 none = "Aucun"
-plain_color = "Couleur unie"
 preset_default_name = "Mon préréglage"
 preset_name_prompt = "Nommer ce préréglage"
 presets = "Préréglages…"
@@ -4683,7 +4681,6 @@ ratio = "Format"
 save_preset = "Mettre à jour le préréglage"
 show_less = "Afficher moins"
 show_more = "Afficher plus"
-wallpapers = "Fonds d'écran"
 
 [screenshot_canvas.bottom]
 copy = "Copier"
@@ -4691,10 +4688,6 @@ drag_me = "Glisser"
 pin = "Épingler"
 share = "Partager"
 upload = "Obtenir le lien"
-
-[screenshot_canvas.close]
-detail = "Vos modifications restent dans votre bibliothèque Cap dans tous les cas."
-title = "Enregistrer la capture avant de fermer ?"
 
 [screenshot_canvas.crop]
 crop = "Rogner"
