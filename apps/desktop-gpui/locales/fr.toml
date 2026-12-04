@@ -4666,11 +4666,11 @@ set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
 
 [all_in_one]
-tray = "All-In-One"
+tray = "Capture rapide"
 
 [all_in_one.mode]
 area = "Zone"
-fullscreen = "Plein écran"
+fullscreen = "Écran"
 record = "Enregistrer"
 scrolling = "Défilement"
 text_capture = "Texte"
@@ -4678,16 +4678,16 @@ timer = "Minuteur"
 window = "Fenêtre"
 
 [all_in_one.hint]
-area = "Capturer une zone"
-fullscreen = "Capturer le plein écran"
-toggle_fullscreen = "Basculer en plein écran"
+area = "Zone"
+fullscreen = "Écran entier"
+toggle_fullscreen = "Écran entier"
 with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
-record = "Enregistrer l'écran"
-scrolling = "Capture avec défilement"
-text_capture = "Capturer du texte"
-timer = "Retardateur"
-window = "Capturer une fenêtre"
+record = "Enregistrer"
+scrolling = "Capture d'écran défilante"
+text_capture = "Copier le texte"
+timer = "Minuteur"
+window = "Fenêtre"
 
 [all_in_one.ratio]
 freeform = "Libre"
@@ -4696,9 +4696,9 @@ title = "Format"
 
 [all_in_one.settings]
 description = "Un raccourci ouvre une sélection de zone avec tous les modes de capture à côté."
-effect = "sélectionner une zone avec tous les modes de capture à portée de main"
-remember = "Mémoriser la dernière sélection"
+effect = "choisir une zone, une fenêtre ou un écran, puis le capturer ou l'enregistrer"
+remember = "Partir de la dernière zone"
 remember_description = "Ouvrir avec la zone de la dernière fois déjà sélectionnée."
-sentence = "Sélectionner une zone avec tous les modes de capture à portée de main."
-shortcut = "All-In-One"
-title = "All-In-One"
+sentence = "Choisir une zone, une fenêtre ou un écran, puis le capturer ou l'enregistrer."
+shortcut = "Capture rapide"
+title = "Capture rapide"

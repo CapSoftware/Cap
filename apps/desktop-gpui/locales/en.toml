@@ -4668,11 +4668,11 @@ set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
 [all_in_one]
-tray = "All-In-One"
+tray = "Quick Capture"
 
 [all_in_one.mode]
 area = "Area"
-fullscreen = "Fullscreen"
+fullscreen = "Display"
 record = "Record"
 scrolling = "Scrolling"
 text_capture = "Text"
@@ -4680,16 +4680,16 @@ timer = "Timer"
 window = "Window"
 
 [all_in_one.hint]
-area = "Capture Area"
-fullscreen = "Capture Fullscreen"
-toggle_fullscreen = "Toggle fullscreen"
-with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Capture Area (A) or Capture Window (Space/W)." }
+area = "Area"
+fullscreen = "Whole display"
+toggle_fullscreen = "Whole display"
+with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
-record = "Record Screen"
-scrolling = "Scrolling Capture"
-text_capture = "Capture Text"
-timer = "Self-Timer"
-window = "Capture Window"
+record = "Record"
+scrolling = "Scrolling screenshot"
+text_capture = "Copy text"
+timer = "Timer"
+window = "Window"
 
 [all_in_one.ratio]
 freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
@@ -4698,9 +4698,9 @@ title = "Aspect ratio"
 
 [all_in_one.settings]
 description = "One shortcut opens an area selection with every capture mode next to it."
-effect = "select an area with every capture mode at hand"
-remember = "Remember last selection"
+effect = "pick an area, window or display, then screenshot or record it"
+remember = "Start from the last area"
 remember_description = "Open with last time's area already selected."
-sentence = "Select an area with every capture mode at hand."
-shortcut = "All-In-One"
-title = "All-In-One"
+sentence = "Pick an area, window or display, then screenshot or record it."
+shortcut = "Quick capture"
+title = "Quick Capture"

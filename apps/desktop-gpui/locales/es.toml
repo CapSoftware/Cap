@@ -4666,7 +4666,7 @@ set_up = "Configurar"
 shortcuts = "Atajos de teclado"
 
 [all_in_one]
-tray = "All-In-One"
+tray = "Captura rápida"
 
 [all_in_one.mode]
 area = "Área"
@@ -4678,16 +4678,16 @@ timer = "Temporizador"
 window = "Ventana"
 
 [all_in_one.hint]
-area = "Capturar área"
-fullscreen = "Capturar pantalla completa"
-toggle_fullscreen = "Alternar pantalla completa"
+area = "Área"
+fullscreen = "Pantalla completa"
+toggle_fullscreen = "Pantalla completa"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
-record = "Grabar pantalla"
+record = "Grabar"
 scrolling = "Captura con desplazamiento"
-text_capture = "Capturar texto"
+text_capture = "Copiar texto"
 timer = "Temporizador"
-window = "Capturar ventana"
+window = "Ventana"
 
 [all_in_one.ratio]
 freeform = "Libre"
@@ -4696,9 +4696,9 @@ title = "Relación de aspecto"
 
 [all_in_one.settings]
 description = "Un atajo abre una selección de área con todos los modos de captura al lado."
-effect = "seleccionar un área con todos los modos de captura a mano"
-remember = "Recordar la última selección"
+effect = "elegir un área, una ventana o una pantalla y luego capturarla o grabarla"
+remember = "Empezar desde la última área"
 remember_description = "Abrir con el área de la última vez ya seleccionada."
-sentence = "Seleccionar un área con todos los modos de captura a mano."
-shortcut = "All-In-One"
-title = "All-In-One"
+sentence = "Elegir un área, una ventana o una pantalla y luego capturarla o grabarla."
+shortcut = "Captura rápida"
+title = "Captura rápida"

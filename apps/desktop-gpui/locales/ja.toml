@@ -4666,11 +4666,11 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [all_in_one]
-tray = "All-In-One"
+tray = "クイックキャプチャ"
 
 [all_in_one.mode]
 area = "範囲"
-fullscreen = "全画面"
+fullscreen = "ディスプレイ"
 record = "録画"
 scrolling = "スクロール"
 text_capture = "テキスト"
@@ -4678,16 +4678,16 @@ timer = "タイマー"
 window = "ウィンドウ"
 
 [all_in_one.hint]
-area = "範囲をキャプチャ"
-fullscreen = "全画面をキャプチャ"
-toggle_fullscreen = "全画面の切り替え"
+area = "範囲"
+fullscreen = "ディスプレイ全体"
+toggle_fullscreen = "ディスプレイ全体"
 with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
-record = "画面を録画"
-scrolling = "スクロールキャプチャ"
-text_capture = "テキストをキャプチャ"
-timer = "セルフタイマー"
-window = "ウィンドウをキャプチャ"
+record = "録画"
+scrolling = "スクロールスクリーンショット"
+text_capture = "テキストをコピー"
+timer = "タイマー"
+window = "ウィンドウ"
 
 [all_in_one.ratio]
 freeform = "フリー"
@@ -4696,9 +4696,9 @@ title = "縦横比"
 
 [all_in_one.settings]
 description = "1つのショートカットで、すべてのキャプチャモードを備えた範囲選択を開きます。"
-effect = "すべてのキャプチャモードを使って範囲を選択できます"
-remember = "前回の選択を記憶"
+effect = "範囲、ウィンドウ、ディスプレイを選んでスクリーンショットまたは録画できます"
+remember = "前回の範囲から始める"
 remember_description = "前回の範囲を選択した状態で開きます。"
-sentence = "すべてのキャプチャモードを使って範囲を選択します。"
-shortcut = "All-In-One"
-title = "All-In-One"
+sentence = "範囲、ウィンドウ、ディスプレイを選んでスクリーンショットまたは録画します。"
+shortcut = "クイックキャプチャ"
+title = "クイックキャプチャ"

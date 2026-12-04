@@ -4666,11 +4666,11 @@ set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
 [all_in_one]
-tray = "All-In-One"
+tray = "Schnellaufnahme"
 
 [all_in_one.mode]
 area = "Bereich"
-fullscreen = "Vollbild"
+fullscreen = "Bildschirm"
 record = "Aufnahme"
 scrolling = "Scrollen"
 text_capture = "Text"
@@ -4678,16 +4678,16 @@ timer = "Timer"
 window = "Fenster"
 
 [all_in_one.hint]
-area = "Bereich erfassen"
-fullscreen = "Vollbild erfassen"
-toggle_fullscreen = "Vollbild umschalten"
+area = "Bereich"
+fullscreen = "Ganzer Bildschirm"
+toggle_fullscreen = "Ganzer Bildschirm"
 with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
-record = "Bildschirm aufnehmen"
-scrolling = "Scrollende Erfassung"
-text_capture = "Text erfassen"
-timer = "Selbstauslöser"
-window = "Fenster erfassen"
+record = "Aufnahme"
+scrolling = "Scrollendes Bildschirmfoto"
+text_capture = "Text kopieren"
+timer = "Timer"
+window = "Fenster"
 
 [all_in_one.ratio]
 freeform = "Frei"
@@ -4696,9 +4696,9 @@ title = "Seitenverhältnis"
 
 [all_in_one.settings]
 description = "Ein Tastenkürzel öffnet eine Bereichsauswahl mit allen Aufnahmemodi daneben."
-effect = "einen Bereich mit allen Aufnahmemodi zur Hand auszuwählen"
-remember = "Letzte Auswahl merken"
+effect = "einen Bereich, ein Fenster oder einen Bildschirm auszuwählen und als Bildschirmfoto oder Aufnahme festzuhalten"
+remember = "Mit dem letzten Bereich beginnen"
 remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
-sentence = "Bereich mit allen Aufnahmemodi zur Hand auswählen."
-shortcut = "All-In-One"
-title = "All-In-One"
+sentence = "Bereich, Fenster oder Bildschirm auswählen und als Bildschirmfoto oder Aufnahme festhalten."
+shortcut = "Schnellaufnahme"
+title = "Schnellaufnahme"

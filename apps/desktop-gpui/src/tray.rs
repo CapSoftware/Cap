@@ -2498,7 +2498,7 @@ mod tests {
         };
         let mut expected = vec!["Open Main Window", "-", mode_label, "-"];
         expected.extend([
-            "All-In-One",
+            "Quick Capture",
             "Record Display",
             "Record Window",
             "Record Area",
@@ -2542,7 +2542,7 @@ mod tests {
                 "-",
                 mode_label,
                 "-",
-                "All-In-One",
+                "Quick Capture",
                 "Screenshot Display",
                 "Screenshot Window",
             ]
