@@ -253,6 +253,7 @@
     <string name="settings_plan">Plan</string>
     <string name="settings_plan_free">Free</string>
     <string name="settings_plan_pro">Cap Pro</string>
+    <string name="settings_retry">Retry</string>
     <string name="settings_privacy">Privacy Policy</string>
     <string name="settings_save">Save</string>
     <string name="settings_sign_out">Sign out</string>

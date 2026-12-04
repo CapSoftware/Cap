@@ -70,7 +70,11 @@ class CapManagement(
                         }
                     is SharingResult.Refused ->
                         model.capUpdated {
-                            it.copy(isPublic = result.isPublic, linkAccess = cap.linkAccess)
+                            it.copy(
+                                isPublic = result.isPublic,
+                                linkAccess = result.linkAccess,
+                                linkRestricted = result.linkRestricted,
+                            )
                         }
                     is SharingResult.Superseded ->
                         result.isPublic?.let { isPublic ->
