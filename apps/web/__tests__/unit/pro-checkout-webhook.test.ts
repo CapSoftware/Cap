@@ -103,6 +103,8 @@ vi.mock("@/lib/sso/billing", () => ({
 }));
 vi.mock("@/lib/developer-credits", () => ({ addCreditsToAccount: vi.fn() }));
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
+const recovery = vi.hoisted(() => ({ recoverExpiredCheckout: vi.fn() }));
+vi.mock("@/lib/checkout/recovery", () => recovery);
 
 const mockStripe = {
 	webhooks: { constructEvent: vi.fn() },
@@ -603,5 +605,42 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			inviteQuota: 3,
 		});
 		expect(state.users[0]?.onboarding_completed_at).toBeInstanceOf(Date);
+	});
+
+	it("acknowledges expired checkouts after deciding on a recovery email", async () => {
+		recovery.recoverExpiredCheckout.mockResolvedValueOnce({
+			sent: false,
+			reason: "disabled",
+		});
+		const expired = {
+			id: "cs_test_expired",
+			mode: "subscription",
+			status: "expired",
+			metadata: { dubCustomerId: "user-1" },
+		};
+		mockStripe.webhooks.constructEvent.mockReturnValue({
+			type: "checkout.session.expired",
+			data: { object: expired },
+		});
+
+		const response = await POST(request());
+
+		expect(response.status).toBe(200);
+		expect(recovery.recoverExpiredCheckout).toHaveBeenCalledWith(expired);
+		expect(state.updates).toEqual([]);
+	});
+
+	it("lets Stripe retry an expired checkout when the recovery email fails", async () => {
+		recovery.recoverExpiredCheckout.mockRejectedValueOnce(
+			new Error("provider down"),
+		);
+		mockStripe.webhooks.constructEvent.mockReturnValue({
+			type: "checkout.session.expired",
+			data: { object: { id: "cs_test_expired" } },
+		});
+
+		const response = await POST(request());
+
+		expect(response.status).toBe(400);
 	});
 });
