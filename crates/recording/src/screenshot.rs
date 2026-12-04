@@ -1607,8 +1607,10 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
     Ok(image)
 }
 
+/// KWin answers in tens of milliseconds; a stall must leave a picker (which
+/// gives its whole grab 1.5 s) time for the portal.
 #[cfg(target_os = "linux")]
-const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(target_os = "linux")]
 fn is_kde_session() -> bool {
