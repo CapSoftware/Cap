@@ -308,17 +308,48 @@ fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
         else {
             return;
         };
-        // A recording's length decides the plan check, so it is read here
-        // (one media header) and the share starts at once, with no idle
-        // moment in which the card limit could drop the card.
+        // A recording's length decides the plan check. The card is marked
+        // busy (so the card limit keeps it) while the length is read in the
+        // background, then the share takes over.
         if kind == MediaKind::Recording
-            && let Some(entry) = overlay.entry_mut(id)
-            && entry.details.is_none()
+            && overlay
+                .entry(id)
+                .is_some_and(|entry| entry.details.is_none())
         {
-            entry.details = Some(Details {
-                duration_secs: recording_duration_secs(&path),
-                size_bytes: 0,
-            });
+            let first = Stage::Rendering {
+                rendered: 0,
+                total: 0,
+            };
+            if !overlay.begin(id, ActionKind::Share, first, cx) {
+                return;
+            }
+            let project = path.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { recording_duration_secs(&project) });
+            cx.spawn(async move |this, cx| {
+                let duration_secs = task.await;
+                this.update(cx, |overlay, cx| {
+                    let Some(entry) = overlay.entry_mut(id) else {
+                        return;
+                    };
+                    if entry.details.is_none() {
+                        entry.details = Some(Details {
+                            duration_secs,
+                            size_bytes: 0,
+                        });
+                    }
+                    // Unless it was cancelled meanwhile, hand over to the
+                    // share, which takes the busy state again.
+                    if matches!(entry.state, ActionState::Busy(ActionKind::Share, _)) {
+                        entry.state = ActionState::Idle;
+                        overlay.share(id, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
         }
         overlay.share(id, cx);
     });
