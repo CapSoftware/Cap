@@ -299,7 +299,7 @@ class LibraryTest {
 
         await { uploads.visibleJob?.phase is UploadPhase.Failed }
         compose.onNode(hasText("Upload failed")).assertIsDisplayed()
-        compose.onNode(hasText("This folder is empty")).assertIsDisplayed()
+        compose.onNode(hasText("No Caps yet.")).assertIsDisplayed()
         app.services.pendingUploads.removeAll()
         empty.delete()
     }
