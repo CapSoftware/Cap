@@ -237,7 +237,6 @@ export const RATE_LIMIT_IDS = {
 	COLLECTION_PASSWORD: "rl_collection_password",
 	/** Invite emails: organization batches per organization and per sender, and video viewer invites per owner. Suggested: 30 / 1h per key. */
 	ORGANIZATION_INVITE: "rl_organization_invite",
-	/** Workspace discovery join requests per requester and per workspace. */
 	WORKSPACE_JOIN_REQUEST: "rl_workspace_join_request",
 	CHECKOUT: "rl_checkout",
 	/** Password attempts per video or collection and viewer, keyed like PASSWORD_PER_RESOURCE. Suggested: 1 / 1h per key. */
