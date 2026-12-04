@@ -63,7 +63,13 @@ export async function readQueueHealth(
 		},
 		[heldErrors, heldErrors],
 	);
-	return queueHealth(rows[0] ?? {});
+	const row = rows[0];
+	return queueHealth({
+		totalJobs: row?.totalJobs,
+		overdueJobs: row?.overdueJobs,
+		failingJobs: row?.failingJobs,
+		identityConflicts: row?.identityConflicts,
+	});
 }
 
 export async function readLoopsHealth(): Promise<LoopsHealth> {
