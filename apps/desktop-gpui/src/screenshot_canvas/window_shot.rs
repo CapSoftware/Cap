@@ -39,9 +39,9 @@ pub fn adopt_bare_window(bundle: &Path, config: &mut ProjectConfiguration) -> bo
     })
 }
 
-/// The capture moves the metadata into place last, after the files it names,
-/// and opens the bundle only once all are on disk; a reader that still finds
-/// a named file missing waits this long for it.
+/// The capture hands the bundle on once the bare window and its placement are
+/// on disk; the wallpaper the placement names lands after it. A reader waits
+/// this long for a missing file, then uses the desktop picture as before.
 const SIDECAR_WAIT: Duration = Duration::from_secs(2);
 
 fn wait_for(path: &Path, deadline: Instant) -> bool {
@@ -289,6 +289,31 @@ mod tests {
             CanvasEdit::load(dir.path()).base.as_deref(),
             Some(BARE_WINDOW)
         );
+    }
+
+    #[test]
+    fn a_wallpaper_that_never_lands_falls_back_to_the_desktop_picture() {
+        let dir = bundle(
+            Some(
+                r#"{"background":"wallpaper","paddingPx":16,"shadow":true,"systemShadow":false,"windowX":20,"windowY":20,"wallpaperImage":"window-wallpaper.jpg"}"#,
+            ),
+            true,
+        );
+        let desktop = dir.path().join("desktop.jpg");
+        let mut config = ProjectConfiguration::default();
+        assert!(adopt_with(
+            dir.path(),
+            &mut config,
+            Duration::from_millis(50),
+            |_| Some(desktop.clone())
+        ));
+        let BackgroundSource::Image { path: Some(path) } = &config.background.source else {
+            panic!(
+                "expected the desktop picture, got {:?}",
+                config.background.source
+            );
+        };
+        assert_eq!(Path::new(path), desktop);
     }
 
     #[test]

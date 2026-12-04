@@ -437,10 +437,14 @@ async fn write_image_and_sidecar(
     });
     let png = bundle.join("original.png");
     write_png(png.clone(), image).await?;
-    if let Some(sidecar) = sidecar
-        && let Err(error) = sidecar.await
-    {
-        tracing::warn!("the bare window task died: {error}");
+    if let Some(sidecar) = sidecar {
+        match sidecar.await {
+            Ok(Some(wallpaper)) => {
+                tokio::task::spawn_blocking(move || wallpaper.write());
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!("the bare window task died: {error}"),
+        }
     }
     Ok(png)
 }
