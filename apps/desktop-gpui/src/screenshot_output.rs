@@ -262,6 +262,17 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 }
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
+    // The last Done edit is the capture as the user left it: what it blurs or
+    // pixelates lives only in that image, so it is the source when it exists.
+    if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {
+        return tokio::task::spawn_blocking(move || {
+            image::open(&edited)
+                .map(|image| image.to_rgba8())
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
     let config = ProjectConfiguration::load(&bundle).ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
@@ -535,10 +546,11 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
-    let plain = ProjectConfiguration::load(&bundle)
-        .ok()
-        .as_ref()
-        .is_none_or(is_unstyled)
+    let plain = crate::screenshot_canvas::output::edited_image(&bundle).is_none()
+        && ProjectConfiguration::load(&bundle)
+            .ok()
+            .as_ref()
+            .is_none_or(is_unstyled)
         && canvas_untouched(&bundle);
     let untouched = plain && leaves_pixels_alone(&settings, &info);
     // Unchanged from before these settings: the source image as it is.
@@ -681,6 +693,22 @@ pub fn migrate_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copy and Save read a capture through here: after Done, the edited
+    /// image is the source, so what it blurs or pixelates stays hidden.
+    #[tokio::test]
+    async fn an_edited_capture_copies_and_saves_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        let edited = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle).await.unwrap(), edited);
+    }
 
     #[test]
     fn srgb_pixels_are_not_converted_again() {
