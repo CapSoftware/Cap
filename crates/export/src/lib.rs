@@ -6,6 +6,7 @@ pub mod mov;
 pub mod mp4;
 pub mod preview;
 pub mod settings;
+pub mod still;
 pub mod tracks;
 
 use cap_editor::{ExportAudioPreparation, ExportAudioRenderer, SegmentMedia};
@@ -72,6 +73,7 @@ pub struct ExporterBuilder {
     output_path: Option<PathBuf>,
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
+    keep_playback_audio: bool,
 }
 
 impl ExporterBuilder {
@@ -87,6 +89,13 @@ impl ExporterBuilder {
 
     pub fn with_force_ffmpeg_decoder(mut self, force: bool) -> Self {
         self.force_ffmpeg_decoder = force;
+        self
+    }
+
+    /// Leaves the editor's playback audio loaded, for a render that never
+    /// reads audio, such as a single still frame.
+    pub fn keep_playback_audio(mut self) -> Self {
+        self.keep_playback_audio = true;
         self
     }
 
@@ -132,7 +141,9 @@ impl ExporterBuilder {
     ) -> Result<ExporterBase, ExporterBuildError> {
         type Error = ExporterBuildError;
 
-        cap_editor::release_playback_audio_caches();
+        if !self.keep_playback_audio {
+            cap_editor::release_playback_audio_caches();
+        }
         let mut project_config = self.load_project_config()?;
         if let Some(enhance) = self.screen_enhancement {
             project_config.screen_enhancement = if enhance {
@@ -605,6 +616,7 @@ impl ExporterBase {
             output_path: None,
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
+            keep_playback_audio: false,
         }
     }
 }
