@@ -89,14 +89,6 @@ impl Keep {
             Self::OneMonth => tr::settings::capture_history::keep_one_month(),
         }
     }
-
-    /// Settings names the off state "Disabled"; the band's menu says "Never".
-    pub fn settings_label(self) -> &'static str {
-        match self {
-            Self::Never => tr::settings::capture_history::keep_disabled(),
-            other => other.label(),
-        }
-    }
 }
 
 /// The help under Keep history, naming where the tray item lives.
@@ -108,7 +100,7 @@ pub fn settings_help() -> &'static str {
     }
 }
 
-/// Reset all warning dialogs: the remove confirm asks again.
+/// The settings reset for every "Don't ask again": the remove confirm asks again.
 pub fn reset_warning_dialogs() -> bool {
     set_skip_remove_confirm(false)
 }
@@ -3220,44 +3212,41 @@ mod tests {
             (tr::capture_history::all(), "All"),
             (tr::capture_history::screenshots(), "Screenshots"),
             (tr::capture_history::recordings(), "Recordings"),
-            (tr::capture_history::restore(), "Restore"),
-            (disabled_message(), "Capture History is disabled."),
-            (tr::capture_history::keep_history(), "Keep History"),
-            (tr::capture_history::clear_history(), "Clear History..."),
-            (tr::capture_history::clear_title(), "Clear capture history?"),
+            (tr::capture_history::restore(), "Bring Back"),
+            (
+                disabled_message(),
+                "Recent Captures is off. Turn it on in Settings.",
+            ),
+            (tr::capture_history::keep_history(), "Keep For"),
+            (tr::capture_history::clear_history(), "Clear Recent…"),
+            (tr::capture_history::clear_title(), "Clear recent captures?"),
             (
                 tr::capture_history::clear_body(),
                 "Your screenshots and recordings stay in your library.",
             ),
             (tr::capture_history::clear_all(), "Clear All"),
-            (
-                tr::capture_history::open_editor(),
-                "Open Annotation Tool...",
-            ),
-            (tr::capture_history::pin(), "Pin to the Screen"),
+            (tr::capture_history::open_editor(), "Edit"),
+            (tr::capture_history::pin(), "Pin"),
             (tr::capture_history::preview(), "Preview"),
             (tr::capture_history::space_key(), "Space"),
             (tr::capture_history::copy(), "Copy"),
-            (tr::capture_history::remove(), "Remove from History"),
+            (tr::capture_history::remove(), "Remove from Recent"),
             (
                 tr::capture_history::nothing_to_restore(),
-                "No files to restore...",
+                "Nothing yet. New captures show up here.",
             ),
             (
                 tr::capture_history::remove_body(),
                 "It stays in your library.",
             ),
             (tr::capture_history::remove_confirm(), "Remove"),
-            (
-                tr::capture_history::dont_ask(),
-                "Don't ask for confirmation",
-            ),
+            (tr::capture_history::dont_ask(), "Don't ask again"),
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
-            (tr::capture_history::tray_item(), "Capture History..."),
+            (tr::capture_history::tray_item(), "Recent Captures…"),
             (
                 tr::capture_history::shortcut_label(),
-                "Open capture history",
+                "Open recent captures",
             ),
             (
                 tr::capture_history::shortcut_effect(),
@@ -3267,32 +3256,30 @@ mod tests {
                 tr::capture_history::shortcut_sentence(),
                 "Open your recent screenshots and recordings.",
             ),
-            (tr::settings::capture_history::title(), "Capture history"),
-            (tr::settings::capture_history::keep_label(), "Keep history"),
+            (tr::settings::capture_history::title(), "Recent captures"),
+            (
+                tr::settings::capture_history::keep_label(),
+                "Keep captures for",
+            ),
             (
                 tr::settings::capture_history::keep_description(),
-                "You can restore old files with \"Capture History\" option from the menu bar.",
+                "Find them under Recent Captures in the menu bar.",
             ),
             (
                 tr::settings::capture_history::keep_description_tray(),
-                "You can restore old files with \"Capture History\" option from the tray icon.",
+                "Find them under Recent Captures in the tray menu.",
             ),
             (tr::settings::capture_history::other_title(), "Other"),
             (
                 tr::settings::capture_history::reset_warnings(),
-                "Reset all warning dialogs",
+                "Show every “Don't ask again” question again",
             ),
         ];
         for (translated, literal) in pairs {
             assert_eq!(translated, literal);
         }
-        assert_eq!(tr::capture_history::remove_title(), "Remove from history?");
+        assert_eq!(tr::capture_history::remove_title(), "Remove from Recent?");
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
-        assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
-        let settings: Vec<_> = Keep::ALL.iter().map(|keep| keep.settings_label()).collect();
-        assert_eq!(
-            settings,
-            ["Disabled", "1 day", "3 days", "1 week", "1 month"]
-        );
+        assert_eq!(labels, ["Off", "1 day", "3 days", "1 week", "1 month"]);
     }
 }

@@ -1805,7 +1805,7 @@ impl SettingsWindow {
                 let current = crate::capture_history::keep();
                 crate::capture_history::Keep::ALL
                     .iter()
-                    .map(|keep| ui::MenuItem::new(keep.settings_label(), *keep == current))
+                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
                     .collect()
             }
             MenuKind::AddWindow => self
@@ -5242,7 +5242,7 @@ impl SettingsWindow {
                         Some(crate::capture_history::settings_help()),
                         self.select(
                             "capture-history-keep",
-                            crate::capture_history::keep().settings_label(),
+                            crate::capture_history::keep().label(),
                             MenuKind::CaptureHistoryKeep,
                             cx,
                         )
@@ -5254,7 +5254,7 @@ impl SettingsWindow {
         )
     }
 
-    /// "Other": Reset all warning dialogs turns the confirms that were set
+    /// "Other": the reset button turns the confirms that were set
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(

@@ -4671,44 +4671,43 @@ shortcuts = "Keyboard shortcuts"
 all = "All"
 clear_all = "Clear All"
 clear_body = "Your screenshots and recordings stay in your library."
-clear_history = "Clear History..."
-clear_title = "Clear capture history?"
+clear_history = "Clear Recent…"
+clear_title = "Clear recent captures?"
 copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
-disabled = "Capture History is disabled."
-dont_ask = { text = "Don't ask for confirmation", max_px = 202, size = 12 }
+disabled = "Recent Captures is off. Turn it on in Settings."
+dont_ask = { text = "Don't ask again", max_px = 202, size = 12 }
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
-keep_history = "Keep History"
+keep_history = "Keep For"
 minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
-nothing_to_restore = "No files to restore..."
-open_editor = "Open Annotation Tool..."
-pin = "Pin to the Screen"
+nothing_to_restore = "Nothing yet. New captures show up here."
+open_editor = "Edit"
+pin = "Pin"
 preview = "Preview"
 recordings = "Recordings"
-remove = "Remove from History"
+remove = "Remove from Recent"
 remove_body = { text = "It stays in your library.", max_px = 222, size = 12 }
 remove_confirm = { text = "Remove", max_px = 100, size = 13 }
-remove_title = { text = "Remove from history?", context = "Title of the confirm before hiding one capture from history. The capture's name shows on the next line.", max_px = 222, size = 13 }
-restore = "Restore"
+remove_title = { text = "Remove from Recent?", context = "Title of the confirm before hiding one capture from Recent Captures. The capture's name shows on the next line.", max_px = 222, size = 13 }
+restore = "Bring Back"
 screenshots = "Screenshots"
 shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
-shortcut_label = "Open capture history"
+shortcut_label = "Open recent captures"
 shortcut_sentence = "Open your recent screenshots and recordings."
 space_key = "Space"
-tray_item = "Capture History..."
+tray_item = "Recent Captures…"
 yesterday = "Yesterday"
 
 [settings.capture_history]
-title = "Capture history"
-keep_label = "Keep history"
-keep_description = "You can restore old files with \"Capture History\" option from the menu bar."
-keep_description_tray = "You can restore old files with \"Capture History\" option from the tray icon."
-keep_disabled = "Disabled"
-keep_never = "Never"
+title = "Recent captures"
+keep_label = "Keep captures for"
+keep_description = "Find them under Recent Captures in the menu bar."
+keep_description_tray = "Find them under Recent Captures in the tray menu."
+keep_never = "Off"
 keep_one_day = "1 day"
 keep_three_days = "3 days"
 keep_one_week = "1 week"
 keep_one_month = "1 month"
 other_title = "Other"
-reset_warnings = "Reset all warning dialogs"
+reset_warnings = "Show every “Don't ask again” question again"

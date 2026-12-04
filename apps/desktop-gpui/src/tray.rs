@@ -2500,7 +2500,7 @@ mod tests {
             "Previous",
             "View all recordings",
             "View all screenshots",
-            "Capture History...",
+            "Recent Captures…",
             "-",
             "Import Media...",
             "Settings",
