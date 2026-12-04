@@ -8423,6 +8423,12 @@ fn close_picker_for_screenshot(cx: &mut App) -> bool {
     if cx.global::<AppWindows>().overlays.is_empty() {
         return false;
     }
+    hand_off_picker(cx);
+    true
+}
+
+/// Everything closing the picker does for the capture it handed off.
+fn hand_off_picker(cx: &mut App) {
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
     release_camera_park(cx);
@@ -8433,38 +8439,29 @@ fn close_picker_for_screenshot(cx: &mut App) -> bool {
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| view.end_capture_mode(cx))
         .ok();
-    true
 }
-
-/// Wayland: the emptied picker is kept up through a screenshot that is copied,
-/// since only a focused app may set the clipboard and Cap is focused through
-/// its picker. `screenshot_finished` closes it once the copy is written.
-#[cfg(target_os = "linux")]
-static PICKER_HELD_FOR_COPY: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 /// The longest a held picker waits for the copy before it closes anyway.
 const HELD_PICKER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Keeps the emptied picker up for this screenshot's copy; the card and the
-/// recordings overlay still leave now.
+/// Wayland: only a focused app may set the clipboard, and Cap is focused
+/// through its picker, so a screenshot that is copied keeps its emptied
+/// picker windows up until the copy is written. The picker is handed off as
+/// it would be closed, so a new one can open meanwhile; the windows go with
+/// this capture to `screenshot_finished`, which closes only them.
 #[cfg(target_os = "linux")]
-pub fn hold_picker_for_copy(cx: &mut App) {
-    PICKER_HELD_FOR_COPY.store(true, std::sync::atomic::Ordering::Relaxed);
+pub fn hold_picker_for_copy(cx: &mut App) -> Vec<WindowHandle<OverlayWindow>> {
     hide_cards_for_screenshot(cx);
-    tracing::info!("picker held until the screenshot is copied");
-}
-
-/// Whether this screenshot had its picker held, which its finish now owns.
-fn take_held_picker() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        PICKER_HELD_FOR_COPY.swap(false, std::sync::atomic::Ordering::Relaxed)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
+    let held: Vec<_> = std::mem::take(&mut cx.global_mut::<AppWindows>().overlays)
+        .into_iter()
+        .map(|(_, handle)| handle)
+        .collect();
+    hand_off_picker(cx);
+    tracing::info!(
+        windows = held.len(),
+        "picker held until the screenshot is copied"
+    );
+    held
 }
 
 /// How long the overlays get to show their empty frame before a screenshot
@@ -8543,6 +8540,7 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
     options: crate::capture_overlay::CaptureOptions,
+    held_picker: Vec<WindowHandle<OverlayWindow>>,
     cx: &mut App,
 ) {
     tracing::info!(
@@ -8550,20 +8548,20 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
-    let picker_held = take_held_picker();
+    let picker_held = !held_picker.is_empty();
     if !picker_held {
         crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     }
     take_picker_cleared_history(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         if picker_held {
-            release_held_picker(cx);
+            release_held_picker(held_picker, cx);
         }
         return;
     }
     let Some(png) = captured else {
         if picker_held {
-            release_held_picker(cx);
+            release_held_picker(held_picker, cx);
         }
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8601,7 +8599,7 @@ pub fn screenshot_finished(
                     }
                 };
             let _ = cx.update(|cx| {
-                release_held_picker(cx);
+                release_held_picker(held_picker, cx);
                 screenshot_landed(
                     png,
                     card_settings,
@@ -8624,7 +8622,7 @@ pub fn screenshot_finished(
         return;
     }
     if picker_held {
-        release_held_picker(cx);
+        release_held_picker(held_picker, cx);
     }
     screenshot_landed(
         png,
@@ -8637,9 +8635,13 @@ pub fn screenshot_finished(
     );
 }
 
-/// The held picker goes, and the cards it hid come back.
-fn release_held_picker(cx: &mut App) {
-    close_picker_for_screenshot(cx);
+/// This capture's held picker windows go, and the cards they hid come back.
+fn release_held_picker(held: Vec<WindowHandle<OverlayWindow>>, cx: &mut App) {
+    for handle in held {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
 }
 

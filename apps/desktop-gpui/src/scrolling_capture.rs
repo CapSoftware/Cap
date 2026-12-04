@@ -273,6 +273,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
                 false,
                 None,
                 crate::capture_overlay::CaptureOptions::default(),
+                Vec::new(),
                 cx,
             );
         }
@@ -2414,6 +2415,7 @@ fn done(cx: &mut App) {
                     false,
                     None,
                     crate::capture_overlay::CaptureOptions::default(),
+                    Vec::new(),
                     cx,
                 );
             }

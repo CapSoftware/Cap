@@ -121,6 +121,38 @@ fn window_shot_plan(target: &ScreenCaptureTarget, desktop: bool) -> Option<Windo
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// A portal screenshot came back, so the desktop allows Cap's screenshots.
+#[cfg(target_os = "linux")]
+pub fn wayland_screenshots_allowed() {
+    WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Wayland: the picker opened without its still, and the desktop has not
+/// allowed Cap's screenshots yet. GNOME Shell asks only while Cap is focused,
+/// which the picker now is, so ask here: the capture then needs no question,
+/// and the next picker freezes.
+#[cfg(target_os = "linux")]
+pub fn ask_for_wayland_screenshots_with_picker(cx: &mut App) {
+    if !cap_recording::screenshot::uses_wayland_portal()
+        || WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let request = gpui_tokio::Tokio::spawn_result(cx, async {
+        // The picker takes the focus once the desktop has shown it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cap_recording::screenshot::request_wayland_screenshot_permission().await
+    });
+    cx.spawn(async move |_| match request.await {
+        Ok(()) => {
+            wayland_screenshots_allowed();
+            tracing::info!("the desktop allows Cap's screenshots");
+        }
+        Err(error) => tracing::info!("the desktop has not allowed Cap's screenshots: {error:#}"),
+    })
+    .detach();
+}
+
 fn capture(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
@@ -178,18 +210,17 @@ fn capture_without_overlays(
     cx: &mut App,
 ) {
     #[cfg(target_os = "linux")]
-    let settle = if picker_held {
+    let (settle, held_picker) = if picker_held {
         // It has drawn its empty frame already; the pause stays for what
         // the compositor draws around the cards that leave now.
-        app_windows::hold_picker_for_copy(cx);
-        true
+        (true, app_windows::hold_picker_for_copy(cx))
     } else {
-        app_windows::prepare_for_screenshot_capture(cx)
+        (app_windows::prepare_for_screenshot_capture(cx), Vec::new())
     };
     #[cfg(not(target_os = "linux"))]
-    let settle = {
+    let (settle, held_picker) = {
         let _ = picker_held;
-        app_windows::prepare_for_screenshot_capture(cx)
+        (app_windows::prepare_for_screenshot_capture(cx), Vec::new())
     };
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below. A
@@ -249,6 +280,7 @@ fn capture_without_overlays(
             after,
             options: finish,
             ends_icon_capture: true,
+            held_picker,
         },
         cx,
     );
@@ -270,6 +302,7 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
             after: None,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
+            held_picker: Vec::new(),
         },
         cx,
     );
@@ -281,6 +314,8 @@ struct Finish {
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
     ends_icon_capture: bool,
+    /// Wayland: the emptied picker windows kept up until the copy is written.
+    held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
 }
 
 fn deliver(
@@ -321,6 +356,7 @@ fn deliver(
                 after,
                 options,
                 ends_icon_capture,
+                held_picker,
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
@@ -331,6 +367,7 @@ fn deliver(
                 rule_deletes,
                 after,
                 options,
+                held_picker,
                 cx,
             );
         });
