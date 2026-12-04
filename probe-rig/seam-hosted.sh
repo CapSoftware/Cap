@@ -13,9 +13,9 @@ cat > $OUT/store <<JSON
 {"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true},
  "hotkeys":{"hotkeys":{"scrollingCapture":{"code":"KeyS","meta":false,"ctrl":true,"alt":true,"shift":false}}}}
 JSON
-SIZE=$(system_profiler SPDisplaysDataType | awk '/UI Looks like:/{print $4, $6; exit}')
-[ -z "$SIZE" ] && SIZE=$(system_profiler SPDisplaysDataType | awk '/Resolution:/{print $2, $4; exit}')
-read W H <<< "$SIZE"
+SIZE=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var f = $.NSScreen.screens.objectAtIndex(0).frame; Math.round(f.size.width) + " " + Math.round(f.size.height)' 2>/dev/null)
+read W H <<< "${SIZE:-1024 768}"
+[ -z "${W:-}" ] || [ -z "${H:-}" ] && { W=1024; H=768; }
 echo "display $W x $H" > $OUT/display.txt
 # Window, region and clicks from the display size.
 PW=$(( W - 24 )); PH=$(( H - 60 ))
