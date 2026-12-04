@@ -252,11 +252,11 @@ class RecordModelTest {
         val world = world()
         world.record()
 
-        world.model.toggleScreenMicrophone()
+        world.model.toggleMicrophone()
         assertFalse(world.model.microphoneOn)
         assertEquals(RecorderCommand.SetMicrophone(false), commands.last())
 
-        world.model.toggleScreenMicrophone()
+        world.model.toggleMicrophone()
         assertTrue(world.model.microphoneOn)
         assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
@@ -299,7 +299,7 @@ class RecordModelTest {
 
         assertTrue(job.hasAudio)
         assertFalse(start.microphoneOn)
-        world.model.toggleScreenMicrophone()
+        world.model.toggleMicrophone()
         assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
 
