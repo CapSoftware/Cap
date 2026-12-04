@@ -280,7 +280,7 @@ if want pin; then
   settle
   python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
   launch pin CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
-    "CAP_GPUI_AUTO_PIN_STEPS=wait:4000;nudge:right:fast;nudge:right:fast;wait:14000;toggle;wait:8000;toggle;wait:60000"
+    "CAP_GPUI_AUTO_PIN_STEPS=wait:4000;nudge:right:fast;nudge:right:fast;wait:20000;toggle;wait:8000;toggle;wait:60000"
   if wait_log "screenshot pinned" 30; then
     sleep 2
     reference "$out/shots/pin-opened.png"
@@ -305,21 +305,14 @@ else:
     reference "$out/shots/pin-covered.png"
     result pin_above_new_window "$(python3 "$here/find-pin.py" "$out/shots/pin-covered.png" "$HOME/pin.png")"
     kill "$target" 2>/dev/null
-    # Hide Pins, then Show Pins.
-    sleep 6
+    # Hide Pins, then Show Pins, each pictured once Cap has done it.
+    wait_log "pins visibility toggled hidden=true" 40
+    sleep 1.5
     reference "$out/shots/pin-hidden.png"
     hidden=$(python3 "$here/find-pin.py" "$out/shots/pin-hidden.png" "$HOME/pin.png")
     result pin_hidden "$([[ $hidden == at=none ]] && echo yes || echo "no ($hidden)")"
-    sleep 2
-    # Show Pins comes from a click in Cap: GNOME brings a window forward only
-    # for an app the person just used. A click on a blank part of Cap's main
-    # window stands in for it.
-    if [[ $kde == no ]]; then
-      read -r mx my < <(python3 -c 'import json, sys; print(*json.loads(sys.argv[1] or "[0,0]"))' \
-        "$(shell_json "(w => w ? [w.get_frame_rect().x, w.get_frame_rect().y] : [0, 0])(global.display.list_all_windows().find(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.get_frame_rect().height > 300))")")
-      pointer "click-at $((mx + 180)) $((my + 60))"
-    fi
-    sleep 6
+    wait_log "pins visibility toggled hidden=false" 20
+    sleep 1.5
     reference "$out/shots/pin-shown-again.png"
     result pin_shown_again "$(python3 "$here/find-pin.py" "$out/shots/pin-shown-again.png" "$HOME/pin.png")"
   else
