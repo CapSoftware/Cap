@@ -8650,12 +8650,16 @@ impl MainWindow {
     fn set_after_screenshot(&mut self, copy: bool, editor: bool, cx: &mut Context<Self>) {
         use crate::store::SettingsEnum as _;
         let behaviour = after_screenshot_behaviour(copy, editor);
-        self.post_screenshot = behaviour;
-        crate::store::set_store_setting(
+        let saved = crate::store::set_store_setting(
             crate::store::GENERAL_SETTINGS,
             "postScreenshotBehaviour",
             serde_json::Value::String(behaviour.as_json().to_string()),
         );
+        self.post_screenshot = if saved {
+            behaviour
+        } else {
+            crate::store::GeneralSettings::load().post_screenshot_behaviour
+        };
         cx.defer(app_windows::reload_open_settings);
         cx.notify();
     }
