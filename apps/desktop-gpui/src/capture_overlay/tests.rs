@@ -724,22 +724,21 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
 
 #[test]
 fn capture_strings_read_as_written_in_english() {
-    assert_eq!(tr::capture_overlay::action::previous_area(), "Capture Previous Area");
-    assert_eq!(tr::capture_overlay::action::self_timer(), "Self-Timer");
-    assert_eq!(
-        tr::capture_overlay::crosshair::hold_command(),
-        "When ⌘ Command is pressed"
-    );
-    assert_eq!(tr::capture_overlay::crosshair::always(), "Always enabled");
-    assert_eq!(tr::capture_overlay::settings::crosshair_label(), "Crosshair mode");
+    assert_eq!(tr::capture_overlay::action::previous_area(), "Same Area Again");
+    assert_eq!(tr::capture_overlay::action::self_timer(), "Timer");
+    assert_eq!(tr::capture_overlay::crosshair::hold_command(), "While holding ⌘");
+    assert_eq!(tr::capture_overlay::crosshair::always(), "Always");
+    assert_eq!(tr::capture_overlay::crosshair::disabled(), "Off");
+    assert_eq!(tr::capture_overlay::settings::crosshair_label(), "Crosshair lines");
     assert_eq!(
         tr::capture_overlay::settings::magnifier_description(),
         "To enable magnifier, you must enable crosshair mode first."
     );
+    assert_eq!(tr::capture_overlay::settings::timer_label(), "Timer length");
     assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 seconds");
     assert_eq!(
         tr::capture_overlay::settings::freeze_label(),
-        "Freeze screen when taking a screenshot"
+        "Freeze the screen while you select"
     );
 }
 
