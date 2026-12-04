@@ -259,6 +259,12 @@ private fun CapShareSheet(
                         },
                     )
                 }
+                if (cap.isProtected) {
+                    SheetRow(stringResource(R.string.cap_action_change_password)) {
+                        management.forgetPasswordSaved()
+                        dialog = MoreDialog.Password
+                    }
+                }
                 SheetRow(stringResource(R.string.cap_action_rename)) { dialog = MoreDialog.Rename }
                 if (detail.viewer.canDownload && !detail.viewer.isScreenshot) {
                     SheetRow(

@@ -217,6 +217,7 @@ class CapMenuTest {
             body("PATCH /api/mobile/caps/cap_london/password"),
         )
         assertTrue(model.cap.isProtected)
+        compose.onNode(labelled("Change password")).assertIsDisplayed()
 
         togglePassword()
         awaitToast("Password removed")
