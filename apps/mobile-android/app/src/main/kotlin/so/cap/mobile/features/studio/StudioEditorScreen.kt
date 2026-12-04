@@ -275,6 +275,7 @@ private fun PreviewFrame(
                 onMoveCamera = {
                     model.changeShown(project.copy(camera = project.camera.copy(position = it)))
                 },
+                highlightCamera = model.tool == StudioEditorModel.Tool.CAMERA,
                 camera = camera,
                 insets = model.insets,
                 screen = screen,
@@ -409,6 +410,17 @@ private fun StudioPanel(
                     modifier = Modifier.fillMaxWidth(),
                 )
             StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, onSuggestZooms, Modifier.fillMaxWidth())
+            StudioEditorModel.Tool.FRAME ->
+                FramePanel(
+                    device = project.background.device,
+                    statusBarKnown = model.insets != null,
+                    onChange = {
+                        model.change(
+                            project.copy(background = project.background.copy(device = it))
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
         }
     }
 }
@@ -419,4 +431,5 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
         StudioEditorModel.Tool.BACKGROUND -> stringResource(R.string.studio_tool_background)
         StudioEditorModel.Tool.CAMERA -> stringResource(R.string.studio_tool_camera)
         StudioEditorModel.Tool.ZOOM -> stringResource(R.string.studio_tool_zoom)
+        StudioEditorModel.Tool.FRAME -> stringResource(R.string.studio_tool_frame)
     }
