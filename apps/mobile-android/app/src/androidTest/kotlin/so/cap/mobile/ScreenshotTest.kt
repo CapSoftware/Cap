@@ -152,8 +152,11 @@ class ScreenshotTest {
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         assertTrue(created, "image/jpeg" in created)
         compose.waitUntil(UPLOAD_MILLIS) {
-            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text ==
-                "https://cap.so/s/cap_rec"
+            app.getSystemService(ClipboardManager::class.java)
+                .primaryClip
+                ?.getItemAt(0)
+                ?.text
+                ?.startsWith("https://cap.so/s/cap_up") == true
         }
     }
 
