@@ -3358,16 +3358,25 @@ fn card_images(card: &Card) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The folder also holds the named copy a drag handed to another app, which
-/// may still be copying it after the card closes, so it goes a minute later.
-/// The decoded images go at once.
+/// How long a closed card's thumbnail folder stays: it also holds the named
+/// copy a drag handed to another app, which may still be copying it.
+const THUMBNAILS_LINGER: Duration = Duration::from_secs(60);
+
+/// The decoded images go at once; the folder goes [`THUMBNAILS_LINGER`]
+/// later.
 fn forget_thumbnails(card: &Card, cx: &mut App) {
     evict_images(card_images(card), cx);
-    let dir = card.thumbnail_dir();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(60));
-        let _ = std::fs::remove_dir_all(dir);
-    });
+    remove_later(card.thumbnail_dir(), cx.background_executor());
+}
+
+fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
+    let linger = executor.timer(THUMBNAILS_LINGER);
+    executor
+        .spawn(async move {
+            linger.await;
+            let _ = std::fs::remove_dir_all(dir);
+        })
+        .detach();
 }
 
 #[cfg(test)]
@@ -3394,6 +3403,24 @@ mod level_tests {
 #[cfg(test)]
 mod thumbnail_tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_closed_cards_thumbnails_go_after_the_delay(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("7");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Display 03.58.png"), b"drag copy").unwrap();
+
+        cx.update(|cx| remove_later(dir.clone(), cx.background_executor()));
+        cx.executor()
+            .advance_clock(THUMBNAILS_LINGER.saturating_sub(Duration::from_secs(1)));
+        cx.run_until_parked();
+        assert!(dir.exists(), "still there for a drag in progress");
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!dir.exists(), "gone once the delay is over");
+    }
 
     /// Thumbnails come at the size asked for (the card's, doubled), named by
     /// width so a bigger size never reuses a cached smaller one.
