@@ -2896,9 +2896,7 @@ async fn wait_until_off_screen(
 
 /// Set while a countdown cancelled for another capture has left the cards,
 /// the Studio stack and the history band away for it. A picker that opens or
-/// a capture that finishes takes over (each puts them back as it ends);
-/// a flow that ends with neither releases them
-/// ([`release_captures_held_for_next`]).
+/// a capture that finishes takes over (each puts them back as it ends).
 #[derive(Default)]
 struct CapturesHeldForNext(bool);
 
@@ -2912,15 +2910,6 @@ fn captures_held_for_next(cx: &App) -> bool {
 fn captures_taken_over(cx: &mut App) {
     if captures_held_for_next(cx) {
         cx.global_mut::<CapturesHeldForNext>().0 = false;
-    }
-}
-
-/// The flow a cancelled countdown handed over to ended with no picker and no
-/// capture (the scrolling guide closed, say): the captures come back.
-pub fn release_captures_held_for_next(cx: &mut App) {
-    if captures_held_for_next(cx) {
-        cx.global_mut::<CapturesHeldForNext>().0 = false;
-        restore_captures_after_cancel(cx);
     }
 }
 
@@ -9581,14 +9570,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn captures_held_for_the_next_capture_come_back_when_nothing_takes_over(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_picker_or_capture_takes_over_held_captures(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            release_captures_held_for_next(cx);
-            assert!(!captures_held_for_next(cx));
-            cx.default_global::<CapturesHeldForNext>().0 = true;
-            release_captures_held_for_next(cx);
             assert!(!captures_held_for_next(cx));
             // A picker or a capture takes over: it puts them back itself.
             cx.default_global::<CapturesHeldForNext>().0 = true;
