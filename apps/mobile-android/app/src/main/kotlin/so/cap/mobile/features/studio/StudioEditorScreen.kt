@@ -263,6 +263,7 @@ private fun PreviewFrame(
                 onMoveCamera = {
                     model.change(project.copy(camera = project.camera.copy(position = it)))
                 },
+                highlightCamera = model.tool == StudioEditorModel.Tool.CAMERA,
                 camera = camera,
                 screen = screen,
             )

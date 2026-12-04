@@ -1,7 +1,9 @@
 package so.cap.mobile.features.studio
 
 import android.graphics.BlurMaskFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.ui.geometry.Offset
@@ -9,6 +11,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -53,7 +56,7 @@ fun DrawScope.drawBackground(
 ) {
     when (source) {
         is BackgroundSource.Color -> drawRect(Color(source.value.argb))
-        is BackgroundSource.Gradient -> drawRect(gradientBrush(source, size))
+        is BackgroundSource.Gradient -> drawRect(gradientBrush(source))
         is BackgroundSource.Wallpaper -> {
             val design = DesignWallpaper.of(source.id)
             if (design != null) {
@@ -83,17 +86,26 @@ fun DrawScope.drawBackground(
     }
 }
 
-fun gradientBrush(source: BackgroundSource.Gradient, size: Size): Brush {
-    val radians = source.angle * PI / 180
-    val direction = Offset(sin(radians).toFloat(), -cos(radians).toFloat())
-    val length = abs(size.width * direction.x) + abs(size.height * direction.y)
-    val centre = Offset(size.width / 2, size.height / 2)
-    return Brush.linearGradient(
-        listOf(Color(source.from.argb), Color(source.to.argb)),
-        start = centre - direction * (length / 2),
-        end = centre + direction * (length / 2),
-    )
-}
+fun gradientBrush(source: BackgroundSource.Gradient): Brush =
+    object : ShaderBrush() {
+        override fun createShader(size: Size): Shader {
+            val radians = source.angle * PI / 180
+            val direction = Offset(sin(radians).toFloat(), -cos(radians).toFloat())
+            val length = abs(size.width * direction.x) + abs(size.height * direction.y)
+            val centre = Offset(size.width / 2, size.height / 2)
+            val start = centre - direction * (length / 2)
+            val end = centre + direction * (length / 2)
+            return LinearGradient(
+                start.x,
+                start.y,
+                end.x,
+                end.y,
+                intArrayOf(source.from.argb, source.to.argb),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+    }
 
 fun DrawScope.drawDesignWallpaperSwatch(wallpaper: DesignWallpaper) {
     when (wallpaper) {
