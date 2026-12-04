@@ -1200,8 +1200,8 @@ no_matching_displays = "कोई मिलता-जुलता डिस्�
 no_matching_windows = "कोई मिलती-जुलती विंडो नहीं"
 no_windows = "कोई विंडो नहीं मिली"
 notes = "नोट्स"
+read_text = "टेक्स्ट"
 scrolling = "स्क्रॉलिंग"
-text = "टेक्स्ट"
 timer = "टाइमर"
 window = "विंडो"
 [recordings_overlay]
