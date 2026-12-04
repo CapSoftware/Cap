@@ -827,6 +827,23 @@ pub fn start_countdown(
         _tick: Arc::new(tick),
     });
     set_overlays_click_through(true, cx);
+    // Wayland: the pointer is still over the overlay it just selected on, and
+    // the desktop goes on sending it there until it looks again.
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        let overlays: Vec<gpui::AnyWindowHandle> = cx
+            .global::<crate::app_windows::AppWindows>()
+            .overlays
+            .iter()
+            .map(|(_, handle)| (*handle).into())
+            .collect();
+        // After the regions, which `set_overlays_click_through` defers too.
+        cx.defer(move |cx| {
+            for overlay in overlays {
+                crate::linux_input::look_again_under_pointer(overlay, cx);
+            }
+        });
+    }
     crate::app_windows::refresh_target_overlays(cx);
 }
 
