@@ -162,7 +162,7 @@ enum class GallerySection(
     RecordStudio("Record, Studio mode", true, { RecordModeSample(CaptureMode.STUDIO) }),
     StudioExport("Studio export", true, { StudioExportSample(null) }),
     StudioExporting("Studio exporting", true, { StudioExportSample(0.62f) }),
-    StudioClips("Studio editor, clips", true, { StudioEditorSample(StudioEditorModel.Tool.CLIPS) }),
+    StudioRoot("Studio editor", true, { StudioEditorSample(null) }),
     StudioBackground(
         "Studio editor, background",
         true,
