@@ -51,8 +51,8 @@ import so.cap.media.ScreenCapture
 import so.cap.media.ScreenSize
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
+import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
-import so.cap.media.VideoFormatProbe
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
@@ -264,10 +264,11 @@ class StudioRecordingService : Service() {
                 display.height,
                 quality,
                 framesPerSecond,
-                VideoFormatProbe::supports,
+                VideoEncoderCapabilities::capFrameRate,
             )
         val size = ScreenSize(screenFormat.width, screenFormat.height)
-        val cameraFormat = studioCameraFormat(quality, framesPerSecond, VideoFormatProbe::supports)
+        val cameraFormat =
+            studioCameraFormat(quality, framesPerSecond, VideoEncoderCapabilities::capFrameRate)
         val screenSegments = projects.screenSegments(id).apply { mkdirs() }
         val writer =
             try {
@@ -821,5 +822,5 @@ class StudioRecordingService : Service() {
 internal fun studioCameraFormat(
     quality: Int,
     framesPerSecond: Int,
-    supported: (Int, Int, Int) -> Boolean,
-) = RecordingVideoFormats.camera(quality, framesPerSecond, landscape = false, supported)
+    capFrameRate: (Int, Int, Int) -> Int?,
+) = RecordingVideoFormats.camera(quality, framesPerSecond, landscape = false, capFrameRate)
