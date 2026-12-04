@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use gpui::{
-    App, Corners, FontWeight, Global, Hsla, IntoElement, ParentElement as _, RenderImage,
+    App, Corners, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderImage,
     Styled as _, canvas, div, prelude::FluentBuilder as _, px,
 };
 use scap_targets::{
