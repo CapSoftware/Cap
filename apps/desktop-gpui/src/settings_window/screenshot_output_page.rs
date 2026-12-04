@@ -828,6 +828,8 @@ impl SettingsWindow {
         div()
             .id("output-more-options")
             .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_expanded(open)
             .aria_label(tr::screenshot_output::output::more_options())
             .flex()
             .flex_row()
@@ -850,11 +852,6 @@ impl SettingsWindow {
             )
             .child(tr::screenshot_output::output::more_options())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_more_options(cx)))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.toggle_more_options(cx);
-                }
-            }))
             .into_any_element()
     }
 
