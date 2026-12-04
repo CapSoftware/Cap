@@ -21,6 +21,9 @@ pub(super) fn is_main_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "main.after_capture.list",
+    "main.after_capture.pair",
+    "main.after_capture.summary",
     "main.device.format.available",
     "main.device.format.apply_failed",
     "main.device.format.channels",
