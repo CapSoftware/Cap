@@ -28,6 +28,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -59,6 +62,7 @@ import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
@@ -183,6 +187,7 @@ class MainActivity : ComponentActivity() {
                             services.media,
                             services.capture,
                             services.settings,
+                            services.firstRun,
                             ::signInWith,
                         )
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
@@ -288,6 +293,7 @@ private fun Root(
     mediaClient: OkHttpClient,
     capture: CapturePreferences,
     settings: so.cap.mobile.app.SettingsPreferences,
+    firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
 ) {
     val phase by model.phase.collectAsState()
@@ -301,26 +307,39 @@ private fun Root(
     ) { current ->
         when (current) {
             is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
-            is Phase.SignedIn ->
-                sessions.session
-                    ?.takeIf { it.credentials == current.credentials }
-                    ?.let { session ->
-                        MainShell(
-                            session = session,
-                            capModels = capModels,
-                            uploads = uploads,
-                            recordings = recordings,
-                            shareLink = model.pendingShareLink,
-                            onShareLinkOpened = { model.pendingShareLink = null },
-                            version = version,
-                            settings = settings,
-                            signingOut = model.isSigningOut,
-                            onSignOut = { model.signOut() },
-                            studioProjects = studioProjects,
-                            mediaClient = mediaClient,
-                            capture = capture,
-                        )
+            is Phase.SignedIn -> {
+                var firstRunComplete by
+                    remember(current.credentials) {
+                        mutableStateOf(firstRun.completed())
                     }
+                if (firstRunComplete) {
+                    sessions.session
+                        ?.takeIf { it.credentials == current.credentials }
+                        ?.let { session ->
+                            MainShell(
+                                session = session,
+                                capModels = capModels,
+                                uploads = uploads,
+                                recordings = recordings,
+                                shareLink = model.pendingShareLink,
+                                onShareLinkOpened = { model.pendingShareLink = null },
+                                version = version,
+                                settings = settings,
+                                firstRun = firstRun,
+                                signingOut = model.isSigningOut,
+                                onSignOut = { model.signOut() },
+                                studioProjects = studioProjects,
+                                mediaClient = mediaClient,
+                                capture = capture,
+                            )
+                        }
+                } else {
+                    FirstRunScreen(firstRun) {
+                        firstRun.setCompleted(true)
+                        firstRunComplete = true
+                    }
+                }
+            }
         }
     }
 }
