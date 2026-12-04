@@ -1,7 +1,6 @@
 package so.cap.mobile.designsystem
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,7 +147,11 @@ fun CapScopeSegmentedControl(
                         modifier =
                             Modifier.defaultMinSize(minWidth = CapTheme.touchTarget)
                                 .height(CapTheme.touchTarget)
-                                .clickable { onSelected(index) }
+                                .selectable(
+                                    selected = selected,
+                                    onClick = { onSelected(index) },
+                                    role = Role.Tab,
+                                )
                                 .drawBehind {
                                     if (selected) {
                                         drawRect(
