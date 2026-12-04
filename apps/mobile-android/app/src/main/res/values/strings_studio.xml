@@ -17,8 +17,6 @@
     <string name="background_padding">Padding</string>
     <string name="background_rounding">Rounding</string>
     <string name="background_shadow">Shadow</string>
-    <string name="device_section">Device</string>
-    <string name="device_frame">Phone frame</string>
     <string name="device_finish_light">Light</string>
     <string name="device_finish_dark">Dark</string>
     <string name="device_punch_hole">Camera hole</string>
