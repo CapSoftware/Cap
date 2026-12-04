@@ -755,11 +755,14 @@ class StudioTest {
                 .also {
                     assertEquals(seconds, it / 1_000_000.0, 1.0 / 30)
                 } / 1_000_000.0
-        val moving = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP / 2)
+        val moving =
+            listOf(1.0 / 3.0, 0.5, 2.0 / 3.0).map { fraction ->
+                frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP * fraction)
+            }
         val held = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3)
         assertTrue(held < output - StudioLayout.ZOOM_RAMP)
-        val softened = detail(blurred, moving) / detail(sharp, moving)
-        assertTrue("$softened", softened < 0.9)
+        val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
+        assertTrue("$softened", softened.average() < 0.9)
         val kept = detail(blurred, held) / detail(sharp, held)
         assertEquals(1.0, kept, 0.05)
     }
