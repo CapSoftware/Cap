@@ -365,7 +365,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(
                 ClipData.newPlainText(
-                    applicationContext.getString(R.string.screenshot_title),
+                    applicationContext.getString(R.string.cap_link_clip_label),
                     link,
                 )
             )
