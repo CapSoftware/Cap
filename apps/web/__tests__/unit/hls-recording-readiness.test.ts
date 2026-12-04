@@ -496,12 +496,20 @@ describe("Instant player readiness and failure UX", () => {
 	});
 
 	it.each([
-		[false, "requireComplete=1"],
-		[true, "earlyPlayback=1"],
+		["none", "requireComplete=1"],
+		["managed", "requireComplete=1"],
+		["classic", "earlyPlayback=1"],
 	])(
 		"plays early only on MediaSource (available: %s)",
 		async (available, expected) => {
-			if (!available) vi.stubGlobal("MediaSource", undefined);
+			if (available !== "classic") vi.stubGlobal("MediaSource", undefined);
+			if (available === "managed")
+				vi.stubGlobal(
+					"ManagedMediaSource",
+					Object.assign(function ManagedMediaSource() {}, {
+						isTypeSupported: () => true,
+					}),
+				);
 			await act(async () => {
 				root.render(
 					createElement(HLSVideoPlayer, {

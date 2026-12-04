@@ -44,6 +44,15 @@ export function canUseMse(): boolean {
 	return typeof mediaSource?.isTypeSupported === "function";
 }
 
+// Early playback needs the classic MediaSource: on ManagedMediaSource alone
+// (iPhone) the final segment of a growing playlist went missing.
+export function canUseClassicMse(): boolean {
+	return (
+		typeof window !== "undefined" &&
+		typeof window.MediaSource?.isTypeSupported === "function"
+	);
+}
+
 export function playerSize(video: HTMLVideoElement) {
 	const scale = window.devicePixelRatio || 1;
 	return {

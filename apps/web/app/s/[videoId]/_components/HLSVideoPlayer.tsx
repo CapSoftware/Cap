@@ -33,6 +33,7 @@ import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
 import { useEarlyPlayback } from "./early-playback";
 import {
+	canUseClassicMse,
 	canUseMse,
 	type HlsQuality,
 	type HlsQualitySelection,
@@ -270,8 +271,7 @@ export function HLSVideoPlayer({
 	// its last segment, and on ManagedMediaSource alone (iPhone) the final
 	// segment was seen to go missing when it ended, so early playback needs
 	// hls.js on MediaSource. Everything else waits for the complete recording.
-	const isEarlyPlayback =
-		earlyPlayback && typeof window !== "undefined" && canUseMse();
+	const isEarlyPlayback = earlyPlayback && canUseClassicMse();
 	const sourceSrc =
 		earlyPlayback && !isEarlyPlayback
 			? videoSrc.replace("earlyPlayback=1", "requireComplete=1")
