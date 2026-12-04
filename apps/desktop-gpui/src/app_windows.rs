@@ -1146,14 +1146,11 @@ pub fn hide_main_for_meeting_window(cx: &mut App) {
 
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
-    hide_main_window_then(cx, |_| {});
+    hide_main_window_then(cx, || {});
 }
 
 /// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
-pub(crate) fn hide_main_window_then(
-    cx: &mut App,
-    then: impl FnOnce(&mut gpui::AsyncApp) + 'static,
-) {
+pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static) {
     cx.global_mut::<AppWindows>().main_hidden_by_app = true;
     let main = cx.global::<AppWindows>().main;
     let native = main
@@ -1178,7 +1175,7 @@ pub(crate) fn hide_main_window_then(
             platform::hide_native(native);
             tracing::info!("main window hidden");
         }
-        then(cx);
+        then();
         cx.update(crate::menus::schedule_dock_sync);
     })
     .detach();
@@ -8373,55 +8370,21 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     }
     // A global shortcut fires while another app is frontmost, and a window
     // opened by an inactive app lands behind that app's windows: the editor
-    // only showed up once Cap was clicked. On macOS the window opened hidden;
-    // showing it re-enters gpui's window callbacks, so it runs from a fresh
-    // runloop turn.
+    // only showed up once Cap was clicked. On macOS the window opened hidden
+    // and is already transparent here; showing it re-enters gpui's window
+    // callbacks, so it runs from a fresh runloop turn.
     cx.spawn(async move |cx| {
         if cfg!(target_os = "macos")
             && let Some(native) = &native
         {
-            // The editor draws its first frames off every display, where the
-            // window server still composites it, and moves into place once
-            // its image is drawn (`reveal_window`).
-            if hidden {
-                let frame = platform::window_frame(native);
-                let right_edge = platform::displays_right_edge();
-                platform::set_native_alpha(native, 0.);
-                platform::set_window_frame(
-                    native,
-                    right_edge + OFF_SCREEN_GAP,
-                    frame.1,
-                    frame.2,
-                    frame.3,
-                );
-                platform::show_native(native);
-                // Opaque only once it is really past every display; if AppKit
-                // kept it on one, it stays transparent until the reveal.
-                if platform::window_frame(native).0 >= right_edge + OFF_SCREEN_GAP / 2. {
-                    platform::set_native_alpha(native, 1.);
-                }
-                handle
-                    .update(cx, |view, _, _| view.canvas.reveal_frame = Some(frame))
-                    .ok();
-            } else {
-                platform::show_native(native);
-            }
+            platform::show_native(native);
         }
-        cx.update(|cx| {
-            bring_screenshot_editor_forward(handle, cx);
-            handle
-                .update(cx, |view, window, cx| view.window_now_shown(window, cx))
-                .ok();
-        });
+        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
     })
     .detach();
     prewarm_shared_wgpu_device(cx);
     screenshot_editor::load_screenshot_project(source, handle, cx);
 }
-
-/// How far past the displays' right edge a new editor draws its first
-/// frames: clear of its shadow.
-const OFF_SCREEN_GAP: f64 = 400.;
 
 fn bring_screenshot_editor_forward(handle: WindowHandle<ScreenshotEditorWindow>, cx: &mut App) {
     cx.activate(true);

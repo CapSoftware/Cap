@@ -218,10 +218,6 @@ pub struct CanvasUi {
     /// Done saves back into the capture; off when no card holds it.
     pub(crate) save_in_place: bool,
     pub(crate) revealed: bool,
-    /// False while a new editor's window is not on screen yet.
-    pub(crate) window_shown: bool,
-    /// Where a new editor drawing off every display goes when it reveals.
-    pub(crate) reveal_frame: Option<(f64, f64, f64, f64)>,
     /// When the background panel opened, while the image still slides.
     pub(crate) panel_slide: Option<std::time::Instant>,
     /// The panel opens once the window has grown for it.
@@ -270,8 +266,6 @@ impl CanvasUi {
             zoom: zoom::ZoomState::default(),
             save_in_place: true,
             revealed: true,
-            window_shown: true,
-            reveal_frame: None,
             panel_slide: None,
             panel_growing: false,
             pending_flatten: false,
