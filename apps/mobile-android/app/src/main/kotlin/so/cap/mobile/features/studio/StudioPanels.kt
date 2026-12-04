@@ -507,6 +507,7 @@ internal fun PanelTickSlider(
             Modifier.fillMaxWidth()
                 .height(44.dp)
                 .semantics {
+                    contentDescription = label
                     progressBarRangeInfo =
                         ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
                     stateDescription = format(value)
