@@ -755,6 +755,9 @@ async function AuthorizedContent({
 		!video.storageIntegrationId &&
 		initialPlaybackSourcePromise !== undefined;
 
+	// Only keys recorded in the video's metadata are known to exist. The media
+	// pipeline writes the default screenshot asynchronously, so pointing the
+	// poster at it before then would hide the player's own preview.
 	const posterKey = video.isScreenshot
 		? undefined
 		: (getCustomThumbnailKey({
@@ -766,8 +769,7 @@ async function AuthorizedContent({
 				id: videoId,
 				ownerId: video.owner.id,
 				source: video.source,
-			}) ??
-			`${video.owner.id}/${videoId}/screenshot/screen-capture.jpg`);
+			}));
 	const posterUrlPromise = posterKey
 		? getCustomThumbnailUrl(video, posterKey)
 		: Promise.resolve(null);
