@@ -10,20 +10,15 @@ import { requestToJoinWorkspace } from "@/actions/organization/workspace-discove
 import { trackEvent } from "@/app/utils/analytics";
 import type { DiscoverableWorkspace } from "@/lib/workspace-discovery";
 
-export function WorkspaceDiscoveryCard({
+function WorkspaceRow({
 	workspace,
+	onGone,
 }: {
 	workspace: DiscoverableWorkspace;
+	onGone: () => void;
 }) {
 	const router = useRouter();
-	const [hidden, setHidden] = useState(false);
 	const [requested, setRequested] = useState(workspace.requested);
-
-	useEffect(() => {
-		trackEvent("workspace_discovery_viewed", {
-			requested: workspace.requested,
-		});
-	}, [workspace.requested]);
 
 	const ask = useMutation({
 		mutationFn: () => requestToJoinWorkspace(workspace.id),
@@ -34,12 +29,12 @@ export function WorkspaceDiscoveryCard({
 						? "Too many requests. Try again later."
 						: "This workspace isn't open to requests right now.",
 				);
-				if (result.reason === "unavailable") setHidden(true);
+				if (result.reason === "unavailable") onGone();
 				return;
 			}
 			if (result.status === "joined") {
 				toast.success(`You joined ${workspace.name}`);
-				setHidden(true);
+				onGone();
 				router.refresh();
 				return;
 			}
@@ -48,7 +43,55 @@ export function WorkspaceDiscoveryCard({
 		onError: () => toast.error("Your request couldn't be sent. Try again."),
 	});
 
-	if (hidden) return null;
+	return (
+		<li className="flex gap-3 items-center min-w-0">
+			<Avatar
+				name={workspace.name}
+				imageUrl={workspace.iconUrl}
+				className="rounded-lg size-9 shrink-0"
+				letterClass="text-sm"
+			/>
+			<div className="flex flex-col flex-1 min-w-0">
+				<p className="text-sm font-medium leading-5 truncate text-gray-12">
+					{workspace.name} is on Cap
+				</p>
+				<p className="text-[13px] leading-5 text-gray-10 text-pretty">
+					{requested
+						? "Request sent. You'll be added once an admin approves it."
+						: `People with a verified @${workspace.domain} email can ask to join.`}
+				</p>
+			</div>
+			<Button
+				type="button"
+				size="sm"
+				variant="dark"
+				className="shrink-0"
+				disabled={requested || ask.isPending}
+				spinner={ask.isPending}
+				onClick={() => ask.mutate()}
+			>
+				{requested ? "Requested" : "Ask to join"}
+			</Button>
+		</li>
+	);
+}
+
+export function WorkspaceDiscoveryCard({
+	workspaces,
+}: {
+	workspaces: DiscoverableWorkspace[];
+}) {
+	const [hidden, setHidden] = useState(false);
+	const [gone, setGone] = useState<string[]>([]);
+
+	useEffect(() => {
+		trackEvent("workspace_discovery_viewed", { workspaces: workspaces.length });
+	}, [workspaces.length]);
+
+	const visible = workspaces.filter(
+		(workspace) => !gone.includes(workspace.id),
+	);
+	if (hidden || visible.length === 0) return null;
 
 	const notNow = () => {
 		setHidden(true);
@@ -57,40 +100,21 @@ export function WorkspaceDiscoveryCard({
 
 	return (
 		<section
-			aria-label="Workspace you can join"
-			className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
+			aria-label="Workspaces you can join"
+			className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1"
 		>
-			<div className="flex flex-1 gap-3 items-start min-w-0 sm:items-center">
-				<Avatar
-					name={workspace.name}
-					imageUrl={workspace.iconUrl}
-					className="rounded-lg size-9 shrink-0"
-					letterClass="text-sm"
-				/>
-				<div className="flex flex-col min-w-0">
-					<p className="text-sm font-medium leading-5 text-gray-12">
-						{workspace.name} is on Cap
-					</p>
-					<p className="text-[13px] leading-5 text-gray-10 text-pretty">
-						{requested
-							? "Request sent. You'll be added once an admin approves it."
-							: `People with a verified @${workspace.domain} email can ask to join.`}
-					</p>
-				</div>
-			</div>
-			<div className="flex gap-2 justify-end shrink-0">
+			<ul className="flex flex-col gap-3">
+				{visible.map((workspace) => (
+					<WorkspaceRow
+						key={workspace.id}
+						workspace={workspace}
+						onGone={() => setGone((current) => [...current, workspace.id])}
+					/>
+				))}
+			</ul>
+			<div className="flex justify-end">
 				<Button type="button" size="sm" variant="gray" onClick={notNow}>
 					Not now
-				</Button>
-				<Button
-					type="button"
-					size="sm"
-					variant="dark"
-					disabled={requested || ask.isPending}
-					spinner={ask.isPending}
-					onClick={() => ask.mutate()}
-				>
-					{requested ? "Requested" : "Ask to join"}
 				</Button>
 			</div>
 		</section>

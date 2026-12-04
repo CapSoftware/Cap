@@ -4,25 +4,25 @@ import { findDiscoverableWorkspaces } from "@/lib/workspace-discovery";
 import { TeamPathCard } from "./TeamPathCard";
 import { WorkspaceDiscoveryCard } from "./WorkspaceDiscoveryCard";
 
-async function discoverableWorkspace(
+async function discoverableWorkspaces(
 	user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>,
 ) {
 	try {
-		const [workspace] = await findDiscoverableWorkspaces(user);
-		return workspace ?? null;
+		return await findDiscoverableWorkspaces(user);
 	} catch (error) {
 		console.error("[workspace-discovery] Could not load workspaces", {
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return null;
+		return [];
 	}
 }
 
 export async function TeamPathSlot() {
 	const user = await getCurrentUser();
 	if (!user || teamPathSnoozed(user.preferences)) return null;
-	const workspace = await discoverableWorkspace(user);
-	if (workspace) return <WorkspaceDiscoveryCard workspace={workspace} />;
+	const workspaces = await discoverableWorkspaces(user);
+	if (workspaces.length > 0)
+		return <WorkspaceDiscoveryCard workspaces={workspaces} />;
 	const offer = await findTeamPathOffer(user);
 	return offer ? <TeamPathCard offer={offer} /> : null;
 }
