@@ -121,19 +121,18 @@ object Screenshots {
     const val DEFAULT_STROKE = 6.0
     const val MIN_CROP = 32.0
     const val MIN_ANNOTATION = 4.0
-    val DEFAULT_COLOR = Rgb(0xFF, 0x3B, 0x30)
+    val DEFAULT_COLOR = Rgb(0x47, 0x85, 0xFF)
     val HIGHLIGHT_COLOR = Rgb(0xFF, 0xD6, 0x0A)
 
     val COLORS: List<Rgb> =
         listOf(
             DEFAULT_COLOR,
-            Rgb(0xFF, 0x95, 0x00),
+            Rgb(0x2E, 0xB4, 0xFF),
             HIGHLIGHT_COLOR,
-            Rgb(0x34, 0xC7, 0x59),
-            Rgb(0x47, 0x85, 0xFF),
-            Rgb(0xAF, 0x52, 0xDE),
+            Rgb(0xFF, 0x8A, 0x00),
+            Rgb(0x30, 0xA4, 0x6C),
             Rgb(0xFF, 0xFF, 0xFF),
-            Rgb(0x00, 0x00, 0x00),
+            Rgb(0x11, 0x11, 0x11),
         )
 
     val DEFAULT_BACKGROUND =
