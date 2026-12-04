@@ -139,16 +139,13 @@ fn align_dimension(dim: u32) -> u32 {
     dim.div_ceil(TEXTURE_SIZE_PADDING) * TEXTURE_SIZE_PADDING
 }
 
-fn validate_nv12_upload_dimensions(
+fn validate_texture_allocation(
     width: u32,
     height: u32,
     gpu_max_texture_size: u32,
 ) -> Result<(), YuvConversionError> {
-    let padded_limit = gpu_max_texture_size / TEXTURE_SIZE_PADDING * TEXTURE_SIZE_PADDING;
-    for (dimension, value, max) in [
-        ("width", width, MAX_TEXTURE_WIDTH.min(padded_limit)),
-        ("height", height, MAX_TEXTURE_HEIGHT.min(padded_limit)),
-    ] {
+    let max = gpu_max_texture_size / TEXTURE_SIZE_PADDING * TEXTURE_SIZE_PADDING;
+    for (dimension, value) in [("width", width), ("height", height)] {
         if value > max {
             return Err(YuvConversionError::DimensionExceedsLimit {
                 dimension,
@@ -1040,7 +1037,6 @@ impl YuvToRgbaConverter {
         uv_width: u32,
         uv_height: u32,
     ) -> Result<(), YuvConversionError> {
-        validate_nv12_upload_dimensions(width, height, self.gpu_max_texture_size)?;
         if uv_width == 0 || uv_height == 0 {
             return Err(YuvConversionError::PlaneSizeMismatch {
                 plane: "UV",
@@ -1048,7 +1044,7 @@ impl YuvToRgbaConverter {
                 actual: 0,
             });
         }
-        self.ensure_texture_size(device, width, height);
+        self.ensure_texture_size(device, width, height)?;
         // An odd hardware frame can fill only floor-half of a padded allocation.
         // The shader clamps to the view, so its last reachable texel must be current.
         if self.uv_texture.width().min(width.div_ceil(2)) != uv_width
@@ -1139,12 +1135,18 @@ impl YuvToRgbaConverter {
         ([texture_0, texture_1], [view_0, view_1])
     }
 
-    fn ensure_texture_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    fn ensure_texture_size(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), YuvConversionError> {
+        validate_texture_allocation(width, height, self.gpu_max_texture_size)?;
         let required_width = align_dimension(width);
         let required_height = align_dimension(height);
 
         if required_width <= self.allocated_width && required_height <= self.allocated_height {
-            return;
+            return Ok(());
         }
 
         let new_width = required_width.max(self.allocated_width);
@@ -1178,6 +1180,7 @@ impl YuvToRgbaConverter {
         self.allocated_width = new_width;
         self.allocated_height = new_height;
         self.bind_group_cache.invalidate();
+        Ok(())
     }
 
     pub fn gpu_max_texture_size(&self) -> u32 {
@@ -1192,8 +1195,7 @@ impl YuvToRgbaConverter {
     ) -> Result<(), YuvConversionError> {
         let (effective_width, effective_height, _) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        Ok(())
+        self.ensure_texture_size(device, effective_width, effective_height)
     }
 
     fn swap_output_buffer(&mut self) {
@@ -1379,7 +1381,7 @@ impl YuvToRgbaConverter {
 
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         self.encode_nv12_from_iosurface(device, encoder, image_buf, self.current_output_view())?;
@@ -1518,7 +1520,7 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1597,7 +1599,7 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1811,7 +1813,7 @@ impl YuvToRgbaConverter {
 
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
 
         self.swap_output_buffer();
 
@@ -1997,7 +1999,7 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         let tight = (dst_w * dst_h * 4) as usize;
@@ -2061,7 +2063,7 @@ impl YuvToRgbaConverter {
         }
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         let byte_len = (width * height * 4) as usize;
@@ -2118,7 +2120,7 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_texture_size(device, effective_width, effective_height)?;
         self.swap_output_buffer();
 
         let byte_len = (width * height * 4) as usize;
@@ -2359,17 +2361,37 @@ mod colour_matrix_tests {
     #[test]
     fn nv12_upload_rejects_oversized_planes_before_allocation() {
         for (width, height, limit, axis, expected_max) in [
-            (20000, 1000, 8192, "width", MAX_TEXTURE_WIDTH),
-            (1000, 20000, 8192, "height", MAX_TEXTURE_HEIGHT),
+            (20000, 1000, 8192, "width", 8192),
+            (1000, 20000, 8192, "height", 8192),
             (4097, 1000, 4097, "width", 4096),
         ] {
             assert!(matches!(
-                validate_nv12_upload_dimensions(width, height, limit),
+                validate_texture_allocation(width, height, limit),
                 Err(YuvConversionError::DimensionExceedsLimit { dimension, max, .. })
                     if dimension == axis && max == expected_max
             ));
         }
-        assert!(validate_nv12_upload_dimensions(4095, 4096, 4097).is_ok());
+        for (width, height, limit) in [(1920, 4322, 8192), (7682, 1000, 8192), (4096, 4096, 4097)] {
+            assert!(validate_texture_allocation(width, height, limit).is_ok());
+        }
+    }
+
+    #[test]
+    fn prepare_rejects_width_that_exceeds_limit_after_padding() {
+        let Some((device, _queue)) = device() else {
+            return;
+        };
+        let mut converter = YuvToRgbaConverter::new(&device);
+        converter.gpu_max_texture_size = 4097;
+        assert!(matches!(
+            converter.prepare_for_dimensions(&device, 4097, 1000),
+            Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "width",
+                value: 4097,
+                max: 4096,
+            })
+        ));
+        assert_eq!(converter.allocated_width, INITIAL_TEXTURE_WIDTH);
     }
 
     #[test]
