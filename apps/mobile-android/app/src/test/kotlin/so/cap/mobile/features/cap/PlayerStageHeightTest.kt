@@ -19,4 +19,32 @@ class PlayerStageHeightTest {
     fun aWindowTooShortForTheStageStillKeepsTheControlsInReach() {
         assertEquals(0.dp, capPlayerStageHeight(860.dp, 150.dp, showsPlaybackChrome = true))
     }
+
+    @Test
+    fun aScrollingColumnDoesNotReserveDetailHeightBelowThePlayer() {
+        assertEquals(
+            194.dp,
+            capPlayerStageHeight(
+                860.dp,
+                286.dp,
+                showsPlaybackChrome = true,
+                reservesDetailHeight = false,
+                minimumHeight = 120.dp,
+            ),
+        )
+    }
+
+    @Test
+    fun aScrollingColumnKeepsAUsableStageWhenTheWindowIsShorterStill() {
+        assertEquals(
+            120.dp,
+            capPlayerStageHeight(
+                860.dp,
+                150.dp,
+                showsPlaybackChrome = true,
+                reservesDetailHeight = false,
+                minimumHeight = 120.dp,
+            ),
+        )
+    }
 }
