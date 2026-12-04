@@ -242,6 +242,7 @@ class LibraryModel(
     }
 
     private fun apply(first: CapsPage, asked: Int) {
+        if (first.hasMore) sort = LibrarySort.NEWEST
         caps = sortedCaps(edits.shown(first.caps, asked))
         if (key.folderId == null) {
             added = added.filter { it.first == generation }
