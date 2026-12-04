@@ -44,8 +44,10 @@ import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoFormat
+import so.cap.media.VideoFormatProbe
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.features.record.RecordingVideoFormats
 
 class ScreenCaptureConsent : ActivityResultContract<Unit, Intent?>() {
     override fun createIntent(context: Context, input: Unit): Intent =
@@ -156,7 +158,18 @@ class ScreenRecordingService : Service() {
         projection = started
         val userId =
             services.vault.credentials?.userId ?: return fail(R.string.screen_recording_sign_in)
-        val size = ScreenSize.of(this)
+        val quality = intent.getIntExtra(EXTRA_QUALITY, 1080)
+        val framesPerSecond = intent.getIntExtra(EXTRA_FPS, 60)
+        val display = ScreenSize.of(this)
+        val format =
+            screenRecordingFormat(
+                display.width,
+                display.height,
+                quality,
+                framesPerSecond,
+                VideoFormatProbe::supports,
+            )
+        val size = ScreenSize(format.width, format.height)
         val job =
             RecordingJob(
                 userId = userId,
@@ -169,7 +182,7 @@ class ScreenRecordingService : Service() {
                                     FormatStyle.SHORT,
                                 )
                             ),
-                format = RecordingJob.Format(size.width, size.height, FPS),
+                format = format,
                 organizationId = null,
                 folderId = null,
                 hasAudio = true,
@@ -180,10 +193,10 @@ class ScreenRecordingService : Service() {
                 SegmentWriter(
                     uploads.directory(job.id),
                     VideoFormat(
-                        size.width,
-                        size.height,
-                        FPS,
-                        VideoFormat.screenBitrate(size.width, size.height),
+                        format.width,
+                        format.height,
+                        format.fps,
+                        VideoFormat.screenBitrate(format.width, format.height),
                     ),
                     audio = true,
                     onSegment = { uploads.add(it.recorded(), job.id) },
@@ -201,7 +214,7 @@ class ScreenRecordingService : Service() {
                     started,
                     size,
                     resources.configuration.densityDpi,
-                    FPS,
+                    format.fps,
                     writer.inputSurface,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -460,13 +473,14 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
         private const val EXTRA_OVERLAY = "overlay"
+        private const val EXTRA_QUALITY = "quality"
+        private const val EXTRA_FPS = "fps"
         private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
         private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
         private const val SAVED_NOTIFICATION_ID = 4
-        private const val FPS = 30
 
         private val state = MutableStateFlow<ScreenRecordingState>(ScreenRecordingState.Idle)
         val current: StateFlow<ScreenRecordingState> = state.asStateFlow()
@@ -477,6 +491,8 @@ class ScreenRecordingService : Service() {
             microphone: Boolean,
             camera: Boolean,
             overlay: Boolean,
+            quality: Int,
+            framesPerSecond: Int,
         ) {
             context.startForegroundService(
                 Intent(context, ScreenRecordingService::class.java)
@@ -485,6 +501,8 @@ class ScreenRecordingService : Service() {
                     .putExtra(EXTRA_MICROPHONE, microphone)
                     .putExtra(EXTRA_CAMERA, camera)
                     .putExtra(EXTRA_OVERLAY, overlay)
+                    .putExtra(EXTRA_QUALITY, quality)
+                    .putExtra(EXTRA_FPS, framesPerSecond)
             )
         }
 
@@ -523,6 +541,14 @@ class ScreenRecordingService : Service() {
         }
     }
 }
+
+internal fun screenRecordingFormat(
+    displayWidth: Int,
+    displayHeight: Int,
+    quality: Int,
+    framesPerSecond: Int,
+    supported: (Int, Int, Int) -> Boolean,
+) = RecordingVideoFormats.screen(displayWidth, displayHeight, quality, framesPerSecond, supported)
 
 private fun Segment.recorded() =
     RecordedSegment(
