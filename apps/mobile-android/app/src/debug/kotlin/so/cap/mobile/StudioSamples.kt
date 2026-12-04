@@ -56,13 +56,13 @@ fun sampleStudioProject(): StudioProject =
     )
 
 @Composable
-fun StudioEditorSample(tool: StudioEditorModel.Tool, prepare: (StudioEditorModel) -> Unit = {}) {
+fun StudioEditorSample(tool: StudioEditorModel.Tool?, prepare: (StudioEditorModel) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val model =
         remember(tool) {
             StudioEditorModel(sampleStudioProject(), scope) {}
                 .also {
-                    it.choose(tool)
+                    if (tool != null) it.choose(tool)
                     prepare(it)
                 }
         }

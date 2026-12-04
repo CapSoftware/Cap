@@ -78,8 +78,6 @@ import so.cap.kit.Studio
 import so.cap.kit.TrimTrack
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.features.edit.EditorTimeline
-import so.cap.mobile.features.edit.Filmstrip
 
 private val PanelText = Color.White.copy(alpha = 0.6f)
 private val Track = Color.White.copy(alpha = 0.16f)
@@ -478,50 +476,6 @@ private fun PositionGrid(position: CameraPosition, onChoose: (CameraPosition) ->
 }
 
 @Composable
-fun ClipsPanel(
-    model: StudioEditorModel,
-    filmstrip: Filmstrip?,
-    aspect: Float,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier.padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        TimeReadout(model)
-        EditorTimeline(model, filmstrip, aspect)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PanelAction(
-                R.drawable.ic_content_cut,
-                R.string.studio_split,
-                model.canSplit,
-                model::split,
-            )
-            PanelAction(
-                R.drawable.ic_delete,
-                R.string.studio_delete_clip,
-                model.canDelete,
-                model::deleteSelected,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TimeReadout(model: StudioEditorModel) {
-    Text(
-        stringResource(
-            R.string.studio_time,
-            CapFormat.timestamp(model.outputTime),
-            CapFormat.timestamp(model.timeline.outputDuration),
-        ),
-        Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.labelLarge,
-        color = PanelText,
-    )
-}
-
-@Composable
 private fun PanelAction(icon: Int, @StringRes label: Int, enabled: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick, enabled = enabled) {
         Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
@@ -531,20 +485,13 @@ private fun PanelAction(icon: Int, @StringRes label: Int, enabled: Boolean, onCl
 }
 
 @Composable
-fun ZoomPanel(
-    model: StudioEditorModel,
-    filmstrip: Filmstrip?,
-    aspect: Float,
-    modifier: Modifier = Modifier,
-) {
+fun ZoomPanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
     val project = model.project
     val selected = model.selectedZoom?.let { project.zoomSegments.getOrNull(it) }
     Column(
         modifier.padding(horizontal = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        TimeReadout(model)
-        EditorTimeline(model, filmstrip, aspect)
         ZoomLane(model)
         if (selected == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {

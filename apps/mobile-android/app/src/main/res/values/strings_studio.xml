@@ -10,8 +10,10 @@
     <string name="studio_tool_camera">Camera</string>
     <string name="studio_tool_zoom">Zoom</string>
     <string name="studio_split">Split</string>
+    <string name="studio_split_at">Split at %1$s</string>
     <string name="studio_delete_clip">Delete clip</string>
     <string name="studio_time">%1$s of %2$s</string>
+    <string name="studio_time_total">of %1$s</string>
     <string name="background_wallpaper">Wallpaper</string>
     <string name="background_gradient">Gradient</string>
     <string name="background_color">Colour</string>
