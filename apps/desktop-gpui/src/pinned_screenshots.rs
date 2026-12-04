@@ -1840,10 +1840,16 @@ impl PinView {
             // step below it while it is up. AppKit calls back into gpui here,
             // so this runs outside any update.
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
             let chosen = choose_save_path(&suggested, &extension, cx).await;
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let Some(destination) = chosen else {
                 return;
             };
@@ -1881,13 +1887,19 @@ impl PinView {
         let pin_windows = self.pin_windows(window, cx);
         cx.spawn_in(window, async move |_, cx| {
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
                 None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,
             };
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let destination = match chosen {
                 Ok(Some(destination)) => destination,
                 Ok(None) => return,

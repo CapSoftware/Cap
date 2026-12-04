@@ -322,6 +322,46 @@ pub fn set_levels(windows: &[PinWindow], level: isize) {
     }
 }
 
+/// Brings Cap in front with `pin` as its key window, just before a modal
+/// save panel: AppKit then opens the panel in front of the user's app, on
+/// the pin's display (the key window's screen), with the keys, so Esc
+/// cancels it. Returns the app that was in front, when it was another one.
+pub fn front_for_panel(pin: &PinWindow) -> Option<i32> {
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        let previous = if front.is_null() {
+            None
+        } else {
+            let pid: i32 = msg_send![front, processIdentifier];
+            (u32::try_from(pid).ok() != Some(std::process::id())).then_some(pid)
+        };
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+        let _: () = msg_send![&**pin, makeKeyWindow];
+        previous
+    }
+}
+
+/// After the panel: the keys go back to the app [`front_for_panel`] took
+/// them from.
+pub fn hand_back(previous: Option<i32>) {
+    /// `NSApplicationActivateIgnoringOtherApps`, an `NSUInteger`.
+    const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+    let Some(pid) = previous else {
+        return;
+    };
+    unsafe {
+        let running: *mut AnyObject = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: pid
+        ];
+        if !running.is_null() {
+            let _: bool = msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
+        }
+    }
+}
+
 /// The number of the frontmost window that would take a click at the pointer.
 pub fn window_number_under_pointer() -> Option<isize> {
     unsafe {
