@@ -461,6 +461,26 @@ describe("Instant player readiness and failure UX", () => {
 		},
 	);
 
+	it("builds hls.js once across re-renders after mount", async () => {
+		const renderVod = () =>
+			act(async () => {
+				root.render(
+					createElement(HLSVideoPlayer, {
+						videoId: "recording" as Parameters<
+							typeof HLSVideoPlayer
+						>[0]["videoId"],
+						videoSrc: "/api/playlist?videoId=recording&videoType=video",
+						videoRef,
+						chaptersSrc: "",
+						captionsSrc: "",
+					}),
+				);
+			});
+		await renderVod();
+		await renderVod();
+		expect(mocks.loadSource).toHaveBeenCalledTimes(1);
+	});
+
 	it("keeps a playable source available when only final processing fails", async () => {
 		await render();
 		await decodeFrame();

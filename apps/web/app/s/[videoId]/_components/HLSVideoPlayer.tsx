@@ -236,6 +236,20 @@ export function HLSVideoPlayer({
 		setSourceVersion((current) => current + 1);
 	}, []);
 
+	// Effects key on the mounted element, not on `videoRef.current`: read during
+	// render that is null on the first pass, so the first re-render after mount
+	// tore hls.js down and built it again.
+	const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(
+		null,
+	);
+	const attachVideoElement = useCallback(
+		(video: HTMLVideoElement | null) => {
+			videoRef.current = video;
+			setVideoElement(video);
+		},
+		[videoRef],
+	);
+
 	useEffect(() => {
 		setPlayerDuration(fallbackDuration ?? 0);
 	}, [fallbackDuration]);
@@ -306,7 +320,7 @@ export function HLSVideoPlayer({
 	]);
 
 	useEffect(() => {
-		const video = videoRef.current;
+		const video = videoElement;
 		if (!video) return;
 		playbackStartedAtRef.current ??= performance.now();
 
@@ -386,14 +400,14 @@ export function HLSVideoPlayer({
 		};
 	}, [
 		playbackSrc,
-		videoRef.current,
+		videoElement,
 		isLiveSegments,
 		isBackgroundPreview,
 		isEarlyPlayback,
 	]);
 
 	useEffect(() => {
-		const video = videoRef.current;
+		const video = videoElement;
 		if (!video || !playbackSrc || !isPlaybackSourceReady) return;
 
 		setHlsInitFailed(false);
@@ -632,7 +646,7 @@ export function HLSVideoPlayer({
 		isPlaybackSourceReady,
 		reloadPlayback,
 		router,
-		videoRef.current,
+		videoElement,
 	]);
 
 	useEffect(() => {
@@ -937,7 +951,7 @@ export function HLSVideoPlayer({
 			)}
 			<MediaPlayerVideo
 				src={undefined} // HLS source is handled by HLS.js
-				ref={videoRef}
+				ref={attachVideoElement}
 				onPlay={() => {
 					setShowPlayButton(false);
 					setHasPlayedOnce(true);
