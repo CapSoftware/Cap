@@ -196,7 +196,8 @@ class CapMenuTest {
             .performTextReplacement(original)
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
         awaitToast("Title updated")
-        compose.onNode(hasText(original)).assertIsDisplayed()
+        compose.onNode(hasText("Done") and hasClickAction()).performClick()
+        assertEquals(original, model.cap.title)
     }
 
     @Test
