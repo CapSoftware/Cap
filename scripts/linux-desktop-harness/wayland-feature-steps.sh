@@ -85,8 +85,18 @@ whole, _, fraction = text.partition(".")
 moment = datetime.datetime.fromisoformat(whole).replace(tzinfo=datetime.timezone.utc)
 print(moment.timestamp() + float("0." + (fraction or "0")))' "$1"; }
 
-# One virtual pointer for every step that needs it (see mutter-pointer.py).
+# One virtual pointer for every step that needs it: on GNOME Mutter's own
+# (mutter-pointer.py); on Plasma with KWin on DRM, kernel uinput devices the
+# host made (uinput-pointer.py, through a FIFO pair mounted at /uinput).
+kde_input=no
+[[ $kde == yes && -p /uinput/in ]] && kde_input=yes
 pointer() { # pointer <command>: prints its one-line answer
+  if [[ $kde_input == yes ]]; then
+    local reply
+    echo "$1" >/uinput/in
+    read -r -t "${2:-30}" reply </uinput/out && note "pointer: $reply"
+    return
+  fi
   if [[ -z ${POINTER_PID:-} ]]; then
     coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
     read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
@@ -98,6 +108,33 @@ pointer() { # pointer <command>: prints its one-line answer
 # A desktop has a pointer from the start; headless GNOME has none until one
 # is made.
 [[ $kde == no ]] && pointer "move-to 100 600"
+
+# window_rect <title>: x y width height of another app's window, or zeros.
+window_rect() {
+  local found
+  if [[ $kde == yes ]]; then
+    found=$(kwin_json "(w => w ? [w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height] : [0, 0, 0, 0])(workspace.windowList().find(w => w.caption === '$1'))")
+  else
+    found=$(shell_json "(w => { if (!w) return [0, 0, 0, 0]; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === '$1'))")
+  fi
+  python3 -c 'import json, sys; print(*json.loads(sys.argv[1] or "[0,0,0,0]"))' "$found"
+}
+
+# inputcheck: a click through the step pointer reaches another app's window.
+if want inputcheck; then
+  GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-input.log" 2>&1 &
+  target=$!
+  sleep 4
+  read -r ix iy iw ih < <(window_rect "Harness target")
+  note "input target: $ix,$iy ${iw}x$ih"
+  pointer "move-to $((ix + 100)) $((iy + 100))"
+  sleep 0.5
+  pointer "click-at $((ix + iw / 2)) $((iy + ih / 2))"
+  sleep 1
+  result input_entered "$(grep -c 'target window entered' "$out/target-input.log")"
+  result input_click "$(grep -c 'target window clicked' "$out/target-input.log")"
+  kill "$target" 2>/dev/null
+fi
 
 coded=$HOME/fixture.png
 inverted=$HOME/fixture-inverted.png
