@@ -2007,6 +2007,7 @@ fn streaming_rate_control(bitrate: usize) -> (usize, usize) {
     (maxrate, bufsize)
 }
 
+#[cfg(target_os = "macos")]
 fn apply_streaming_rate_control(encoder: &mut encoder::video::Video, bitrate: usize) {
     let (maxrate, bufsize) = streaming_rate_control(bitrate);
     encoder.set_max_bit_rate(maxrate);
