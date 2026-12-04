@@ -38,9 +38,25 @@ na() { # na <action>: the slot is not on this platform; a pass only if it says s
 }
 
 # fullscreen: capture of the display under the cursor.
-store; launch fullscreen; url cap-desktop://screenshot/fullscreen
-waitlog "screenshot captured" 20; sleep 2; shot fullscreen; stop
+# "url ask": this existing install (onboarded, never asked) gets the prompt at its first link, with Cap's
+# main window focused. Allow (Tab, then Return) runs the command; a second link runs with no prompt.
+PROMPT="Let another app control Cap?"; PROMPT_RE='^Let another app control Cap\?$' 
+store; launch fullscreen
+MAIN=$(xdotool search --pid "$APP" --onlyvisible --name '^Cap$' 2>/dev/null | head -1)
+[ -n "$MAIN" ] && xdotool windowactivate --sync "$MAIN" 2>/dev/null; sleep 1
+url cap-desktop://screenshot/fullscreen
+for _ in $(seq 60); do xdotool search --name "$PROMPT_RE" >/dev/null 2>&1 && break; sleep 0.25; done
+sleep 1; shot url-ask-prompt
+ACTIVE=$(xdotool getactivewindow getwindowname 2>/dev/null); BEFORE=$(grep -c "screenshot captured" "$LOG")
+printf 'url-ask-prompt\t%s\tactive=%s captures-before-answer=%s\t\n' "$([ "$ACTIVE" = "$PROMPT" ] && [ "$BEFORE" = 0 ] && echo PASS || echo FAIL)" "$ACTIVE" "$BEFORE" | tee -a "$RES"
+xdotool key Tab; sleep 0.3; xdotool key Return
+waitlog "screenshot captured" 20; sleep 2; shot fullscreen
 check bundle file:png size:${SW}x${SH} "log:screenshot entry action=Fullscreen" "log:screenshot captured"
+python3 -c "import json; g=json.load(open('$P/store'))['general_settings']; print('url-ask-answer\t'+('PASS' if g.get('allowUrlSchemeApi') is True and g.get('didAskAboutUrlSchemeApi') is True else 'FAIL')+'\tallow='+str(g.get('allowUrlSchemeApi'))+' asked='+str(g.get('didAskAboutUrlSchemeApi'))+'\t')" | tee -a "$RES"
+SEEN=no; url cap-desktop://screenshot/fullscreen
+for _ in $(seq 40); do xdotool search --name "$PROMPT_RE" >/dev/null 2>&1 && SEEN=yes; [ "$(grep -c "screenshot captured" "$LOG")" -ge 2 ] && break; sleep 0.25; done
+printf 'url-ask-second-silent\t%s\tprompt-seen=%s captures=%s\t\n' "$([ $SEEN = no ] && [ "$(grep -c "screenshot captured" "$LOG")" -ge 2 ] && echo PASS || echo FAIL)" $SEEN "$(grep -c "screenshot captured" "$LOG")" | tee -a "$RES"
+stop
 
 # area: area picker, real 400x300 drag.
 store; launch area; url cap-desktop://screenshot/area
@@ -105,7 +121,7 @@ MAIN=$(xdotool search --pid "$APP" --onlyvisible --name '^Cap$' 2>/dev/null | he
 printf 'gate-ask-main-focused\t%s\tactive=%s\t\n' "$([ -n "$MAIN" ] && [ "$(xdotool getactivewindow)" = "$MAIN" ] && echo PASS || echo FAIL)" "$(xdotool getactivewindow getwindowname 2>/dev/null)" | tee -a "$RES"
 url cap-desktop://screenshot/fullscreen; sleep 4; shot gate-ask
 ACTIVE=$(xdotool getactivewindow getwindowname 2>/dev/null)
-printf 'gate-ask-prompt\t%s\tactive=%s\t\n' "$([ "$ACTIVE" = "An external application wants to control Cap" ] && echo PASS || echo FAIL)" "$ACTIVE" | tee -a "$RES"
+printf 'gate-ask-prompt\t%s\tactive=%s\t\n' "$([ "$ACTIVE" = "Let another app control Cap?" ] && echo PASS || echo FAIL)" "$ACTIVE" | tee -a "$RES"
 xdotool key Return; sleep 3; shot gate-ask-after; stop
 check "nolog:screenshot entry" "nolog:screenshot captured" "log:URL scheme API turned off from its prompt"
 python3 -c "import json; g=json.load(open('$P/store'))['general_settings']; print('gate-ask-store\t'+('PASS' if g.get('allowUrlSchemeApi') is False and g.get('didAskAboutUrlSchemeApi') is True else 'FAIL')+'\tallow='+str(g.get('allowUrlSchemeApi'))+' asked='+str(g.get('didAskAboutUrlSchemeApi'))+'\t')" | tee -a "$RES"

@@ -4756,15 +4756,15 @@ set_up = "Einrichten"
 title = "Cap als Bildschirmfoto-Tool festlegen?"
 
 [url_api.prompt]
-allow = "Starten & erlauben"
+allow = "Erlauben"
 deny = "Nicht erlauben"
-message = "Cap hat eine Befehlsanfrage von einer externen App erhalten:\n\n„{command}“\n\nMöchtest du Apps von Drittanbietern erlauben, Befehle auszuführen und auf deinen Bildschirm zuzugreifen?"
-title = "Eine externe App möchte Cap steuern"
+message = "Eine andere App möchte, dass Cap Folgendes ausführt:\n\n„{command}“\n\nAnderen Apps erlauben, Cap zu steuern und deinen Bildschirm aufzunehmen?"
+title = "Einer anderen App erlauben, Cap zu steuern?"
 
 [url_api.settings]
-description = "Deaktiviere diese Option, damit externe Apps Cap nicht über die URL-Schema-API steuern können."
-label = "URL-Schema-API erlauben"
-title = "API"
+description = "Andere Apps können mit cap-desktop://-Links Screenshots und Aufnahmen starten."
+label = "Anderen Apps erlauben, Cap zu steuern"
+title = "Automatisierung"
 
 [screenshot_output.output]
 background = "Hintergrund-Vorlage"

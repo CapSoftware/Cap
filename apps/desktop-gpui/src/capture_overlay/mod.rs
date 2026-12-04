@@ -479,14 +479,13 @@ pub fn countdown(cx: &App) -> Option<Countdown> {
 }
 
 /// Stop a self-timer countdown with nothing taken, for another capture that
-/// was asked for during it. False when none was running.
-pub fn cancel_countdown(cx: &mut App) -> bool {
-    if countdown(cx).is_none() {
-        return false;
-    }
+/// was asked for during it: the window numbers of its overlays, which that
+/// capture waits on ([`crate::app_windows::overlays_gone`]). `None` when no
+/// countdown was running.
+pub fn cancel_countdown(cx: &mut App) -> Option<Vec<u32>> {
+    countdown(cx)?;
     tracing::info!("self-timer countdown cancelled");
-    crate::app_windows::dismiss_target_overlays_for_next_picker(cx);
-    true
+    Some(crate::app_windows::dismiss_target_overlays_for_next_picker(cx))
 }
 
 /// The picker closed (cancelled, or handed its capture off): what it froze,

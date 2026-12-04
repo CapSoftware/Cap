@@ -4756,15 +4756,15 @@ set_up = "Configurer"
 title = "Faire de Cap votre outil de capture ?"
 
 [url_api.prompt]
-allow = "Lancer et autoriser"
+allow = "Autoriser"
 deny = "Ne pas autoriser"
-message = "Cap a reçu une demande de commande d’une app externe :\n\n« {command} »\n\nVoulez-vous autoriser des apps tierces à exécuter des commandes et à accéder à votre écran ?"
-title = "Une app externe veut contrôler Cap"
+message = "Une autre app a demandé à Cap d’exécuter :\n\n« {command} »\n\nAutoriser d’autres apps à contrôler Cap et à capturer votre écran ?"
+title = "Laisser une autre app contrôler Cap ?"
 
 [url_api.settings]
-description = "Désactivez cette option pour empêcher les apps externes de contrôler Cap via l’API de schéma d’URL."
-label = "Autoriser l’API de schéma d’URL"
-title = "API"
+description = "Permet à d’autres apps de lancer des captures et des enregistrements avec des liens cap-desktop://."
+label = "Autoriser d’autres apps à contrôler Cap"
+title = "Automatisation"
 
 [screenshot_output.output]
 background = "Fond prédéfini"

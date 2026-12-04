@@ -4756,15 +4756,15 @@ set_up = "設定する"
 title = "Capをスクリーンショットツールにしますか？"
 
 [url_api.prompt]
-allow = "起動して許可"
+allow = "許可"
 deny = "許可しない"
-message = "Capは外部アプリからコマンドの要求を受け取りました:\n\n「{command}」\n\nサードパーティアプリにコマンドの実行と画面へのアクセスを許可しますか？"
-title = "外部アプリがCapを操作しようとしています"
+message = "別のアプリがCapに次の実行を求めています:\n\n「{command}」\n\n他のアプリにCapの操作と画面の取り込みを許可しますか？"
+title = "別のアプリにCapの操作を許可しますか？"
 
 [url_api.settings]
-description = "外部アプリがURLスキームAPIでCapを操作できないようにするには、このオプションをオフにします。"
-label = "URLスキームAPIを許可"
-title = "API"
+description = "他のアプリがcap-desktop://リンクでキャプチャや収録を開始できます。"
+label = "他のアプリにCapの操作を許可"
+title = "自動化"
 
 [screenshot_output.output]
 background = "背景プリセット"

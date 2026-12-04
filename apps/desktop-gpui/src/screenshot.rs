@@ -160,7 +160,9 @@ fn capture_without_overlays(
     let frozen = options.frozen.clone();
     let finish = options.clone();
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
-    let settle = settle || icons_hiding.is_some();
+    // The settle is for a live grab only: pixels cut from the frozen frame
+    // were taken before anything here was on screen.
+    let settle = (settle && frozen.is_none()) || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if let Some(hidden) = icons_hiding

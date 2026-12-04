@@ -38,7 +38,7 @@ pub(super) fn button_label(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-/// Only "Launch & Allow" returns true; "Don't Allow" (the default button),
+/// Only "Allow" returns true; "Don't Allow" (the default button),
 /// Escape and closing the box all deny.
 pub fn url_scheme_prompt(title: &str, message: &str, allow: &str, deny: &str) -> bool {
     LABELS.with(|slot| {

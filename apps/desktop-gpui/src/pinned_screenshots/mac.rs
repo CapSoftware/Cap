@@ -335,6 +335,103 @@ pub fn window_number_under_pointer() -> Option<isize> {
     }
 }
 
+fn hover_channel() -> &'static (flume::Sender<(isize, bool)>, flume::Receiver<(isize, bool)>) {
+    static CHANNEL: OnceLock<(flume::Sender<(isize, bool)>, flume::Receiver<(isize, bool)>)> =
+        OnceLock::new();
+    CHANNEL.get_or_init(flume::unbounded)
+}
+
+/// The pointer entering (`true`) or leaving a pin, by window number.
+pub fn hover_events() -> flume::Receiver<(isize, bool)> {
+    hover_channel().1.clone()
+}
+
+/// An always-active tracking area over a pin's content view. AppKit then
+/// reports the pointer entering and leaving the pin even when another window
+/// or app has the keyboard, which gpui's own hover does not.
+pub struct HoverArea {
+    view: Retained<AnyObject>,
+    area: Retained<AnyObject>,
+}
+
+impl HoverArea {
+    pub fn attach(window: &Window) -> Option<Self> {
+        const ENTERED_AND_EXITED: usize = 0x01;
+        const ACTIVE_ALWAYS: usize = 0x80;
+        const IN_VISIBLE_RECT: usize = 0x200;
+        let native = crate::platform::ns_window(window)?;
+        let owner = hover_owner()?;
+        unsafe {
+            let view: *mut AnyObject = msg_send![&*native, contentView];
+            let view = Retained::retain(view)?;
+            let area: *mut AnyObject = msg_send![class!(NSTrackingArea), alloc];
+            let area: *mut AnyObject = msg_send![
+                area,
+                initWithRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.)),
+                options: ENTERED_AND_EXITED | ACTIVE_ALWAYS | IN_VISIBLE_RECT,
+                owner: owner,
+                userInfo: std::ptr::null_mut::<AnyObject>()
+            ];
+            let area = Retained::from_raw(area)?;
+            let _: () = msg_send![&*view, addTrackingArea: &*area];
+            Some(Self { view, area })
+        }
+    }
+}
+
+impl Drop for HoverArea {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = msg_send![&*self.view, removeTrackingArea: &*self.area];
+        }
+    }
+}
+
+/// The tracking areas' owner: forwards enter/exit with the event's window.
+fn hover_owner() -> Option<*mut AnyObject> {
+    unsafe extern "C" fn entered(_receiver: *mut AnyObject, _selector: Sel, event: *mut AnyObject) {
+        if event.is_null() {
+            return;
+        }
+        let number: isize = unsafe { msg_send![event, windowNumber] };
+        let _ = hover_channel().0.send((number, true));
+    }
+    unsafe extern "C" fn exited(_receiver: *mut AnyObject, _selector: Sel, event: *mut AnyObject) {
+        if event.is_null() {
+            return;
+        }
+        let number: isize = unsafe { msg_send![event, windowNumber] };
+        let _ = hover_channel().0.send((number, false));
+    }
+
+    static OWNER: OnceLock<usize> = OnceLock::new();
+    let owner = *OWNER.get_or_init(|| {
+        let class = match AnyClass::get(c"CapPinHoverOwner") {
+            Some(class) => class,
+            None => {
+                let Some(mut builder) = ClassBuilder::new(c"CapPinHoverOwner", NSObject::class())
+                else {
+                    return 0;
+                };
+                unsafe {
+                    builder.add_method(
+                        sel!(mouseEntered:),
+                        entered as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    );
+                    builder.add_method(
+                        sel!(mouseExited:),
+                        exited as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    );
+                }
+                builder.register()
+            }
+        };
+        let object: *mut AnyObject = unsafe { msg_send![class, new] };
+        object as usize
+    });
+    (owner != 0).then_some(owner as *mut AnyObject)
+}
+
 pub fn window_number(window: &PinWindow) -> isize {
     unsafe { msg_send![&**window, windowNumber] }
 }
