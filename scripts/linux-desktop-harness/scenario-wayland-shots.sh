@@ -169,11 +169,20 @@ done
 note "desktop settled after $attempt screenshots"
 
 # Plasma's portal knows an app only by its desktop entry, which the GNOME
-# image gets from Cap's package and this one does not.
+# image gets from Cap's package and this one does not. Like the package's, it
+# asks KWin for its screenshot interface (KWIN_ACCESS=no leaves that out, as
+# an AppImage without an installed entry does). The frame watcher gets the
+# same through its own entry.
 if [[ $kde == yes ]]; then
   mkdir -p "$HOME/.local/share/applications"
-  printf '[Desktop Entry]\nType=Application\nName=Cap\nExec=%s\n' "${CAP_BIN:-/usr/bin/Cap}" \
+  kwin_line=""
+  [[ ${KWIN_ACCESS:-yes} == yes ]] && kwin_line='X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n'
+  printf "[Desktop Entry]\\nType=Application\\nName=Cap\\nExec=%s\\n$kwin_line" "${CAP_BIN:-/usr/bin/Cap}" \
     >"$HOME/.local/share/applications/Cap.desktop"
+  printf '[Desktop Entry]\nType=Application\nName=Harness frames\nNoDisplay=true\nExec=%s\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n' \
+    "$(command -v python3)" >"$HOME/.local/share/applications/harness-frames.desktop"
+  kbuildsycoca6 >>"$out/actions.log" 2>&1 || true
+  note "kde desktop entry: $(tr '\n' ' ' <"$HOME/.local/share/applications/Cap.desktop")"
 fi
 
 write_store() { # write_store [hotkeys json]

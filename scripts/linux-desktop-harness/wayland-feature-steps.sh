@@ -236,6 +236,33 @@ PY
   settle
 fi
 
+# kdecursor: a Fullscreen with the pointer resting on the desktop has no
+# arrow in it: the same spot as in a portal reference taken with the pointer
+# elsewhere. The control: a portal shot with the pointer there shows it.
+if want kdecursor && [[ $kde == yes && $input == yes ]]; then
+  desktop_picture "$coded"
+  settle
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  pointer "move-to 100 600"
+  sleep 1
+  reference "$out/shots/cursor-reference.png"
+  pointer "move-to 700 500"
+  sleep 1
+  reference "$out/shots/cursor-portal.png"
+  spot="680,480,60,60"
+  result cursor_portal_draws_arrow "$(compare cursor-portal "$out/shots/cursor-portal.png" "$out/shots/cursor-reference.png" "$spot" "" | grep -q 'changed=0 ' && echo no || echo yes)"
+  launch cursor CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=display CAP_GPUI_AUTO_DISPLAY=0 \
+    CAP_GPUI_AUTO_RECORD_DELAY=4 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000
+  if wait_log "screenshot captured" 40; then
+    cp "$(captured_png)" "$out/shots/cursor-fullscreen.png"
+    result cursor_fullscreen "$(compare cursor-fullscreen "$out/shots/cursor-fullscreen.png" "$out/shots/cursor-reference.png" "$spot" "" | grep -q 'changed=0 ' && echo no-arrow || echo arrow)"
+  else
+    result cursor_fullscreen no-capture
+  fi
+  result screenshot_path "$(grep -ao 'Wayland screenshots taken through [A-Za-z ]*' "$log" | tail -1 | sed 's/.*through //')"
+  stop
+fi
+
 if want magnifier && [[ $input == yes ]]; then
   capture_settings '{"freezeScreen": true, "showMagnifier": true, "crosshairMode": "always"}'
   pointer "move-to 700 500"
