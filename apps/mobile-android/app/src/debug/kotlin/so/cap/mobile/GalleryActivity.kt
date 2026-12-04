@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -61,6 +60,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.imageHttpClient
 import so.cap.mobile.app.imageLoader
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapThumbnail
 import so.cap.mobile.designsystem.CapType
@@ -430,7 +430,7 @@ private fun EmptyStateSamples() {
         title = "Couldn't load Caps",
         description = "You're offline. Check your connection and try again.",
     ) {
-        Button(onClick = {}) { Text("Try again") }
+        CapPrimaryButton("Try again", onClick = {})
     }
     EmptyState(icon = R.drawable.ic_smart_display, title = "No Caps yet")
     EmptyState(

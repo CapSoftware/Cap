@@ -12,6 +12,9 @@
         <activity
             android:name=".PatternRecorderActivity"
             android:exported="true" />
+        <activity
+            android:name=".DesignSystemTestActivity"
+            android:exported="true" />
     </application>
 
 </manifest>
