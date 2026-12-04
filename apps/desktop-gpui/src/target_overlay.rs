@@ -4501,8 +4501,8 @@ impl OverlayWindow {
             return root;
         }
         // The reference draws nothing but the wash and the size while an
-        // area is being drawn.
-        if drawing_shot {
+        // area is being drawn. Quick Capture's bar stays up.
+        if drawing_shot && !self.all_in_one_shown(cx) {
             return root;
         }
         if self.all_in_one_shown(cx) {

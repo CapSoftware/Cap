@@ -273,9 +273,11 @@ mod tests {
         let late = dir.path().join(BARE_WINDOW);
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(150));
+            let part = late.with_extension("png.part");
             image::RgbaImage::from_pixel(200, 80, image::Rgba([200, 200, 200, 255]))
-                .save(late)
+                .save_with_format(&part, image::ImageFormat::Png)
                 .unwrap();
+            std::fs::rename(&part, &late).unwrap();
         });
         let mut config = ProjectConfiguration::default();
         assert!(adopt_with(
