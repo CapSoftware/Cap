@@ -197,14 +197,18 @@ class CapMenuTest {
     @Test
     fun withoutPublicLinkOverrideTheAnyoneChoiceIsHidden() {
         relay.organizationSettingsBody = organizationSettings("cap.so", allowOverride = false)
-        open("cap_monaco")
+        val model = open("cap_link")
 
         openShareSheet()
 
+        choose("Only you and your team")
+        awaitToast("Only you and your team can view")
         choose("Only people in your organization")
         compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
-        await { body("PATCH /api/mobile/caps/cap_monaco/sharing") != null }
-        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
+        awaitToast("Only your organization's emails can view")
+        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
+        assertTrue(model.cap.isPublic)
+        assertTrue(model.cap.linkRestricted == true)
     }
 
     @Test
