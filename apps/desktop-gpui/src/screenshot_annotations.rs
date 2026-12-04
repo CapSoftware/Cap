@@ -1668,6 +1668,17 @@ impl ScreenshotEditorWindow {
     /// Returns whether anything moved, so the caller can decide whether the
     /// change is worth publishing.
     pub(crate) fn clamp_masks(&mut self) -> bool {
+        self.clamp_masks_with(true)
+    }
+
+    /// [`Self::clamp_masks`] for a new frame: masks are clipped, never
+    /// deleted. Only the user's own edit (a crop, padding or the mask
+    /// itself) takes a saved redaction away.
+    pub(crate) fn clamp_masks_keeping(&mut self) -> bool {
+        self.clamp_masks_with(false)
+    }
+
+    fn clamp_masks_with(&mut self, remove: bool) -> bool {
         let rect = self.annotation_image_rect();
         if rect.width <= 0. || rect.height <= 0. {
             return false;
@@ -1690,7 +1701,8 @@ impl ScreenshotEditorWindow {
             }
             match clamp_mask(annotation, rect) {
                 MaskClamp::Unchanged => {}
-                MaskClamp::Remove => removed.push(annotation.id.clone()),
+                MaskClamp::Remove if remove => removed.push(annotation.id.clone()),
+                MaskClamp::Remove => {}
                 MaskClamp::Clamped(clamped) => {
                     annotation.x = clamped.x;
                     annotation.y = clamped.y;
@@ -6134,6 +6146,78 @@ mod tests {
         assert!(!geometry_changed(&before, &after));
         after.x = 1.;
         assert!(geometry_changed(&before, &after));
+    }
+
+    struct MaskShell(Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+
+    impl gpui::Render for MaskShell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn mask_editor(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<ScreenshotEditorWindow>, std::path::PathBuf, &mut gpui::VisualTestContext) {
+        use gpui::AppContext as _;
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let bundle = path.clone();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            MaskShell(editor, project)
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update(cx, |editor, _| {
+            editor.project.background.padding = 0.;
+            editor.project.background.crop = None;
+            editor.project.aspect_ratio = None;
+            editor.image_size = Some((200, 100));
+            editor.frame_size = (200., 100.);
+            editor.pending_save().borrow_mut().path = Some(bundle.clone());
+        });
+        (editor, bundle, cx)
+    }
+
+    /// A redaction still being dragged out when the image is written (⌘W,
+    /// Esc, Done or Get Link, whose release never arrived) is committed and
+    /// saved first: the project file holds every mask the image shows, so a
+    /// reopen brings it back.
+    #[gpui::test]
+    fn a_mask_still_being_drawn_is_saved_before_the_image_is_written(cx: &mut gpui::TestAppContext) {
+        let (editor, bundle, cx) = mask_editor(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.begin_create(Tool::Mask, (20., 20.), cx);
+            let Some(Gesture::Create(creating)) = editor.annotation_state.gesture.take() else {
+                panic!("the mask gesture started");
+            };
+            editor.annotation_state.gesture =
+                Some(Gesture::Create(editor.drag_create(creating, (120., 80.), false)));
+            editor.commit_open_edits(window, cx);
+            assert!(editor.annotation_state.gesture.is_none());
+        });
+        let saved = cap_project::ProjectConfiguration::load(&bundle).unwrap();
+        assert_eq!(saved.annotations.len(), 1);
+        let mask = &saved.annotations[0];
+        assert_eq!(mask.annotation_type, AnnotationType::Mask);
+        assert_eq!((mask.x, mask.y, mask.width, mask.height), (20., 20., 100., 60.));
+    }
+
+    /// A new frame clips a saved mask into the image but never deletes it;
+    /// the user's own edit still does.
+    #[gpui::test]
+    fn a_new_frame_never_deletes_a_saved_mask(cx: &mut gpui::TestAppContext) {
+        let (editor, _bundle, cx) = mask_editor(cx);
+        editor.update(cx, |editor, _| {
+            editor
+                .project
+                .annotations
+                .push(shape(AnnotationType::Mask, 300., 300., 40., 40.));
+            editor.clamp_masks_keeping();
+            assert_eq!(editor.project.annotations.len(), 1, "kept on a new frame");
+            editor.clamp_masks();
+            assert!(editor.project.annotations.is_empty(), "an edit's clamp removes it");
+        });
     }
 
     /// At the default window width (990 pt for a 600 x 300 capture) the

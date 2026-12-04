@@ -432,6 +432,14 @@ impl ScreenshotEditorWindow {
         self.write_edit(true, window, cx, then);
     }
 
+    /// An image written from the editor shows exactly what the project file
+    /// holds: an annotation still being dragged out (a redaction whose
+    /// release never arrived) is committed and saved first.
+    pub(crate) fn commit_open_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_annotation_history_edit(window, cx);
+        self.pending_save().borrow_mut().flush();
+    }
+
     /// Writes the edit into the bundle as Done does (the card is told) and
     /// then runs `then` with its path. `hide` hides the window meanwhile, for
     /// callers that close it.
@@ -448,7 +456,7 @@ impl ScreenshotEditorWindow {
         if hide && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
-        self.pending_save().borrow_mut().flush();
+        self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {

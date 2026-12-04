@@ -1213,7 +1213,8 @@ impl ScreenshotEditorWindow {
         }
         // The content rect moves with the frame, so every mask is re-clipped
         // into it (`AnnotationLayer.tsx:88-141`) before the overlays resample.
-        if self.clamp_masks() {
+        // A new frame never deletes one: a saved redaction stays saved.
+        if self.clamp_masks_keeping() {
             self.publish();
             self.schedule_save(window, cx);
         }
@@ -5383,6 +5384,92 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    /// A capture saved with a redaction reopens with it, exactly as saved,
+    /// and the image Done writes from the reopened project is the masked
+    /// render, never the original.
+    #[test]
+    fn a_reopened_capture_keeps_its_redaction_and_done_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let (width, height) = (64u32, 40u32);
+        let original = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 6) as u8, ((x ^ y) * 5) as u8, 255])
+        });
+        original.save(bundle.join("original.png")).unwrap();
+        RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.clone(),
+            pretty_name: "Shot".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::SingleSegment {
+                segment: cap_project::SingleSegment {
+                    display: cap_project::VideoMeta {
+                        path: "original.png".into(),
+                        fps: 0,
+                        start_time: Some(0.0),
+                        device_id: None,
+                    },
+                    camera: None,
+                    audio: None,
+                    cursor: None,
+                },
+            })),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        let mut saved = new_screenshot_config();
+        saved.background.padding = 0.;
+        saved.background.rounding = 0.;
+        saved.background.inset = 0;
+        let mut mask = arrow("redaction", 4.);
+        mask.annotation_type = cap_project::AnnotationType::Mask;
+        (mask.x, mask.y, mask.width, mask.height) = (8., 6., 40., 24.);
+        mask.mask_type = Some(cap_project::MaskType::Pixelate);
+        mask.mask_level = Some(16.);
+        saved.annotations.push(mask);
+        saved.write(&bundle).unwrap();
+
+        let reopened = load_source(&bundle).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reopened.config.annotations).unwrap(),
+            serde_json::to_value(&saved.annotations).unwrap(),
+            "the redaction comes back exactly as saved"
+        );
+
+        let raw = crate::screenshot_export::RawFrame {
+            rgba: reopened.rgba.clone(),
+            width,
+            height,
+            base_width: width,
+            base_height: height,
+        };
+        let done = crate::screenshot_export::composite(&raw, &reopened.config);
+        let mut clear = reopened.config.clone();
+        clear.annotations.clear();
+        let unmasked = crate::screenshot_export::composite(&raw, &clear);
+        assert_eq!((done.width, done.height), (width, height));
+        assert_eq!((unmasked.width, unmasked.height), (width, height));
+        let pixel = |image: &crate::screenshot_export::Composited, x: u32, y: u32| {
+            let at = (y * width + x) as usize * 4;
+            image.rgba[at..at + 4].to_vec()
+        };
+        let (mut inside, mut changed) = (0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let in_mask = (8..48).contains(&x) && (6..30).contains(&y);
+                if in_mask {
+                    inside += 1;
+                    changed += usize::from(pixel(&done, x, y) != pixel(&unmasked, x, y));
+                } else {
+                    assert_eq!(pixel(&done, x, y), pixel(&unmasked, x, y), "outside the mask at {x},{y}");
+                }
+            }
+        }
+        assert!(changed * 2 > inside, "Done writes the redaction: {changed} of {inside} pixels changed");
+    }
+
     mod open_focus {
         use super::*;
 
