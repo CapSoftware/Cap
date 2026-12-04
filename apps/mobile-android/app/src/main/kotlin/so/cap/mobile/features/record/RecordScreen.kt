@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -58,6 +59,7 @@ import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -229,6 +231,7 @@ fun RecordScreen(
     LaunchedEffect(model.mode) {
         if (
             model.mode == RecordMode.SCREEN &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
         ) {
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -493,7 +496,7 @@ private fun Controls(
         }
     }
     val clock = recordingClock(liveSeconds)
-    val metrics = context.resources.displayMetrics
+    val metrics = LocalResources.current.displayMetrics
     val frame =
         stringResource(R.string.screenshot_dimensions, metrics.widthPixels, metrics.heightPixels)
     val readout =
@@ -642,8 +645,12 @@ private fun Controls(
         },
         onCamera = {},
         onLibrary = {
-            if (captureMode == CaptureMode.STUDIO) lastProject?.let(onOpenStudio)
-            else latest?.capId?.let(onOpenCap)
+            if (captureMode == CaptureMode.STUDIO) {
+                onCancelCountdown()
+                lastProject?.let(onOpenStudio)
+            } else {
+                latest?.capId?.let(onOpenCap)
+            }
         },
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
