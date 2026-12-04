@@ -269,7 +269,7 @@ class RecordModelTest {
         val world = world(defaults = RecordingDefaults(microphoneOn = false))
         world.ready()
         world.model.toggleScreenMicrophone()
-        world.model.record()
+        runBlocking { world.model.record() }
 
         val job = (commands.last() as RecorderCommand.Start).job
         assertTrue(job.hasAudio)
@@ -280,7 +280,7 @@ class RecordModelTest {
         val world = world(defaults = RecordingDefaults(microphoneOn = true))
         world.ready()
         world.model.toggleScreenMicrophone()
-        world.model.record()
+        runBlocking { world.model.record() }
 
         val job = (commands.last() as RecorderCommand.Start).job
         assertFalse(job.hasAudio)

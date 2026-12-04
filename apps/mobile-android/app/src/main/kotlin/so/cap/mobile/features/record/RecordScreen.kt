@@ -145,13 +145,17 @@ fun RecordScreen(
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
                 countdown.start(defaults.countdownSeconds) {
-                    ScreenRecordingService.start(
-                        context,
-                        granted,
-                        model.screenMicrophone,
-                        quality = defaults.quality,
-                        framesPerSecond = defaults.framesPerSecond,
-                    )
+                    if (
+                        model.mode == RecordMode.SCREEN && model.screen == ScreenRecordingState.Idle
+                    ) {
+                        ScreenRecordingService.start(
+                            context,
+                            granted,
+                            model.screenMicrophone,
+                            quality = defaults.quality,
+                            framesPerSecond = defaults.framesPerSecond,
+                        )
+                    }
                 }
             }
         }
@@ -402,7 +406,14 @@ private fun Controls(
         }
         val screenIdle = model.screen == ScreenRecordingState.Idle
         if (!model.isRecording && !finishing && screenIdle) {
-            ModePicker(model.mode, model::choose, Modifier.padding(bottom = 20.dp))
+            ModePicker(
+                model.mode,
+                { mode ->
+                    countdown.cancel()
+                    model.choose(mode)
+                },
+                Modifier.padding(bottom = 20.dp),
+            )
         }
         if (model.mode == RecordMode.SCREEN && screenIdle) {
             MicrophoneChip(

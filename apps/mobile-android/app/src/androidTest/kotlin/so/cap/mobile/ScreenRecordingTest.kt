@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -95,6 +96,37 @@ class ScreenRecordingTest {
         scenario.close()
         relay.close()
         app.services.vault.clear()
+    }
+
+    @Test
+    fun changingModesDuringTheScreenCountdownDoesNotStartScreenRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        compose.onNode(hasText("Camera")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+
+        assertNull(started)
+    }
+
+    @Test
+    fun leavingCapDuringTheScreenCountdownDoesNotStartScreenRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        assertNull(started)
     }
 
     @Test

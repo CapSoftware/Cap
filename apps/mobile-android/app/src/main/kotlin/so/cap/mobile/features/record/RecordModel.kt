@@ -318,6 +318,7 @@ class RecordModel(
         ) {
             return
         }
+        stateVersion++
         this.mode = mode
         if (mode == RecordMode.SCREEN) {
             cameraRunning = false
