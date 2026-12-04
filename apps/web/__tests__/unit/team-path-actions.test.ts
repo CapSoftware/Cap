@@ -144,6 +144,23 @@ describe("team workspace card actions", () => {
 		);
 	});
 
+	it("reports a failure when no invite went out", async () => {
+		mocks.sendOrganizationInvites.mockResolvedValue(
+			inviteResult({ failedEmails: ["sam@acme.dev"] }),
+		);
+		expect(
+			await startTeamWorkspace({
+				workspaceName: "Acme",
+				emails: ["sam@acme.dev"],
+			}),
+		).toEqual({
+			ok: false,
+			reason: "error",
+			message: "Invites couldn't be sent to sam@acme.dev. Try again.",
+		});
+		expect(mocks.trackServerEvent).not.toHaveBeenCalled();
+	});
+
 	it("keeps the current name when it is unchanged", async () => {
 		mocks.target = { organizationId: "org-own", organizationName: "Acme" };
 		await startTeamWorkspace({ workspaceName: "Acme", emails: ["s@acme.dev"] });

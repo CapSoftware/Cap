@@ -343,5 +343,44 @@ describe("POST /api/settings/billing/subscribe", () => {
 			});
 			expect(checkoutMocks.create).toHaveBeenCalledTimes(1);
 		});
+
+		it("keeps a known checkout source on both checkout paths", async () => {
+			const inApp = await subscribe(
+				makeSubscribeRequest({
+					priceId: STRIPE_PLAN_IDS.development.monthly,
+					quantity: 3,
+					source: "team_path",
+				}),
+			);
+			expect(await inApp.json()).toEqual({
+				url: "/checkout?plan=monthly&seats=3&source=team_path",
+			});
+
+			await subscribe(
+				makeSubscribeRequest({
+					priceId: STRIPE_PLAN_IDS.development.monthly,
+					quantity: 3,
+					hosted: true,
+					source: "team_path",
+				}),
+			);
+			expect(checkoutMocks.create).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					metadata: expect.objectContaining({ checkoutSource: "team_path" }),
+				}),
+			);
+
+			await subscribe(
+				makeSubscribeRequest({
+					priceId: STRIPE_PLAN_IDS.development.monthly,
+					quantity: 3,
+					hosted: true,
+					source: "elsewhere",
+				}),
+			);
+			expect(
+				checkoutMocks.create.mock.lastCall?.[0]?.metadata?.checkoutSource,
+			).toBeUndefined();
+		});
 	});
 });
