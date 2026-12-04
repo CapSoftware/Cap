@@ -17,6 +17,9 @@ pub const DEFAULT_PADDING: u32 = 10;
 
 pub const SIDECAR_IMAGE: &str = "window.png";
 pub const SIDECAR_META: &str = "window-shot.json";
+/// The picture the window was placed on, so reopening the shot rebuilds the
+/// same background whatever the wallpaper setting or desktop picture is now.
+pub const SIDECAR_WALLPAPER: &str = "window-wallpaper.jpg";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
@@ -550,13 +553,27 @@ pub struct SidecarMeta {
     pub system_shadow: bool,
     pub window_x: u32,
     pub window_y: u32,
+    /// The plain color behind the window, when the wallpaper was a color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_color: Option<[u8; 3]>,
+    /// The bundle file holding the picture behind the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_image: Option<String>,
+}
+
+/// What a window shot keeps beside the composed image.
+pub struct Sidecar {
+    pub window: RgbaImage,
+    pub meta: SidecarMeta,
+    /// The picture the window was placed on, saved as [`SIDECAR_WALLPAPER`].
+    pub wallpaper: Option<RgbImage>,
 }
 
 pub async fn capture(
     target: cap_recording::sources::screen_capture::ScreenCaptureTarget,
     settings: Settings,
     wallpaper: crate::capture_wallpaper::Source,
-) -> anyhow::Result<(DynamicImage, Option<(RgbaImage, SidecarMeta)>)> {
+) -> anyhow::Result<(DynamicImage, Option<Sidecar>)> {
     use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 
     let ScreenCaptureTarget::Window { id } = &target else {
@@ -591,6 +608,10 @@ pub async fn capture(
         let display = scap_targets::Window::from_id(&id)
             .and_then(|window| window.display())
             .map(|display| display.id());
+        let color = match &wallpaper {
+            crate::capture_wallpaper::Source::Color(color) => Some(*color),
+            _ => None,
+        };
         let wallpaper = (settings.background == Background::Wallpaper)
             .then(|| crate::capture_wallpaper::image(&wallpaper, display.as_ref()))
             .flatten();
@@ -616,16 +637,34 @@ pub async fn capture(
             system_shadow: shot.has_system_shadow,
             window_x: placed.window_x,
             window_y: placed.window_y,
+            wallpaper_color: wallpaper.as_ref().and(color),
+            wallpaper_image: None,
         };
-        (DynamicImage::ImageRgba8(composed), Some((window, meta)))
+        let sidecar = Sidecar {
+            window,
+            meta,
+            wallpaper: wallpaper.filter(|_| color.is_none()),
+        };
+        (DynamicImage::ImageRgba8(composed), Some(sidecar))
     })
     .await
     .context("the window placement task died")
 }
 
-pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
+pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) {
+    let Sidecar {
+        window,
+        mut meta,
+        wallpaper,
+    } = sidecar;
+    if let Some(wallpaper) = wallpaper {
+        match wallpaper.save_with_format(bundle.join(SIDECAR_WALLPAPER), image::ImageFormat::Jpeg) {
+            Ok(()) => meta.wallpaper_image = Some(SIDECAR_WALLPAPER.into()),
+            Err(error) => tracing::warn!("keeping the window shot's wallpaper failed: {error}"),
+        }
+    }
     let write = || -> anyhow::Result<()> {
-        let json = serde_json::to_vec_pretty(meta)?;
+        let json = serde_json::to_vec_pretty(&meta)?;
         std::fs::write(bundle.join(SIDECAR_META), json)?;
         let (width, height) = window.dimensions();
         let file = std::fs::File::create(bundle.join(SIDECAR_IMAGE))?;

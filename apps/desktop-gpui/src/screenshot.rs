@@ -352,7 +352,7 @@ async fn write_bundle(
     target: &ScreenCaptureTarget,
     image: image::DynamicImage,
     capture_info: crate::screenshot_output::CaptureInfo,
-    bare_window: Option<(image::RgbaImage, crate::window_shot::SidecarMeta)>,
+    bare_window: Option<crate::window_shot::Sidecar>,
 ) -> anyhow::Result<PathBuf> {
     let base = crate::library::screenshots_dir();
     std::fs::create_dir_all(&base)
@@ -421,11 +421,9 @@ async fn write_bundle(
 
     let png = bundle.join("original.png");
     write_png(png.clone(), image).await?;
-    if let Some((window, placement)) = bare_window {
+    if let Some(sidecar) = bare_window {
         // After the result is on disk, so it never waits on this.
-        tokio::task::spawn_blocking(move || {
-            crate::window_shot::write_sidecar(&bundle, window, &placement)
-        });
+        tokio::task::spawn_blocking(move || crate::window_shot::write_sidecar(&bundle, sidecar));
     }
     Ok(png)
 }
