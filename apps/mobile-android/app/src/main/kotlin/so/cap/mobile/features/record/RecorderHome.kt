@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -429,7 +428,7 @@ private fun DialLabels(
                     .clickable(enabled = open && item.enabled, role = Role.Tab) {
                         onMode(item.id)
                     }
-                    .clearAndSetSemantics {
+                    .semantics(mergeDescendants = true) {
                         contentDescription = item.title
                         this.selected = chosen
                     }

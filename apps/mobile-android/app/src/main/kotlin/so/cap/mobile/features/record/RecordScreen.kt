@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -212,6 +213,7 @@ fun RecordScreen(
     LaunchedEffect(model.mode) {
         if (
             model.mode == RecordMode.SCREEN &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
         ) {
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -609,8 +611,12 @@ private fun Controls(
         },
         onCamera = {},
         onLibrary = {
-            if (captureMode == CaptureMode.STUDIO) lastProject?.let(onOpenStudio)
-            else latest?.capId?.let(onOpenCap)
+            if (captureMode == CaptureMode.STUDIO) {
+                onCancelCountdown()
+                lastProject?.let(onOpenStudio)
+            } else {
+                latest?.capId?.let(onOpenCap)
+            }
         },
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
