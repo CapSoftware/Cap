@@ -143,7 +143,7 @@ object Screenshots {
 
     val DEFAULT_BACKGROUND =
         BackgroundConfiguration(
-            source = Studio.GRADIENT_PRESETS[4],
+            source = Studio.SKY_WALLPAPER,
             padding = 10.0,
             rounding = 10.0,
             shadow = 60.0,
