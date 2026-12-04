@@ -1237,7 +1237,7 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
         .ok_or_else(|| anyhow!("Selected Wayland display logical size unavailable"))?;
     let crop = checked_wayland_screenshot_crop(target, width, height, logical_size)?;
 
-    let image = take_wayland_portal_screenshot().await?;
+    let image = take_wayland_desktop_screenshot().await?;
 
     if !wayland_screenshot_matches_display(image.width(), image.height(), width, height) {
         return Err(anyhow!(
@@ -1288,7 +1288,7 @@ async fn capture_wayland_layout_display(
         _ => None,
     };
 
-    let image = take_wayland_portal_screenshot().await?;
+    let image = take_wayland_desktop_screenshot().await?;
     let crop = wayland_layout_crop(&outputs, selected, image.width(), image.height(), area)?;
     tracing::info!(
         displays = outputs.len(),
@@ -1313,7 +1313,7 @@ pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::Dis
         .iter()
         .map(wayland_output_layout)
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let image = take_wayland_portal_screenshot().await?;
+    let image = take_wayland_desktop_screenshot().await?;
     let crops = (0..outputs.len())
         .map(|selected| {
             wayland_layout_crop(&outputs, selected, image.width(), image.height(), None)
@@ -1566,6 +1566,149 @@ fn wayland_layout_crop(
 }
 
 /// One non-interactive screenshot from the portal: the whole desktop.
+/// The whole desktop in one image, without the pointer, as on every other
+/// desktop. On Plasma through KWin's ScreenShot2, which leaves the pointer
+/// out (the KDE screenshot portal always draws it in); KWin answers only an
+/// app whose installed desktop entry asks for that interface, so elsewhere,
+/// and when KWin refuses (an AppImage, an older KWin), through the portal.
+#[cfg(target_os = "linux")]
+async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    static KWIN_REFUSED: AtomicBool = AtomicBool::new(false);
+    static LAST_PATH: AtomicU8 = AtomicU8::new(0);
+    let log_path = |path: u8, name: &str| {
+        if LAST_PATH.swap(path, Ordering::Relaxed) != path {
+            tracing::info!(path = name, "Wayland screenshots taken through {name}");
+        }
+    };
+
+    if is_kde_session() && !KWIN_REFUSED.load(Ordering::Relaxed) {
+        match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
+            Ok(Ok(image)) => {
+                log_path(1, "KWin");
+                return Ok(image);
+            }
+            Ok(Err(error)) => {
+                KWIN_REFUSED.store(true, Ordering::Relaxed);
+                tracing::info!("KWin screenshots unavailable, using the portal: {error:#}");
+            }
+            Err(_) => {
+                KWIN_REFUSED.store(true, Ordering::Relaxed);
+                tracing::info!("KWin did not answer a screenshot, using the portal");
+            }
+        }
+    }
+    let image = take_wayland_portal_screenshot().await?;
+    log_path(2, "the portal");
+    Ok(image)
+}
+
+#[cfg(target_os = "linux")]
+const KWIN_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[cfg(target_os = "linux")]
+fn is_kde_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("KDE"))
+    })
+}
+
+/// KWin's `org.kde.KWin.ScreenShot2.CaptureWorkspace`: the whole workspace at
+/// its highest output scale, written raw into a pipe.
+#[cfg(target_os = "linux")]
+async fn kwin_workspace_screenshot() -> anyhow::Result<RgbImage> {
+    use std::collections::HashMap;
+    use std::io::Read as _;
+    use std::os::fd::AsFd as _;
+
+    use ashpd::zvariant::{Fd, OwnedValue, Value};
+
+    let connection = ashpd::zbus::Connection::session()
+        .await
+        .context("connecting to the session bus")?;
+    let (mut reader, writer) = std::io::pipe().context("making a pipe for KWin")?;
+    let options: HashMap<&str, Value<'_>> = HashMap::from([
+        ("include-cursor", Value::from(false)),
+        ("native-resolution", Value::from(true)),
+    ]);
+    let reply = connection
+        .call_method(
+            Some("org.kde.KWin"),
+            "/org/kde/KWin/ScreenShot2",
+            Some("org.kde.KWin.ScreenShot2"),
+            "CaptureWorkspace",
+            &(options, Fd::from(writer.as_fd())),
+        )
+        .await
+        .context("KWin refused the screenshot")?;
+    drop(writer);
+    let results: HashMap<String, OwnedValue> = reply
+        .body()
+        .deserialize()
+        .context("reading KWin's screenshot description")?;
+    let number = |key: &str| -> anyhow::Result<u32> {
+        let value = results
+            .get(key)
+            .ok_or_else(|| anyhow!("KWin's screenshot has no {key}"))?;
+        u32::try_from(&**value).map_err(|error| anyhow!("KWin's screenshot {key}: {error}"))
+    };
+    let (width, height, stride, format) = (
+        number("width")?,
+        number("height")?,
+        number("stride")?,
+        number("format")?,
+    );
+    let bytes = tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    })
+    .await
+    .context("the KWin screenshot read task died")?
+    .context("reading KWin's screenshot")?;
+    kwin_raw_to_rgb(&bytes, width, height, stride, format)
+}
+
+/// KWin's raw screenshot (a `QImage` buffer) as RGB.
+#[cfg(target_os = "linux")]
+fn kwin_raw_to_rgb(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: u32,
+) -> anyhow::Result<RgbImage> {
+    // QImage formats: RGB32, ARGB32 and ARGB32_Premultiplied are 32-bit
+    // words, BGRA in memory on little-endian machines; RGBX8888, RGBA8888
+    // and RGBA8888_Premultiplied are RGBA bytes.
+    let (red, green, blue) = match format {
+        4..=6 => (2, 1, 0),
+        16..=18 => (0, 1, 2),
+        other => return Err(anyhow!("KWin's screenshot has an unknown format {other}")),
+    };
+    let row = width as usize * 4;
+    anyhow::ensure!(
+        stride as usize >= row && bytes.len() >= stride as usize * height as usize,
+        "KWin's screenshot is shorter than {width}x{height}"
+    );
+    let mut image = RgbImage::new(width, height);
+    for (y, line) in bytes
+        .chunks(stride as usize)
+        .take(height as usize)
+        .enumerate()
+    {
+        for (x, pixel) in line[..row].chunks_exact(4).enumerate() {
+            image.put_pixel(
+                x as u32,
+                y as u32,
+                image::Rgb([pixel[red], pixel[green], pixel[blue]]),
+            );
+        }
+    }
+    Ok(image)
+}
+
 #[cfg(target_os = "linux")]
 async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
@@ -3957,5 +4100,35 @@ mod window_screenshot_tests {
         let mut image = RgbaImage::from_raw(1, 1, vec![200, 200, 200, 100]).unwrap();
         unpremultiply_rgba(&mut image);
         assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 100]);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod kwin_screenshot_tests {
+    use super::kwin_raw_to_rgb;
+
+    #[test]
+    fn argb32_words_are_bgra_bytes_and_the_stride_padding_is_skipped() {
+        // Two pixels a row, stride 12: four bytes of padding after each row.
+        let bytes = [
+            1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 0, //
+            7, 8, 9, 255, 10, 11, 12, 255, 0, 0, 0, 0,
+        ];
+        let image = kwin_raw_to_rgb(&bytes, 2, 2, 12, 6).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [3, 2, 1]);
+        assert_eq!(image.get_pixel(1, 1).0, [12, 11, 10]);
+    }
+
+    #[test]
+    fn rgba8888_bytes_keep_their_order() {
+        let bytes = [1, 2, 3, 255];
+        let image = kwin_raw_to_rgb(&bytes, 1, 1, 4, 17).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_unknown_format_or_a_short_buffer_is_refused() {
+        assert!(kwin_raw_to_rgb(&[0; 4], 1, 1, 4, 99).is_err());
+        assert!(kwin_raw_to_rgb(&[0; 4], 2, 1, 8, 6).is_err());
     }
 }
