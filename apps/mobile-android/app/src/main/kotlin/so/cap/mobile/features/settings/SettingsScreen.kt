@@ -67,7 +67,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
+import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
@@ -80,6 +82,7 @@ import so.cap.mobile.designsystem.CapHairlineRow
 import so.cap.mobile.designsystem.CapSwitch
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.capCardBackground
 import so.cap.mobile.designsystem.openInAppBrowser
 
@@ -109,6 +112,10 @@ fun SettingsScreen(
     val shareAnalytics by settings.shareUsageAnalytics.collectAsState(initial = false)
     var confirmSignOut by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    LifecycleResumeEffect(session) {
+        if (session.plan?.upgraded == false || session.planError != null) session.refreshPlan()
+        onPauseOrDispose {}
+    }
 
     if (confirmSignOut) {
         AlertDialog(
@@ -433,6 +440,7 @@ private fun KeptSettingsRows(
     onImportLoom: () -> Unit,
 ) {
     val context = LocalContext.current
+    val environment = LocalCapEnvironment.current
     val upgraded = session.plan?.upgraded
     QuietRow(
         label = stringResource(R.string.settings_plan),
@@ -440,12 +448,21 @@ private fun KeptSettingsRows(
             if (upgraded == null) ""
             else if (upgraded) stringResource(R.string.settings_plan_pro)
             else stringResource(R.string.settings_plan_free),
-        trailing = { if (upgraded == null) SettingsSpinner() },
+        trailing = {
+            when {
+                upgraded != null -> Unit
+                session.planError != null ->
+                    TextButton(onClick = { session.refreshPlan() }) {
+                        Text(stringResource(R.string.settings_retry))
+                    }
+                else -> SettingsSpinner()
+            }
+        },
     )
-    if (upgraded == false) {
+    if (BuildConfig.WEB_UPGRADE && upgraded == false) {
         QuietRow(
             label = stringResource(R.string.settings_upgrade),
-            onClick = { openInAppBrowser(context, "https://cap.so/dashboard") },
+            onClick = { openInAppBrowser(context, environment.upgradeUrl) },
         )
     }
     QuietRow(
@@ -464,7 +481,7 @@ private fun KeptSettingsRows(
     )
     QuietRow(
         label = stringResource(R.string.settings_dashboard),
-        onClick = { openInAppBrowser(context, "https://cap.so/dashboard") },
+        onClick = { openInAppBrowser(context, environment.dashboardUrl) },
     )
     QuietRow(
         label = stringResource(R.string.settings_permissions),
@@ -481,15 +498,15 @@ private fun KeptSettingsRows(
     )
     QuietRow(
         label = stringResource(R.string.settings_help),
-        onClick = { openInAppBrowser(context, "https://cap.so/help") },
+        onClick = { openInAppBrowser(context, environment.supportUrl) },
     )
     QuietRow(
         label = stringResource(R.string.settings_privacy),
-        onClick = { openInAppBrowser(context, "https://cap.so/privacy") },
+        onClick = { openInAppBrowser(context, environment.privacyUrl) },
     )
     QuietRow(
         label = stringResource(R.string.settings_terms),
-        onClick = { openInAppBrowser(context, "https://cap.so/terms") },
+        onClick = { openInAppBrowser(context, environment.termsUrl) },
     )
     QuietRow(
         label = stringResource(R.string.settings_delete_account),
