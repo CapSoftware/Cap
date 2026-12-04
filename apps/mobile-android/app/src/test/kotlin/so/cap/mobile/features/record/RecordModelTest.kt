@@ -619,6 +619,19 @@ class RecordModelTest {
     }
 
     @Test
+    fun theModeCanChangeWhileTheScreenCountdownIsCancelling() {
+        val world = world()
+        world.ready()
+        world.model.choose(RecordMode.SCREEN)
+        world.model.screenChanged(ScreenRecordingState.Counting(recordingAt = 3_000))
+
+        world.model.choose(RecordMode.CAMERA)
+
+        assertEquals(RecordMode.CAMERA, world.model.mode)
+        assertEquals(RecorderCommand.Open(Facing.FRONT), commands.last())
+    }
+
+    @Test
     fun inScreenModeTheCameraStaysClosedWhenTheRecorderReturns() {
         val world = world()
         world.ready()
