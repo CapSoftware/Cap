@@ -547,6 +547,11 @@ fn main() {
             crash_capture::mark_clean_exit();
         })
         .detach();
+        cx.on_app_quit(|_| {
+            screenshot_tools::flush_saves();
+            async {}
+        })
+        .detach();
 
         app_windows::init(window_handle, session, cx);
         power::install(cx);

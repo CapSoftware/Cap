@@ -560,6 +560,23 @@ pub fn apply_favorite_ops(list: &mut Vec<String>, ops: &[FavoriteOp]) {
 }
 static SAVE_WRITER_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Quitting does not wait for the writer thread, so queued tool choices are written here.
+pub fn flush_saves() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let queued = SAVE_PENDING.lock().is_ok_and(|pending| pending.is_some());
+        let running = SAVE_WRITER_RUNNING.load(Ordering::SeqCst);
+        if (!queued && !running) || std::time::Instant::now() > deadline {
+            return;
+        }
+        if !SAVE_WRITER_RUNNING.swap(true, Ordering::SeqCst) {
+            drain_saves();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 fn drain_saves() {
     loop {
         let Some((map, ops)) = SAVE_PENDING.lock().ok().and_then(|mut pending| {
