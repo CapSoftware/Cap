@@ -339,6 +339,13 @@ class StudioEditorModelTest {
     }
 
     @Test
+    fun aVeryNarrowClipStillHasAPlayheadCentre() {
+        assertEquals(5.5f, playheadCentre(5.0f, 5.0f, 6.0f), 0.001f)
+        assertEquals(2f, playheadCentre(0.0f, 1.0f, 10.0f), 0.001f)
+        assertEquals(9f, playheadCentre(10.0f, 1.0f, 10.0f), 0.001f)
+    }
+
+    @Test
     fun panelsCloseBackToTheRootToolRow() {
         val model = model()
 
