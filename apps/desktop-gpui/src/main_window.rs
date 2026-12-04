@@ -85,7 +85,6 @@ fn header_label(slot: usize) -> &'static str {
     }
 }
 const TILE_LABEL_INSET: f32 = 2.;
-/// The tiles' shortcut text size.
 const TILE_SHORTCUT_TEXT: f32 = 9.5;
 
 /// Room for a tile's shortcut text between its icon and the tile's right
@@ -130,11 +129,9 @@ const TILE_ROW_HEIGHT: f32 = 58.;
 /// The device block until its first layout: an 18px heading, three 42px rows
 /// and the 8px gaps between them.
 const BASE_CONTROLS_HEIGHT: f32 = 168.;
-/// The screenshot shortcuts in tile order, by their hotkey store names.
 const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
     ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
 
-/// What the two "After a screenshot" switches add up to.
 fn after_screenshot_behaviour(copy: bool, editor: bool) -> crate::store::PostScreenshotBehaviour {
     match (copy, editor) {
         (true, true) => crate::store::PostScreenshotBehaviour::CopyAndOpenEditor,
@@ -727,8 +724,6 @@ impl SourceTile {
     }
 }
 
-/// What a screenshot does once it is taken, as the main window's summary
-/// line puts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterStep {
     ShowCard,
@@ -780,7 +775,6 @@ fn screenshot_mode_hooks(cx: &gpui::App) -> Option<ScreenshotModeHooks> {
     cx.try_global::<ScreenshotModeHooks>().copied()
 }
 
-/// "show a card and copy it": the steps as one phrase, in the UI language.
 fn after_capture_phrase(steps: &[AfterStep]) -> String {
     let words: Vec<&str> = steps
         .iter()
@@ -1602,6 +1596,9 @@ impl MainWindow {
                 this.clear_mode_hover();
             } else {
                 MediaAccess::global(cx).update(cx, |access, cx| access.refresh(cx));
+                // Settings may have changed the screenshot choices or
+                // shortcuts while this window was in the background.
+                this.reload_screenshot_prefs(cx);
             }
             #[cfg(target_os = "windows")]
             if window.is_window_active() && !this.devices.displays.is_empty() {
@@ -4835,7 +4832,6 @@ impl MainWindow {
         width
     }
 
-    /// Which tiles have room for their shortcut text beside the icon.
     fn measure_shortcut_fits(&mut self, window: &Window) {
         for index in 0..6 {
             let hotkey = if index < 3 {
@@ -4859,7 +4855,6 @@ impl MainWindow {
         }
     }
 
-    /// "Display · Alt+Shift+1" for a tile whose shortcut did not fit inline.
     fn hidden_shortcut(&self, index: usize, label: &str) -> Option<SharedString> {
         if self.tile_morph_level <= 0. || self.shortcut_fits[index] {
             return None;
@@ -8351,9 +8346,6 @@ impl MainWindow {
             })
     }
 
-    /// The second tile row with the screenshot features registered: Camera,
-    /// Audio and Notes while recording, Scrolling, Text and Timer for
-    /// screenshots, in the same place so switching modes moves nothing.
     fn render_second_row(&self, morph: f32, cx: &mut Context<Self>) -> gpui::Div {
         const RECORDING: [SourceTile; 3] =
             [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes];
@@ -8422,8 +8414,6 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// Keys and clicks on the second row run the screenshot feature there
-    /// while screenshot mode shows them.
     fn screenshot_tile_slot(&self, tile: SourceTile, cx: &gpui::App) -> Option<usize> {
         screenshot_mode_hooks(cx)?;
         if self.effective_mode(cx) != Mode::Screenshot {
@@ -8444,8 +8434,6 @@ impl MainWindow {
         }
     }
 
-    /// The device block, or in screenshot mode the summary line and three
-    /// rows in exactly its shape, cross-fading in place.
     fn render_lower_block(&self, cx: &mut Context<Self>) -> gpui::Div {
         let morph = self.tile_morph_level;
         let block = div().relative().w_full().flex_shrink_0();
@@ -8583,8 +8571,6 @@ impl MainWindow {
             )
     }
 
-    /// The first screenshot shortcut without a binding, in tile order
-    /// across all six tiles, else Area.
     fn first_unbound_shortcut(&self, cx: &gpui::App) -> &'static str {
         let Some(hooks) = screenshot_mode_hooks(cx) else {
             return first_unbound_screenshot_action(
@@ -8674,8 +8660,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Where the device rows sit in the other modes: what happens after a
-    /// capture, and the way to its shortcuts, in the same row style.
     fn render_after_screenshot(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let copies = self.post_screenshot.copies();
         let opens = self.post_screenshot.opens_editor();
@@ -8754,8 +8738,6 @@ impl MainWindow {
             )
     }
 
-    /// A tile's screenshot shortcut, as Settings writes it, in the corner
-    /// across from its number. Screenshot mode only.
     fn render_tile_shortcut(&self, tile: SourceTile, split: bool) -> Option<gpui::Div> {
         let index = match tile {
             SourceTile::Display => 0,
@@ -8773,7 +8755,6 @@ impl MainWindow {
         Some(self.shortcut_chip(hotkey, if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
     }
 
-    /// A tile's shortcut as quiet text in the corner across from its number.
     fn shortcut_chip(&self, hotkey: &crate::store::Hotkey, right: f32) -> gpui::Div {
         div()
             .absolute()
