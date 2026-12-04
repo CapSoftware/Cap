@@ -12,7 +12,16 @@ pub(super) struct RangeState {
     pub(super) before_fit: Option<(Transform, f64)>,
     pub(super) menu: Option<TimelineMenu>,
     pub(super) group: Vec<Selection>,
+    pub(super) pending_add: Option<PendingAdd>,
     marquee: Option<Marquee>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PendingAdd {
+    pub(super) kind: TrackKind,
+    pub(super) lane: u32,
+    pub(super) time: f64,
+    pub(super) secs_per_pixel: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,9 +163,11 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.scrub = Some(Scrub::Range { anchor, anchor_y });
+        self.range.pending_add = None;
         self.set_selection(None, cx);
         self.range.set(anchor, anchor);
         self.view.preview_time = None;
+        self.timeline_view.update(cx, |_, cx| cx.notify());
     }
 
     pub(super) fn update_range_drag(
@@ -211,7 +222,6 @@ impl EditorWindow {
                 let selection = self.range.group.pop();
                 self.set_selection(selection, cx);
             }
-            self.timeline_view.update(cx, |_, cx| cx.notify());
         } else {
             match self.range.range(total) {
                 Some((start, end)) => tracing::info!(
@@ -224,6 +234,7 @@ impl EditorWindow {
                 }
             }
         }
+        self.timeline_view.update(cx, |_, cx| cx.notify());
         self.invalidate_playhead_layer(cx);
         cx.notify();
     }

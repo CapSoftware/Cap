@@ -5776,6 +5776,9 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let time = self.time_at(f32::from(event.position.x), viewport_width);
         self.range.menu = None;
+        if ruler {
+            self.range.pending_add = None;
+        }
         if ruler && (event.modifiers.platform || event.modifiers.control) {
             self.begin_range_drag(time, None, cx);
             self.invalidate_playhead_layer(cx);
@@ -6127,43 +6130,39 @@ impl EditorWindow {
                         window,
                         cx,
                     );
-                } else if kind == TrackKind::Image {
-                    cx.stop_propagation();
-                    self.import_image_for_lane(lane, press_time, window, cx);
-                } else if kind == TrackKind::Style {
-                    cx.stop_propagation();
-                    self.add_style_at(lane, press_time, window, cx);
-                } else if kind == TrackKind::Audio {
-                    cx.stop_propagation();
-                    self.open_audio_picker(lane, cx);
-                } else if kind == TrackKind::Caption {
-                    cx.stop_propagation();
-                    let length = (1.0_f64).max(secs_per_pixel * 80.);
-                    if self.add_caption_at(press_time, length, true, window, cx) {
-                        self.seek_to_time(press_time, cx);
-                        self.view.preview_time = None;
-                    }
-                } else if kind == TrackKind::Keyboard {
-                    cx.stop_propagation();
-                    self.key_lane_pressed(press_time, window, cx);
                 } else if matches!(
                     kind,
-                    TrackKind::Text | TrackKind::Shape | TrackKind::Mask | TrackKind::Scene
+                    TrackKind::Image
+                        | TrackKind::Style
+                        | TrackKind::Audio
+                        | TrackKind::Caption
+                        | TrackKind::Keyboard
+                        | TrackKind::Text
+                        | TrackKind::Shape
+                        | TrackKind::Mask
+                        | TrackKind::Scene
                 ) {
-                    cx.stop_propagation();
+                    // Adding waits for the release, so a drag from empty lane
+                    // space can become a marquee instead.
                     let time = if kind == TrackKind::Scene {
                         let Some(time) = timeline::preview_time_from_x(
                             f32::from(event.position.x),
                             viewport_width,
                             self.view.transform,
                         ) else {
+                            cx.stop_propagation();
                             return;
                         };
                         time
                     } else {
                         press_time
                     };
-                    self.add_segment_at_click(kind, lane, time, window, cx);
+                    self.range.pending_add = Some(timeline_tools::PendingAdd {
+                        kind,
+                        lane,
+                        time,
+                        secs_per_pixel,
+                    });
                 }
                 return;
             }
@@ -6619,6 +6618,52 @@ impl EditorWindow {
             self.history.resume(&config);
         }
         cx.notify();
+    }
+
+    /// The release of a press on empty lane space that never became a
+    /// marquee: the click adds there.
+    pub(crate) fn lane_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.range.pending_add.take() else {
+            return;
+        };
+        if matches!(self.scrub, Some(Scrub::Range { .. })) {
+            return;
+        }
+        self.scrub = None;
+        cx.stop_propagation();
+        self.add_in_empty_lane(pending, window, cx);
+        cx.notify();
+    }
+
+    fn add_in_empty_lane(
+        &mut self,
+        pending: timeline_tools::PendingAdd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let timeline_tools::PendingAdd {
+            kind,
+            lane,
+            time,
+            secs_per_pixel,
+        } = pending;
+        match kind {
+            TrackKind::Image => self.import_image_for_lane(lane, time, window, cx),
+            TrackKind::Style => self.add_style_at(lane, time, window, cx),
+            TrackKind::Audio => self.open_audio_picker(lane, cx),
+            TrackKind::Caption => {
+                let length = (1.0_f64).max(secs_per_pixel * 80.);
+                if self.add_caption_at(time, length, true, window, cx) {
+                    self.seek_to_time(time, cx);
+                    self.view.preview_time = None;
+                }
+            }
+            TrackKind::Keyboard => self.key_lane_pressed(time, window, cx),
+            TrackKind::Text | TrackKind::Shape | TrackKind::Mask | TrackKind::Scene => {
+                self.add_segment_at_click(kind, lane, time, window, cx);
+            }
+            _ => {}
+        }
     }
 
     /// `newSegmentDetails()` plus `createSegment` (`TL/ZoomTrack.tsx:104-295`).
@@ -14135,7 +14180,9 @@ impl EditorWindow {
             split_mode: self.split_mode,
             // The Select tool claims a press the same way marker mode does,
             // so it hides the trim handles and create ghosts too.
-            marker_mode: self.markers.mode || self.range.mode,
+            marker_mode: self.markers.mode
+                || self.range.mode
+                || matches!(self.scrub, Some(Scrub::Range { .. })),
             hovered: self.hovered_segment,
             dragging: self.drag.is_some(),
             audio_picker_lane: match self.audio_picker {
@@ -14279,6 +14326,7 @@ impl EditorWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.range.pending_add = None;
                             if f32::from(event.position.x) < timeline::content_left() {
                                 if can_reorder {
                                     this.begin_lane_reorder(track_row, event.position, window, cx);
@@ -14289,6 +14337,12 @@ impl EditorWindow {
                             } else {
                                 this.track_mouse_down(kind, lane, event, window, cx);
                             }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                            this.lane_mouse_up(window, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -18479,6 +18533,66 @@ mod tests {
                 assert!(editor.marker_escape(window, cx));
             });
             editor.read_with(cx, |editor, _| assert!(!editor.markers.mode));
+        }
+
+        fn empty_text_lane_point(
+            editor: &Entity<EditorWindow>,
+            cx: &mut gpui::VisualTestContext,
+        ) -> gpui::Point<Pixels> {
+            editor.update(cx, |editor, cx| {
+                editor.tracks.text = 1;
+                editor.rebuild_timeline();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (x, _) = x_of(editor, cx, 5.0);
+            let y = cx
+                .debug_bounds("timeline-row-Text-0")
+                .expect("the text lane is drawn")
+                .center()
+                .y;
+            point(px(x), y)
+        }
+
+        fn text_count(editor: &Entity<EditorWindow>, cx: &mut gpui::VisualTestContext) -> usize {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .project
+                    .timeline
+                    .as_ref()
+                    .map_or(0, |timeline| timeline.text_segments.len())
+            })
+        }
+
+        #[gpui::test]
+        fn a_click_on_an_empty_lane_adds_on_release(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            let at = empty_text_lane_point(&editor, cx);
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+            cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(text_count(&editor, cx), 0, "the press alone adds nothing");
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(text_count(&editor, cx), 1);
+        }
+
+        #[gpui::test]
+        fn a_press_on_an_empty_lane_that_becomes_a_marquee_adds_nothing(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            let at = empty_text_lane_point(&editor, cx);
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+            cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| {
+                editor.begin_range_drag(5.0, Some(f32::from(at.y)), cx)
+            });
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(text_count(&editor, cx), 0);
+            editor.read_with(cx, |editor, _| assert!(editor.range.pending_add.is_none()));
         }
 
         fn press_empty_key_lane(
