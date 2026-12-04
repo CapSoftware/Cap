@@ -45,9 +45,7 @@ class Notifications(private val context: Context) {
                 RecordingCopy.title(withCamera, stopping),
                 DeepLink.STOP_SCREEN_RECORDING_URL,
             )
-            .setSmallIcon(
-                if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
-            )
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentText(RecordingCopy.detail(stopping))
             .setOngoing(true)
             .setShowWhen(true)
