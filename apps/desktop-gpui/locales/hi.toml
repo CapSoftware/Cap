@@ -4685,6 +4685,7 @@ hold_super = "Super दबाए रखने पर"
 [capture_overlay.timer]
 hint_title = "टाइमर"
 hint_body = "चुनें, और Cap कैप्चर करने से पहले कुछ सेकंड रुकता है।"
+keys = "Space अभी कैप्चर · Esc रद्द करें"
 
 [capture_overlay.picker]
 idle = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें"

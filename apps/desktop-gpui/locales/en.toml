@@ -4687,6 +4687,7 @@ hold_super = "While holding Super"
 [capture_overlay.timer]
 hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
 
 [capture_overlay.picker]
 idle = "Drag for an area · click a window"

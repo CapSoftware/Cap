@@ -4685,6 +4685,7 @@ hold_super = "Bei gedrückter Super-Taste"
 [capture_overlay.timer]
 hint_title = "Timer"
 hint_body = "Nach der Auswahl wartet Cap einige Sekunden, bevor es aufnimmt."
+keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
 
 [capture_overlay.picker]
 idle = "Ziehen für einen Bereich · Fenster anklicken"

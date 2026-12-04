@@ -4685,6 +4685,7 @@ hold_super = "Superを押している間"
 [capture_overlay.timer]
 hint_title = "タイマー"
 hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
+keys = "スペースで今すぐキャプチャ · Escでキャンセル"
 
 [capture_overlay.picker]
 idle = "ドラッグで範囲 · クリックでウインドウ"

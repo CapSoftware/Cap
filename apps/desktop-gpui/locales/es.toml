@@ -4685,6 +4685,7 @@ hold_super = "Mientras mantienes Super"
 [capture_overlay.timer]
 hint_title = "Temporizador"
 hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
+keys = "Espacio captura ya · Esc cancela"
 
 [capture_overlay.picker]
 idle = "Arrastra para un área · haz clic en una ventana"

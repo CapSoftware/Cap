@@ -4685,6 +4685,7 @@ hold_super = "En maintenant Super"
 [capture_overlay.timer]
 hint_title = "Minuteur"
 hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
+keys = "Espace capture maintenant · Échap annule"
 
 [capture_overlay.picker]
 idle = "Faites glisser pour une zone · cliquez sur une fenêtre"

@@ -444,44 +444,45 @@ fn option_grows_the_selection_from_where_the_drag_started() {
 }
 
 #[test]
-fn the_timer_capsule_sits_above_the_selection_or_below_when_there_is_no_room() {
+fn the_timer_ring_sits_in_the_middle_of_the_area_and_on_the_display() {
     let display = (1512., 982.);
-    let (x, y) = capsule_origin((300., 300., 400., 200.), display);
-    assert_eq!(x, 500. - CAPSULE_SIZE.0 / 2.);
-    assert_eq!(y + CAPSULE_SIZE.1, 300. - 24.);
-    let (_, y) = capsule_origin((300., 20., 400., 200.), display);
-    assert_eq!(y, 220. + 24.);
-    let (x, y) = capsule_origin((0., 0., 1512., 982.), display);
-    assert!(x >= 0. && y >= 0. && y + CAPSULE_SIZE.1 <= 982.);
-    let (x, _) = capsule_origin((0., 300., 20., 20.), display);
-    assert_eq!(x, 0.);
+    assert_eq!(ring_center((300., 300., 400., 200.), display), (500., 400.));
+    let half = RING_SIZE / 2.;
+    // A sliver at the corner: the ring stays whole on the display.
+    assert_eq!(ring_center((0., 0., 20., 20.), display), (half, half));
+    assert_eq!(
+        ring_center((1500., 970., 12., 12.), display),
+        (1512. - half, 982. - half)
+    );
 }
 
 #[test]
-fn the_ring_empties_in_one_sweep_and_the_capsule_leaves_before_the_capture() {
+fn the_ring_empties_in_one_sweep_and_leaves_before_the_capture() {
     assert_eq!(countdown_left(5, Duration::ZERO), 1.);
     assert!((countdown_left(5, Duration::from_millis(2500)) - 0.5).abs() < 1e-4);
     assert!((countdown_left(5, Duration::from_millis(4000)) - 0.2).abs() < 1e-4);
     assert_eq!(countdown_left(5, Duration::from_secs(9)), 0.);
-    assert!(capsule_shown(5, Duration::from_millis(4499)));
-    assert!(!capsule_shown(5, Duration::from_millis(4500)));
-    assert!(!capsule_shown(5, Duration::from_millis(4900)));
+    assert!(ring_shown(5, Duration::from_millis(4499)));
+    assert!(!ring_shown(5, Duration::from_millis(4500)));
 
-    let size = (110., 62.);
-    let full = capsule_outline((0., 0.), size, 1.);
-    assert_eq!(full.first().copied(), Some((55., 0.)));
+    let full = ring_arc((100., 100.), 50., 1.);
+    let first = full[0];
+    assert!((first.0 - 100.).abs() < 1e-3 && (first.1 - 50.).abs() < 1e-3, "{first:?}");
     let last = *full.last().unwrap();
-    assert!((last.0 - 55.).abs() < 0.5 && last.1.abs() < 0.5, "{last:?}");
-    // Every point lies on the capsule's outline.
+    assert!((last.0 - 100.).abs() < 1e-3 && (last.1 - 50.).abs() < 1e-3, "{last:?}");
+    // Every point is on the circle.
     for (x, y) in &full {
-        assert!(*x >= -0.01 && *x <= 110.01 && *y >= -0.01 && *y <= 62.01);
+        assert!((((x - 100.).powi(2) + (y - 100.).powi(2)).sqrt() - 50.).abs() < 1e-3);
     }
-    // Half way round is the bottom centre.
-    let half = *capsule_outline((0., 0.), size, 0.5).last().unwrap();
-    assert!((half.0 - 55.).abs() < 0.5 && (half.1 - 62.).abs() < 0.5, "{half:?}");
-    // A quarter is on the right end.
-    let quarter = *capsule_outline((0., 0.), size, 0.25).last().unwrap();
-    assert!(quarter.0 > 100., "{quarter:?}");
+    // A quarter is at three o'clock, half at six.
+    let quarter = *ring_arc((100., 100.), 50., 0.25).last().unwrap();
+    assert!((quarter.0 - 150.).abs() < 1e-3 && (quarter.1 - 100.).abs() < 1e-3);
+    let half = *ring_arc((100., 100.), 50., 0.5).last().unwrap();
+    assert!((half.0 - 100.).abs() < 1e-3 && (half.1 - 150.).abs() < 1e-3);
+    assert_eq!(
+        tr::capture_overlay::timer::keys(),
+        "Space capture now · Esc cancel"
+    );
 }
 
 #[test]
