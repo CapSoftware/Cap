@@ -4705,3 +4705,4 @@ initializing = "正在准备文字识别。这会在安装或 macOS 更新后进
 keep_lines = "保留换行"
 paragraphs = "段落"
 undo = "撤销"
+unreadable = "无法读取该区域"

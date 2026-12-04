@@ -53,8 +53,10 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub enum Kind {
     /// A capture made before Vision's model is compiled for this macOS build.
     Initializing,
-    /// No text in the selection, or recognition failed.
+    /// Recognition ran and found no text in the selection.
     NothingFound,
+    /// The capture or the recognition itself failed.
+    Failed,
     /// The clipboard would not take the result.
     ClipboardFailed,
     Copied(Copied),
@@ -100,7 +102,9 @@ impl Kind {
     fn shown_for(&self) -> Duration {
         match self {
             Self::Initializing => Duration::from_secs(3),
-            Self::NothingFound | Self::ClipboardFailed => Duration::from_millis(1800),
+            Self::NothingFound | Self::Failed | Self::ClipboardFailed => {
+                Duration::from_millis(1800)
+            }
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
@@ -111,6 +115,7 @@ impl Kind {
         match self {
             Self::Initializing => tr::text_capture::toast::initializing().to_string(),
             Self::NothingFound => tr::text_capture::toast::failed().to_string(),
+            Self::Failed => tr::text_capture::toast::unreadable().to_string(),
             Self::ClipboardFailed => tr::dialog::clipboard::unavailable().to_string(),
             Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
             Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
@@ -123,7 +128,7 @@ impl Kind {
             Self::Initializing | Self::NothingFound => {
                 ("icons/scan-text.svg", theme.gray_11.into())
             }
-            Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
+            Self::Failed | Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
             Self::Copied(_) => ("icons/check.svg", theme.blue_9.into()),
             Self::CopiedLink { .. } | Self::FoundLink { .. } => {
                 ("icons/link.svg", theme.blue_9.into())
@@ -211,9 +216,9 @@ pub(super) fn place(
     } else {
         f32::from(selection.bottom()) - SELECTION_GAP - height
     };
-    let y = y.min(bottom - height).max(top);
+    let y = y.clamp(top, (bottom - height).max(top));
     let x = f32::from(selection.center().x) - width / 2.;
-    let x = x.min(right - width).max(left);
+    let x = x.clamp(left, (right - width).max(left));
     point(px(x), px(y))
 }
 
@@ -643,6 +648,7 @@ fn kind_name(kind: &Kind) -> &'static str {
     match kind {
         Kind::Initializing => "initializing",
         Kind::NothingFound => "nothing found",
+        Kind::Failed => "failed",
         Kind::ClipboardFailed => "clipboard failed",
         Kind::Copied(_) => "copied",
         Kind::CopiedLink { .. } => "copied link",

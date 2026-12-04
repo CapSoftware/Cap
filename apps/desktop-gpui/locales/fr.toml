@@ -4705,3 +4705,4 @@ initializing = "Préparation de la reconnaissance de texte. Cela arrive après u
 keep_lines = "Garder les lignes"
 paragraphs = "Paragraphes"
 undo = "Annuler"
+unreadable = "Impossible de lire cette zone"

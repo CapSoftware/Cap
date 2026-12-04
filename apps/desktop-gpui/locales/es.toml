@@ -4705,3 +4705,4 @@ initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una inst
 keep_lines = "Mantener líneas"
 paragraphs = "Párrafos"
 undo = "Deshacer"
+unreadable = "No se pudo leer esa zona"

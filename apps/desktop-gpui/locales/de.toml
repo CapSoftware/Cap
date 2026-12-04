@@ -4705,3 +4705,4 @@ initializing = "Texterkennung wird vorbereitet. Das passiert nach einer Installa
 keep_lines = "Zeilen behalten"
 paragraphs = "Absätze"
 undo = "Rückgängig"
+unreadable = "Dieser Bereich konnte nicht gelesen werden"

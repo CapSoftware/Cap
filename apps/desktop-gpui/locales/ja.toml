@@ -4705,3 +4705,4 @@ initializing = "テキスト認識を準備しています。インストール�
 keep_lines = "改行を保持"
 paragraphs = "段落"
 undo = "取り消す"
+unreadable = "その範囲を読み取れませんでした"

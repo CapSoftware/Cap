@@ -667,6 +667,13 @@ fn the_toast_sits_by_the_selection_and_stays_on_screen() {
     // Never past either side.
     assert_eq!(at(rect(0., 300., 60., 40.)), (0., 350.));
     assert_eq!(at(rect(1880., 300., 40., 40.)), (1720., 350.));
+    // Larger than the work area: pinned to its top-left, never a panic.
+    let huge = place(
+        rect(500., 300., 400., 100.),
+        screen,
+        gpui::size(gpui::px(3000.), gpui::px(2000.)),
+    );
+    assert_eq!((f32::from(huge.x), f32::from(huge.y)), (0., 25.));
 }
 
 #[test]
@@ -680,6 +687,7 @@ fn english_strings_read_as_written() {
         (t::link::copy(), "Copy"),
         (t::toast::failed(), "No text found there"),
         (t::toast::copied_link(), "Copied a link"),
+        (t::toast::unreadable(), "Couldn't read that area"),
         (
             t::settings::ask_before_opening_links(),
             "Ask before opening links",

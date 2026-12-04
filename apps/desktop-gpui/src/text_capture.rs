@@ -388,7 +388,7 @@ fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mu
         Ok(found) => found,
         Err(error) => {
             tracing::error!("capture text failed: {error:#}");
-            toast::show(toast::Kind::NothingFound, anchor, cx);
+            toast::show(toast::Kind::Failed, anchor, cx);
             return;
         }
     };
