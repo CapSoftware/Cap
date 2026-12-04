@@ -775,6 +775,10 @@ fn the_key_hints_show_for_the_first_three_area_captures() {
     assert!(key_hints_due_after(2));
     assert!(!key_hints_due_after(3));
     assert!(!key_hints_due_after(40));
+    // Clear of the Dock: 16 pt above the bottom of the usable area.
+    assert_eq!(key_hint_bottom(1080., 1010.), 86.);
+    // Nothing covers the bottom (the Dock hidden or elsewhere).
+    assert_eq!(key_hint_bottom(1080., 1080.), 16.);
     assert_eq!(
         tr::capture_overlay::hints::keys_mac(),
         "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
