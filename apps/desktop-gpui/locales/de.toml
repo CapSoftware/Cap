@@ -4779,7 +4779,7 @@ title = "Automatisierung"
 
 [screenshot_output.output]
 background = "Hintergrund"
-background_description = "Fügt jedem Screenshot eine Hintergrundvorlage hinzu. Vorlagen erstellen Sie im Bildeditor. Halten Sie beim Aufnehmen ⇧ gedrückt, um sie auszulassen."
+background_description = "Fügt jedem Screenshot einen Hintergrund hinzu. Halten Sie beim Aufnehmen ⇧ gedrückt, um ihn auszulassen."
 border = "1-px-Rahmen hinzufügen"
 format = "Format"
 more_options = "Weitere Optionen"

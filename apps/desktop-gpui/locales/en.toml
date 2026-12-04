@@ -4781,7 +4781,7 @@ title = "Automation"
 
 [screenshot_output.output]
 background = "Background"
-background_description = "Adds a background preset to every screenshot. Make presets in the image editor. Hold ⇧ while you capture to skip it."
+background_description = "Adds a background to every screenshot. Hold ⇧ while you capture to skip it."
 border = "Add a 1 px border"
 format = "Format"
 more_options = "More options"

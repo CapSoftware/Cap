@@ -4779,7 +4779,7 @@ title = "Automatización"
 
 [screenshot_output.output]
 background = "Fondo"
-background_description = "Añade un fondo predefinido a cada captura. Crea fondos predefinidos en el editor de imágenes. Mantén ⇧ al capturar para omitirlo."
+background_description = "Añade un fondo a cada captura. Mantén ⇧ al capturar para omitirlo."
 border = "Añadir un borde de 1 px"
 format = "Formato"
 more_options = "Más opciones"

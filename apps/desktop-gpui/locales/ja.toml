@@ -4779,7 +4779,7 @@ title = "自動化"
 
 [screenshot_output.output]
 background = "背景"
-background_description = "すべてのスクリーンショットに背景プリセットを追加します。プリセットは画像エディタで作成できます。撮影時に⇧を押したままにすると適用しません。"
+background_description = "すべてのスクリーンショットに背景を追加します。撮影時に⇧を押したままにすると適用しません。"
 border = "1pxの枠線を追加"
 format = "形式"
 more_options = "その他のオプション"
