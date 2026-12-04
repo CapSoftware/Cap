@@ -286,19 +286,19 @@ fn reserved_combos() -> [Hotkey; 14] {
     ]
 }
 
-/// System Settings › Keyboard. macOS has no public link to the Screenshots
-/// list inside Keyboard Shortcuts, so the steps start one level up.
+/// Opens System Settings › Keyboard with its Keyboard Shortcuts sheet up,
+/// where the Screenshots list is (checked on macOS 27).
 pub const KEYBOARD_SETTINGS_URL: &str =
-    "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
+    "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts";
 
-/// What Yes! or Done leads to once macOS has been checked.
+/// What Use Cap leads to once macOS has been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterCheck {
     /// The keys are free: Cap takes them and the window closes.
     TakeKeys,
-    /// Yes! while macOS still has them: show the steps.
+    /// macOS still has them: open the keyboard shortcuts pane and wait.
     ShowSteps,
-    /// Done while macOS still has them: "Shortcuts not disabled", stay.
+    /// Pressed again while waiting: "macOS shortcuts are still on", stay.
     Warn,
 }
 
