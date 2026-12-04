@@ -205,7 +205,6 @@ async function startMediaServerProcessJob(
 		userId: string;
 		videoUrl: string;
 		outputPresignedUrl: string;
-		cacheControl?: string;
 		thumbnailPresignedUrl: string;
 		previewGifPresignedUrl: string;
 		webhookUrl: string;
@@ -369,7 +368,6 @@ async function processVideoOnMediaServer(
 			outputKey,
 			{
 				ContentType: "video/mp4",
-				CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
 			},
 			{ expiresIn: MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS },
 		)
@@ -380,7 +378,6 @@ async function processVideoOnMediaServer(
 			thumbnailKey,
 			{
 				ContentType: "image/jpeg",
-				CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
 			},
 			{ expiresIn: MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS },
 		)
@@ -428,7 +425,6 @@ async function processVideoOnMediaServer(
 		userId,
 		videoUrl: rawVideoUrl,
 		outputPresignedUrl,
-		cacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
 		thumbnailPresignedUrl,
 		previewGifPresignedUrl,
 		webhookUrl,
