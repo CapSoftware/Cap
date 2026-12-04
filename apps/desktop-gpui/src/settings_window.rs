@@ -210,6 +210,8 @@ pub(crate) enum MenuKind {
     AddWindow,
     /// The S3 config page's Storage Provider select.
     S3Provider,
+    /// Screenshots › Wallpaper: Desktop, Image or Color.
+    CaptureWallpaper,
     AutomationTrigger(usize),
     AutomationMatchMode(usize),
     AutomationConditionType(usize, usize),
@@ -915,6 +917,7 @@ pub struct SettingsWindow {
     /// The Recordings page.
     recordings: Recordings,
     screenshots: Screenshots,
+    pub(crate) capture_output: crate::settings_capture_output::CaptureOutputState,
     /// `Collapsible` under the project-name input, with the content's measured
     /// height so the reveal animates a real layout property.
     placeholders: ui::CollapsibleState,
@@ -1038,6 +1041,7 @@ impl SettingsWindow {
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
         let page_scroll = ScrollHandle::new();
+        let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
         #[cfg(debug_assertions)]
         if page != Page::Meetings
             && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
@@ -1084,6 +1088,7 @@ impl SettingsWindow {
             _field_events: field_events,
             recordings: Recordings::new(recordings_search),
             screenshots: Screenshots::new(screenshots_search),
+            capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
             slider_track: Rc::new(Cell::new(None)),
@@ -1132,6 +1137,7 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
         self.instant_quality_notice = None;
@@ -1806,6 +1812,7 @@ impl SettingsWindow {
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::CaptureWallpaper => self.capture_wallpaper_menu_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1871,6 +1878,7 @@ impl SettingsWindow {
                 self.write_excluded(next, cx);
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::CaptureWallpaper => self.choose_capture_wallpaper(index, cx),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -1989,6 +1997,12 @@ impl Render for SettingsWindow {
             }
             window.request_animation_frame();
         }
+        if self.page == Page::Screenshots
+            && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
+        {
+            anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
 
         let shell = div()
             .track_focus(&self.focus)
@@ -2091,6 +2105,7 @@ impl Render for SettingsWindow {
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
             .children(self.render_bitrate_drag_layer(cx))
+            .children(self.render_capture_output_drag_layer(cx))
             .children(crate::keylat::probe())
     }
 }
@@ -2724,7 +2739,8 @@ impl SettingsWindow {
             ]
         };
 
-        vec![
+        let mut sections = self.render_capture_output(cx);
+        sections.push(
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
@@ -2732,7 +2748,8 @@ impl SettingsWindow {
                 children,
             )
             .into_any_element(),
-        ]
+        );
+        sections
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3499,8 +3516,9 @@ impl SettingsWindow {
         let mut sections = Vec::with_capacity(10);
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
+        sections.push(self.render_app_section(cx).into_any_element());
+        sections.extend(self.render_general_capture(cx));
         sections.extend([
-            self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),

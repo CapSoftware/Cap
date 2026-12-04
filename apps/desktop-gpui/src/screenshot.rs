@@ -30,6 +30,8 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    // Read now, while the keys that picked the window are still down.
+    let window_shot = window_shot_plan(&target);
 
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal()
@@ -50,7 +52,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
             Ok(()) => {
                 WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
                 tracing::info!("the desktop allows Cap's screenshots");
-                cx.update(|cx| capture(target, cx));
+                cx.update(|cx| capture(target, window_shot, cx));
             }
             // The picker is still up, so the user can try again.
             Err(error) => tracing::error!("screenshot capture failed: {error:#}"),
@@ -58,7 +60,21 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
         .detach();
         return;
     }
-    capture(target, cx);
+    capture(target, window_shot, cx);
+}
+
+#[derive(Clone)]
+struct WindowShotPlan {
+    settings: crate::window_shot::Settings,
+    wallpaper: crate::capture_wallpaper::Source,
+}
+
+fn window_shot_plan(target: &ScreenCaptureTarget) -> Option<WindowShotPlan> {
+    matches!(target, ScreenCaptureTarget::Window { .. }).then(|| WindowShotPlan {
+        settings: crate::window_shot::Settings::load()
+            .with_modifiers(crate::window_shot::held_keys()),
+        wallpaper: crate::capture_wallpaper::Settings::load().source,
+    })
 }
 
 /// Set once the screenshot portal has answered a request: the permission it
@@ -67,7 +83,7 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn capture(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture(target: ScreenCaptureTarget, window_shot: Option<WindowShotPlan>, cx: &mut App) {
     // A Wayland compositor keeps drawing a closed window while it animates it
     // away, and the animation can outlast the pause below (KWin's fade does
     // at slower animation speeds), which left the selection overlay in the
@@ -81,26 +97,39 @@ fn capture(target: ScreenCaptureTarget, cx: &mut App) {
     {
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, cx));
+            cx.update(|cx| capture_without_overlays(target, window_shot, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, cx);
+    capture_without_overlays(target, window_shot, cx);
 }
 
-fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
+fn capture_without_overlays(
+    target: ScreenCaptureTarget,
+    window_shot: Option<WindowShotPlan>,
+    cx: &mut App,
+) {
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let automation_target = crate::automation::screenshot_target(&target);
+    let icons_hiding = crate::desktop_icons::begin_capture(cx);
+    let settle = settle || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        if let Some(hidden) = icons_hiding
+            && tokio::time::timeout(crate::desktop_icons::COVER_TIMEOUT, hidden.recv_async())
+                .await
+                .is_err()
+        {
+            tracing::warn!("desktop icons did not hide in time; capturing anyway");
+        }
         if settle {
             // The 150ms the Tauri command sleeps after hiding overlays
             // (`recording.rs:2893-2895`): the windows close synchronously but
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        capture_and_write(target).await
+        capture_and_write(target, window_shot).await
     });
 
     cx.spawn(async move |cx| {
@@ -123,7 +152,10 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
             }
             _ => (None, false),
         };
-        cx.update(|cx| app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx));
+        cx.update(|cx| {
+            crate::desktop_icons::end_capture(cx);
+            app_windows::screenshot_finished(captured, editor_choice, rule_deletes, cx)
+        });
     })
     .detach();
 }
@@ -131,10 +163,21 @@ fn capture_without_overlays(target: ScreenCaptureTarget, cx: &mut App) {
 /// Capture, then write the `.cap` bundle. Returns the PNG path, which is what
 /// the Tauri command returns (`NewScreenshotAdded.path` is the PNG, not the
 /// bundle).
-async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBuf> {
-    let image = cap_recording::screenshot::capture_screenshot(target.clone())
-        .await
-        .context("capturing the screenshot")?;
+async fn capture_and_write(
+    target: ScreenCaptureTarget,
+    window_shot: Option<WindowShotPlan>,
+) -> anyhow::Result<PathBuf> {
+    let (image, bare_window) = match window_shot {
+        Some(plan) => crate::window_shot::capture(target.clone(), plan.settings, plan.wallpaper)
+            .await
+            .context("capturing the window screenshot")?,
+        None => (
+            cap_recording::screenshot::capture_screenshot(target.clone())
+                .await
+                .context("capturing the screenshot")?,
+            None,
+        ),
+    };
 
     crate::app_sounds::AppSound::Notification.play();
 
@@ -198,6 +241,12 @@ async fn capture_and_write(target: ScreenCaptureTarget) -> anyhow::Result<PathBu
 
     let png = bundle.join("original.png");
     write_png(png.clone(), image).await?;
+    if let Some((window, placement)) = bare_window {
+        // After the result is on disk, so it never waits on this.
+        tokio::task::spawn_blocking(move || {
+            crate::window_shot::write_sidecar(&bundle, window, &placement)
+        });
+    }
     Ok(png)
 }
 

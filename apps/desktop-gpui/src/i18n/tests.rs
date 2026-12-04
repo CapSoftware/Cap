@@ -512,6 +512,48 @@ fn english_matches_the_literals_it_replaced() {
             tr::settings::general::privacy::telemetry::label(),
             "Share anonymous telemetry".into(),
         ),
+        (tr::capture_output::background(), "Background".into()),
+        (tr::capture_output::capture_title(), "Capture".into()),
+        (tr::capture_output::choose_image(), "Choose…".into()),
+        (tr::capture_output::color(), "Plain color".into()),
+        (tr::capture_output::desktop(), "Your wallpaper".into()),
+        (tr::capture_output::follow_spaces(), "Match the wallpaper on each Space".into()),
+        (tr::capture_output::hide_while_capturing(), "Hide desktop icons in screenshots".into()),
+        (
+            tr::capture_output::hide_while_capturing_description(),
+            "Uses the wallpaper below to cover them.".into(),
+        ),
+        (tr::capture_output::image(), "An image".into()),
+        (
+            tr::capture_output::no_image(),
+            "No image chosen yet, so the desktop wallpaper is used.".into(),
+        ),
+        (tr::capture_output::padding(), "Padding".into()),
+        (tr::capture_output::reset(), "Reset".into()),
+        (tr::capture_output::shadow(), "Window shadow".into()),
+        (tr::capture_output::transparent(), "Transparent".into()),
+        (tr::capture_output::wallpaper(), "Wallpaper".into()),
+        (
+            tr::capture_output::wallpaper_description(),
+            "Covers desktop icons and sits behind window screenshots.".into(),
+        ),
+        (tr::capture_output::wallpaper_link(), "wallpaper".into()),
+        (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
+        (
+            tr::capture_output::window_description(),
+            "Hold Shift for a transparent background.".into(),
+        ),
+        (
+            tr::capture_output::window_description_mac(),
+            "Hold ⇧ for a transparent background.".into(),
+        ),
+        (tr::capture_output::window_title(), "Window screenshots".into()),
+        (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
+        (tr::capture_output::shortcut::effect(), "hide or show your desktop icons".into()),
+        (tr::capture_output::shortcut::label(), "Toggle desktop icons".into()),
+        (tr::capture_output::shortcut::sentence(), "Hide or show your desktop icons.".into()),
+        (tr::tray::desktop_icons::hide(), "Hide Desktop Icons".into()),
+        (tr::tray::desktop_icons::show(), "Show Desktop Icons".into()),
     ];
     for (translated, literal) in pairs {
         assert_eq!(*translated, literal.as_str());
