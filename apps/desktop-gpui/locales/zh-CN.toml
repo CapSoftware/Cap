@@ -1891,7 +1891,6 @@ open_image = "无法打开图像：{error}"
 renderer_failed = "GPU 渲染器无法启动：{error}"
 renderer_not_running = "截图渲染器未运行"
 renderer_stopped = "渲染器在导出完成前停止了"
-serialize = "无法序列化截图配置：{error}"
 too_large = "图像尺寸超过上限：{width}x{height}"
 
 [screenshot_editor.layers]

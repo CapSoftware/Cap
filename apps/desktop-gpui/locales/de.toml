@@ -1891,7 +1891,6 @@ open_image = "Bild konnte nicht geöffnet werden: {error}"
 renderer_failed = "Der GPU-Renderer konnte nicht starten: {error}"
 renderer_not_running = "Der Bildschirmfoto-Renderer läuft nicht"
 renderer_stopped = "Der Renderer wurde vor dem Ende des Exports beendet"
-serialize = "Die Bildschirmfoto-Konfiguration konnte nicht serialisiert werden: {error}"
 too_large = "Die Bildgröße überschreitet das Maximum: {width}x{height}"
 
 [screenshot_editor.layers]

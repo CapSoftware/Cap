@@ -294,18 +294,8 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
 }
 
 // ---------------------------------------------------------------------------
-// Transparency + encodings (`canvasNeedsTransparency`, `exportImage`)
+// Encodings (`exportImage`)
 // ---------------------------------------------------------------------------
-
-/// `canvasNeedsTransparency` (`screenshotExport.ts:356-371`): only a project
-/// whose background is invisible can need alpha at all, and only then is the
-/// output actually scanned.
-pub fn needs_transparency(out: &Composited, config: &ProjectConfiguration) -> bool {
-    if !has_no_visible_background(&config.background.source) {
-        return false;
-    }
-    pixels::has_translucent_pixel(&out.rgba)
-}
 
 /// `withWhiteBackground` (`useScreenshotExport.ts:18-28`).
 pub fn flatten_onto_white(out: &Composited) -> Composited {
@@ -325,49 +315,6 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, 
 
 fn encode_png(out: &Composited) -> Result<Vec<u8>, String> {
     encode_rgba_png(&out.rgba, out.width, out.height)
-}
-
-/// `canvasToBlob(canvas, "image/jpeg", 0.9)`. JPEG has no alpha channel; the
-/// share flow only ever picks it when the output is fully opaque, and the
-/// flatten here is the same belt the browser's own encode wears.
-fn encode_jpeg(out: &Composited) -> Result<Vec<u8>, String> {
-    let rgb = codec::flatten_rgba_to_rgb_over_white(&out.rgba);
-    codec::encode_jpeg_rgb(&rgb, out.width, out.height, 90)
-        .map_err(tr::screenshot_editor::error::encode)
-}
-
-/// An encoded export, tagged with the content type the upload sends.
-pub enum EncodedImage {
-    Png(Vec<u8>),
-    Jpeg(Vec<u8>),
-}
-
-impl EncodedImage {
-    pub fn content_type(&self) -> &'static str {
-        match self {
-            Self::Png(_) => "image/png",
-            Self::Jpeg(_) => "image/jpeg",
-        }
-    }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Self::Png(bytes) | Self::Jpeg(bytes) => bytes,
-        }
-    }
-}
-
-/// Share: JPEG at 0.9 unless the output needs its alpha, then PNG
-/// (`useScreenshotExport.ts:191-198`).
-pub fn encode_for_share(
-    out: &Composited,
-    config: &ProjectConfiguration,
-) -> Result<EncodedImage, String> {
-    if needs_transparency(out, config) {
-        encode_png(out).map(EncodedImage::Png)
-    } else {
-        encode_jpeg(out).map(EncodedImage::Jpeg)
-    }
 }
 
 /// Copy: always PNG, composited over white when transparency is not needed
@@ -393,53 +340,6 @@ pub fn for_copy(out: Composited, config: &ProjectConfiguration) -> Composited {
 /// check and no white pass on the file path).
 pub fn encode_for_save(out: &Composited) -> Result<Vec<u8>, String> {
     encode_png(out)
-}
-
-// ---------------------------------------------------------------------------
-// The share fingerprint (`screenshotProjectFingerprint`)
-// ---------------------------------------------------------------------------
-
-/// `stableValue` (`screenshotExport.ts:373-392`): arrays element-wise, objects
-/// rebuilt with their keys sorted, everything else as-is. serde's skip
-/// attributes have already dropped the `None`s JS would have dropped as
-/// `undefined`.
-fn stable_value(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(stable_value).collect())
-        }
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let mut sorted = serde_json::Map::new();
-            for key in keys {
-                sorted.insert(key.clone(), stable_value(&map[key]));
-            }
-            serde_json::Value::Object(sorted)
-        }
-        other => other.clone(),
-    }
-}
-
-fn stable_stringify(value: &serde_json::Value) -> Result<String, String> {
-    serde_json::to_string(&stable_value(value)).map_err(tr::screenshot_editor::error::serialize)
-}
-
-/// The content hash the share flow compares against `sharing.contentHash`:
-/// the key-sorted config JSON, annotations included, SHA-256'd. Stable across
-/// runs of this app -- which is the contract; a hash minted by the Tauri app
-/// simply misses and re-uploads against the same video id.
-pub fn content_hash(config: &ProjectConfiguration) -> Result<String, String> {
-    use sha2::Digest as _;
-    let value = serde_json::to_value(config).map_err(tr::screenshot_editor::error::serialize)?;
-    let payload = stable_stringify(&value)?;
-    let digest = sha2::Sha256::digest(payload.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(format!("sha256:{hex}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,7 +987,6 @@ fn rasterize_run(
 mod tests {
     use super::*;
     use cap_project::BackgroundSource;
-    use serde_json::json;
 
     fn spotlight(x: f64, y: f64, w: f64, h: f64) -> Annotation {
         let mut light = annotation(AnnotationType::Rectangle, x, y, w, h);
@@ -1229,37 +1128,6 @@ mod tests {
         assert_eq!(composite(&raw, &config).rgba, expected);
     }
 
-    /// `stableValue`: keys sorted at every depth, arrays kept in order.
-    #[test]
-    fn stable_stringify_sorts_keys_recursively() {
-        let value = json!({
-            "zeta": { "b": 1, "a": [ { "y": 2, "x": 1 } ] },
-            "alpha": 3,
-        });
-        assert_eq!(
-            stable_stringify(&value).unwrap(),
-            r#"{"alpha":3,"zeta":{"a":[{"x":1,"y":2}],"b":1}}"#
-        );
-    }
-
-    /// The fingerprint is stable for the same config and moves when an
-    /// annotation moves -- which is what decides re-upload vs copied link.
-    #[test]
-    fn content_hash_is_stable_and_annotation_sensitive() {
-        let mut config = ProjectConfiguration::default();
-        config
-            .annotations
-            .push(annotation(AnnotationType::Rectangle, 10., 10., 40., 20.));
-        let first = content_hash(&config).unwrap();
-        let again = content_hash(&config).unwrap();
-        assert_eq!(first, again);
-        assert!(first.starts_with("sha256:"));
-        assert_eq!(first.len(), "sha256:".len() + 64);
-
-        config.annotations[0].x = 11.;
-        assert_ne!(content_hash(&config).unwrap(), first);
-    }
-
     /// `scaleAnnotations`: x/w by the x factor, y/h by the y factor,
     /// strokeWidth and maskLevel by the average, points untouched.
     #[test]
@@ -1317,34 +1185,9 @@ mod tests {
         );
     }
 
-    /// `canvasNeedsTransparency`: a visible background short-circuits to
-    /// false; an invisible one scans the actual alpha.
+    /// Copy over a visible background flattens onto white first.
     #[test]
-    fn transparency_is_only_needed_when_the_background_is_invisible_and_alpha_shows() {
-        let opaque = Composited {
-            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
-            width: 2,
-            height: 1,
-        };
-        let translucent = Composited {
-            rgba: vec![255, 0, 0, 255, 0, 255, 0, 128],
-            width: 2,
-            height: 1,
-        };
-
-        let visible = ProjectConfiguration::default();
-        assert!(!needs_transparency(&translucent, &visible));
-
-        let mut invisible = ProjectConfiguration::default();
-        invisible_background(&mut invisible);
-        assert!(!needs_transparency(&opaque, &invisible));
-        assert!(needs_transparency(&translucent, &invisible));
-    }
-
-    /// The share encoding: PNG only when the output needs its alpha, JPEG
-    /// otherwise; Copy flattens onto white first.
-    #[test]
-    fn share_picks_jpeg_unless_alpha_is_needed_and_copy_flattens() {
+    fn copy_flattens_onto_white_over_a_visible_background() {
         let translucent = Composited {
             rgba: vec![255, 0, 0, 128],
             width: 1,
@@ -1352,17 +1195,6 @@ mod tests {
         };
 
         let visible = ProjectConfiguration::default();
-        assert!(matches!(
-            encode_for_share(&translucent, &visible).unwrap(),
-            EncodedImage::Jpeg(_)
-        ));
-
-        let mut invisible = ProjectConfiguration::default();
-        invisible_background(&mut invisible);
-        assert!(matches!(
-            encode_for_share(&translucent, &invisible).unwrap(),
-            EncodedImage::Png(_)
-        ));
 
         // Copy over a visible background composites onto white: decoding the
         // PNG back shows the half-red pixel blended with white.
@@ -1445,7 +1277,9 @@ mod tests {
                     reference_unannotated_composite(&raw, &config)
                 };
                 assert_eq!(out.rgba, reference.rgba);
-                let expected = if needs_transparency(&reference, &config) {
+                let keeps_alpha = has_no_visible_background(&config.background.source)
+                    && pixels::has_translucent_pixel(&reference.rgba);
+                let expected = if keeps_alpha {
                     reference
                 } else {
                     reference_flatten(&reference)

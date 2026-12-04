@@ -1893,7 +1893,6 @@ open_image = { text = "Failed to open image: {error}", context = "{error} is a t
 renderer_failed = { text = "The GPU renderer failed to start: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_not_running = "The screenshot renderer is not running"
 renderer_stopped = "The renderer stopped before the export finished"
-serialize = { text = "Failed to serialize screenshot config: {error}", context = "{error} is a technical error message, usually in English." }
 too_large = { text = "Image dimensions exceed maximum: {width}x{height}", context = "{width} and {height} are pixel sizes." }
 
 [screenshot_editor.layers]

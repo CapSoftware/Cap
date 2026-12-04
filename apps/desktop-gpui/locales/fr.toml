@@ -1891,7 +1891,6 @@ open_image = "Impossible d'ouvrir l'image : {error}"
 renderer_failed = "Le moteur de rendu GPU n'a pas pu démarrer : {error}"
 renderer_not_running = "Le moteur de rendu des captures d'écran n'est pas lancé"
 renderer_stopped = "Le moteur de rendu s'est arrêté avant la fin de l'exportation"
-serialize = "Impossible de sérialiser la configuration de la capture d'écran : {error}"
 too_large = "Les dimensions de l'image dépassent le maximum : {width}x{height}"
 
 [screenshot_editor.layers]

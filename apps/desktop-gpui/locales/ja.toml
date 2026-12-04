@@ -1891,7 +1891,6 @@ open_image = "画像を開けませんでした：{error}"
 renderer_failed = "GPUレンダラーを起動できませんでした：{error}"
 renderer_not_running = "スクリーンショットのレンダラーが動作していません"
 renderer_stopped = "書き出しが終わる前にレンダラーが停止しました"
-serialize = "スクリーンショットの設定をシリアライズできませんでした：{error}"
 too_large = "画像サイズが上限を超えています：{width}x{height}"
 
 [screenshot_editor.layers]

@@ -1891,7 +1891,6 @@ open_image = "No se pudo abrir la imagen: {error}"
 renderer_failed = "No se pudo iniciar el renderizador de GPU: {error}"
 renderer_not_running = "El renderizador de capturas de pantalla no está en ejecución"
 renderer_stopped = "El renderizador se detuvo antes de terminar la exportación"
-serialize = "No se pudo serializar la configuración de la captura de pantalla: {error}"
 too_large = "Las dimensiones de la imagen superan el máximo: {width}x{height}"
 
 [screenshot_editor.layers]

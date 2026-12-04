@@ -1891,7 +1891,6 @@ open_image = "इमेज नहीं खुल सकी: {error}"
 renderer_failed = "GPU रेंडरर शुरू नहीं हो सका: {error}"
 renderer_not_running = "स्क्रीनशॉट रेंडरर नहीं चल रहा है"
 renderer_stopped = "एक्सपोर्ट पूरा होने से पहले रेंडरर रुक गया"
-serialize = "स्क्रीनशॉट कॉन्फ़िग सीरियलाइज़ नहीं हो सका: {error}"
 too_large = "इमेज का आकार सीमा से ज़्यादा है: {width}x{height}"
 
 [screenshot_editor.layers]

@@ -1330,10 +1330,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!("The GPU renderer failed to start: {error}"),
         ),
         (
-            tr::screenshot_editor::error::serialize(error),
-            format!("Failed to serialize screenshot config: {error}"),
-        ),
-        (
             tr::transcription::download::failed(error),
             format!("Download failed: {error}"),
         ),
