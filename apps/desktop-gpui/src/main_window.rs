@@ -8278,27 +8278,21 @@ impl MainWindow {
     /// Audio and Notes while recording, Scrolling, Text and Timer for
     /// screenshots, in the same place so switching modes moves nothing.
     fn render_second_row(&self, morph: f32, cx: &mut Context<Self>) -> gpui::Div {
-        let recording = || {
-            self.render_source_row(
-                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
-                cx,
-            )
-        };
+        const RECORDING: [SourceTile; 3] =
+            [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes];
         let row = div().relative().mt(px(8.)).w_full();
         if morph <= 0. {
-            return row.child(recording());
+            return row.child(self.render_source_row(RECORDING, cx));
         }
-        let screenshot = div()
-            .flex()
-            .flex_row()
-            .gap(px(8.))
-            .items_stretch()
-            .w_full()
-            .children((0..3).map(|slot| self.render_screenshot_tile(slot, cx)));
+        let mut screenshot = div().flex().flex_row().gap(px(8.)).items_stretch().w_full();
+        for slot in 0..3 {
+            screenshot = screenshot.child(self.render_screenshot_tile(slot, cx));
+        }
         if morph >= 1. {
             return row.child(screenshot);
         }
-        row.child(recording().opacity(1. - morph))
+        let recording = self.render_source_row(RECORDING, cx);
+        row.child(recording.opacity(1. - morph))
             .child(screenshot.absolute().inset_0().opacity(morph))
     }
 
