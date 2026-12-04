@@ -37,15 +37,22 @@ function parseEmails(value: string) {
 	);
 }
 
-export function TeamPathCard({ offer }: { offer: TeamPathOffer }) {
+export function TeamPathCard({ offer }: { offer: TeamPathOffer | null }) {
 	const [hidden, setHidden] = useState(false);
 	const [open, setOpen] = useState(false);
+	const [held, setHeld] = useState(offer);
 
 	useEffect(() => {
-		trackEvent("team_path_card_viewed", { people: offer.people });
-	}, [offer.people]);
+		if (offer) setHeld(offer);
+	}, [offer]);
 
-	if (hidden) return null;
+	const viewedPeople = offer?.people;
+	useEffect(() => {
+		if (viewedPeople)
+			trackEvent("team_path_card_viewed", { people: viewedPeople });
+	}, [viewedPeople]);
+
+	if (!held) return null;
 
 	const notNow = () => {
 		setHidden(true);
@@ -53,41 +60,43 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer }) {
 	};
 
 	const start = () => {
-		trackEvent("team_path_opened", { people: offer.people });
+		trackEvent("team_path_opened", { people: held.people });
 		setOpen(true);
 	};
 
 	return (
 		<>
-			<section
-				aria-label="Shared workspace"
-				className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
-			>
-				<div className="flex flex-1 gap-3 items-start min-w-0 sm:items-center">
-					<span className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-gray-3 text-gray-11">
-						<Users className="size-4" aria-hidden />
-					</span>
-					<div className="flex flex-col min-w-0">
-						<p className="text-sm font-medium leading-5 text-gray-12">
-							{offer.people} other people at {offer.domain} have Cap accounts
-						</p>
-						<p className="text-[13px] leading-5 text-gray-10 text-pretty">
-							Bring everyone into one shared workspace so your team's recordings
-							live in one place.
-						</p>
+			{offer && !hidden && (
+				<section
+					aria-label="Shared workspace"
+					className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
+				>
+					<div className="flex flex-1 gap-3 items-start min-w-0 sm:items-center">
+						<span className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-gray-3 text-gray-11">
+							<Users className="size-4" aria-hidden />
+						</span>
+						<div className="flex flex-col min-w-0">
+							<p className="text-sm font-medium leading-5 text-gray-12">
+								{offer.people} other people at {offer.domain} have Cap accounts
+							</p>
+							<p className="text-[13px] leading-5 text-gray-10 text-pretty">
+								Bring everyone into one shared workspace so your team's
+								recordings live in one place.
+							</p>
+						</div>
 					</div>
-				</div>
-				<div className="flex gap-2 justify-end shrink-0">
-					<Button type="button" size="sm" variant="gray" onClick={notNow}>
-						Not now
-					</Button>
-					<Button type="button" size="sm" variant="dark" onClick={start}>
-						Set up a workspace
-					</Button>
-				</div>
-			</section>
+					<div className="flex gap-2 justify-end shrink-0">
+						<Button type="button" size="sm" variant="gray" onClick={notNow}>
+							Not now
+						</Button>
+						<Button type="button" size="sm" variant="dark" onClick={start}>
+							Set up a workspace
+						</Button>
+					</div>
+				</section>
+			)}
 			<TeamWorkspaceDialog
-				offer={offer}
+				offer={held}
 				open={open}
 				onOpenChange={setOpen}
 				onFinished={() => setHidden(true)}

@@ -5,6 +5,5 @@ import { TeamPathCard } from "./TeamPathCard";
 export async function TeamPathSlot() {
 	const user = await getCurrentUser();
 	if (!user) return null;
-	const offer = await findTeamPathOffer(user);
-	return offer ? <TeamPathCard offer={offer} /> : null;
+	return <TeamPathCard offer={await findTeamPathOffer(user)} />;
 }
