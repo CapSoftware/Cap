@@ -65,6 +65,7 @@ import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
@@ -89,7 +90,9 @@ import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.settings.DeleteAccountScreen
 import so.cap.mobile.features.settings.NotificationSettingsScreen
 import so.cap.mobile.features.settings.OrganizationScreen
+import so.cap.mobile.features.settings.OrganizationSettingsScreen
 import so.cap.mobile.features.settings.ProfileScreen
+import so.cap.mobile.features.settings.RecordingDefaultsScreen
 import so.cap.mobile.features.settings.SettingsDestination
 import so.cap.mobile.features.settings.SettingsScreen
 import so.cap.mobile.features.studio.StudioRoute
@@ -141,6 +144,7 @@ fun MainShell(
     shareLink: ShareTarget?,
     onShareLinkOpened: () -> Unit,
     version: AppVersion,
+    settings: SettingsPreferences,
     signingOut: Boolean,
     onSignOut: () -> Unit,
     studioProjects: StudioProjects,
@@ -470,9 +474,19 @@ fun MainShell(
                         entry<Route.Settings> {
                             SettingsScreen(
                                 session = session,
+                                settings = settings,
                                 version = version,
                                 signingOut = signingOut,
                                 onSignOut = onSignOut,
+                                onClose = { tab = AppTab.Caps },
+                                onOpenFolders = {
+                                    session.beginFolder()
+                                    tab = AppTab.Caps
+                                },
+                                onImportLoom = {
+                                    loomSheetOpen = true
+                                    tab = AppTab.Caps
+                                },
                                 onOpen = { destination ->
                                     if (settingsStack.lastOrNull() == Route.Settings) {
                                         settingsStack.add(Route.SettingsPage(destination))
@@ -481,11 +495,28 @@ fun MainShell(
                             )
                         }
                         entry<Route.SettingsPage> { route ->
-                            val back = { settingsStack.removeLastOrNull() }
+                            val back = {
+                                settingsStack.removeLastOrNull()
+                                Unit
+                            }
                             when (route.destination) {
                                 SettingsDestination.Profile -> ProfileScreen(session) { back() }
                                 SettingsDestination.Organization ->
-                                    OrganizationScreen(session) { back() }
+                                    OrganizationScreen(
+                                        session = session,
+                                        onBack = back,
+                                        onOpenSettings = {
+                                            settingsStack.add(
+                                                Route.SettingsPage(
+                                                    SettingsDestination.OrganizationSettings
+                                                )
+                                            )
+                                        },
+                                    )
+                                SettingsDestination.OrganizationSettings ->
+                                    OrganizationSettingsScreen(session) { back() }
+                                SettingsDestination.RecordingDefaults ->
+                                    RecordingDefaultsScreen(settings) { back() }
                                 SettingsDestination.Notifications ->
                                     NotificationSettingsScreen(session.notificationSettings) {
                                         back()
