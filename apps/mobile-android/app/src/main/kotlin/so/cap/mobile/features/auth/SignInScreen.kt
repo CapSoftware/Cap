@@ -3,6 +3,7 @@ package so.cap.mobile.features.auth
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
 import androidx.compose.animation.fadeIn
@@ -404,6 +405,7 @@ private fun AuthStepScaffold(
     backEnabled: Boolean,
     content: @Composable () -> Unit,
 ) {
+    BackHandler(enabled = backEnabled, onBack = onBack)
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier =
@@ -482,10 +484,14 @@ private fun AuthTextAction(text: String, onClick: () -> Unit, enabled: Boolean =
 @Composable
 private fun AuthStatusMessage(message: String, error: Boolean = false) {
     val label = stringResource(R.string.error_text_label, message)
+    val view = remember { BringIntoViewRequester() }
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(message, error, keyboard) { if (error) view.bringIntoView() }
     Text(
         text = message,
         modifier =
             Modifier.fillMaxWidth()
+                .bringIntoViewRequester(view)
                 .then(
                     if (error) Modifier.clearAndSetSemantics { contentDescription = label }
                     else Modifier
