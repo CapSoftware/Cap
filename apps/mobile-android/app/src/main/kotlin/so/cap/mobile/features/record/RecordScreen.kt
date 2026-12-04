@@ -71,7 +71,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
 import so.cap.media.CameraCapture.Facing
-import so.cap.media.VideoFormatProbe
+import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.RecordingDefaults
@@ -107,7 +107,7 @@ fun RecordScreen(
                 folderId,
                 scope,
                 defaults = defaults,
-                supportsVideoFormat = VideoFormatProbe::supports,
+                capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
             )
         }
     val recorder = remember {
