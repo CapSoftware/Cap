@@ -16,6 +16,9 @@
     <string name="cap_action_make_private">Make private</string>
     <string name="cap_action_make_public">Make public</string>
     <string name="cap_action_share">Share</string>
+    <string name="cap_kind_instant">Instant</string>
+    <string name="cap_kind_screenshot">Screenshot</string>
+    <string name="player_duration_of">of %1$s</string>
     <string name="cap_actions_action">show actions</string>
     <string name="cap_delete_confirm">Delete Cap</string>
     <string name="cap_delete_message">“%1$s” will be permanently deleted for everyone, including its link, comments and analytics.</string>
