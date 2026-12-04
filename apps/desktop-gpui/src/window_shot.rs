@@ -17,6 +17,9 @@ pub const DEFAULT_PADDING: u32 = 10;
 
 pub const SIDECAR_IMAGE: &str = "window.png";
 pub const SIDECAR_META: &str = "window-shot.json";
+/// The picture the window was placed on, so reopening the shot rebuilds the
+/// same background whatever the wallpaper setting or desktop picture is now.
+const SIDECAR_WALLPAPER: &str = "window-wallpaper";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
@@ -550,13 +553,48 @@ pub struct SidecarMeta {
     pub system_shadow: bool,
     pub window_x: u32,
     pub window_y: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_image: Option<String>,
+}
+
+pub struct Sidecar {
+    pub window: RgbaImage,
+    pub meta: SidecarMeta,
+    pub wallpaper: Option<SavedWallpaper>,
+}
+
+/// The pixels the window was composed on. A chosen image keeps them exactly
+/// (PNG, as decoded, so transparency is flattened the way the capture saw it);
+/// the desktop picture is a JPEG, as the editor's own desktop import is.
+pub struct SavedWallpaper {
+    pixels: RgbImage,
+    lossless: bool,
+}
+
+impl SavedWallpaper {
+    fn file_name(&self) -> String {
+        let extension = if self.lossless { "png" } else { "jpg" };
+        format!("{SIDECAR_WALLPAPER}.{extension}")
+    }
+
+    fn write(&self, path: &Path) -> anyhow::Result<()> {
+        let format = if self.lossless {
+            image::ImageFormat::Png
+        } else {
+            image::ImageFormat::Jpeg
+        };
+        self.pixels.save_with_format(path, format)?;
+        Ok(())
+    }
 }
 
 pub async fn capture(
     target: cap_recording::sources::screen_capture::ScreenCaptureTarget,
     settings: Settings,
     wallpaper: crate::capture_wallpaper::Source,
-) -> anyhow::Result<(DynamicImage, Option<(RgbaImage, SidecarMeta)>)> {
+) -> anyhow::Result<(DynamicImage, Option<Sidecar>)> {
     use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 
     let ScreenCaptureTarget::Window { id } = &target else {
@@ -591,8 +629,9 @@ pub async fn capture(
         let display = scap_targets::Window::from_id(&id)
             .and_then(|window| window.display())
             .map(|display| display.id());
+        let source = wallpaper;
         let wallpaper = (settings.background == Background::Wallpaper)
-            .then(|| crate::capture_wallpaper::image(&wallpaper, display.as_ref()))
+            .then(|| crate::capture_wallpaper::image(&source, display.as_ref()))
             .flatten();
         if settings.background == Background::Wallpaper && wallpaper.is_none() {
             tracing::warn!("no wallpaper to place the window on; using a transparent background");
@@ -616,18 +655,50 @@ pub async fn capture(
             system_shadow: shot.has_system_shadow,
             window_x: placed.window_x,
             window_y: placed.window_y,
+            wallpaper_color: None,
+            wallpaper_image: None,
         };
-        (DynamicImage::ImageRgba8(composed), Some((window, meta)))
+        let mut sidecar = Sidecar {
+            window,
+            meta,
+            wallpaper: None,
+        };
+        if let Some(pixels) = wallpaper {
+            match source {
+                crate::capture_wallpaper::Source::Color(color) => {
+                    sidecar.meta.wallpaper_color = Some(color);
+                }
+                crate::capture_wallpaper::Source::Image(Some(_)) => {
+                    sidecar.wallpaper = Some(SavedWallpaper {
+                        pixels,
+                        lossless: true,
+                    });
+                }
+                _ => {
+                    sidecar.wallpaper = Some(SavedWallpaper {
+                        pixels,
+                        lossless: false,
+                    });
+                }
+            }
+        }
+        sidecar.meta.wallpaper_image = sidecar.wallpaper.as_ref().map(SavedWallpaper::file_name);
+        (DynamicImage::ImageRgba8(composed), Some(sidecar))
     })
     .await
     .context("the window placement task died")
 }
 
-/// Each file is written under a `.part` name and moved into place whole, the
-/// window first and its placement last: a reader that finds the placement
-/// finds the whole window beside it.
-pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
-    let write = || -> anyhow::Result<()> {
+/// Each file is written under a temporary name and moved into place whole:
+/// the window, then the wallpaper it was composed on, and the placement last.
+/// A reader that finds the placement finds every file it names beside it.
+pub fn write_sidecar(bundle: &Path, sidecar: Sidecar) {
+    let Sidecar {
+        window,
+        mut meta,
+        wallpaper,
+    } = sidecar;
+    let write_window = || -> anyhow::Result<()> {
         let (width, height) = window.dimensions();
         let image_part = bundle.join(format!("{SIDECAR_IMAGE}.part"));
         let file = std::fs::File::create(&image_part)?;
@@ -641,13 +712,32 @@ pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
             image::codecs::png::FilterType::Adaptive,
         )?;
         std::fs::rename(&image_part, bundle.join(SIDECAR_IMAGE))?;
+        Ok(())
+    };
+    if let Err(error) = write_window() {
+        tracing::warn!("keeping the bare window beside the screenshot failed: {error:#}");
+        return;
+    }
+    if let (Some(wallpaper), Some(name)) = (wallpaper, meta.wallpaper_image.clone()) {
+        let path = bundle.join(&name);
+        let pending = bundle.join(format!("{name}.pending"));
+        if let Err(error) = wallpaper
+            .write(&pending)
+            .and_then(|()| std::fs::rename(&pending, &path).map_err(Into::into))
+        {
+            tracing::warn!("keeping the window shot's wallpaper failed: {error:#}");
+            let _ = std::fs::remove_file(&pending);
+            meta.wallpaper_image = None;
+        }
+    }
+    let write_meta = || -> anyhow::Result<()> {
         let meta_part = bundle.join(format!("{SIDECAR_META}.part"));
-        std::fs::write(&meta_part, serde_json::to_vec_pretty(meta)?)?;
+        std::fs::write(&meta_part, serde_json::to_vec_pretty(&meta)?)?;
         std::fs::rename(&meta_part, bundle.join(SIDECAR_META))?;
         Ok(())
     };
-    if let Err(error) = write() {
-        tracing::warn!("keeping the bare window beside the screenshot failed: {error:#}");
+    if let Err(error) = write_meta() {
+        tracing::warn!("keeping the window shot's metadata failed: {error:#}");
     }
 }
 
