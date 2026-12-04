@@ -89,7 +89,10 @@ class ScreenshotTest {
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            automation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+            automation.grantRuntimePermission(
+                app.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
         }
         app.getSystemService(NotificationManager::class.java).cancelAll()
         app.services.screenshotProjects.removeAll()
