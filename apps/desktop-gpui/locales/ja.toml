@@ -4666,6 +4666,7 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [all_in_one]
+capture = "キャプチャ"
 help = "ドラッグで範囲 · クリックでウィンドウ · R で録画 · Esc"
 tray = "Quick Capture"
 

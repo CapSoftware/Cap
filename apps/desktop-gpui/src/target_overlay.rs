@@ -4002,6 +4002,7 @@ impl OverlayWindow {
         if self.all_in_one_shown(cx) {
             return root
                 .children(self.render_all_in_one_window(cx))
+                .children(self.render_all_in_one_size_label(shown))
                 .children(self.render_all_in_one(shown, cx))
                 .children(self.render_all_in_one_help(cx));
         }

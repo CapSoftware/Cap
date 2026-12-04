@@ -4666,6 +4666,7 @@ set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
 
 [all_in_one]
+capture = "Capturer"
 help = "Faites glisser pour une zone · cliquez sur une fenêtre · R enregistre · Échap"
 tray = "Quick Capture"
 

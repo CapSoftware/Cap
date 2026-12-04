@@ -11,8 +11,12 @@ const DIVIDER_WIDTH: f32 = 2.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
 const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
-const SIZE_PILL_WIDTH: f32 = 218.;
-const HUD_WIDTH: f32 = MODE_BAR_WIDTH + PILL_GAP + SIZE_PILL_WIDTH;
+const SIZE_SECTION_WIDTH: f32 = 212.;
+const CAPTURE_WIDTH: f32 = 108.;
+/// What joins the bar once there is a selection: size, ratio and Capture.
+const EXTRA_WIDTH: f32 = DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + CAPTURE_WIDTH;
+const FULL_BAR_WIDTH: f32 = MODE_BAR_WIDTH + EXTRA_WIDTH;
+const SIZE_LABEL_HEIGHT: f32 = 24.;
 const HELP_HEIGHT: f32 = 30.;
 const HELP_BOTTOM: f32 = 24.;
 
@@ -589,15 +593,17 @@ impl OverlayWindow {
         }
         let selected = shown.is_some();
         let work = self.controls_work_area.clamped(self.display_size);
-        let stacked = all_in_one::hud_stacks(work.width, HUD_WIDTH);
+        // A work area too narrow for the whole bar puts size, ratio and
+        // Capture in a second pill under the modes.
+        let stacked = all_in_one::hud_stacks(work.width, FULL_BAR_WIDTH);
         let (x, y) = if stacked {
             all_in_one::bar_origin(work, MODE_BAR_WIDTH, MODE_BAR_WIDTH)
         } else {
-            all_in_one::bar_origin(work, MODE_BAR_WIDTH, HUD_WIDTH)
+            all_in_one::bar_origin(work, MODE_BAR_WIDTH, FULL_BAR_WIDTH)
         };
         let size = match (stacked, selected) {
             (true, true) => (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP),
-            (false, true) => (HUD_WIDTH, PILL_HEIGHT),
+            (false, true) => (FULL_BAR_WIDTH, PILL_HEIGHT),
             (_, false) => (MODE_BAR_WIDTH, PILL_HEIGHT),
         };
         self.hud.area = Some(AreaRect {
@@ -606,6 +612,28 @@ impl OverlayWindow {
             width: size.0,
             height: size.1,
         });
+        let modes = self.mode_buttons(self.hud_pill(), cx);
+        let bar = if stacked {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(PILL_GAP))
+                .child(modes.w(px(MODE_BAR_WIDTH)))
+                .when(selected, |bar| {
+                    bar.child(
+                        self.selection_controls(self.hud_pill(), cx)
+                            .w(px(EXTRA_WIDTH - DIVIDER_WIDTH + PILL_PADDING * 2.)),
+                    )
+                })
+        } else if selected {
+            div().child(
+                self.selection_controls(modes.child(Self::hud_divider()), cx)
+                    .w(px(FULL_BAR_WIDTH)),
+            )
+        } else {
+            div().child(modes.w(px(MODE_BAR_WIDTH)))
+        };
         Some(
             div()
                 .absolute()
@@ -613,16 +641,43 @@ impl OverlayWindow {
                 .top(px(y))
                 .w(px(size.0))
                 .h(px(size.1))
-                .flex()
-                .when(stacked, |hud| hud.flex_col().items_center())
-                .gap(px(PILL_GAP))
                 // Not while a drag runs: the pointer passing over the bar must
                 // keep reaching the picker under it.
                 .when(self.drag.is_none(), |hud| hud.occlude())
                 .text_color(gpui::white())
-                .child(self.render_mode_bar(cx))
-                .when(selected, |hud| hud.child(self.render_size_pill(cx)))
+                .child(bar)
                 .into_any_element(),
+        )
+    }
+
+    /// The selection's size on its edge: under it, else above it, else just
+    /// inside, and always on the display.
+    pub(super) fn render_all_in_one_size_label(
+        &self,
+        shown: Option<AreaRect>,
+    ) -> Option<impl IntoElement> {
+        let shown = shown.filter(|_| !self.hud.handed_off)?;
+        let label = format!("{} × {}", shown.width.round(), shown.height.round());
+        let width = all_in_one::size_label_width(&label);
+        let (x, y) =
+            all_in_one::size_label_origin(shown, (width, SIZE_LABEL_HEIGHT), self.display_size);
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(width))
+                .h(px(SIZE_LABEL_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(gpui::rgba(0x141416e0))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(gpui::white())
+                .whitespace_nowrap()
+                .child(label),
         )
     }
 
@@ -656,9 +711,8 @@ impl OverlayWindow {
             .child(div().w(px(1.)).h_full().bg(gpui::hsla(0., 0., 1., 0.14)))
     }
 
-    fn render_mode_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_buttons(&self, mut bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let has_area = self.target(cx).is_some();
-        let mut bar = self.hud_pill().w(px(MODE_BAR_WIDTH));
         for mode in HudMode::BAR {
             if mode.divider_before() {
                 bar = bar.child(Self::hud_divider());
@@ -786,7 +840,46 @@ impl OverlayWindow {
             })
     }
 
-    fn render_size_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_capture_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = self.target(cx).is_some();
+        div()
+            .w(px(CAPTURE_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("aio-capture")
+                    .h(px(36.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(10.))
+                    .bg(rgb(Theme::TARGET_HIGHLIGHT))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::white())
+                    .whitespace_nowrap()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(ready, |button| {
+                        button
+                            .hover(|style| style.opacity(0.9))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.hud_pick(HudMode::Area, cx);
+                            }))
+                    })
+                    .when(!ready, |button| button.opacity(0.4))
+                    .child(tr::all_in_one::capture())
+                    .child(div().text_color(gpui::hsla(0., 0., 1., 0.7)).child("⏎")),
+            )
+    }
+
+    /// Size, ratio and Capture, added to `bar` once there is a selection.
+    fn selection_controls(&self, bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let locked = self.area_ratio.is_some();
         let menu_lit = self.hud.ratio_menu.is_some()
             || self
@@ -846,8 +939,11 @@ impl OverlayWindow {
                 .update(cx, |this, cx| this.hud_open_ratio_menu(bounds, cx))
                 .ok();
         });
-        self.hud_pill()
-            .w(px(SIZE_PILL_WIDTH))
+        let size = div()
+            .w(px(SIZE_SECTION_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
             .gap(px(6.))
             .pl(px(10.))
             .child(self.render_size_field(SizeField::Width, cx))
@@ -873,6 +969,9 @@ impl OverlayWindow {
                 "aio-ratio",
                 Hint::new(tr::all_in_one::ratio::title()).pinned(crate::ui::HintSide::Below),
                 cx,
-            ))
+            ));
+        bar.child(size)
+            .child(Self::hud_divider())
+            .child(self.render_capture_button(cx))
     }
 }

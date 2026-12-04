@@ -342,6 +342,35 @@ pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
     (x.round(), (work.y + EDGE_MARGIN).max(BAR_TOP))
 }
 
+pub const SIZE_LABEL_GAP: f32 = 8.;
+
+/// Wide enough for the label's text at 12 pt with 8 pt either side.
+pub fn size_label_width(label: &str) -> f32 {
+    16. + 7. * label.chars().count() as f32
+}
+
+/// Under the selection, else above it, else just inside its bottom edge;
+/// centred on it and kept on the display.
+pub fn size_label_origin(
+    selection: AreaRect,
+    (width, height): (f32, f32),
+    display: (f32, f32),
+) -> (f32, f32) {
+    let gap = SIZE_LABEL_GAP;
+    let x = (selection.x + (selection.width - width) / 2.)
+        .clamp(gap, (display.0 - width - gap).max(gap));
+    let below = selection.y + selection.height + gap;
+    let above = selection.y - gap - height;
+    let y = if below + height <= display.1 - gap {
+        below
+    } else if above >= gap {
+        above
+    } else {
+        (selection.y + selection.height - gap - height).max(gap)
+    };
+    (x.round(), y.round())
+}
+
 pub fn beyond_click(anchor: (f32, f32), point: (f32, f32)) -> bool {
     (point.0 - anchor.0).abs() > CLICK_SLOP || (point.1 - anchor.1).abs() > CLICK_SLOP
 }
@@ -1139,6 +1168,46 @@ mod tests {
         assert!(x + 688. <= 900. - EDGE_MARGIN);
         let tiny = rect(0., 0., 600., 700.);
         assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn the_size_label_rides_the_bottom_edge_then_the_top_then_inside() {
+        let label = (79., 24.);
+        assert_eq!(
+            size_label_origin(rect(100., 100., 600., 300.), label, DISPLAY),
+            (361., 408.)
+        );
+        assert_eq!(
+            size_label_origin(rect(100., 600., 600., 290.), label, DISPLAY),
+            (361., 568.)
+        );
+        assert_eq!(
+            size_label_origin(rect(0., 0., 1440., 900.), label, DISPLAY),
+            (681., 868.)
+        );
+    }
+
+    #[test]
+    fn the_size_label_never_leaves_an_ultrawide() {
+        let g9 = (5120., 1440.);
+        let label = (size_label_width("20 × 20"), 24.);
+        for selection in [
+            rect(5100., 700., 20., 20.),
+            rect(0., 700., 10., 10.),
+            rect(5110., 1430., 10., 10.),
+            rect(0., 0., 5120., 1440.),
+            rect(2400., 0., 300., 1440.),
+        ] {
+            let (x, y) = size_label_origin(selection, label, g9);
+            assert!(
+                x >= SIZE_LABEL_GAP && x + label.0 <= g9.0 - SIZE_LABEL_GAP,
+                "{selection:?}"
+            );
+            assert!(
+                y >= SIZE_LABEL_GAP && y + label.1 <= g9.1 - SIZE_LABEL_GAP,
+                "{selection:?}"
+            );
+        }
     }
 
     #[test]

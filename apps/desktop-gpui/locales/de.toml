@@ -4666,6 +4666,7 @@ set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
 [all_in_one]
+capture = "Erfassen"
 help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
 tray = "Quick Capture"
 

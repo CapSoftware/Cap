@@ -4668,6 +4668,7 @@ set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
 
 [all_in_one]
+capture = "Capture"
 help = "Drag for an area · click a window · R records · Esc"
 tray = "Quick Capture"
 

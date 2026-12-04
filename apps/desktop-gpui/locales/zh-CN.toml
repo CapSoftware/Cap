@@ -4666,6 +4666,7 @@ set_up = "设置"
 shortcuts = "键盘快捷键"
 
 [all_in_one]
+capture = "截取"
 help = "拖动选择区域 · 点击选择窗口 · R 录制 · Esc"
 tray = "Quick Capture"
 
