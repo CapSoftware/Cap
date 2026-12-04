@@ -1892,6 +1892,37 @@ mod mac {
 
     /// The visible frame (menu bar and Dock excluded) of the screen the window
     /// is on, in the same AppKit coordinates as [`window_frame`].
+    /// `setAlphaValue:` with no floor (see [`set_window_alpha`] for the
+    /// teleprompter's).
+    pub fn set_native_alpha(native: &NativeWindow, alpha: f64) {
+        use objc2::msg_send;
+        unsafe {
+            let _: () = msg_send![&*native.0, setAlphaValue: alpha.clamp(0., 1.)];
+        }
+    }
+
+    /// The right edge of the union of every display's frame, in AppKit
+    /// coordinates: a window placed past it is on no display.
+    pub fn displays_right_edge() -> f64 {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+
+        unsafe {
+            let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+            if screens.is_null() {
+                return 0.;
+            }
+            let count: usize = msg_send![screens, count];
+            (0..count)
+                .map(|index| {
+                    let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                    let frame: NSRect = msg_send![screen, frame];
+                    frame.origin.x + frame.size.width
+                })
+                .fold(0., f64::max)
+        }
+    }
+
     pub fn window_visible_frame(native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
         use objc2::{msg_send, runtime::AnyObject};
         use objc2_foundation::NSRect;
@@ -3793,6 +3824,12 @@ mod stub {
     pub fn window_visible_frame(_native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
         None
     }
+    #[allow(dead_code)]
+    pub fn displays_right_edge() -> f64 {
+        0.
+    }
+    #[allow(dead_code)]
+    pub fn set_native_alpha(_native: &NativeWindow, _alpha: f64) {}
     pub fn order_front_native(_native: &NativeWindow) {}
     pub fn raise_panel_native(_native: &NativeWindow, _level: isize) {}
     pub fn frame_is_on_screen(_x: f64, _y: f64, _width: f64, _height: f64) -> bool {
