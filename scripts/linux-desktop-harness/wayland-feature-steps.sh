@@ -199,7 +199,7 @@ if want magnifier && [[ $kde == no ]]; then
 fi
 
 if want timer && [[ $kde == no ]]; then
-  capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 3}'
+  capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 5}'
   # Control: with nothing over it, the harness click reaches the window.
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-control.log" 2>&1 &
   target=$!
@@ -245,6 +245,8 @@ if want timer && [[ $kde == no ]]; then
       note "timer capture centre: $centre"
       result timer_click_reached_window "$([[ $centre == "0,204,0" ]] && echo yes || echo "no ($centre)")"
       result timer_window_saw_click "$(grep -c 'target window clicked' "$out/target-window.log")"
+      note "timer target log: $(tr '\n' ' ' <"$out/target-window.log")"
+      cp "$out/target-window.log" "$out/target-timer.log"
     else
       result timer_click_reached_window no-capture
     fi
@@ -339,12 +341,20 @@ store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": Fal
 json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
   shell_json "imports.gi.St.Clipboard.get_default().set_text(imports.gi.St.ClipboardType.CLIPBOARD, 'placeholder')" >/dev/null
+  desktop_picture "$coded"
+  settle
+  # The picker stays up, empty, until the copy is written: the shot must
+  # still be the desktop alone.
+  reference "$out/shots/copy-before.png"
   pointer "move-to 100 600"
   launch copy CAP_GPUI_AUTO_HOTKEY=wait,screenshotArea
   if wait_log "overlays opened" 30; then
     sleep 1.5
-    pointer "drag 300 300 700 600"
+    pointer "drag 120 160 520 460"
     if wait_log "screenshot captured" 30; then
+      cp "$(captured_png)" "$out/shots/copy.png"
+      result copy_pixels "$(match_area copy "$out/shots/copy.png" "$out/shots/copy-before.png" 120 160 400 300 "")"
+      result copy_picker_held "$(count "picker held until the screenshot is copied")"
       sleep 2
       types=$(shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)")
       note "copy clipboard types: $types"
