@@ -183,6 +183,9 @@ if [[ $kde == yes ]]; then
     "$(command -v python3)" >"$HOME/.local/share/applications/harness-frames.desktop"
   kbuildsycoca6 >>"$out/actions.log" 2>&1 || true
   note "kde desktop entry: $(tr '\n' ' ' <"$HOME/.local/share/applications/Cap.desktop")"
+  # A KWin that no longer checks the entry serves Cap anyway; Cap's own
+  # switch keeps it on the portal for the fallback check.
+  [[ ${KWIN_ACCESS:-yes} == no ]] && export CAP_KWIN_SCREENSHOTS=off
 fi
 
 write_store() { # write_store [hotkeys json]
@@ -550,6 +553,7 @@ result shortcut_after_relaunch "$(wait_log "screenshot captured" 30 "$before" &&
 stop
 
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
+[[ $kde == yes ]] && result screenshot_path "$(cat "$out"/*.log | grep -ao 'Wayland screenshots taken through [A-Za-z ]*' | tail -1 | sed 's/.*through //; s/ path$//')"
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
 result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
 cat "$out/result.txt"

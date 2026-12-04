@@ -249,13 +249,21 @@ if want kdecursor && [[ $kde == yes && $input == yes ]]; then
   pointer "move-to 700 500"
   sleep 1
   reference "$out/shots/cursor-portal.png"
-  spot="680,480,60,60"
-  result cursor_portal_draws_arrow "$(compare cursor-portal "$out/shots/cursor-portal.png" "$out/shots/cursor-reference.png" "$spot" "" | grep -q 'changed=0 ' && echo no || echo yes)"
+  # Pixels that differ by more than a wallpaper's re-render, around the
+  # pointer's resting place (both images are the whole desktop).
+  arrow_at() { python3 -c '
+import sys
+from PIL import Image, ImageChops
+a, b = (Image.open(path).convert("RGB") for path in sys.argv[1:3])
+box = (680, 480, 740, 540)
+d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L")
+print(sum(d.histogram()[33:]))' "$1" "$2"; }
+  result cursor_portal_draws_arrow "$([[ $(arrow_at "$out/shots/cursor-portal.png" "$out/shots/cursor-reference.png") -gt 20 ]] && echo yes || echo no)"
   launch cursor CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=display CAP_GPUI_AUTO_DISPLAY=0 \
     CAP_GPUI_AUTO_RECORD_DELAY=4 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000
   if wait_log "screenshot captured" 40; then
     cp "$(captured_png)" "$out/shots/cursor-fullscreen.png"
-    result cursor_fullscreen "$(compare cursor-fullscreen "$out/shots/cursor-fullscreen.png" "$out/shots/cursor-reference.png" "$spot" "" | grep -q 'changed=0 ' && echo no-arrow || echo arrow)"
+    result cursor_fullscreen "$([[ $(arrow_at "$out/shots/cursor-fullscreen.png" "$out/shots/cursor-reference.png") -le 20 ]] && echo no-arrow || echo arrow)"
   else
     result cursor_fullscreen no-capture
   fi
