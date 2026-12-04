@@ -3560,7 +3560,6 @@ zoom_to_range = "Zoom to range"
 [editor.window.transport]
 select = "Select"
 select_tooltip = "Drag to select. Esc to finish."
-done_splitting = "Done splitting"
 enhance = "Enhance"
 enhance_card_body = "Uses an AI model to sharpen small text and fine detail in every frame, so your video stays crisp when it is zoomed in or scaled down."
 enhance_card_export = "Applies to your export, which can take a little longer."
@@ -3569,6 +3568,7 @@ enhance_card_preview = "Pause the video to see it in the preview."
 enhance_off = "Off"
 enhance_on = "On"
 play_pause = "Play/Pause video"
+pointer = "Pointer"
 speed = { text = "Preview speed", context = "Tooltip for the menu in the editor transport bar that sets how fast the preview plays. It never changes the exported video." }
 split = "Split"
 split_tooltip = "Click a segment to split. Esc to finish."
@@ -3583,13 +3583,11 @@ prompt = "Add zooms automatically"
 
 [editor.markers]
 add = "Add marker"
-button = { one = "{count} marker", other = "{count} markers" }
 default_name = { text = "Marker {number}", context = "{number} counts the markers in timeline order, starting at 1." }
 delete = "Delete marker"
 done = "Done"
 edit = "Edit marker"
 empty = "No markers yet. Press M to mark the playhead, or add markers while you record."
-finish = "Done marking"
 hidden = { one = "{count} marker is in a part you cut out.", other = "{count} markers are in parts you cut out." }
 list = "Show all markers"
 mode_tooltip = "Click the timeline to add a marker. Esc to finish."

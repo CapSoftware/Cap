@@ -33,7 +33,6 @@ const FORMATTED: &[&str] = &[
     "editor.transcript.skipped_transition",
     "editor.transcript.words",
     "editor.window.clip_menu.transition_seconds",
-    "editor.markers.button",
     "editor.markers.default_name",
     "editor.markers.hidden",
     "editor.markers.stack",
@@ -1506,13 +1505,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::window::track::clear_all(), "Clear all"),
         (tr::editor::window::track::delete(), "Delete"),
         (
-            tr::editor::window::transport::done_splitting(),
-            "Done splitting",
-        ),
-        (
             tr::editor::window::transport::play_pause(),
             "Play/Pause video",
         ),
+        (tr::editor::window::transport::pointer(), "Pointer"),
         (tr::editor::window::transport::speed(), "Preview speed"),
         (tr::editor::window::transport::split(), "Split"),
         (tr::editor::markers::title(), "Markers"),
@@ -1523,7 +1519,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::markers::delete(), "Delete marker"),
         (tr::editor::markers::done(), "Done"),
         (tr::editor::markers::split(), "Split clips at markers"),
-        (tr::editor::markers::finish(), "Done marking"),
         (tr::editor::markers::list(), "Show all markers"),
         (
             tr::editor::markers::mode_tooltip(),
@@ -1846,8 +1841,6 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     }
     assert_eq!(tr::editor::clips::count(1), "1 clip");
     assert_eq!(tr::editor::clips::count(3), "3 clips");
-    assert_eq!(tr::editor::markers::button(1), "1 marker");
-    assert_eq!(tr::editor::markers::button(12), "12 markers");
     assert_eq!(tr::editor::markers::default_name(3), "Marker 3");
     assert_eq!(
         tr::editor::markers::hidden(2),

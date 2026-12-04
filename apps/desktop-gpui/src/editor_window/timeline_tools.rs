@@ -16,6 +16,55 @@ pub(super) struct RangeState {
     marquee: Option<Marquee>,
 }
 
+/// A tool's icon, the name it shows when lit, its tooltip and its keys.
+type ToolFace = (
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static [&'static str],
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TimelineTool {
+    Pointer,
+    Select,
+    Split,
+    Marker,
+}
+
+impl TimelineTool {
+    pub(super) const ALL: [Self; 4] = [Self::Pointer, Self::Select, Self::Split, Self::Marker];
+
+    fn face(self) -> ToolFace {
+        match self {
+            Self::Pointer => (
+                "icons/mouse-pointer-2.svg",
+                None,
+                tr::editor::window::transport::pointer(),
+                &["Esc"],
+            ),
+            Self::Select => (
+                "icons/timeline-range.svg",
+                Some(tr::editor::window::transport::select()),
+                tr::editor::window::transport::select_tooltip(),
+                &["R"],
+            ),
+            Self::Split => (
+                "icons/scissors.svg",
+                Some(tr::editor::window::transport::split()),
+                tr::editor::window::transport::split_tooltip(),
+                &["S"],
+            ),
+            Self::Marker => (
+                "icons/flag.svg",
+                Some(tr::editor::markers::title()),
+                tr::editor::markers::mode_tooltip(),
+                &[],
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PendingAdd {
     pub(super) kind: TrackKind,
@@ -620,43 +669,89 @@ impl EditorWindow {
         )
     }
 
-    pub(super) fn render_range_tool_button(
+    /// The tool the next press on the timeline uses. Select, Split and
+    /// Marker each switch the others off, so at most one is on.
+    pub(super) fn timeline_tool(&self) -> TimelineTool {
+        if self.range.mode {
+            TimelineTool::Select
+        } else if self.split_mode {
+            TimelineTool::Split
+        } else if self.markers.mode {
+            TimelineTool::Marker
+        } else {
+            TimelineTool::Pointer
+        }
+    }
+
+    pub(super) fn pick_timeline_tool(
+        &mut self,
+        tool: TimelineTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A second press on the lit tool goes back to the pointer, as the
+        // separate buttons did.
+        let tool = if tool == self.timeline_tool() {
+            TimelineTool::Pointer
+        } else {
+            tool
+        };
+        match tool {
+            TimelineTool::Pointer => {
+                if self.range.mode {
+                    self.set_range_mode(false, cx);
+                }
+                if self.split_mode {
+                    self.toggle_split_mode(cx);
+                }
+                if self.markers.mode {
+                    self.toggle_marker_mode(cx);
+                }
+            }
+            TimelineTool::Select => self.set_range_mode(true, cx),
+            TimelineTool::Split => self.toggle_split_mode(cx),
+            TimelineTool::Marker => self.toggle_marker_mode(cx),
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Pointer, Select, Split and Marker in one switch. The lit tool shows
+    /// its name; the others are icons named in their tooltips.
+    pub(super) fn render_tool_switch(
         &self,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme;
-        let mode = self.range.mode;
-        let button = ui::Button::editor(
-            &theme,
-            "transport-select",
-            if mode {
-                ui::ButtonVariant::Primary
-            } else {
-                ui::ButtonVariant::Gray
-            },
-            ui::ButtonSize::Sm,
-        )
-        .icon("icons/timeline-range.svg")
-        .radius(px(7.))
-        .disabled(!self.project_ready())
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.toggle_range_mode(window, cx);
-        }));
-        let button = if compact {
-            button.width(px(26.))
-        } else {
-            button.label(tr::editor::window::transport::select())
-        };
-        div()
-            .id("transport-select-tooltip")
-            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-            .tooltip(move |_, cx| {
-                ui::Tooltip::new(&theme, tr::editor::window::transport::select_tooltip())
-                    .keys(["R"])
-                    .view(cx)
+        let ready = self.project_ready();
+        let lit = self.timeline_tool();
+        let options = TimelineTool::ALL
+            .iter()
+            .map(|&tool| {
+                let (icon, name, tooltip, keys) = tool.face();
+                let on = tool == lit;
+                let mut option = ui::SegmentOption::icon(icon, on)
+                    .disabled(!ready)
+                    .tooltip(tooltip, keys);
+                if on && !compact {
+                    option.label = name.map(SharedString::new_static);
+                }
+                option
             })
-            .child(button)
+            .collect();
+        div()
+            .flex_none()
+            .debug_selector(|| "transport-tools".into())
+            .child(
+                ui::SegmentedControl::editor(&theme, "transport-tools", options)
+                    .item_padding(px(7.), px(0.))
+                    .on_select(cx.listener(|this, index: &usize, window, cx| {
+                        let tool = ui::option_at(&TimelineTool::ALL, *index)
+                            .unwrap_or(TimelineTool::Pointer);
+                        this.pick_timeline_tool(tool, window, cx);
+                    })),
+            )
             .into_any_element()
     }
 
@@ -751,11 +846,7 @@ impl EditorWindow {
                 id,
                 icon,
                 label,
-                if enabled {
-                    ClipMenuTrailing::Keys(keys)
-                } else {
-                    ClipMenuTrailing::Hint(hint)
-                },
+                ClipMenuTrailing::Gated(keys, hint),
                 enabled,
                 danger,
             )

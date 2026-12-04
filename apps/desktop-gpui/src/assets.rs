@@ -227,6 +227,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "arrow-left-to-line.svg",
     "arrow-right-to-line.svg",
     "timeline-fit.svg",
+    "list.svg",
     "timeline-mark-in.svg",
     "timeline-mark-out.svg",
     "timeline-range.svg",

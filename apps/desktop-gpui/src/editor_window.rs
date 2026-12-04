@@ -2542,9 +2542,11 @@ fn clip_menu_placement(
 
 enum ClipMenuTrailing {
     None,
+    /// Why the row is off, shown on hover.
     Hint(&'static str),
+    /// The row's keys, and why it is off when it is.
+    Gated(&'static [&'static str], &'static str),
     Kbd(&'static str),
-    Keys(&'static [&'static str]),
     Value(&'static str),
 }
 
@@ -2667,39 +2669,38 @@ fn clip_menu_row(
                 .text_color(icon_color),
         )
         .overflow_hidden();
-    // A disabled row keeps its own label whole; the reason beside it wraps
-    // onto a second line instead, which longer translations need.
-    let hinted = matches!(trailing, ClipMenuTrailing::Hint(_)) && !enabled;
     let row = row.child(
         div()
-            .when(hinted, |label| label.flex_none())
-            .when(!hinted, |label| label.flex_1().min_w_0())
+            .flex_1()
+            .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
             .child(label),
     );
+    // A row that is off says why on hover, so the menu stays one clean
+    // column of labels and keys.
+    let reason = match trailing {
+        ClipMenuTrailing::Hint(hint) | ClipMenuTrailing::Gated(_, hint) if !enabled => Some(hint),
+        _ => None,
+    };
+    let tooltip_theme = *theme;
+    let row = row.when_some(reason, |row, hint| {
+        row.tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+            .tooltip(move |_, cx| ui::Tooltip::new(&tooltip_theme, hint).view(cx))
+    });
+    let keys = |keys: &'static [&'static str]| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .when(!enabled, |this| this.opacity(0.45))
+            .children(keys.iter().map(|key| ui::KbdChip::row(theme, key)))
+    };
     match trailing {
-        ClipMenuTrailing::Hint(hint) if !enabled => row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_right()
-                .text_size(px(10.5))
-                .line_height(px(12.))
-                .line_clamp(2)
-                .text_color(Hsla::from(theme.editor.text_3))
-                .child(hint),
-        ),
+        ClipMenuTrailing::Gated(gated, _) if !gated.is_empty() => row.child(keys(gated)),
         ClipMenuTrailing::Kbd(key) if enabled => row.child(ui::KbdChip::row(theme, key)),
-        ClipMenuTrailing::Keys(keys) if enabled && !keys.is_empty() => row.child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(2.))
-                .children(keys.iter().map(|key| ui::KbdChip::row(theme, key))),
-        ),
         ClipMenuTrailing::Value(value) => row.child(
             div()
                 .flex_none()
@@ -11706,11 +11707,10 @@ impl EditorWindow {
                             "clip-menu-split",
                             "icons/scissors.svg",
                             tr::editor::window::clip_menu::split(),
-                            if can_split {
-                                ClipMenuTrailing::Kbd("C")
-                            } else {
-                                ClipMenuTrailing::Hint(tr::editor::window::clip_menu::split_hint())
-                            },
+                            ClipMenuTrailing::Gated(
+                                &["C"],
+                                tr::editor::window::clip_menu::split_hint(),
+                            ),
                             can_split,
                             false,
                         )
@@ -11726,14 +11726,14 @@ impl EditorWindow {
                                 "clip-menu-trim-start",
                                 "icons/arrow-left-to-line.svg",
                                 tr::editor::window::timeline_menu::trim_start(),
-                                "Q",
+                                &["Q"],
                                 edits::TrimSide::Start,
                             ),
                             (
                                 "clip-menu-trim-end",
                                 "icons/arrow-right-to-line.svg",
                                 tr::editor::window::timeline_menu::trim_end(),
-                                "W",
+                                &["W"],
                                 edits::TrimSide::End,
                             ),
                         ]
@@ -11743,13 +11743,10 @@ impl EditorWindow {
                                 id,
                                 icon,
                                 label,
-                                if can_trim {
-                                    ClipMenuTrailing::Kbd(key)
-                                } else {
-                                    ClipMenuTrailing::Hint(
-                                        tr::editor::window::clip_menu::split_hint(),
-                                    )
-                                },
+                                ClipMenuTrailing::Gated(
+                                    key,
+                                    tr::editor::window::clip_menu::split_hint(),
+                                ),
                                 can_trim,
                                 false,
                             )
@@ -11834,11 +11831,10 @@ impl EditorWindow {
                     "clip-menu-delete",
                     "icons/trash.svg",
                     tr::editor::window::clip_menu::delete(),
-                    if can_delete {
-                        ClipMenuTrailing::Kbd("backspace")
-                    } else {
-                        ClipMenuTrailing::Hint(tr::editor::window::clip_menu::delete_only_clip())
-                    },
+                    ClipMenuTrailing::Gated(
+                        &["backspace"],
+                        tr::editor::window::clip_menu::delete_only_clip(),
+                    ),
                     can_delete,
                     true,
                 )
@@ -13629,49 +13625,9 @@ impl EditorWindow {
                     .gap(px(2.))
                     .justify_end()
                     .items_center()
-                    .child(self.render_markers_button(compact, cx))
-                    .child(self.header_divider())
-                    .child(self.render_range_tool_button(compact, cx))
-                    // The split toggle (`Player.tsx:409-427`).
-                    .child(
-                        div()
-                            .id("transport-split-tooltip")
-                            .tooltip_show_delay(crate::ui::TOOLTIP_SHOW_DELAY)
-                            .tooltip(move |_, cx| {
-                                ui::Tooltip::new(
-                                    &theme,
-                                    tr::editor::window::transport::split_tooltip(),
-                                )
-                                .keys(["S"])
-                                .view(cx)
-                            })
-                            .child(
-                                ui::Button::editor(
-                                    &theme,
-                                    "transport-split",
-                                    if self.split_mode {
-                                        ui::ButtonVariant::Primary
-                                    } else {
-                                        ui::ButtonVariant::Gray
-                                    },
-                                    ui::ButtonSize::Sm,
-                                )
-                                .icon("icons/scissors.svg")
-                                .label(if self.split_mode {
-                                    tr::editor::window::transport::done_splitting()
-                                } else {
-                                    tr::editor::window::transport::split()
-                                })
-                                .radius(px(7.))
-                                .disabled(!self.project_ready())
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.toggle_split_mode(cx);
-                                        window.refresh();
-                                    },
-                                )),
-                            ),
-                    )
+                    .child(self.render_tool_switch(compact, cx))
+                    .child(div().w(px(2.)))
+                    .child(self.render_marker_list_button(compact, cx))
                     .child(self.header_divider())
                     // `IconCapZoomOut` -> `updateZoom(zoom * 1.1,
                     // playbackTime)`; `IconCapZoomIn` -> `zoom / 1.1`
@@ -15913,9 +15869,9 @@ mod tests {
         }
 
         /// However wide the window, the play controls never draw under the
-        /// Markers button beside them.
+        /// tool switch beside them.
         #[gpui::test]
-        fn the_transport_keeps_clear_of_the_markers_button(cx: &mut gpui::TestAppContext) {
+        fn the_transport_keeps_clear_of_the_tool_switch(cx: &mut gpui::TestAppContext) {
             let project = tempfile::tempdir().unwrap();
             let path: PathBuf = project.path().into();
             let (_view, cx) = cx.add_window_view(move |window, cx| RowView {
@@ -15927,12 +15883,12 @@ mod tests {
                 cx.update(|window, _| window.refresh());
                 cx.run_until_parked();
                 let next = cx.debug_bounds("transport-next").unwrap();
-                let markers = cx.debug_bounds("transport-markers").unwrap();
+                let tools = cx.debug_bounds("transport-tools").unwrap();
                 assert!(
-                    next.right() + px(4.) <= markers.left(),
-                    "window {width} px: the next button ends at {:?}, Markers starts at {:?}",
+                    next.right() + px(4.) <= tools.left(),
+                    "window {width} px: the next button ends at {:?}, the tools start at {:?}",
                     next.right(),
-                    markers.left()
+                    tools.left()
                 );
             }
         }

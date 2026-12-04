@@ -3558,7 +3558,6 @@ zoom_to_range = "範囲にズーム"
 [editor.window.transport]
 select = "選択"
 select_tooltip = "ドラッグして選択。Escで終了。"
-done_splitting = "分割を終了"
 enhance = "画質向上"
 enhance_card_body = "AIモデルで各フレームの小さな文字や細部をくっきりさせ、拡大や縮小をしても動画を鮮明に保ちます。"
 enhance_card_export = "書き出しに適用されます。書き出しに少し時間がかかることがあります。"
@@ -3567,6 +3566,7 @@ enhance_card_preview = "動画を一時停止するとプレビューで確認�
 enhance_off = "オフ"
 enhance_on = "オン"
 play_pause = "動画を再生/一時停止"
+pointer = "ポインター"
 speed = "プレビューの再生速度"
 split = "分割"
 split_tooltip = "セグメントをクリックして分割します。Escで終了します。"
@@ -3581,13 +3581,11 @@ prompt = "ズームを自動で追加"
 
 [editor.markers]
 add = "マーカーを追加"
-button = { other = "マーカー{count}件" }
 default_name = "マーカー{number}"
 delete = "マーカーを削除"
 done = "完了"
 edit = "マーカーを編集"
 empty = "マーカーはまだありません。Mキーで再生ヘッドの位置にマーカーを付けるか、録画中に追加してください。"
-finish = "マーカー追加を終了"
 hidden = { other = "{count}件のマーカーはカットした部分にあります。" }
 list = "すべてのマーカーを表示"
 mode_tooltip = "タイムラインをクリックしてマーカーを追加します。Escで終了します。"
