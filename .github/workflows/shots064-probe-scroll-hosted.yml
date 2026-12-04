@@ -17,7 +17,7 @@ jobs:
   seams:
     name: seam run, base bfeebc3c5a then head 7e95312543
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       BASE_RUN: "47341716630"
