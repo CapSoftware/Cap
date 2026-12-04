@@ -16,8 +16,6 @@ const RATIO_KEY: &str = "aspectRatio";
 const HELP_KEY: &str = "helpShown";
 /// The help line shows on this many opens, then never again.
 const HELP_OPENS: u64 = 3;
-/// A press that moves no further than this is still a click.
-pub const CLICK_SLOP: f32 = 4.;
 
 pub const MIN_SIDE: f32 = 1.;
 const MAX_DIGITS: usize = 5;
@@ -369,10 +367,6 @@ pub fn size_label_origin(
         (selection.y + selection.height - gap - height).max(gap)
     };
     (x.round(), y.round())
-}
-
-pub fn beyond_click(anchor: (f32, f32), point: (f32, f32)) -> bool {
-    (point.0 - anchor.0).abs() > CLICK_SLOP || (point.1 - anchor.1).abs() > CLICK_SLOP
 }
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
@@ -1214,14 +1208,6 @@ mod tests {
                 "{selection:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_few_points_of_jitter_is_still_a_click() {
-        assert!(!beyond_click((100., 100.), (100., 100.)));
-        assert!(!beyond_click((100., 100.), (104., 96.)));
-        assert!(beyond_click((100., 100.), (104.5, 100.)));
-        assert!(beyond_click((100., 100.), (100., 90.)));
     }
 
     #[test]

@@ -162,7 +162,7 @@ impl OverlayWindow {
     /// A press on the dim draws nothing until it moves past the click slop.
     pub(super) fn hud_holds_click(&mut self, point: (f32, f32)) -> bool {
         match self.hud.press {
-            Some(anchor) if !all_in_one::beyond_click(anchor, point) => true,
+            Some(anchor) if crate::capture_overlay::is_click(anchor, point) => true,
             Some(_) => {
                 self.hud.press = None;
                 false
@@ -174,15 +174,11 @@ impl OverlayWindow {
     /// Whether the press that just ended was a click. A click on a window
     /// takes it; on the desktop it does nothing.
     pub(super) fn hud_click(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.hud.press.take().is_none() {
+        let Some(press) = self.hud.press.take() else {
             return false;
-        }
-        // Looked up at the release, where the click landed, as the area
-        // picker's click-to-fit does. A window across two displays counts as
-        // on the one holding most of it, so the click's display is not checked.
-        let window = crate::devices::topmost_foreign_window_at_cursor()
-            .as_ref()
-            .and_then(HoveredWindow::from_window);
+        };
+        // The same lookup as the Area picker's click-a-window.
+        let window = self.window_under(press, cx);
         if let Some(window) = window {
             self.hints.dismiss();
             let target = ScreenCaptureTarget::Window {
@@ -872,9 +868,9 @@ impl OverlayWindow {
                     .when(ready, |button| {
                         button
                             .hover(|style| style.opacity(0.9))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.hud_pick(HudMode::Area, cx);
+                                this.hud_pick(HudMode::Area, event.modifiers(), cx);
                             }))
                     })
                     .when(!ready, |button| button.opacity(0.4))
