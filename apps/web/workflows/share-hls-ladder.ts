@@ -11,7 +11,7 @@ import {
 	readMediaServerVideoJob,
 	startMediaServerVideoJob,
 } from "@/lib/media-client";
-import { shareHlsPrefix } from "@/lib/share-hls-prefix";
+import { shareHlsPrefix, shareHlsRunPrefix } from "@/lib/share-hls-prefix";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -53,19 +53,23 @@ const AUDIO_LEVEL_MAX_SECONDS = 900;
 
 type VideoRow = typeof videos.$inferSelect;
 
-export interface ShareHlsLadderTarget {
+export interface ShareHlsLadderSource {
 	sourceKey: string;
 	sourceIdentity: string;
+	sourcePrefix: string;
+}
+
+export interface ShareHlsLadderTarget extends ShareHlsLadderSource {
 	masterKey: string;
 }
 
 type ShareHlsLadderPlan =
 	| { status: "skip" }
 	| { status: "wait" }
-	| ({ status: "ready" } & ShareHlsLadderTarget);
+	| ({ status: "ready" } & ShareHlsLadderSource);
 
 type ShareHlsLadderStart =
-	| { status: "started"; jobId: string }
+	| { status: "started"; jobId: string; masterKey: string }
 	| { status: "retry" }
 	| { status: "skip" };
 
@@ -172,19 +176,23 @@ export async function shareHlsLadderWorkflow(
 			);
 		}
 		if (plan.status !== "ready") return { status: "skipped" };
-		const target: ShareHlsLadderTarget = {
+		const source: ShareHlsLadderSource = {
 			sourceKey: plan.sourceKey,
 			sourceIdentity: plan.sourceIdentity,
-			masterKey: plan.masterKey,
+			sourcePrefix: plan.sourcePrefix,
 		};
 
 		let started: ShareHlsLadderStart = { status: "retry" };
 		for (let attempt = 0; attempt < SHARE_HLS_START_ATTEMPTS; attempt++) {
-			started = await startShareHlsLadder(videoId, userId, target);
+			started = await startShareHlsLadder(videoId, userId, source);
 			if (started.status !== "retry") break;
 			await sleep(SHARE_HLS_START_RETRY_MS);
 		}
 		if (started.status !== "started") return { status: "skipped" };
+		const target: ShareHlsLadderTarget = {
+			...source,
+			masterKey: started.masterKey,
+		};
 
 		const job = await waitForShareHlsLadder(videoId, started.jobId);
 		if (job !== "complete") return { status: "failed" };
@@ -257,16 +265,24 @@ async function planShareHlsLadder(
 
 	const sourceIdentity = await readSourceIdentity(video, sourceKey);
 	if (!sourceIdentity) return { status: "skip" };
-	const masterKey = `${shareHlsPrefix(video.ownerId, video.id, sourceKey, sourceIdentity)}master.m3u8`;
-	if ("hlsMasterKey" in video.source && video.source.hlsMasterKey === masterKey)
+	const sourcePrefix = shareHlsPrefix(
+		video.ownerId,
+		video.id,
+		sourceKey,
+		sourceIdentity,
+	);
+	if (
+		"hlsMasterKey" in video.source &&
+		video.source.hlsMasterKey?.startsWith(sourcePrefix)
+	)
 		return { status: "skip" };
-	return { status: "ready", sourceKey, sourceIdentity, masterKey };
+	return { status: "ready", sourceKey, sourceIdentity, sourcePrefix };
 }
 
 async function startShareHlsLadder(
 	videoId: string,
 	userId: string,
-	target: ShareHlsLadderTarget,
+	source: ShareHlsLadderSource,
 ): Promise<ShareHlsLadderStart> {
 	"use step";
 
@@ -274,17 +290,19 @@ async function startShareHlsLadder(
 	if (
 		!video ||
 		video.ownerId !== userId ||
-		playbackSourceKey(video) !== target.sourceKey
+		playbackSourceKey(video) !== source.sourceKey
 	)
 		return { status: "skip" };
 
 	const [bucket] = await Storage.getAccessForVideo(decodeStorageVideo(video), {
 		resolvePublishedOutput: false,
 	}).pipe(runWorkflowPromise);
-	const prefix = target.masterKey.slice(0, -"master.m3u8".length);
+	// Every start writes under its own prefix: a start refused by a proxy may
+	// still be running, and it must never share files with the next one.
+	const prefix = shareHlsRunPrefix(source.sourcePrefix);
 	const [videoUrl, ...uploads] = await Promise.all([
 		bucket
-			.getInternalSignedObjectUrl(target.sourceKey, {
+			.getInternalSignedObjectUrl(source.sourceKey, {
 				expiresIn: SHARE_HLS_PRESIGNED_EXPIRES_SECONDS,
 			})
 			.pipe(runWorkflowPromise),
@@ -315,7 +333,11 @@ async function startShareHlsLadder(
 		cacheControl: SHARE_HLS_CACHE_CONTROL,
 	});
 	if (started.status === "started")
-		return { status: "started", jobId: started.jobId };
+		return {
+			status: "started",
+			jobId: started.jobId,
+			masterKey: `${prefix}master.m3u8`,
+		};
 	// Only a start the server certainly refused is sent again. An unconfirmed
 	// start may be running, and a second job would write the same files.
 	if (started.status === "busy" || started.status === "unreachable")

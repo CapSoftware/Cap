@@ -112,8 +112,15 @@ import {
 } from "@/workflows/share-hls-ladder";
 
 const payload = { videoId: "video", userId: "owner" };
+const sourcePrefix = (sourceKey: string, etag = "etag-1") =>
+	shareHlsPrefix("owner", "video", sourceKey, etag);
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const masterKey = (sourceKey: string, etag = "etag-1") =>
-	`${shareHlsPrefix("owner", "video", sourceKey, etag)}master.m3u8`;
+	expect.stringMatching(
+		new RegExp(
+			`^${escape(sourcePrefix(sourceKey, etag))}[0-9a-f]{32}/master\\.m3u8$`,
+		),
+	);
 
 function webVideo(source: Record<string, unknown> = {}, duration = 1_200) {
 	return {
@@ -168,12 +175,13 @@ beforeEach(() => {
 
 describe("share HLS ladder workflow", () => {
 	it("encodes a capped ladder with separate audio and records its master key", async () => {
-		const expectedKey = masterKey("owner/video/result.mp4");
-
-		await expect(shareHlsLadderWorkflow(payload)).resolves.toEqual({
+		const result = await shareHlsLadderWorkflow(payload);
+		expect(result).toEqual({
 			status: "published",
-			hlsMasterKey: expectedKey,
+			hlsMasterKey: masterKey("owner/video/result.mp4"),
 		});
+		const expectedKey =
+			result.status === "published" ? result.hlsMasterKey : "";
 
 		const body = ladderStartBody();
 		expect(body).toMatchObject({
@@ -188,7 +196,7 @@ describe("share HLS ladder workflow", () => {
 		});
 		const prefix = expectedKey.slice(0, -"master.m3u8".length);
 		expect(prefix).toMatch(
-			/^owner\/video\/\.recording\/outputs\/share-hls\/[0-9a-f]{24}\/$/,
+			/^owner\/video\/\.recording\/outputs\/share-hls\/[0-9a-f]{24}\/[0-9a-f]{32}\/$/,
 		);
 		expect(Object.keys(body.uploads).sort()).toEqual(
 			[
@@ -254,6 +262,22 @@ describe("share HLS ladder workflow", () => {
 		});
 		expect(mocks.startJob).toHaveBeenCalledTimes(40);
 		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("gives every start its own prefix so a refused start cannot share files", async () => {
+		mocks.startJob
+			.mockResolvedValueOnce({ status: "busy" })
+			.mockResolvedValueOnce({ status: "started", jobId: "ladder-job" });
+
+		const result = await shareHlsLadderWorkflow(payload);
+		expect(result.status).toBe("published");
+		const [first, second] = mocks.startJob.mock.calls.map(
+			([, body]) => (body as { uploads: Record<string, string> }).uploads,
+		);
+		expect(first?.["master.m3u8"]).not.toBe(second?.["master.m3u8"]);
+		expect(second?.["master.m3u8"]).toBe(
+			`https://storage.example.com/${result.status === "published" ? result.hlsMasterKey : ""}?put`,
+		);
 	});
 
 	it("does not resend a start the media server may have accepted", async () => {
@@ -372,7 +396,10 @@ describe("share HLS ladder workflow", () => {
 		["a video of another user", () => ({ ...webVideo(), ownerId: "other" })],
 		[
 			"a video whose current ladder is recorded",
-			() => webVideo({ hlsMasterKey: masterKey("owner/video/result.mp4") }),
+			() =>
+				webVideo({
+					hlsMasterKey: `${sourcePrefix("owner/video/result.mp4")}0123456789abcdef0123456789abcdef/master.m3u8`,
+				}),
 		],
 	])("skips %s", async (_name, make) => {
 		mocks.video = make();

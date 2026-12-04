@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 /**
  * The storage prefix of a share-page HLS ladder. It is derived from the exact
@@ -16,4 +16,13 @@ export function shareHlsPrefix(
 		.digest("hex")
 		.slice(0, 24);
 	return `${ownerId}/${videoId}/.recording/outputs/share-hls/${fingerprint}/`;
+}
+
+/**
+ * The prefix one ladder job writes to. Each start gets its own, so a job that
+ * is still running after its start looked refused never shares files with
+ * the job that replaced it.
+ */
+export function shareHlsRunPrefix(sourcePrefix: string): string {
+	return `${sourcePrefix}${randomUUID().replaceAll("-", "")}/`;
 }
