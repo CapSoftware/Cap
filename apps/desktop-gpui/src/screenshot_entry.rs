@@ -774,7 +774,7 @@ mod tests {
         ];
         assert_eq!(
             actions.map(ShotAction::settings_label),
-            ["Show or hide cards", "Save all cards", "Close all overlays"]
+            ["Show or hide cards", "Save all cards", "Close all cards"]
         );
         assert_eq!(
             actions.map(|action| action.menu_title(false)),
