@@ -1,49 +1,36 @@
 package so.cap.mobile.features.cap
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.sqrt
 import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
 import so.cap.kit.TimelineMarker
 import so.cap.kit.TimelineMarkers
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.Avatar
-import so.cap.mobile.designsystem.monospacedDigit
 
 @Composable
 internal fun MarkerLayer(
@@ -60,13 +47,6 @@ internal fun MarkerLayer(
             }
         val sparse = coarse.sumOf { it.count } <= max(6, (width / 34).toInt())
         val badges = if (sparse) coarse else markerPeaks(coarse, width, PEAK_BADGES)
-        if (!sparse) {
-            val fine =
-                remember(comments, duration, width) {
-                    TimelineMarkers.build(comments, duration, max(20, (width / 5).toInt()))
-                }
-            DensityLayer(fine)
-        }
         for (marker in badges) {
             val x =
                 (width * marker.position.toFloat() - BADGE_SIZE / 2).coerceIn(
@@ -100,26 +80,6 @@ internal fun markerPeaks(
 }
 
 @Composable
-private fun DensityLayer(markers: List<TimelineMarker>) {
-    val accent = MaterialTheme.colorScheme.primary
-    val peak = (markers.maxOfOrNull { it.count } ?: 1).toDouble()
-    Canvas(Modifier.fillMaxSize().clearAndSetSemantics {}) {
-        val baseline = size.height - 2.dp.toPx()
-        val barWidth = 2.5.dp.toPx()
-        for (marker in markers) {
-            val height = (3 + 11 * sqrt(marker.count / peak)).toFloat().dp.toPx()
-            val x = (size.width * marker.position.toFloat()).coerceIn(1f, max(size.width - 1f, 1f))
-            drawRoundRect(
-                color = (if (marker.textCount > 0) accent else REACTION_ORANGE).copy(alpha = 0.55f),
-                topLeft = Offset(x - barWidth / 2, baseline - height),
-                size = Size(barWidth, height),
-                cornerRadius = CornerRadius(barWidth / 2),
-            )
-        }
-    }
-}
-
-@Composable
 private fun MarkerBadge(
     marker: TimelineMarker,
     showsCount: Boolean,
@@ -127,7 +87,7 @@ private fun MarkerBadge(
     onClick: () -> Unit,
 ) {
     val label = markerLabel(marker)
-    val density = LocalDensity.current
+    val accent = MaterialTheme.colorScheme.primary
     Box(
         modifier
             .size(BADGE_SIZE.dp)
@@ -139,44 +99,16 @@ private fun MarkerBadge(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val emoji = marker.leadingEmoji
-        val author = marker.authors.firstOrNull()
-        if (emoji != null) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(emoji, fontSize = with(density) { 15.dp.toSp() })
-            }
-        } else if (author != null) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background, CircleShape)
-                    .padding(1.dp)
-            ) {
-                Avatar(
-                    name = author.name ?: stringResource(R.string.comment_anonymous),
-                    imageUrl = author.imageUrl,
-                    size = 24.dp,
+        Box(
+            Modifier.size(8.dp)
+                .clip(CircleShape)
+                .then(
+                    if (marker.textCount > 0) {
+                        Modifier.background(accent, CircleShape)
+                    } else {
+                        Modifier.border(1.5.dp, accent, CircleShape)
+                    }
                 )
-            }
-        }
-    }
-    if (showsCount && marker.count > 1) {
-        Text(
-            if (marker.count > 99) "99+" else marker.count.toString(),
-            modifier =
-                modifier
-                    .offset(x = (BADGE_SIZE - 9).dp, y = (-10).dp)
-                    .widthIn(min = 15.dp)
-                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                    .padding(horizontal = 4.dp)
-                    .clearAndSetSemantics {},
-            color = Color.White,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.labelSmall.monospacedDigit(),
         )
     }
 }
@@ -205,7 +137,7 @@ private fun markerLabel(marker: TimelineMarker): String {
 }
 
 private const val LAYER_HEIGHT = 30
-private const val BADGE_SIZE = 26f
+private const val BADGE_SIZE = 34f
 private const val PEAK_GAP = 6f
 private const val PEAK_BADGES = 3
 private val REACTION_ORANGE = Color(0xFFFF9500)
