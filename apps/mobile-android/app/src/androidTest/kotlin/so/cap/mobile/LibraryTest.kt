@@ -277,8 +277,14 @@ class LibraryTest {
         chip("Design").performClick()
         await { spaceRequests() > before }
 
-        compose.onNode(list).performScrollToNode(hasText("This folder is empty"))
-        compose.onNode(hasText("Caps shared to this space will appear here.")).assertIsDisplayed()
+        compose.onNode(list).performScrollToNode(hasText("No Caps yet."))
+        compose
+            .onNode(
+                hasText(
+                    "Press the shutter. Your first Cap lands here with its link already copied."
+                )
+            )
+            .assertIsDisplayed()
     }
 
     @Test
