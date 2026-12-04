@@ -499,8 +499,15 @@ mod write_tests {
             system_shadow: false,
             window_x: 64,
             window_y: 64,
+            wallpaper_color: None,
+            wallpaper_image: None,
         };
-        let png = write_image_and_sidecar(dir.path(), shot, Some((window, placement.clone())))
+        let sidecar = crate::window_shot::Sidecar {
+            window,
+            meta: placement.clone(),
+            wallpaper: None,
+        };
+        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar))
             .await
             .unwrap();
 
@@ -516,7 +523,10 @@ mod write_tests {
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".part") || name.ends_with(".pending")
+            })
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
