@@ -30,19 +30,23 @@ pub struct BarState {
 }
 
 /// Where the bar goes for a pin at `pin` (x, y, width, height, in screen
-/// points): centred above it, or below it when there is no room above, and
-/// kept inside the display's usable `area` sideways.
+/// points): centred above it; below it when there is no room above; inside
+/// its top edge when there is room on neither side. Always kept inside the
+/// display's usable `area`, so its buttons stay reachable.
 pub fn bar_origin(pin: (f32, f32, f32, f32), width: f32, area: (f32, f32, f32, f32)) -> (f32, f32) {
     let (pin_x, pin_y, pin_width, pin_height) = pin;
-    let (area_x, area_y, area_width, _) = area;
+    let (area_x, area_y, area_width, area_height) = area;
     let x = (pin_x + (pin_width - width) / 2.).clamp(area_x, (area_x + area_width - width).max(area_x));
     let above = pin_y - BAR_GAP - BAR_HEIGHT;
+    let below = pin_y + pin_height + BAR_GAP;
     let y = if above >= area_y {
         above
+    } else if below + BAR_HEIGHT <= area_y + area_height {
+        below
     } else {
-        pin_y + pin_height + BAR_GAP
+        pin_y.max(area_y) + BAR_GAP
     };
-    (x, y)
+    (x, y.clamp(area_y, (area_y + area_height - BAR_HEIGHT).max(area_y)))
 }
 
 /// The slider covers the pin's whole opacity range, from the '2' preset up.

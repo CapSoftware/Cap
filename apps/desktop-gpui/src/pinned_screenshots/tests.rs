@@ -500,6 +500,15 @@ fn the_bar_sits_centred_above_the_pin_or_below_it_at_the_top() {
     assert_eq!(x, 0.);
     let (x, _) = bar::bar_origin((1800., 400., 300., 200.), 340., area);
     assert_eq!(x, 1920. - 340.);
+    // No room above or below (a pin filling the display's height): inside
+    // the pin's top edge, on the display.
+    let (_, y) = bar::bar_origin((660., 25., 600., 1030.), 340., area);
+    assert_eq!(y, 25. + bar::BAR_GAP);
+    // A pin taller than the display and starting above it: still on screen.
+    let (_, y) = bar::bar_origin((660., -300., 600., 1600.), 340., area);
+    assert_eq!(y, 25. + bar::BAR_GAP);
+    let (_, y) = bar::bar_origin((660., 900., 600., 1600.), 340., area);
+    assert!(y >= 25. && y + bar::BAR_HEIGHT <= 25. + 1030.);
 }
 
 #[test]

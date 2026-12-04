@@ -1840,10 +1840,13 @@ impl PinView {
             f32::from(pin.size.height),
         );
         let (bar_x, bar_y, bar_width, _) = self.bar_frame(window, cx);
-        let (low, high) = if bar_y < pin_y {
+        let (low, high) = if bar_y + bar::BAR_HEIGHT <= pin_y {
             (bar_y, pin_y)
-        } else {
+        } else if bar_y >= pin_y + pin_height {
             (pin_y + pin_height, bar_y + bar::BAR_HEIGHT)
+        } else {
+            // Inside the pin's top edge: no gap to cross.
+            (bar_y, bar_y + bar::BAR_HEIGHT)
         };
         let across = pointer.0 >= bar_x.min(pin_x) - 4.
             && pointer.0 <= (bar_x + bar_width).max(pin_x + pin_width) + 4.
