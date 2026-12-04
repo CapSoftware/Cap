@@ -102,7 +102,10 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
         Ok(handle) => {
             cx.set_global(ToolWindow(Some(handle)));
             handle
-                .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+                .update(cx, |view, window, cx| {
+                    set_level(window, crate::platform::MAIN_WINDOW_LEVEL + 1);
+                    window.focus(&view.focus, cx)
+                })
                 .ok();
             cx.activate(true);
             cx.spawn(async move |_| {
@@ -116,14 +119,33 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
     }
 }
 
+/// Above Cap's main window, which floats over normal windows, so the card
+/// is never opened behind it.
+fn set_level(window: &Window, level: isize) {
+    crate::platform::apply_panel_behavior(
+        window,
+        crate::platform::PanelBehavior {
+            level,
+            join_all_spaces: false,
+            shadow: true,
+        },
+    );
+}
+
+/// The card steps down to a normal window so System Settings opens over it.
+fn open_shortcuts_pane(window: &Window, cx: &mut App) {
+    set_level(window, 0);
+    cx.open_url(screenshot_shortcuts::KEYBOARD_SETTINGS_URL);
+}
+
 /// The open card opens the keyboard shortcuts pane and finishes by itself
 /// once macOS lets go of the keys.
 pub fn wait_for_keys(cx: &mut App) {
     if let Some(handle) = cx.try_global::<ToolWindow>().and_then(|tool| tool.0) {
         handle
-            .update(cx, |view, _, cx| {
+            .update(cx, |view, window, cx| {
                 view.waiting = true;
-                cx.open_url(screenshot_shortcuts::KEYBOARD_SETTINGS_URL);
+                open_shortcuts_pane(window, cx);
                 cx.notify();
             })
             .ok();
@@ -263,7 +285,7 @@ impl ScreenshotToolWindow {
                     screenshot_shortcuts::AfterCheck::TakeKeys => this.finish(window, cx),
                     screenshot_shortcuts::AfterCheck::ShowSteps => {
                         this.waiting = true;
-                        cx.open_url(screenshot_shortcuts::KEYBOARD_SETTINGS_URL);
+                        open_shortcuts_pane(window, cx);
                         cx.notify();
                     }
                     screenshot_shortcuts::AfterCheck::Warn => cx.notify(),
@@ -421,8 +443,8 @@ impl ScreenshotToolWindow {
             .into_any_element()
     }
 
-    fn open_shortcuts_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        cx.open_url(screenshot_shortcuts::KEYBOARD_SETTINGS_URL);
+    fn open_shortcuts_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        open_shortcuts_pane(window, cx);
     }
 
     /// The same choice onboarding makes: macOS's own prompt while it can still
