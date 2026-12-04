@@ -94,7 +94,7 @@ class RecordModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val now: () -> LocalDateTime = LocalDateTime::now,
     private val defaults: RecordingDefaults = RecordingDefaults(),
-    private val supportsVideoFormat: (Int, Int, Int) -> Boolean = { _, _, _ -> true },
+    private val capVideoFrameRate: (Int, Int, Int) -> Int? = { _, _, fps -> fps },
 ) {
     private val channel = Channel<RecorderCommand>(Channel.UNLIMITED)
 
@@ -218,7 +218,7 @@ class RecordModel(
                         defaults.quality,
                         defaults.framesPerSecond,
                         rotationAtStart % 180 != 0,
-                        supportsVideoFormat,
+                        capVideoFrameRate,
                     )
                 }
             } finally {

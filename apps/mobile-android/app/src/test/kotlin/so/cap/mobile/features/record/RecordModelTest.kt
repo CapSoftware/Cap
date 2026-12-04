@@ -96,7 +96,7 @@ class RecordModelTest {
         pro: Boolean = false,
         folderId: String? = null,
         defaults: RecordingDefaults = RecordingDefaults(),
-        supportsVideoFormat: (Int, Int, Int) -> Boolean = { _, _, _ -> true },
+        capVideoFrameRate: (Int, Int, Int) -> Int? = { _, _, fps -> fps },
     ): World {
         val started = ApiServer(answer(pro))
         server = started
@@ -132,7 +132,7 @@ class RecordModelTest {
                 time,
                 now = { LocalDateTime.of(2026, 12, 1, 9, 30) },
                 defaults = defaults,
-                supportsVideoFormat = supportsVideoFormat,
+                capVideoFrameRate = capVideoFrameRate,
             )
         clock.scope.launch { model.commands.collect { commands += it } }
         return World(model, session, recordings, coordinator, plan)
@@ -206,10 +206,10 @@ class RecordModelTest {
         val finishProbe = CountDownLatch(1)
         val world =
             world(
-                supportsVideoFormat = { _, _, _ ->
+                capVideoFrameRate = { _, _, fps ->
                     probeStarted.countDown()
                     finishProbe.await(5, TimeUnit.SECONDS)
-                    true
+                    fps
                 }
             )
         world.ready()
@@ -286,7 +286,7 @@ class RecordModelTest {
         val world =
             world(
                 defaults = RecordingDefaults(quality = 1440, framesPerSecond = 60),
-                supportsVideoFormat = { width, _, fps -> width <= 1080 && fps <= 30 },
+                capVideoFrameRate = { width, _, fps -> fps.takeIf { width <= 1080 && fps <= 30 } },
             )
         val job = world.record()
 

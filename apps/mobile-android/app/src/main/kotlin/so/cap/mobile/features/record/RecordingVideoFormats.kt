@@ -8,9 +8,9 @@ object RecordingVideoFormats {
         quality: Int,
         framesPerSecond: Int,
         landscape: Boolean,
-        supported: (Int, Int, Int) -> Boolean,
+        capFrameRate: (Int, Int, Int) -> Int?,
     ): RecordingJob.Format {
-        return select(quality, framesPerSecond, supported) { candidate ->
+        return select(quality, framesPerSecond, capFrameRate) { candidate ->
             val short = candidate
             val long = candidate * 16 / 9
             if (landscape) long to short else short to long
@@ -22,9 +22,9 @@ object RecordingVideoFormats {
         displayHeight: Int,
         quality: Int,
         framesPerSecond: Int,
-        supported: (Int, Int, Int) -> Boolean,
+        capFrameRate: (Int, Int, Int) -> Int?,
     ): RecordingJob.Format {
-        return select(quality, framesPerSecond, supported) { candidate ->
+        return select(quality, framesPerSecond, capFrameRate) { candidate ->
             fit(displayWidth, displayHeight, candidate)
         }
     }
@@ -32,7 +32,7 @@ object RecordingVideoFormats {
     private fun select(
         quality: Int,
         framesPerSecond: Int,
-        supported: (Int, Int, Int) -> Boolean,
+        capFrameRate: (Int, Int, Int) -> Int?,
         dimensions: (Int) -> Pair<Int, Int>,
     ): RecordingJob.Format {
         val qualities = listOf(1440, 1080, 720).filter { it <= quality }
@@ -43,7 +43,8 @@ object RecordingVideoFormats {
             for (rate in rates) {
                 val format = RecordingJob.Format(width, height, rate)
                 if (first == null) first = format
-                if (supported(width, height, rate)) return format
+                val sustained = capFrameRate(width, height, rate) ?: continue
+                return format.copy(fps = sustained)
             }
         }
         return first ?: RecordingJob.Format(720, 1280, 24)
