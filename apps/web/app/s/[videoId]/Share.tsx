@@ -990,6 +990,10 @@ export const Share = ({
 									<motion.div
 										ref={stageRef}
 										layout
+										// Without a dependency motion re-measures the stage on every
+										// Share render (each status poll, every comment). Only these
+										// change its box, so only they need a layout snapshot.
+										layoutDependency={`${view}:${railCollapsed}:${stageFullscreen}`}
 										data-morphing={morphing ? "" : undefined}
 										onLayoutAnimationStart={() => setMorphing(true)}
 										onLayoutAnimationComplete={() => setMorphing(false)}
