@@ -1094,6 +1094,8 @@ export function CapVideoPlayer({
 					crossOrigin={
 						resolvedSrc.data.supportsCrossOrigin ? "anonymous" : undefined
 					}
+					preload="auto"
+					poster={posterUrl ?? undefined}
 					playsInline
 					autoPlay={autoplay}
 					muted={muted || undefined}
