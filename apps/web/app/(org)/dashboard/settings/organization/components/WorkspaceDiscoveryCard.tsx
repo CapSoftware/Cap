@@ -3,13 +3,15 @@
 import { Button, Select, Switch } from "@cap/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
 	decideJoinRequest,
 	getWorkspaceDiscovery,
 	updateWorkspaceDiscovery,
 } from "@/actions/organization/workspace-discovery";
+import { updateActiveOrganization } from "@/app/(org)/dashboard/_components/Navbar/server";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import {
 	SettingsCard,
@@ -19,10 +21,25 @@ import {
 
 export function WorkspaceDiscoveryCard() {
 	const router = useRouter();
-	const { activeOrganization } = useDashboardContext();
+	const searchParams = useSearchParams();
+	const { activeOrganization, organizationData } = useDashboardContext();
 	const organizationId = activeOrganization?.organization.id;
 	const queryClient = useQueryClient();
 	const queryKey = ["workspace-discovery", organizationId];
+	const [selectedDomain, setSelectedDomain] = useState<string | null>(null);
+	const linkedOrganizationId = searchParams.get("organizationId");
+
+	useEffect(() => {
+		if (!linkedOrganizationId || linkedOrganizationId === organizationId)
+			return;
+		const linked = organizationData?.find(
+			(entry) => entry.organization.id === linkedOrganizationId,
+		);
+		if (!linked) return;
+		updateActiveOrganization(linked.organization.id)
+			.then(() => router.refresh())
+			.catch(() => {});
+	}, [linkedOrganizationId, organizationId, organizationData, router]);
 
 	const { data } = useQuery({
 		queryKey,
@@ -68,7 +85,11 @@ export function WorkspaceDiscoveryCard() {
 
 	if (!data || !data.available) return null;
 
-	const domain = data.domain ?? data.domainOptions[0] ?? null;
+	const domain =
+		data.domain ??
+		(selectedDomain && data.domainOptions.includes(selectedDomain)
+			? selectedDomain
+			: (data.domainOptions[0] ?? null));
 	const enabled = data.domain !== null;
 	const canEnable = data.domainOptions.length > 0;
 
@@ -103,13 +124,14 @@ export function WorkspaceDiscoveryCard() {
 									size="sm"
 									variant="gray"
 									disabled={update.isPending}
-									onValueChange={(next) =>
-										enabled &&
-										update.mutate({
-											domain: next,
-											autoApprove: data.autoApprove,
-										})
-									}
+									onValueChange={(next) => {
+										setSelectedDomain(next);
+										if (enabled)
+											update.mutate({
+												domain: next,
+												autoApprove: data.autoApprove,
+											});
+									}}
 								/>
 							)}
 							<Switch
