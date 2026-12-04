@@ -314,7 +314,8 @@ class RecordModel(
             mode == this.mode ||
                 isRecording ||
                 phase == RecordPhase.Finishing ||
-                screen != ScreenRecordingState.Idle
+                screen is ScreenRecordingState.Recording ||
+                screen == ScreenRecordingState.Saving
         ) {
             return
         }
