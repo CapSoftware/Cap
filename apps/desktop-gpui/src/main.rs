@@ -109,6 +109,7 @@ mod screenshot_annotations;
 mod screenshot_crop;
 mod screenshot_editor;
 mod screenshot_export;
+mod screenshot_tools;
 mod script_text;
 mod session;
 mod settings_pages;
@@ -544,6 +545,11 @@ fn main() {
 
         cx.on_app_quit(|_| async {
             crash_capture::mark_clean_exit();
+        })
+        .detach();
+        cx.on_app_quit(|_| {
+            screenshot_tools::flush_saves();
+            async {}
         })
         .detach();
 

@@ -137,6 +137,18 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "highlighter.svg",
     "slash.svg",
     "circle-number.svg",
+    "square-filled.svg",
+    "pixelate.svg",
+    "spotlight.svg",
+    "pipette.svg",
+    "smile.svg",
+    "droplet.svg",
+    "square-rounded.svg",
+    "line-weight.svg",
+    "arrow-fancy.svg",
+    "arrow-curved.svg",
+    "arrow-double.svg",
+    "arrow-standard.svg",
     "monitor-outline.svg",
     "music.svg",
     "panel-right.svg",
@@ -386,6 +398,7 @@ mod tests {
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),
         include_str!("screenshot_annotations.rs"),
+        include_str!("screenshot_annotations/tool_bar.rs"),
         // The crop overlay's own ratio glyph.
         include_str!("screenshot_crop.rs"),
         // `ui::SelectionHeader` names the check and the trash itself.

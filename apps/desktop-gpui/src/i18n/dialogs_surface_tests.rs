@@ -861,7 +861,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::screenshot_editor::zoom_in(), "Zoom In"),
         (tr::screenshot_editor::zoom_out(), "Zoom Out"),
-        (tr::screenshot_editor::annotation::default_text(), "Text"),
         (tr::screenshot_editor::annotation::done(), "Done"),
         (tr::screenshot_editor::annotation::fill(), "Fill"),
         (tr::screenshot_editor::annotation::intensity(), "Intensity"),
@@ -998,7 +997,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::tool::draw(), "Draw"),
         (tr::screenshot_editor::tool::mask(), "Mask"),
         (tr::screenshot_editor::tool::rectangle(), "Rectangle"),
-        (tr::screenshot_editor::tool::select(), "Select"),
         (tr::screenshot_editor::tool::text_label(), "Text"),
         (tr::transcription::download::complete(), "Download complete"),
         (

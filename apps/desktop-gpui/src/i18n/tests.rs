@@ -128,6 +128,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::quality(), "Recording quality".into()),
         (tr::settings::nav::recordings(), "Recordings".into()),
         (tr::settings::nav::screenshots(), "Screenshots".into()),
+        (tr::settings::nav::annotate(), "Image editor".into()),
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),
         (tr::settings::nav::transcription(), "Dictionary".into()),
         (
@@ -533,6 +534,7 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("cap_ai.")
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
+                && !key.starts_with("screenshot_tools.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
@@ -924,6 +926,10 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
+    );
 }
 
 #[test]

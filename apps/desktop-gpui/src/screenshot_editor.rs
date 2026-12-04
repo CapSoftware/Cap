@@ -67,7 +67,7 @@ const MAX_DIMENSION: u32 = 16_384;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(1000);
 
 /// `Header.tsx:112` -- `h-14`.
-const HEADER_HEIGHT: f32 = 56.;
+const HEADER_HEIGHT: f32 = 52.;
 /// `AnnotationConfig.tsx:44` -- `h-11`.
 const CONFIG_BAR_HEIGHT: f32 = 44.;
 /// `LayersPanel.tsx:203` -- `w-56`.
@@ -570,15 +570,10 @@ impl Popover {
         }
     }
 
-    /// The `kbd` chips on the trigger's tooltip -- and the bare key
-    /// `Editor.tsx:153-169` binds. `RoundingPopover` passes no `kbd`.
     fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Background => &["B"],
-            Self::Padding => &["P"],
-            Self::Rounding => &[],
-            Self::Shadow => &["H"],
-            Self::Border => &["E"],
+            Self::Padding | Self::Rounding | Self::Shadow | Self::Border => &[],
         }
     }
 
@@ -945,7 +940,7 @@ pub struct ScreenshotEditorWindow {
     /// `prevState` in the resize effect (`context.tsx:465-472`).
     previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
     /// `isRenderReady`: the skeleton stands in until the first frame lands.
-    ready: bool,
+    pub(crate) ready: bool,
     pending_save: Rc<RefCell<PendingConfigSave>>,
     save_task: Option<gpui::Task<()>>,
 
@@ -1267,6 +1262,10 @@ impl ScreenshotEditorWindow {
         self.theme.refresh(window, cx, false);
     }
 
+    pub(crate) fn header_menu_open(&self) -> bool {
+        self.active_popover.is_some() || self.menu.is_some()
+    }
+
     // -- History ---------------------------------------------------------------
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1293,7 +1292,21 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let restored = config
+            .annotations
+            .iter()
+            .find(|annotation| {
+                !self
+                    .project
+                    .annotations
+                    .iter()
+                    .any(|existing| existing.id == annotation.id)
+            })
+            .map(|annotation| annotation.id.clone());
         self.project = config;
+        if restored.is_some() {
+            self.selected_annotation = restored;
+        }
         self.bg_tab = BgTab::for_source(&self.project.background.source);
         if let Some(id) = &self.selected_annotation
             && !self
@@ -2630,11 +2643,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        self.tool = tool;
-        if tool != Tool::Select {
-            self.selected_annotation = None;
-        }
-        cx.notify();
+        self.select_tool(tool, cx);
     }
 
     fn toggle_layers_panel(&mut self, cx: &mut Context<Self>) {
@@ -2674,6 +2683,10 @@ impl ScreenshotEditorWindow {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let modified = modifiers.platform || modifiers.control;
+        if self.menu.is_none() && self.annotation_key_down(key, modifiers, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
 
         // An open menu takes its own keys -- arrows, Home/End, Enter, Escape.
         if self.menu.is_some() {
@@ -2748,14 +2761,9 @@ impl ScreenshotEditorWindow {
         }
 
         match key {
-            "a" => self.set_tool(Tool::Arrow, cx),
-            "r" => self.set_tool(Tool::Rectangle, cx),
-            "m" => self.set_tool(Tool::Mask, cx),
             // 'o' for oval, the same alias `Editor.tsx:134-138` carries.
-            "c" | "o" => self.set_tool(Tool::Circle, cx),
-            "d" => self.set_tool(Tool::Draw, cx),
-            "t" => self.set_tool(Tool::Text, cx),
-            "v" | "s" => {
+            "o" => self.set_tool(Tool::Circle, cx),
+            "s" => {
                 self.set_tool(Tool::Select, cx);
                 self.selected_annotation = None;
                 cx.notify();
@@ -2769,11 +2777,7 @@ impl ScreenshotEditorWindow {
                 self.selected_annotation = None;
                 cx.notify();
             }
-            "p" => self.toggle_popover(Popover::Padding, window, cx),
             "b" => self.toggle_popover(Popover::Background, window, cx),
-            "h" => self.toggle_popover(Popover::Shadow, window, cx),
-            "e" => self.toggle_popover(Popover::Border, window, cx),
-            "l" => self.toggle_layers_panel(cx),
             "backspace" | "delete" => self.delete_selected_annotation(window, cx),
             _ => {}
         }
@@ -2816,7 +2820,7 @@ impl ScreenshotEditorWindow {
                 "screenshot-layers-toggle",
                 "icons/layers.svg",
                 tr::screenshot_editor::layers::title(),
-                "L",
+                "",
                 layers_open,
                 cx.listener(|this, _, _window, cx| {
                     cx.stop_propagation();
@@ -2824,20 +2828,7 @@ impl ScreenshotEditorWindow {
                 }),
             ))
             .child(divider(&theme, 16.))
-            .children(Tool::ALL.map(|tool| {
-                tool_button(
-                    &theme,
-                    gpui::SharedString::from(format!("screenshot-tool-{}", tool.id())),
-                    tool.icon(),
-                    tool.label(),
-                    tool.shortcut(),
-                    self.tool == tool,
-                    cx.listener(move |this, _, _window, cx| {
-                        cx.stop_propagation();
-                        this.set_tool(tool, cx);
-                    }),
-                )
-            }))
+            .child(self.render_tool_group(cx))
     }
 
     /// `Header.tsx:109-216`.
@@ -2921,9 +2912,6 @@ impl ScreenshotEditorWindow {
                     .into_any_element()
                 }),
             );
-        #[cfg(not(target_os = "windows"))]
-        let tools = tools.absolute().top_0().left_0().size_full();
-        #[cfg(target_os = "windows")]
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -2931,7 +2919,7 @@ impl ScreenshotEditorWindow {
             .min_w_0()
             .h(px(32.))
             .overflow_x_scroll()
-            .occlude()
+            .when(cfg!(target_os = "windows"), |row| row.occlude())
             .child(tools.flex_shrink_0().mx_auto());
 
         let header = div()
@@ -3134,10 +3122,20 @@ impl ScreenshotEditorWindow {
             )
     }
 
+    fn chrome_top(&self) -> f32 {
+        if self.properties_row_visible() {
+            HEADER_HEIGHT + crate::screenshot_annotations::PROPERTIES_ROW_HEIGHT
+        } else {
+            HEADER_HEIGHT
+        }
+    }
+
     /// `AnnotationConfig.tsx:38-168` -- Phase 1 draws the bar and its Done
     /// button; the per-type controls come with the engine.
     fn render_annotation_config_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.selected_annotation.as_ref()?;
+        if !self.annotation_config_bar_visible() {
+            return None;
+        }
         let theme = self.theme;
         Some(
             div()
@@ -3146,7 +3144,7 @@ impl ScreenshotEditorWindow {
                 // also land on the annotation underneath it.
                 .occlude()
                 .absolute()
-                .top(px(HEADER_HEIGHT))
+                .top(px(self.chrome_top()))
                 .left(px(if self.layers_panel_open {
                     LAYERS_PANEL_WIDTH
                 } else {
@@ -4555,6 +4553,11 @@ impl Render for ScreenshotEditorWindow {
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
                 this.crop_dialog_key_up(event, cx);
             }))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _window, _cx| {
+                    this.annotation_modifiers_changed(&event.modifiers);
+                },
+            ))
             .relative()
             .size_full()
             .flex()
@@ -4574,6 +4577,7 @@ impl Render for ScreenshotEditorWindow {
         }
 
         root.child(self.render_header(window, cx))
+            .children(self.render_properties_row(cx))
             .child(
                 div()
                     .flex()
@@ -5337,6 +5341,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 
@@ -5609,9 +5614,9 @@ mod tests {
             });
             editor.update(cx, |editor, _| editor.export_tx = Some(export_tx));
 
-            cx.simulate_keystrokes("p");
+            cx.simulate_keystrokes("c");
             editor.read_with(cx, |editor, _| {
-                assert!(editor.active_popover == Some(Popover::Padding));
+                assert!(editor.tool == Tool::Counter);
             });
 
             cx.simulate_keystrokes("cmd-c");
