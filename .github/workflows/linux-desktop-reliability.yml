@@ -491,7 +491,7 @@ jobs:
             grep -qx "$line" "$RUNNER_TEMP/out/gnome-wayland-shots/result.txt"
           done
 
-      - name: GNOME 50 picker features on two displays (freeze, magnifier, text, pins, scrolling)
+      - name: GNOME 50 picker features on two displays (freeze, magnifier, text, pins, scrolling, copy)
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
           DEV_LIBS: ${{ runner.temp }}/build/libs
@@ -500,11 +500,11 @@ jobs:
           result="$RUNNER_TEMP/out/gnome-wayland-features/result.txt"
           sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-wayland-features" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
-            "STEPS=freeze magnifier text pin scroll"
+            "STEPS=freeze magnifier text pin scroll copy"
           cat "$result"
           for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
             freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
-            capture_failed=0 panics=0; do
+            copy_pixels=0 copy_clipboard=image capture_failed=0 panics=0; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"
