@@ -4666,7 +4666,7 @@ set_up = "Einrichten"
 shortcuts = "Tastenkürzel"
 
 [all_in_one]
-tray = "Schnellaufnahme"
+tray = "Quick Capture"
 
 [all_in_one.mode]
 area = "Bereich"
@@ -4700,5 +4700,5 @@ effect = "einen Bereich, ein Fenster oder einen Bildschirm auszuwählen und als 
 remember = "Mit dem letzten Bereich beginnen"
 remember_description = "Mit dem zuletzt gewählten Bereich öffnen."
 sentence = "Bereich, Fenster oder Bildschirm auswählen und als Bildschirmfoto oder Aufnahme festhalten."
-shortcut = "Schnellaufnahme"
-title = "Schnellaufnahme"
+shortcut = "Quick Capture"
+title = "Quick Capture"

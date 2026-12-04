@@ -4666,7 +4666,7 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [all_in_one]
-tray = "クイックキャプチャ"
+tray = "Quick Capture"
 
 [all_in_one.mode]
 area = "範囲"
@@ -4700,5 +4700,5 @@ effect = "範囲、ウィンドウ、ディスプレイを選んでスクリー�
 remember = "前回の範囲から始める"
 remember_description = "前回の範囲を選択した状態で開きます。"
 sentence = "範囲、ウィンドウ、ディスプレイを選んでスクリーンショットまたは録画します。"
-shortcut = "クイックキャプチャ"
-title = "クイックキャプチャ"
+shortcut = "Quick Capture"
+title = "Quick Capture"

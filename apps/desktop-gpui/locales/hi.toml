@@ -4666,7 +4666,7 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [all_in_one]
-tray = "क्विक कैप्चर"
+tray = "Quick Capture"
 
 [all_in_one.mode]
 area = "क्षेत्र"
@@ -4700,5 +4700,5 @@ effect = "कोई क्षेत्र, विंडो या डिस्�
 remember = "पिछले क्षेत्र से शुरू करें"
 remember_description = "पिछली बार का क्षेत्र पहले से चुना हुआ खोलें।"
 sentence = "कोई क्षेत्र, विंडो या डिस्प्ले चुनें, फिर उसका स्क्रीनशॉट लें या रिकॉर्ड करें।"
-shortcut = "क्विक कैप्चर"
-title = "क्विक कैप्चर"
+shortcut = "Quick Capture"
+title = "Quick Capture"

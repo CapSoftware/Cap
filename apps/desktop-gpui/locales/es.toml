@@ -4666,7 +4666,7 @@ set_up = "Configurar"
 shortcuts = "Atajos de teclado"
 
 [all_in_one]
-tray = "Captura rápida"
+tray = "Quick Capture"
 
 [all_in_one.mode]
 area = "Área"
@@ -4700,5 +4700,5 @@ effect = "elegir un área, una ventana o una pantalla y luego capturarla o graba
 remember = "Empezar desde la última área"
 remember_description = "Abrir con el área de la última vez ya seleccionada."
 sentence = "Elegir un área, una ventana o una pantalla y luego capturarla o grabarla."
-shortcut = "Captura rápida"
-title = "Captura rápida"
+shortcut = "Quick Capture"
+title = "Quick Capture"
