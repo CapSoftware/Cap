@@ -2793,9 +2793,6 @@ impl SettingsWindow {
             ]
         };
 
-        // One page for screenshots, in the order people reach for things:
-        // what happens after a capture, the files it makes, the picker,
-        // window screenshots, text, pins and Recent, then the library.
         let mut sections = vec![self.render_after_capture(cx)];
         sections.extend(self.render_screenshot_card(cx));
         sections.push(self.render_sounds_section(cx).into_any_element());
@@ -3583,7 +3580,6 @@ impl SettingsWindow {
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
         sections.push(self.render_app_section(cx).into_any_element());
-        // Screenshot settings live on the Screenshots page.
         sections.extend([
             self.render_recording(cx).into_any_element(),
             self.render_storage(cx).into_any_element(),

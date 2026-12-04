@@ -148,8 +148,6 @@ impl SettingsWindow {
     }
 
     /// General › Capture: hide desktop icons while capturing.
-    /// Hide desktop icons: the last row of Window screenshots, so the
-    /// Wallpaper section its help points to is the next thing below it.
     fn desktop_icons_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !desktop_icons::SUPPORTED {
             return None;

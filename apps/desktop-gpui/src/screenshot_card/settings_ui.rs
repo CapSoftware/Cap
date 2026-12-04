@@ -121,8 +121,6 @@ fn action_label(action: Action) -> (&'static str, Option<&'static str>) {
     }
 }
 
-/// "show a card and copy it": the after-capture steps that are on, as one
-/// phrase for the summary sentence. Same words as the main window's line.
 fn after_capture_phrase(steps: &[Action]) -> String {
     let words: Vec<&str> = steps
         .iter()
@@ -194,8 +192,6 @@ impl SettingsWindow {
         )
     }
 
-    /// One chip per thing that can happen after a capture, and a sentence
-    /// reading back what is on.
     pub(crate) fn render_after_capture(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let after = Settings::load().after;
         let actions: Vec<Action> = Action::ALL
@@ -298,6 +294,12 @@ impl SettingsWindow {
                 "after-capture-{action:?}"
             )))
             .tab_index(0)
+            .role(gpui::Role::Switch)
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
             .aria_label(label)
             .flex()
             .flex_row()
@@ -330,11 +332,6 @@ impl SettingsWindow {
                 })
             })
             .on_click(cx.listener(move |this, _, _, cx| this.set_after_capture(action, !on, cx)))
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.set_after_capture(action, !on, cx);
-                }
-            }))
             .into_any_element()
     }
 
