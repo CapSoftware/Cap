@@ -199,6 +199,7 @@ class SettingsTest {
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Free")).assertIsDisplayed()
+        compose.onNode(hasText("Folders")).performScrollTo()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
     }
 
