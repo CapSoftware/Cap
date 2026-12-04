@@ -504,13 +504,15 @@ jobs:
           cat "$result"
           for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
             freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
-            timer_fired=yes timer_click_reached_window=yes copy_pixels=0 copy_clipboard=image \
+            timer_fired=yes timer_click_reached_window=yes timer_capsule_cancel=yes timer_cancel_took_nothing=yes \
+            pin_hidden=yes pin_locked_click_through=1 copy_pixels=0 copy_clipboard=image \
             capture_failed=0 panics=0; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"
           grep -q '^text_clipboard=copied' "$result"
           grep -q '^pin_shown=at=' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
           # One unbroken run of the window's rows, well past one screen of it.
           grep -Eq '^scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0$' "$result"
 
