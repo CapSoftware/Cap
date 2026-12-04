@@ -101,9 +101,6 @@ pub(crate) fn hide_until_first_frame(
     let Some(native) = fade_handle(window) else {
         return false;
     };
-    // AppKit's open animation draws the window as it orders in, whatever its
-    // alpha, which showed the editor's skeleton and "Loading" frames.
-    native.no_open_animation();
     native.set(0.);
     view.canvas.revealed = false;
     view.canvas.window_shown = false;
@@ -322,15 +319,6 @@ impl FadeHandle {
             let _: () = objc2::msg_send![&*self.0, setAlphaValue: alpha];
         }
     }
-
-    /// `NSWindowAnimationBehaviorNone`: the window orders in without the
-    /// system's open animation.
-    pub(crate) fn no_open_animation(&self) {
-        const NS_WINDOW_ANIMATION_BEHAVIOR_NONE: isize = 2;
-        unsafe {
-            let _: () = objc2::msg_send![&*self.0, setAnimationBehavior: NS_WINDOW_ANIMATION_BEHAVIOR_NONE];
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -344,7 +332,6 @@ pub(crate) struct FadeHandle;
 #[cfg(not(target_os = "macos"))]
 impl FadeHandle {
     pub(crate) fn set(&self, _alpha: f64) {}
-    pub(crate) fn no_open_animation(&self) {}
 }
 
 #[cfg(not(target_os = "macos"))]
