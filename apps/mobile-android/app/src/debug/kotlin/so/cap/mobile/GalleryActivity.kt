@@ -180,7 +180,7 @@ enum class GallerySection(
         { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
     ),
     ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
-    StudioClips("Studio editor, clips", true, { StudioEditorSample(StudioEditorModel.Tool.CLIPS) }),
+    StudioRoot("Studio editor", true, { StudioEditorSample(null) { model -> model.seek(6.0) } }),
     StudioBackground(
         "Studio editor, background",
         true,
