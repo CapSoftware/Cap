@@ -5,9 +5,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -99,6 +100,7 @@ fun CapTickSlider(
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
     Column(modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -129,22 +131,16 @@ fun CapTickSlider(
                         }
                     }
                     .pointerInput(range) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            fun update(x: Float) {
-                                if (size.width <= 0) return
-                                val fraction = (x / size.width).coerceIn(0f, 1f)
-                                val span = range.last - range.first
-                                onValueChange((range.first + span * fraction).roundToInt())
-                            }
-                            update(down.position.x)
-                            down.consume()
-                            while (true) {
-                                val change = awaitPointerEvent().changes.first()
-                                if (!change.pressed) break
-                                update(change.position.x)
-                                change.consume()
-                            }
+                        detectTapGestures { offset ->
+                            currentOnValueChange(tickSliderValue(offset.x, size.width, range))
+                        }
+                    }
+                    .pointerInput(range) {
+                        detectHorizontalDragGestures { change, _ ->
+                            currentOnValueChange(
+                                tickSliderValue(change.position.x, size.width, range)
+                            )
+                            change.consume()
                         }
                     },
             contentAlignment = Alignment.BottomStart,
@@ -157,6 +153,13 @@ fun CapTickSlider(
             )
         }
     }
+}
+
+private fun tickSliderValue(x: Float, width: Int, range: IntRange): Int {
+    if (width <= 0) return range.first
+    val fraction = (x / width).coerceIn(0f, 1f)
+    val span = range.last - range.first
+    return (range.first + span * fraction).roundToInt()
 }
 
 @Composable
@@ -223,7 +226,10 @@ fun CapColorSwatch(
     val outer = size.dp + 4.dp
     Box(
         modifier =
-            modifier.size(outer).clickable { onClick() }.semantics { contentDescription = label },
+            modifier
+                .size(outer)
+                .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+                .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Box(
