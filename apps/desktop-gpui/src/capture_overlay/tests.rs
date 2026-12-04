@@ -454,6 +454,12 @@ fn the_timer_ring_sits_in_the_middle_of_the_area_and_on_the_display() {
         ring_center((1500., 970., 12., 12.), display),
         (1512. - half, 982. - half)
     );
+    // The key line goes under the ring, or above it at the bottom.
+    assert_eq!(ring_keys_top(340., 982.), 340. + RING_SIZE + 14.);
+    let bottom = 982. - RING_SIZE;
+    let above = ring_keys_top(bottom, 982.);
+    assert_eq!(above, bottom - 14. - 28.);
+    assert!(above + 28. <= 982.);
 }
 
 #[test]

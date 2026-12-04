@@ -2109,6 +2109,19 @@ const RING_FILL: gpui::Rgba = gpui::Rgba {
 };
 /// Between the ring and the key line under it.
 const RING_KEYS_GAP: f32 = 14.;
+/// The key line's height.
+const RING_KEYS_HEIGHT: f32 = 28.;
+
+/// Where the key line goes: under the ring, or above it where the ring sits
+/// at the bottom of the display.
+pub fn ring_keys_top(ring_top: f32, display_height: f32) -> f32 {
+    let below = ring_top + RING_SIZE + RING_KEYS_GAP;
+    if below + RING_KEYS_HEIGHT <= display_height {
+        below
+    } else {
+        (ring_top - RING_KEYS_GAP - RING_KEYS_HEIGHT).max(0.)
+    }
+}
 
 /// The ring's centre: the middle of the area, kept whole on the display.
 pub fn ring_center(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
@@ -2260,16 +2273,16 @@ pub fn countdown_view(
                     .absolute()
                     .left_0()
                     .w(px(display.0))
-                    .top(px(top + RING_SIZE + RING_KEYS_GAP))
+                    .top(px(ring_keys_top(top, display.1)))
                     .flex()
                     .justify_center()
                     .child(
                         div()
-                            .h(px(28.))
+                            .h(px(RING_KEYS_HEIGHT))
                             .px(px(14.))
                             .flex()
                             .items_center()
-                            .rounded(px(14.))
+                            .rounded(px(RING_KEYS_HEIGHT / 2.))
                             .bg(KEY_HINT_FILL)
                             .text_size(px(12.))
                             .text_color(gpui::rgb(0xe4e4e7))

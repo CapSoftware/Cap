@@ -6321,7 +6321,8 @@ impl OverlayWindow {
         self.pointer_modifiers = modifiers;
         self.show_picker_cursor(cx);
         let follows_pointer = self.capture_settings.show_coordinates
-            || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled;
+            || self.capture_settings.crosshair != crate::capture_overlay::CrosshairMode::Disabled
+            || self.capture_settings.magnifier_enabled();
         if changed && follows_pointer && self.drag.is_none() && self.screenshot_aids(cx) {
             repaint(window, cx);
         }
