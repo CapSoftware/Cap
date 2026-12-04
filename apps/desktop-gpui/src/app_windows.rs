@@ -8379,12 +8379,7 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
         {
             platform::show_native(native);
         }
-        cx.update(|cx| {
-            bring_screenshot_editor_forward(handle, cx);
-            handle
-                .update(cx, |view, window, cx| view.window_now_shown(window, cx))
-                .ok();
-        });
+        cx.update(|cx| bring_screenshot_editor_forward(handle, cx));
     })
     .detach();
     prewarm_shared_wgpu_device(cx);

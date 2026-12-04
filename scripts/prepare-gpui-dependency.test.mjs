@@ -162,8 +162,6 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-quiet-show.patch");
 	writeFileSync(path.join(upstream, "warp.rs"), "staged atlas writes\n");
 	patch("zed-warp-atlas.patch");
-	writeFileSync(path.join(upstream, "present.rs"), "presented frames\n");
-	patch("zed-present-callback.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
