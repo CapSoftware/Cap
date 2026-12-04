@@ -5,113 +5,231 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+
+object CapColorTokens {
+    val BackgroundLight = Color(0xFFFCFCFC)
+    val BackgroundDark = Color(0xFF111111)
+    val TextLight = Color(0xFF202020)
+    val TextDark = Color(0xFFEEEEEE)
+    val SecondaryTextLight = Color(0xFF646464)
+    val SecondaryTextDark = Color(0xFFB4B4B4)
+    val HairlineLight = Color(0xFFE0E0E0)
+    val HairlineDark = Color(0xFF2A2A2A)
+    val QuietFillLight = Color(0xFFE8E8E8)
+    val QuietFillDark = Color(0xFF2A2A2A)
+    val DialFaceLight = Color(0xFFF0F0F0)
+    val DialFaceDark = Color(0xFF191919)
+    val DialRimLight = Color(0xFFD9D9D9)
+    val DialRimDark = Color(0xFF3A3A3A)
+    val DialKnurlLight = Color(0xFFBBBBBB)
+    val DialKnurlDark = Color(0xFF606060)
+    val DialRing2Dark = Color(0xFF222222)
+    val SwitchOffLight = Color(0xFF8D8D8D)
+    val InactiveDark = Color(0xFF6E6E6E)
+    val Blue = Color(0xFF4785FF)
+    val BlueSoft = Color(0xFFADC9FF)
+    val RecordRed = Color(0xFFF74A3A)
+    val Green = Color(0xFF30A46C)
+    val Yellow = Color(0xFFFFD60A)
+    val Orange = Color(0xFFFF8A00)
+    val Sky = Color(0xFF2EB4FF)
+    val SkyTop = Color(0xFF0090FF)
+    val SkyBottom = Color(0xFFC5EAFF)
+    val Ink = Color(0xFF1B1B1B)
+    val White = Color(0xFFFFFFFF)
+}
+
+object CapWallpaperColors {
+    val sky = listOf(CapColorTokens.SkyTop, CapColorTokens.Sky, CapColorTokens.SkyBottom)
+    val skySwatch = listOf(CapColorTokens.SkyTop, CapColorTokens.SkyBottom)
+    val duskSwatch = listOf(Color(0xFF2E3A6E), Color(0xFFF2A07B))
+    val paper = Color(0xFFF0EEE8)
+    val ink = CapColorTokens.Ink
+    val inkBorder = Color(0xFF3A3A3A)
+    val mint = Color(0xFFBFE8D5)
+    val sand = Color(0xFFE7D9C4)
+
+    val skyBrush = Brush.verticalGradient(sky)
+    val skySwatchBrush = Brush.verticalGradient(skySwatch)
+    val duskSwatchBrush = Brush.verticalGradient(duskSwatch)
+}
+
+object CapAnnotationColors {
+    val blue = CapColorTokens.Blue
+    val sky = CapColorTokens.Sky
+    val yellow = CapColorTokens.Yellow
+    val orange = CapColorTokens.Orange
+    val green = CapColorTokens.Green
+    val white = CapColorTokens.White
+    val black = CapColorTokens.BackgroundDark
+    val blackBorder = Color(0xFF606060)
+    val all = listOf(blue, sky, yellow, orange, green, white, black)
+}
 
 @Immutable
 data class CapColors(
+    val background: Color,
+    val text: Color,
+    val textSecondary: Color,
+    val hairline: Color,
+    val quietFill: Color,
+    val dialFace: Color,
+    val dialRim: Color,
+    val dialKnurl: Color,
+    val dialRing1: Color,
+    val dialRing2: Color,
+    val mutedControl: Color,
+    val fineLine: Color,
+    val switchOffTrack: Color,
+    val editorBackground: Color,
+    val editorText: Color,
+    val editorTextSecondary: Color,
+    val editorHairline: Color,
     val blue: Color,
     val blueSoft: Color,
+    val record: Color,
     val success: Color,
     val warning: Color,
     val caution: Color,
+    val purple: Color,
 )
 
 internal val LightCapColors =
     CapColors(
-        blue = Color(0xFF4785FF),
-        blueSoft = Color(0xFFADC9FF),
-        success = Color(0xFF34C759),
-        warning = Color(0xFFFF9500),
-        caution = Color(0xFFFFCC00),
+        background = CapColorTokens.BackgroundLight,
+        text = CapColorTokens.TextLight,
+        textSecondary = CapColorTokens.SecondaryTextLight,
+        hairline = CapColorTokens.HairlineLight,
+        quietFill = CapColorTokens.QuietFillLight,
+        dialFace = CapColorTokens.DialFaceLight,
+        dialRim = CapColorTokens.DialRimLight,
+        dialKnurl = CapColorTokens.DialKnurlLight,
+        dialRing1 = CapColorTokens.HairlineLight,
+        dialRing2 = CapColorTokens.QuietFillLight,
+        mutedControl = CapColorTokens.DialKnurlLight,
+        fineLine = CapColorTokens.White.copy(alpha = 0.18f),
+        switchOffTrack = CapColorTokens.SwitchOffLight,
+        editorBackground = CapColorTokens.BackgroundDark,
+        editorText = CapColorTokens.TextDark,
+        editorTextSecondary = CapColorTokens.SecondaryTextDark,
+        editorHairline = CapColorTokens.HairlineDark,
+        blue = CapColorTokens.Blue,
+        blueSoft = CapColorTokens.BlueSoft,
+        record = CapColorTokens.RecordRed,
+        success = CapColorTokens.Green,
+        warning = CapColorTokens.Orange,
+        caution = CapColorTokens.Yellow,
+        purple = Color(0xFFAF52DE),
     )
 
 internal val DarkCapColors =
     CapColors(
-        blue = Color(0xFF5C93FF),
-        blueSoft = Color(0xFF2B4A85),
-        success = Color(0xFF30D158),
-        warning = Color(0xFFFF9F0A),
-        caution = Color(0xFFFFD60A),
+        background = CapColorTokens.BackgroundDark,
+        text = CapColorTokens.TextDark,
+        textSecondary = CapColorTokens.SecondaryTextDark,
+        hairline = CapColorTokens.HairlineDark,
+        quietFill = CapColorTokens.QuietFillDark,
+        dialFace = CapColorTokens.DialFaceDark,
+        dialRim = CapColorTokens.DialRimDark,
+        dialKnurl = CapColorTokens.DialKnurlDark,
+        dialRing1 = CapColorTokens.HairlineDark,
+        dialRing2 = CapColorTokens.DialRing2Dark,
+        mutedControl = CapColorTokens.DialKnurlDark,
+        fineLine = Color.Black.copy(alpha = 0.16f),
+        switchOffTrack = CapColorTokens.InactiveDark,
+        editorBackground = CapColorTokens.BackgroundDark,
+        editorText = CapColorTokens.TextDark,
+        editorTextSecondary = CapColorTokens.SecondaryTextDark,
+        editorHairline = CapColorTokens.HairlineDark,
+        blue = CapColorTokens.Blue,
+        blueSoft = CapColorTokens.BlueSoft,
+        record = CapColorTokens.RecordRed,
+        success = CapColorTokens.Green,
+        warning = CapColorTokens.Orange,
+        caution = CapColorTokens.Yellow,
+        purple = Color(0xFFBF5AF2),
     )
 
 internal val LocalCapColors = staticCompositionLocalOf { LightCapColors }
 
 internal val LightColorScheme: ColorScheme =
     lightColorScheme(
-        primary = Color(0xFF276BF0),
-        onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFADC9FF),
-        onPrimaryContainer = Color(0xFF1E3A8A),
-        inversePrimary = Color(0xFF5C93FF),
-        secondary = Color(0xFF276BF0),
-        onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFE9E9EE),
-        onSecondaryContainer = Color(0xFF000000),
-        tertiary = Color(0xFF4785FF),
-        onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFADC9FF),
-        onTertiaryContainer = Color(0xFF1E3A8A),
-        background = Color(0xFFFFFFFF),
-        onBackground = Color(0xFF000000),
-        surface = Color(0xFFFFFFFF),
-        onSurface = Color(0xFF000000),
-        surfaceVariant = Color(0xFFF2F2F7),
-        onSurfaceVariant = Color(0xFF6C6C70),
-        surfaceTint = Color(0xFF276BF0),
-        inverseSurface = Color(0xFF1C1C1E),
-        inverseOnSurface = Color(0xFFFFFFFF),
+        primary = CapColorTokens.Blue,
+        onPrimary = CapColorTokens.White,
+        primaryContainer = CapColorTokens.BlueSoft,
+        onPrimaryContainer = CapColorTokens.TextLight,
+        inversePrimary = CapColorTokens.Blue,
+        secondary = CapColorTokens.Blue,
+        onSecondary = CapColorTokens.White,
+        secondaryContainer = CapColorTokens.QuietFillLight,
+        onSecondaryContainer = CapColorTokens.TextLight,
+        tertiary = CapColorTokens.Blue,
+        onTertiary = CapColorTokens.White,
+        tertiaryContainer = CapColorTokens.BlueSoft,
+        onTertiaryContainer = CapColorTokens.TextLight,
+        background = CapColorTokens.BackgroundLight,
+        onBackground = CapColorTokens.TextLight,
+        surface = CapColorTokens.BackgroundLight,
+        onSurface = CapColorTokens.TextLight,
+        surfaceVariant = CapColorTokens.QuietFillLight,
+        onSurfaceVariant = CapColorTokens.SecondaryTextLight,
+        surfaceTint = CapColorTokens.Blue,
+        inverseSurface = CapColorTokens.TextLight,
+        inverseOnSurface = CapColorTokens.BackgroundLight,
         error = Color(0xFFD70015),
-        onError = Color(0xFFFFFFFF),
+        onError = CapColorTokens.White,
         errorContainer = Color(0xFFFFDAD6),
         onErrorContainer = Color(0xFF410002),
-        outline = Color(0xFF8E8E93),
-        outlineVariant = Color(0xFFC6C6C8),
-        scrim = Color(0xFF000000),
-        surfaceBright = Color(0xFFFFFFFF),
-        surfaceDim = Color(0xFFE5E5EA),
-        surfaceContainerLowest = Color(0xFFFFFFFF),
-        surfaceContainerLow = Color(0xFFF7F7FA),
-        surfaceContainer = Color(0xFFF2F2F7),
-        surfaceContainerHigh = Color(0xFFECECF0),
-        surfaceContainerHighest = Color(0xFFE5E5EA),
+        outline = CapColorTokens.DialKnurlLight,
+        outlineVariant = CapColorTokens.HairlineLight,
+        scrim = Color.Black,
+        surfaceBright = CapColorTokens.BackgroundLight,
+        surfaceDim = CapColorTokens.QuietFillLight,
+        surfaceContainerLowest = CapColorTokens.BackgroundLight,
+        surfaceContainerLow = CapColorTokens.BackgroundLight,
+        surfaceContainer = CapColorTokens.QuietFillLight,
+        surfaceContainerHigh = CapColorTokens.QuietFillLight,
+        surfaceContainerHighest = CapColorTokens.HairlineLight,
     )
 
 internal val DarkColorScheme: ColorScheme =
     darkColorScheme(
-        primary = Color(0xFF5C93FF),
-        onPrimary = Color(0xFF001A41),
-        primaryContainer = Color(0xFF2B4A85),
-        onPrimaryContainer = Color(0xFFDCE7FF),
-        inversePrimary = Color(0xFF276BF0),
-        secondary = Color(0xFF5C93FF),
-        onSecondary = Color(0xFF001A41),
-        secondaryContainer = Color(0xFF2C2C2E),
-        onSecondaryContainer = Color(0xFFFFFFFF),
-        tertiary = Color(0xFF5C93FF),
-        onTertiary = Color(0xFF001A41),
-        tertiaryContainer = Color(0xFF2B4A85),
-        onTertiaryContainer = Color(0xFFDCE7FF),
-        background = Color(0xFF000000),
-        onBackground = Color(0xFFFFFFFF),
-        surface = Color(0xFF000000),
-        onSurface = Color(0xFFFFFFFF),
-        surfaceVariant = Color(0xFF1C1C1E),
-        onSurfaceVariant = Color(0xFF98989F),
-        surfaceTint = Color(0xFF5C93FF),
-        inverseSurface = Color(0xFFF2F2F7),
-        inverseOnSurface = Color(0xFF000000),
-        error = Color(0xFFFF453A),
+        primary = CapColorTokens.Blue,
+        onPrimary = CapColorTokens.White,
+        primaryContainer = CapColorTokens.BlueSoft,
+        onPrimaryContainer = CapColorTokens.TextLight,
+        inversePrimary = CapColorTokens.Blue,
+        secondary = CapColorTokens.Blue,
+        onSecondary = CapColorTokens.White,
+        secondaryContainer = CapColorTokens.QuietFillDark,
+        onSecondaryContainer = CapColorTokens.TextDark,
+        tertiary = CapColorTokens.Blue,
+        onTertiary = CapColorTokens.White,
+        tertiaryContainer = CapColorTokens.BlueSoft,
+        onTertiaryContainer = CapColorTokens.TextLight,
+        background = CapColorTokens.BackgroundDark,
+        onBackground = CapColorTokens.TextDark,
+        surface = CapColorTokens.BackgroundDark,
+        onSurface = CapColorTokens.TextDark,
+        surfaceVariant = CapColorTokens.QuietFillDark,
+        onSurfaceVariant = CapColorTokens.SecondaryTextDark,
+        surfaceTint = CapColorTokens.Blue,
+        inverseSurface = CapColorTokens.TextDark,
+        inverseOnSurface = CapColorTokens.BackgroundDark,
+        error = Color(0xFFFF6B60),
         onError = Color(0xFF410002),
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFDAD6),
-        outline = Color(0xFF636366),
-        outlineVariant = Color(0xFF38383A),
-        scrim = Color(0xFF000000),
-        surfaceBright = Color(0xFF3A3A3C),
-        surfaceDim = Color(0xFF000000),
-        surfaceContainerLowest = Color(0xFF000000),
-        surfaceContainerLow = Color(0xFF121214),
-        surfaceContainer = Color(0xFF1C1C1E),
-        surfaceContainerHigh = Color(0xFF2C2C2E),
-        surfaceContainerHighest = Color(0xFF3A3A3C),
+        outline = CapColorTokens.DialKnurlDark,
+        outlineVariant = CapColorTokens.HairlineDark,
+        scrim = Color.Black,
+        surfaceBright = CapColorTokens.QuietFillDark,
+        surfaceDim = CapColorTokens.BackgroundDark,
+        surfaceContainerLowest = CapColorTokens.BackgroundDark,
+        surfaceContainerLow = CapColorTokens.DialFaceDark,
+        surfaceContainer = CapColorTokens.QuietFillDark,
+        surfaceContainerHigh = CapColorTokens.QuietFillDark,
+        surfaceContainerHighest = CapColorTokens.DialRimDark,
     )
