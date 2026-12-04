@@ -1,15 +1,17 @@
+import { LoopsRequestError } from "@cap/database/loops/client";
 import { STRIPE_PLAN_IDS } from "@cap/utils";
-import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ sendEmail: vi.fn() }));
+const mocks = vi.hoisted(() => ({ request: vi.fn() }));
 
 vi.mock("@cap/database", () => ({ db: vi.fn() }));
-vi.mock("@cap/database/emails/config", () => ({ sendEmail: mocks.sendEmail }));
+vi.mock("@cap/database/loops/client", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/database/loops/client")>()),
+	createLoopsClient: () => ({ request: mocks.request }),
+}));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
 	serverEnv: () => ({
-		NEXTAUTH_SECRET: "test-secret",
 		WEB_URL: "https://cap.so",
 		CHECKOUT_RECOVERY_EMAILS: true,
 		STRIPE_SECRET_KEY: "sk_test",
@@ -18,7 +20,6 @@ vi.mock("@cap/env", () => ({
 }));
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 
-import { CheckoutRecovery } from "@cap/database/emails/checkout-recovery";
 import { parseCheckoutSource } from "@/lib/checkout/plans";
 import {
 	type ExpiredCheckoutSession,
@@ -29,12 +30,9 @@ import {
 	type RecoveryUser,
 	recoverExpiredCheckout,
 	recoveryCheckoutUrl,
+	recoveryEventProperties,
 	recoveryTarget,
 } from "@/lib/checkout/recovery";
-import {
-	unsubscribeToken,
-	verifyUnsubscribeToken,
-} from "@/lib/email-unsubscribe";
 import { consentFromContacts } from "@/lib/marketing-consent";
 
 const NOW = new Date("2026-12-04T12:00:00Z");
@@ -119,7 +117,7 @@ describe("checkout recovery decision", () => {
 			target: { plan: "yearly", seats: 3 },
 		});
 		expect(sent).toEqual([
-			"https://cap.so/checkout?plan=yearly&seats=3&source=recovery_email",
+			"https://cap.so/login?next=%2Fcheckout%3Fplan%3Dyearly%26seats%3D3%26source%3Drecovery_email",
 		]);
 		expect(tracked).toEqual(["cs_test_expired"]);
 	});
@@ -354,7 +352,7 @@ describe("checkout recovery link", () => {
 		expect(
 			recoveryCheckoutUrl("https://cap.so", { plan: "monthly", seats: 1 }),
 		).toBe(
-			"https://cap.so/checkout?plan=monthly&seats=1&source=recovery_email",
+			"https://cap.so/login?next=%2Fcheckout%3Fplan%3Dmonthly%26seats%3D1%26source%3Drecovery_email",
 		);
 	});
 
@@ -365,138 +363,88 @@ describe("checkout recovery link", () => {
 	});
 });
 
-describe("checkout recovery email", () => {
-	beforeEach(() => mocks.sendEmail.mockReset());
+describe("checkout recovery event", () => {
+	const event = {
+		sessionId: "cs_test_expired",
+		user: freeUser,
+		target: { plan: "yearly" as const, seats: 3 },
+		checkoutUrl:
+			"https://cap.so/login?next=%2Fcheckout%3Fplan%3Dyearly%26seats%3D3%26source%3Drecovery_email",
+	};
 
-	it("reads like a short note from Richie", () => {
-		const html = renderToStaticMarkup(
-			CheckoutRecovery({
-				email: "sam@example.com",
-				firstName: "Sam",
-				plan: "yearly",
-				seats: 3,
-				checkoutUrl: "https://cap.so/checkout?plan=yearly&seats=3",
-				unsubscribeUrl: "https://cap.so/email/unsubscribe?u=user-1&t=x",
-			}),
-		);
-		expect(html).toContain("Hey Sam,");
-		expect(html).toContain("the yearly plan for 3 seats");
-		expect(html).toContain("Cheers,<br/>Richie");
-		expect(html).toContain(
-			'href="https://cap.so/checkout?plan=yearly&amp;seats=3"',
-		);
-		expect(html).toContain(
-			'href="https://cap.so/email/unsubscribe?u=user-1&amp;t=x"',
-		);
-		expect(html).not.toContain("RESEND_UNSUBSCRIBE_URL");
-		expect(html).not.toMatch(/—/);
-
-		const anonymous = renderToStaticMarkup(
-			CheckoutRecovery({
-				email: "sam@example.com",
-				plan: "monthly",
-				seats: 1,
-				checkoutUrl: "https://cap.so/checkout",
-				unsubscribeUrl: "https://cap.so/email/unsubscribe",
-			}),
-		);
-		expect(anonymous).toContain("Hey,");
-		expect(anonymous).toContain("the monthly plan,");
+	beforeEach(() => {
+		mocks.request.mockReset();
+		vi.stubEnv("LOOPS_API_KEY", "loops_test");
 	});
+	afterEach(() => vi.unstubAllEnvs());
 
-	it("sends as a marketing email with one-click unsubscribe and an idempotency key", async () => {
-		mocks.sendEmail.mockResolvedValueOnce({ data: { id: "e-1" }, error: null });
-		const { send } = liveRecoveryDeps();
+	it("describes the plan the user picked", () => {
+		expect(recoveryEventProperties(event)).toEqual({
+			plan: "yearly",
+			interval: "year",
+			seats: 3,
+			planSummary: "the yearly plan for 3 seats",
+			checkoutUrl: event.checkoutUrl,
+		});
 		expect(
-			await send({
-				sessionId: "cs_test_expired",
-				user: freeUser,
-				target: { plan: "yearly", seats: 3 },
-				checkoutUrl: "https://cap.so/checkout?plan=yearly&seats=3",
-				unsubscribeUrl: "https://cap.so/email/unsubscribe?u=user-1&t=x",
-				oneClickUnsubscribeUrl:
-					"https://cap.so/api/email/unsubscribe?u=user-1&t=x",
+			recoveryEventProperties({
+				...event,
+				target: { plan: "monthly", seats: 1 },
 			}),
-		).toBe("sent");
-		expect(mocks.sendEmail).toHaveBeenCalledWith(
-			expect.objectContaining({
+		).toMatchObject({ interval: "month", planSummary: "the monthly plan" });
+	});
+
+	it("sends one Loops event per expired session", async () => {
+		mocks.request.mockResolvedValueOnce({ success: true });
+		expect(await liveRecoveryDeps().send(event)).toBe("sent");
+		expect(mocks.request).toHaveBeenCalledWith(
+			"events/send",
+			"POST",
+			{
 				email: "sam@example.com",
-				marketing: true,
-				idempotencyKey: "checkout-recovery/cs_test_expired",
-				headers: {
-					"List-Unsubscribe":
-						"<https://cap.so/api/email/unsubscribe?u=user-1&t=x>",
-					"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-				},
-			}),
+				eventName: "checkout_abandoned",
+				eventProperties: recoveryEventProperties(event),
+			},
+			{ "Idempotency-Key": "checkout-recovery-cs_test_expired" },
 		);
 	});
 
-	it("reports an unconfigured sender instead of throwing, and throws on rejections", async () => {
-		const email = {
-			sessionId: "cs_1",
-			user: freeUser,
-			target: { plan: "monthly" as const, seats: 1 },
-			checkoutUrl: "https://cap.so/checkout",
-			unsubscribeUrl: "https://cap.so/email/unsubscribe",
-			oneClickUnsubscribeUrl: "https://cap.so/api/email/unsubscribe",
-		};
+	it("treats a repeated idempotency key as already sent and throws on other failures", async () => {
 		const { send } = liveRecoveryDeps();
-		mocks.sendEmail.mockResolvedValueOnce({
-			data: null,
-			error: { name: "email_not_configured", message: "off" },
-		});
-		expect(await send(email)).toBe("unavailable");
-		mocks.sendEmail.mockResolvedValueOnce({
-			data: null,
-			error: { name: "rate_limit_exceeded", message: "slow down" },
-		});
-		await expect(send(email)).rejects.toThrow("rate_limit_exceeded");
+		mocks.request.mockRejectedValueOnce(new LoopsRequestError(409));
+		expect(await send(event)).toBe("sent");
+		mocks.request.mockRejectedValueOnce(new LoopsRequestError(500));
+		await expect(send(event)).rejects.toThrow("Loops request failed (500)");
+	});
+
+	it("reports Loops as unavailable without an API key", async () => {
+		vi.stubEnv("LOOPS_API_KEY", "");
+		expect(await liveRecoveryDeps().send(event)).toBe("unavailable");
+		expect(mocks.request).not.toHaveBeenCalled();
 	});
 });
 
-describe("unsubscribe links and consent", () => {
-	it("only accepts a token signed for that user", () => {
-		const token = unsubscribeToken("user-1");
-		expect(verifyUnsubscribeToken("user-1", token)).toBe(true);
-		expect(verifyUnsubscribeToken("user-2", token)).toBe(false);
-		expect(verifyUnsubscribeToken("user-1", `${token}x`)).toBe(false);
-		expect(verifyUnsubscribeToken("user-1", undefined)).toBe(false);
-		expect(verifyUnsubscribeToken(undefined, token)).toBe(false);
-	});
-
-	it("treats only an explicitly subscribed Loops contact as consent", () => {
-		const onList = { mailingLists: { list_1: true } };
-		expect(
-			consentFromContacts([{ subscribed: true, ...onList }], "list_1"),
-		).toBe("subscribed");
-		expect(
-			consentFromContacts([{ subscribed: false, ...onList }], "list_1"),
-		).toBe("unsubscribed");
-		expect(
-			consentFromContacts(
-				[{ subscribed: true, mailingLists: { list_1: false } }],
-				"list_1",
-			),
-		).toBe("unsubscribed");
-		expect(
-			consentFromContacts(
-				[{ subscribed: true, capConsent: "suppressed", ...onList }],
-				"list_1",
-			),
-		).toBe("unsubscribed");
-		expect(
-			consentFromContacts([{ subscribed: true, ...onList }], undefined),
-		).toBe("unknown");
+describe("marketing consent", () => {
+	it("needs a subscribed, promotional, non-teammate contact on the Cap list", () => {
+		const eligible = {
+			subscribed: true,
+			capConsent: "subscribed",
+			capPromotionalEligible: true,
+			mailingLists: { list_1: true },
+		};
+		expect(consentFromContacts([eligible], "list_1")).toBe("subscribed");
+		for (const contact of [
+			{ ...eligible, subscribed: false },
+			{ ...eligible, mailingLists: { list_1: false } },
+			{ ...eligible, capConsent: "suppressed" },
+			{ ...eligible, capConsent: undefined },
+			{ ...eligible, capPromotionalEligible: false },
+			{ ...eligible, capTeammate: true },
+		]) {
+			expect(consentFromContacts([contact], "list_1")).toBe("unsubscribed");
+		}
+		expect(consentFromContacts([eligible], undefined)).toBe("unknown");
 		expect(consentFromContacts([], "list_1")).toBe("unknown");
-		expect(
-			consentFromContacts(
-				[
-					{ subscribed: true, ...onList },
-					{ subscribed: true, ...onList },
-				],
-				"list_1",
-			),
-		).toBe("unknown");
+		expect(consentFromContacts([eligible, eligible], "list_1")).toBe("unknown");
 	});
 });

@@ -45,7 +45,7 @@ function createServerEnv() {
 				"Sends the Cap Infra out of credit and failed auto top-up emails when set to 'true'",
 			),
 			CHECKOUT_RECOVERY_EMAILS: boolString(false).describe(
-				"Sends one follow-up email after an expired Cap Pro checkout when set to 'true'",
+				"Sends the Loops checkout recovery event after an expired Cap Pro checkout when set to 'true'",
 			),
 
 			/// S3 configuration

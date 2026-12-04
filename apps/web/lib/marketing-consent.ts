@@ -8,10 +8,12 @@ export type MarketingConsent = "subscribed" | "unsubscribed" | "unknown";
 type LoopsContact = {
 	subscribed?: boolean;
 	capConsent?: string;
+	capTeammate?: boolean;
+	capPromotionalEligible?: boolean;
 	mailingLists?: Record<string, boolean>;
 };
 
-const loopsClient = (): LoopsClient | null => {
+export const loopsClient = (): LoopsClient | null => {
 	const key = process.env.LOOPS_API_KEY;
 	return key ? createLoopsClient(key) : null;
 };
@@ -25,8 +27,9 @@ export const consentFromContacts = (
 	if (!contact) return "unknown";
 	return contact.subscribed === true &&
 		contact.mailingLists?.[listId] === true &&
-		contact.capConsent !== "unsubscribed" &&
-		contact.capConsent !== "suppressed"
+		contact.capConsent === "subscribed" &&
+		contact.capTeammate !== true &&
+		contact.capPromotionalEligible === true
 		? "subscribed"
 		: "unsubscribed";
 };
@@ -43,17 +46,4 @@ export async function marketingConsent(
 		Array.isArray(contacts) ? contacts : [],
 		process.env.LOOPS_MAILING_LIST_ID?.trim() || undefined,
 	);
-}
-
-export async function unsubscribeFromMarketing(
-	email: string,
-	api: LoopsClient | null = loopsClient(),
-): Promise<boolean> {
-	if (!api) return false;
-	await api.request("contacts/update", "PUT", {
-		email,
-		subscribed: false,
-		capConsent: "unsubscribed",
-	});
-	return true;
 }

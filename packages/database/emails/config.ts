@@ -60,7 +60,6 @@ export const sendEmail = async ({
 	fromOverride,
 	idempotencyKey,
 	attachments,
-	headers,
 }: {
 	email: string;
 	subject: string;
@@ -77,7 +76,6 @@ export const sendEmail = async ({
 		content: Buffer | string;
 		contentType?: string;
 	}[];
-	headers?: Record<string, string>;
 }): Promise<SendEmailResult | undefined> => {
 	const env = serverEnv();
 	const r = resend();
@@ -120,7 +118,6 @@ export const sendEmail = async ({
 			cc: test ? undefined : cc,
 			replyTo: replyTo,
 			attachments,
-			headers,
 		},
 		idempotencyKey ? { idempotencyKey } : undefined,
 	);

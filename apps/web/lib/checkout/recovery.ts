@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { LoopsRequestError } from "@cap/database/loops/client";
 import {
 	checkoutRecoveryEmails,
 	organizationMembers,
@@ -19,10 +20,7 @@ import {
 } from "@/lib/checkout/plans";
 import { checkoutStripe } from "@/lib/checkout/stripe";
 import {
-	unsubscribeOneClickUrl,
-	unsubscribePageUrl,
-} from "@/lib/email-unsubscribe";
-import {
+	loopsClient,
 	type MarketingConsent,
 	marketingConsent,
 } from "@/lib/marketing-consent";
@@ -61,20 +59,20 @@ export type RecoverySkipReason =
 	| "purchased_since"
 	| "newer_checkout"
 	| "no_consent"
-	| "email_unavailable";
+	| "loops_unavailable";
 
 export type RecoveryOutcome =
 	| { sent: true; userId: string; target: RecoveryTarget }
 	| { sent: false; reason: RecoverySkipReason };
 
-export type RecoveryEmail = {
+export type RecoveryEvent = {
 	sessionId: string;
 	user: RecoveryUser;
 	target: RecoveryTarget;
 	checkoutUrl: string;
-	unsubscribeUrl: string;
-	oneClickUnsubscribeUrl: string;
 };
+
+export const CHECKOUT_RECOVERY_EVENT = "checkout_abandoned";
 
 export type RecoveryDeps = {
 	enabled: () => boolean;
@@ -103,8 +101,8 @@ export type RecoveryDeps = {
 		cutoff: Date,
 	) => Promise<boolean>;
 	release: (userId: string, sessionId: string) => Promise<void>;
-	send: (email: RecoveryEmail) => Promise<"sent" | "unavailable">;
-	track: (email: RecoveryEmail) => void;
+	send: (event: RecoveryEvent) => Promise<"sent" | "unavailable">;
+	track: (event: RecoveryEvent) => void;
 };
 
 export const isRecoverableSession = (session: ExpiredCheckoutSession) =>
@@ -135,10 +133,20 @@ export const recoveryTarget = (
 };
 
 export const recoveryCheckoutUrl = (webUrl: string, target: RecoveryTarget) =>
-	`${webUrl}${checkoutPath({ ...target, source: "recovery_email" })}`;
+	`${webUrl}/login?${new URLSearchParams({
+		next: checkoutPath({ ...target, source: "recovery_email" }),
+	}).toString()}`;
 
-export const firstName = (name: string | null) =>
-	name?.trim().split(/\s+/)[0] || null;
+export const recoveryEventProperties = (event: RecoveryEvent) => ({
+	plan: event.target.plan,
+	interval: event.target.plan === "yearly" ? "year" : "month",
+	seats: event.target.seats,
+	planSummary:
+		event.target.seats > 1
+			? `the ${event.target.plan} plan for ${event.target.seats} seats`
+			: `the ${event.target.plan} plan`,
+	checkoutUrl: event.checkoutUrl,
+});
 
 export async function recoverExpiredCheckout(
 	session: ExpiredCheckoutSession,
@@ -196,28 +204,26 @@ export async function recoverExpiredCheckout(
 		return { sent: false, reason: "recently_sent" };
 	}
 
-	const email: RecoveryEmail = {
+	const event: RecoveryEvent = {
 		sessionId: session.id,
 		user,
 		target,
 		checkoutUrl: recoveryCheckoutUrl(deps.webUrl, target),
-		unsubscribeUrl: unsubscribePageUrl(deps.webUrl, user.id),
-		oneClickUnsubscribeUrl: unsubscribeOneClickUrl(deps.webUrl, user.id),
 	};
 
 	let delivery: "sent" | "unavailable";
 	try {
-		delivery = await deps.send(email);
+		delivery = await deps.send(event);
 	} catch (error) {
 		await deps.release(user.id, session.id);
 		throw error;
 	}
 	if (delivery === "unavailable") {
 		await deps.release(user.id, session.id);
-		return { sent: false, reason: "email_unavailable" };
+		return { sent: false, reason: "loops_unavailable" };
 	}
 
-	deps.track(email);
+	deps.track(event);
 	return { sent: true, userId: user.id, target };
 }
 
@@ -267,38 +273,27 @@ async function findRecoveryUser(
 	return null;
 }
 
-async function sendRecoveryEmail(
-	email: RecoveryEmail,
+async function sendRecoveryEvent(
+	event: RecoveryEvent,
 ): Promise<"sent" | "unavailable"> {
-	const [{ sendEmail }, { CheckoutRecovery, checkoutRecoverySubject }] =
-		await Promise.all([
-			import("@cap/database/emails/config"),
-			import("@cap/database/emails/checkout-recovery"),
-		]);
-	const result = await sendEmail({
-		email: email.user.email,
-		subject: checkoutRecoverySubject,
-		react: CheckoutRecovery({
-			email: email.user.email,
-			firstName: firstName(email.user.name),
-			plan: email.target.plan,
-			seats: email.target.seats,
-			checkoutUrl: email.checkoutUrl,
-			unsubscribeUrl: email.unsubscribeUrl,
-		}),
-		marketing: true,
-		replyTo: "hello@cap.so",
-		idempotencyKey: `checkout-recovery/${email.sessionId}`,
-		headers: {
-			"List-Unsubscribe": `<${email.oneClickUnsubscribeUrl}>`,
-			"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-		},
-	});
-	if (!result || result.error?.name === "email_not_configured") {
-		return "unavailable";
-	}
-	if (result.error) {
-		throw new Error(`Checkout recovery email rejected: ${result.error.name}`);
+	const api = loopsClient();
+	if (!api) return "unavailable";
+	try {
+		await api.request(
+			"events/send",
+			"POST",
+			{
+				email: event.user.email,
+				eventName: CHECKOUT_RECOVERY_EVENT,
+				eventProperties: recoveryEventProperties(event),
+			},
+			{ "Idempotency-Key": `checkout-recovery-${event.sessionId}` },
+		);
+	} catch (error) {
+		if (error instanceof LoopsRequestError && error.status === 409) {
+			return "sent";
+		}
+		throw error;
 	}
 	return "sent";
 }
@@ -413,11 +408,11 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 				),
 			);
 	},
-	send: sendRecoveryEmail,
-	track: (email) =>
-		trackServerEvent(email.user.id, "checkout_recovery_email_sent", {
-			session_id: email.sessionId,
-			plan: email.target.plan,
-			quantity: email.target.seats,
+	send: sendRecoveryEvent,
+	track: (event) =>
+		trackServerEvent(event.user.id, "checkout_recovery_triggered", {
+			session_id: event.sessionId,
+			plan: event.target.plan,
+			quantity: event.target.seats,
 		}),
 });
