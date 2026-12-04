@@ -822,6 +822,10 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    /// Share is only offered on macOS (the ⋯ menu leaves it out elsewhere).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn share_output(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
 
     pub(crate) fn prepare_drag_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let revision = self.revision;
