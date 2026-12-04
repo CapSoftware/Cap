@@ -33,7 +33,7 @@ class CapPageLayoutTest {
     fun aLargerPhoneKeepsTheVideoWithTheKeyboardUp() {
         assertEquals(
             CapPageLayout.Stacked,
-            capPageLayout(412.dp, 800.dp, 520.dp, keyboardOpen = true),
+            capPageLayout(412.dp, 800.dp, 650.dp, keyboardOpen = true),
         )
     }
 
