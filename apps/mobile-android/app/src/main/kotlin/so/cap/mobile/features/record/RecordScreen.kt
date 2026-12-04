@@ -135,6 +135,11 @@ fun RecordScreen(
         }
     val defaults = loadedDefaults ?: return
     val countdown = remember(scope) { RecordingCountdown(scope) }
+    val cancelCountdown: () -> Unit = {
+        countdown.cancel()
+        ScreenRecordingService.cancelCountdown(context)
+        StudioRecordingService.cancelCountdown(context)
+    }
     var captureMode by rememberSaveable { mutableStateOf(CaptureMode.INSTANT) }
     var modeRestored by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(capture) {
@@ -148,7 +153,7 @@ fun RecordScreen(
             }
     }
     val chooseMode: (CaptureMode) -> Unit = { mode ->
-        countdown.cancel()
+        cancelCountdown()
         captureMode = mode
         capture.setMode(mode.name)
     }
@@ -157,19 +162,20 @@ fun RecordScreen(
     val studio by StudioRecordingService.current.collectAsState()
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
-            if (granted != null) {
-                countdown.start(defaults.countdownSeconds) {
-                    if (captureMode == CaptureMode.STUDIO && studio == StudioRecordingState.Idle) {
-                        StudioRecordingService.start(
-                            context,
-                            granted,
-                            studioCamera,
-                            studioMicrophone,
-                            quality = defaults.quality,
-                            framesPerSecond = defaults.framesPerSecond,
-                        )
-                    }
-                }
+            if (
+                granted != null &&
+                    captureMode == CaptureMode.STUDIO &&
+                    studio == StudioRecordingState.Idle
+            ) {
+                StudioRecordingService.start(
+                    context,
+                    granted,
+                    studioCamera,
+                    studioMicrophone,
+                    quality = defaults.quality,
+                    framesPerSecond = defaults.framesPerSecond,
+                    countdownSeconds = defaults.countdownSeconds,
+                )
             }
         }
     var lastProject by remember { mutableStateOf<String?>(null) }
@@ -211,10 +217,6 @@ fun RecordScreen(
                 )
             }
         }
-    val cancelCountdown: () -> Unit = {
-        countdown.cancel()
-        ScreenRecordingService.cancelCountdown(context)
-    }
     LaunchedEffect(model) {
         model.screenCommands.collect { command ->
             when (command) {
@@ -224,9 +226,14 @@ fun RecordScreen(
         }
     }
     LaunchedEffect(model) { ScreenRecordingService.current.collect(model::screenChanged) }
-    val serviceCountdown = (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+    val screenCountdown = (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+    val studioCountdown = (studio as? StudioRecordingState.Counting)?.recordingAt
+    val serviceCountdown = screenCountdown ?: studioCountdown
     val serviceCountdownRemaining = serviceCountdownSeconds(serviceCountdown)
-    val countingDown = countdown.remaining != null || serviceCountdown != null
+    val countingDown =
+        countdown.remaining != null ||
+            model.screen is ScreenRecordingState.Counting ||
+            studio is StudioRecordingState.Counting
     val notifications =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(model.mode) {
@@ -522,6 +529,7 @@ private fun Controls(
                         microphone = studio.microphone,
                         onToggleCamera = studio.onToggleCamera,
                         onToggleMicrophone = studio.onToggleMicrophone,
+                        enabled = studio.state == StudioRecordingState.Idle,
                         onResume = studio.lastProject?.let { id -> { studio.onResume(id) } },
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                     )
@@ -606,17 +614,23 @@ private fun Controls(
             Spacer(Modifier.size(52.dp))
             if (captureMode == CaptureMode.STUDIO) {
                 val recording = studio.state is StudioRecordingState.Recording
+                val cancelling = studio.state is StudioRecordingState.Counting
                 RecordButton(
                     isRecording = recording,
-                    isBusy =
-                        studio.state == StudioRecordingState.Saving || countdown.remaining != null,
-                    enabled =
-                        countdown.remaining == null && studio.state != StudioRecordingState.Saving,
+                    isBusy = studio.state == StudioRecordingState.Saving || cancelling,
+                    enabled = cancelling || studio.state != StudioRecordingState.Saving,
+                    isCancelling = cancelling,
                 ) {
-                    haptics.performHapticFeedback(
-                        if (recording) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn
-                    )
-                    studio.onRecord()
+                    if (cancelling) {
+                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                        onCancelCountdown()
+                    } else {
+                        haptics.performHapticFeedback(
+                            if (recording) HapticFeedbackType.ToggleOff
+                            else HapticFeedbackType.ToggleOn
+                        )
+                        studio.onRecord()
+                    }
                 }
                 Spacer(Modifier.size(52.dp))
                 return@Row

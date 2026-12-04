@@ -26,9 +26,12 @@ import java.io.IOException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +58,8 @@ import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
+
+    data class Counting(val recordingAt: Long) : StudioRecordingState
 
     data class Recording(val startedAt: Long) : StudioRecordingState
 
@@ -98,6 +103,7 @@ class StudioRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var countdown: Job? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -118,11 +124,14 @@ class StudioRecordingService : Service() {
             ACTION_STOP -> stop(ScreenRecordingStop.APP)
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_DISCARD -> discard()
+            ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        clearCountdownRequest()
+        if (state.value is StudioRecordingState.Counting) state.value = StudioRecordingState.Idle
         scope.cancel()
         super.onDestroy()
     }
@@ -131,6 +140,40 @@ class StudioRecordingService : Service() {
         checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun start(intent: Intent) {
+        if (projection != null || state.value is StudioRecordingState.Counting) return
+        val countdownSeconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0)
+        if (countdownSeconds <= 0) {
+            begin(intent)
+            return
+        }
+        val microphone =
+            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+                granted(Manifest.permission.RECORD_AUDIO)
+        val withCamera =
+            intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (withCamera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        val countdownMillis = countdownSeconds * 1000L
+        val recordingAt = System.currentTimeMillis() + countdownMillis
+        startForeground(
+            NOTIFICATION_ID,
+            services.notifications.recordingCountdown(recordingAt),
+            types,
+        )
+        state.value = StudioRecordingState.Counting(recordingAt)
+        countdown = scope.launch {
+            delay(countdownMillis)
+            if (state.value !is StudioRecordingState.Counting) return@launch
+            countdown = null
+            clearCountdownRequest()
+            begin(intent)
+        }
+    }
+
+    private fun begin(intent: Intent) {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
         val microphone =
@@ -155,9 +198,13 @@ class StudioRecordingService : Service() {
             types,
         )
         val started =
-            consent?.let {
-                getSystemService(MediaProjectionManager::class.java)
-                    .getMediaProjection(Activity.RESULT_OK, it)
+            try {
+                consent?.let {
+                    getSystemService(MediaProjectionManager::class.java)
+                        .getMediaProjection(Activity.RESULT_OK, it)
+                }
+            } catch (_: SecurityException) {
+                null
             } ?: return fail()
         started.registerCallback(projectionStopped, main)
         projection = started
@@ -312,12 +359,29 @@ class StudioRecordingService : Service() {
     }
 
     private fun stop(reason: ScreenRecordingStop) {
+        if (state.value is StudioRecordingState.Counting) {
+            cancelCountdown()
+            return
+        }
         val current = recording
         if (current != null) {
             current.stops.stop(reason)
         } else if (state.value == StudioRecordingState.Idle) {
             stopSelf()
         }
+    }
+
+    private fun cancelCountdown() {
+        clearCountdownRequest()
+        countdown?.cancel()
+        countdown = null
+        if (state.value !is StudioRecordingState.Counting) {
+            if (recording == null && projection == null) stopSelf()
+            return
+        }
+        state.value = StudioRecordingState.Idle
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun discard() {
@@ -518,11 +582,14 @@ class StudioRecordingService : Service() {
         private const val ACTION_STOP_FROM_NOTIFICATION =
             "so.cap.mobile.studio-recording.stop-from-notification"
         private const val ACTION_DISCARD = "so.cap.mobile.studio-recording.discard"
+        private const val ACTION_CANCEL_COUNTDOWN =
+            "so.cap.mobile.studio-recording.cancel-countdown"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_FPS = "fps"
+        private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
         private const val MIN_DURATION = 0.5
@@ -530,6 +597,7 @@ class StudioRecordingService : Service() {
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
         val current: StateFlow<StudioRecordingState> = state.asStateFlow()
+        private val countdownRequested = AtomicBoolean(false)
 
         fun start(
             context: Context,
@@ -538,7 +606,9 @@ class StudioRecordingService : Service() {
             microphone: Boolean,
             quality: Int,
             framesPerSecond: Int,
+            countdownSeconds: Int,
         ) {
+            if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
                 Intent(context, StudioRecordingService::class.java)
                     .setAction(ACTION_START)
@@ -547,11 +617,29 @@ class StudioRecordingService : Service() {
                     .putExtra(EXTRA_MICROPHONE, microphone)
                     .putExtra(EXTRA_QUALITY, quality)
                     .putExtra(EXTRA_FPS, framesPerSecond)
+                    .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
             )
         }
 
+        fun cancelCountdown(context: Context) {
+            if (!countdownRequested.getAndSet(false)) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java)
+                    .setAction(ACTION_CANCEL_COUNTDOWN)
+            )
+        }
+
+        private fun clearCountdownRequest() {
+            countdownRequested.set(false)
+        }
+
         fun stop(context: Context) {
-            if (state.value !is StudioRecordingState.Recording) return
+            if (
+                state.value !is StudioRecordingState.Recording &&
+                    state.value !is StudioRecordingState.Counting
+            ) {
+                return
+            }
             context.startService(
                 Intent(context, StudioRecordingService::class.java).setAction(ACTION_STOP)
             )
@@ -566,11 +654,16 @@ class StudioRecordingService : Service() {
         }
 
         suspend fun discard(context: Context) {
-            if (state.value !is StudioRecordingState.Recording) return
+            if (
+                state.value !is StudioRecordingState.Recording &&
+                    state.value !is StudioRecordingState.Counting
+            ) {
+                return
+            }
             context.startService(
                 Intent(context, StudioRecordingService::class.java).setAction(ACTION_DISCARD)
             )
-            state.first { it !is StudioRecordingState.Recording }
+            state.first { it == StudioRecordingState.Idle }
         }
 
         fun stopFromNotification(context: Context): PendingIntent =
