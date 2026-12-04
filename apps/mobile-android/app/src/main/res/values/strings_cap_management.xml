@@ -29,4 +29,12 @@
     <string name="cap_rename_field">Title</string>
     <string name="cap_rename_title">Rename Cap</string>
     <string name="cap_report_title">Why are you reporting this Cap?</string>
+    <string name="cap_audience_anyone">Anyone with the link</string>
+    <string name="cap_audience_organization">Only people in your organization</string>
+    <string name="cap_audience_private">Only you and your team</string>
+    <string name="cap_share_who_can_watch">Who can watch</string>
+    <string name="cap_action_share_link">Share link</string>
+    <string name="cap_action_download_to_phone">Download to this phone</string>
+    <string name="cap_action_delete_this_cap">Delete this Cap</string>
+    <string name="cap_done">Done</string>
 </resources>

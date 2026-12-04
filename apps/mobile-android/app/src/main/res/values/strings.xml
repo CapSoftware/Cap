@@ -16,6 +16,9 @@
     <string name="cap_action_make_private">Make private</string>
     <string name="cap_action_make_public">Make public</string>
     <string name="cap_action_share">Share</string>
+    <string name="cap_kind_instant">Instant</string>
+    <string name="cap_kind_screenshot">Screenshot</string>
+    <string name="player_duration_of">of %1$s</string>
     <string name="cap_actions_action">show actions</string>
     <string name="cap_delete_confirm">Delete Cap</string>
     <string name="cap_delete_message">“%1$s” will be permanently deleted for everyone, including its link, comments and analytics.</string>
@@ -76,6 +79,7 @@
     <string name="comments_order_video">Video order</string>
     <string name="comments_sort_label">Sort comments, %1$s</string>
     <string name="composer_add">Add a comment…</string>
+    <string name="composer_comment_at">Comment at %1$s</string>
     <string name="composer_cancel_reply">Cancel reply</string>
     <string name="composer_not_pinned">Not pinned to a time</string>
     <string name="composer_pin_to">Pin to %1$s</string>
