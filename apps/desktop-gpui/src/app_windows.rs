@@ -8551,17 +8551,19 @@ pub fn screenshot_finished(
         "screenshot finished"
     );
     let picker_held = take_held_picker();
-    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    if !picker_held {
+        crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    }
     take_picker_cleared_history(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         if picker_held {
-            close_picker_for_screenshot(cx);
+            release_held_picker(cx);
         }
         return;
     }
     let Some(png) = captured else {
         if picker_held {
-            close_picker_for_screenshot(cx);
+            release_held_picker(cx);
         }
         crate::recordings_overlay::screenshot_captured(None, cx);
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
@@ -8577,6 +8579,81 @@ pub fn screenshot_finished(
     if let Some(after) = after_capture {
         card_settings.after = after.card_actions(card_settings.after);
     }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    let copies = card_settings.after.copy || options.copy_to_clipboard;
+    if picker_held && copies {
+        // Wayland: the copy is written first, while the held picker keeps Cap
+        // focused; a card or window opening now would take the focus. The
+        // picker closes once it is written, or after the limit so a stalled
+        // copy never leaves it over the desktop, and the capture carries on.
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
+        cx.spawn(async move |cx| {
+            let mut copied = std::pin::pin!(copied);
+            let written =
+                match futures_util::future::select(copied.as_mut(), std::pin::pin!(limit)).await {
+                    futures_util::future::Either::Left((result, _)) => Some(result),
+                    futures_util::future::Either::Right(_) => {
+                        tracing::warn!("the held picker closes before the copy finished");
+                        None
+                    }
+                };
+            let _ = cx.update(|cx| {
+                release_held_picker(cx);
+                screenshot_landed(
+                    png,
+                    card_settings,
+                    after_capture,
+                    editor_choice,
+                    rule_deletes,
+                    false,
+                    cx,
+                );
+            });
+            let result = match written {
+                Some(result) => result,
+                None => copied.await,
+            };
+            if let Err(error) = result {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
+        return;
+    }
+    if picker_held {
+        release_held_picker(cx);
+    }
+    screenshot_landed(
+        png,
+        card_settings,
+        after_capture,
+        editor_choice,
+        rule_deletes,
+        copies,
+        cx,
+    );
+}
+
+/// The held picker goes, and the cards it hid come back.
+fn release_held_picker(cx: &mut App) {
+    close_picker_for_screenshot(cx);
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+}
+
+/// The rest of [`screenshot_finished`] once the screenshot has landed: the
+/// lists refresh, the card and the editor open, and `copy` copies it.
+fn screenshot_landed(
+    png: PathBuf,
+    card_settings: crate::screenshot_card::settings::Settings,
+    after_capture: Option<crate::screenshot_entry::AfterCapture>,
+    editor_choice: Option<bool>,
+    rule_deletes: bool,
+    copy: bool,
+    cx: &mut App,
+) {
     // With its own card on, a screenshot no longer joins the Studio stack.
     let studio_card = !rule_deletes && !card_settings.after.show_card;
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
@@ -8600,48 +8677,15 @@ pub fn screenshot_finished(
     if !rule_deletes {
         crate::screenshot_card::captured(&png, &card_settings, cx);
     }
-    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
-    // setting says.
-    if card_settings.after.copy || options.copy_to_clipboard {
+    if copy {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
         let copied = crate::screenshot_output::copy_bundle(bundle, cx);
-        if picker_held {
-            // The picker closes once the copy is written, or after the limit
-            // so a stalled copy never leaves it over the desktop.
-            let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
-            cx.spawn(async move |cx| {
-                let mut copied = std::pin::pin!(copied);
-                let result = match futures_util::future::select(
-                    copied.as_mut(),
-                    std::pin::pin!(limit),
-                )
-                .await
-                {
-                    futures_util::future::Either::Left((result, _)) => {
-                        let _ = cx.update(|cx| close_picker_for_screenshot(cx));
-                        result
-                    }
-                    futures_util::future::Either::Right(_) => {
-                        tracing::warn!("the held picker closes before the copy finished");
-                        let _ = cx.update(|cx| close_picker_for_screenshot(cx));
-                        copied.await
-                    }
-                };
-                if let Err(error) = result {
-                    tracing::error!("copying the screenshot to the clipboard failed: {error}");
-                }
-            })
-            .detach();
-        } else {
-            cx.spawn(async move |_| {
-                if let Err(error) = copied.await {
-                    tracing::error!("copying the screenshot to the clipboard failed: {error}");
-                }
-            })
-            .detach();
-        }
-    } else if picker_held {
-        close_picker_for_screenshot(cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = copied.await {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
     }
 
     if editor_choice.unwrap_or(card_settings.after.open_editor) {
