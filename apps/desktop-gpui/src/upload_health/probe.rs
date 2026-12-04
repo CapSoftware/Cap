@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 pub const PROBE_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 4096;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeError {
     Network,
     Status(u16),

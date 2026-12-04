@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 
 #[derive(Default)]
 pub struct ProbeController {
-    lifecycle: Arc<ProbeLifecycle>,
+    pub(super) lifecycle: Arc<ProbeLifecycle>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 

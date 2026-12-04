@@ -431,6 +431,7 @@ fn log_storage(storage: RecordingStorage, event: &'static str) {
 
 pub struct RecordingSession {
     pub(crate) upload_health: Arc<crate::upload_health::controller::ProbeController>,
+    pub(crate) upload_health_service: Arc<crate::upload_health::service::ProbeService>,
     pub phase: Phase,
     active: Option<ActiveRecording>,
     /// Why the last start attempt failed, for the main window to surface.
@@ -534,8 +535,13 @@ impl Global for SessionGlobal {}
 
 impl RecordingSession {
     pub fn init(cx: &mut App) -> Entity<Self> {
+        let upload_health = Arc::new(crate::upload_health::controller::ProbeController::default());
+        let upload_health_service = Arc::new(crate::upload_health::service::ProbeService::new(
+            upload_health.clone(),
+        ));
         let session = cx.new(|_| Self {
-            upload_health: Arc::default(),
+            upload_health,
+            upload_health_service,
             phase: Phase::Idle,
             active: None,
             error: None,
