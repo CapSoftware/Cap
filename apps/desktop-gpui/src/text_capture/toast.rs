@@ -217,18 +217,27 @@ pub(super) fn place(
     point(px(x), px(y))
 }
 
+/// The width the text is drawn at: shaped the way the bubble draws it, with
+/// kerning and font fallback (summing glyph advances came out about a fifth
+/// short of the drawn text).
 fn text_width(text: &str, font_size: f32, cx: &App) -> f32 {
-    let system = cx.text_system();
-    let font = system.resolve_font(&gpui::font(UI_FONT));
-    text.chars()
-        .map(|c| {
-            system
-                .advance(font, px(font_size), c)
-                .map(|advance| f32::from(advance.width))
-                .unwrap_or(font_size)
-        })
-        .sum::<f32>()
-        .ceil()
+    let mut font = gpui::font(UI_FONT);
+    font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let layout = gpui::WindowTextSystem::new(cx.text_system().clone()).layout_line(
+        text,
+        px(font_size),
+        &[run],
+        None,
+    );
+    f32::from(layout.width).ceil()
 }
 
 fn control_width(label: &str, cx: &App) -> f32 {
