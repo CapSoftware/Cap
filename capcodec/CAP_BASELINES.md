@@ -14,6 +14,8 @@ This file lists the exact H.264 encoder settings used by each Cap surface, so a 
 | Verification Chrome | Google Chrome 148.0.7778.96 at `/usr/local/bin/google-chrome`, headless |
 | Verification CPU | `nproc` = 4 |
 
+Revision: those rows were read from commit `d327051c1` and stay as measured. The cap-export-crf adapter and optimize-filesize exports now use libx264 medium. At CRF 24 on a 1080p screen recording, medium is 1.43x faster than slow, 2.5% smaller, and -0.20 dB. At 60 fps scrolling the same pair is 7.1% larger and -0.33 dB.
+
 Line numbers refer to `main` unless marked "PR".
 
 A value marked "verified" was observed in an encode on this VM, either in ffprobe output or in the x264 SEI options string. A value marked "source" was read from code but not run. Hardware encoders (VideoToolbox, NVENC, QSV, AMF, Media Foundation, AVFoundation) cannot run on this VM.
@@ -1099,6 +1101,8 @@ ffmpeg -y -f rawvideo -pix_fmt yuv420p -s WxH -r FPS -i in.yuv \
   -an -movflags +faststart -video_track_timescale 90000 desk_export_crf24.mp4
 ```
 
+Revision: this `-preset slow` recipe is the `d327051c1` measurement and is unchanged. The cap-export-crf adapter and optimize-filesize exports now use libx264 medium. At CRF 24 on a 1080p screen recording, medium is 1.43x faster than slow, 2.5% smaller, and -0.20 dB. At 60 fps scrolling the same pair is 7.1% larger and -0.33 dB.
+
 ### 5.3 Hardware export variants (cannot run on this VM)
 
 All variants use the same B and M as section 5.1.
@@ -1757,3 +1761,5 @@ The production defaults are FPS=60, K=120 and bpp 0.18.
 | PR editor preview stream | libx264 | ABR bpp 0.18 (low 0.04) | 2*fps (120 at 60 fps), min fps+1 | ultrafast / zerolatency | Constrained Baseline / auto | raw AVC packets | PR-PREVIEW-X264 |
 | PR server export | as desktop export | as desktop export | as desktop export | as desktop export | as desktop export | MP4 | DESK-EXPORT-X264-*, DESK-EXPORT-CRF-* |
 | PR web Save | as render farm render, 1920x1080 Maximum, fps 24-60 | VBR B, max 1.5B | 2*fps | p1 / hq | encoder default | Custom MP4 or fMP4 HLS | RF-RENDER-NVENC |
+
+Revision for the Optimize file size row: `slow` is the `d327051c1` measurement. The cap-export-crf adapter and optimize-filesize exports now use libx264 medium. At CRF 24 on a 1080p screen recording, medium is 1.43x faster than slow, 2.5% smaller, and -0.20 dB. At 60 fps scrolling the same pair is 7.1% larger and -0.33 dB.
