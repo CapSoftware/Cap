@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, Global, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, prelude::FluentBuilder, px, size, svg,
+    WindowKind, WindowOptions, canvas, div, prelude::FluentBuilder, px, size, svg,
 };
 
 use crate::i18n::tr;
@@ -20,7 +20,11 @@ use crate::screenshot_shortcuts;
 use crate::theme::{LocaleFont as _, Theme};
 
 pub const WIDTH: f32 = 460.;
-pub const HEIGHT: f32 = 380.;
+/// The opening height; the card then fits its content, which grows with
+/// longer translations.
+pub const HEIGHT: f32 = 310.;
+/// Between the last check and the buttons.
+const SECTION_GAP: f32 = 20.;
 
 const BUTTON_WIDTH: f32 = 120.;
 const BUTTON_HEIGHT: f32 = 32.;
@@ -497,7 +501,8 @@ impl Render for ScreenshotToolWindow {
             .id(SharedString::from("screenshot-tool-window"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .size_full()
+            .relative()
+            .w_full()
             .flex()
             .flex_col()
             .px(px(28.))
@@ -525,9 +530,9 @@ impl Render for ScreenshotToolWindow {
             )
             .child(shortcuts)
             .child(screen)
-            .child(div().flex_1())
             .child(
                 div()
+                    .mt(px(SECTION_GAP - 8.))
                     .flex()
                     .justify_end()
                     .gap(px(BUTTON_GAP))
@@ -539,5 +544,22 @@ impl Render for ScreenshotToolWindow {
                         cx,
                     )),
             )
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    |bounds, _, window, _| fit_height(bounds.size.height, window),
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
+}
+
+/// The window takes the laid-out height of the card, so there is no empty
+/// band under the buttons and a longer translation is never cut off.
+fn fit_height(height: gpui::Pixels, window: &mut Window) {
+    if (window.viewport_size().height - height).abs() <= px(1.) {
+        return;
+    }
+    window.on_next_frame(move |window, _| window.resize(size(px(WIDTH), height)));
 }
