@@ -8371,7 +8371,7 @@ impl MainWindow {
             1 => (
                 SourceTile::Audio,
                 "icons/tile-text.svg",
-                tr::main::target::text(),
+                tr::main::target::read_text(),
             ),
             _ => (
                 SourceTile::Notes,

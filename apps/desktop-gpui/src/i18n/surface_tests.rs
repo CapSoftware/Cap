@@ -288,7 +288,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::after_shot::set_up(), "Set up"),
         (tr::main::after_shot::edit(), "Edit"),
         (tr::main::target::scrolling(), "Scrolling"),
-        (tr::main::target::text(), "Text"),
+        (tr::main::target::read_text(), "Text"),
         (tr::main::target::timer(), "Timer"),
         (tr::main::after_capture::show_card(), "show a card"),
         (tr::main::after_capture::copy(), "copy it"),
