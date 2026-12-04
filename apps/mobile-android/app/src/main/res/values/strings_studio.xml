@@ -100,7 +100,6 @@
     <string name="export_saved">Saved to Movies/Cap</string>
     <string name="export_save_failed">Cap couldn\'t save the video to your phone.</string>
     <string name="studio_panel_resume">Continue your last recording</string>
-    <string name="export_rendering_count">Rendering video %1$d of %2$d</string>
     <string name="reframe_original">Original</string>
     <string name="reframe_vertical">9:16</string>
     <string name="reframe_square">1:1</string>
