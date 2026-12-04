@@ -3569,6 +3569,68 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
     }
 }
 
+/// An overlay moved or changed screens, as AppKit and Windows move a
+/// window off a display that was unplugged: the picker drops the overlays of
+/// displays that are gone and keeps working on the rest. A countdown whose
+/// display is gone, or a picker with no display left, is cancelled.
+pub fn close_unplugged_overlays(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        return;
+    }
+    let open: Vec<DisplayId> = cx
+        .global::<AppWindows>()
+        .overlays
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let connected: Vec<DisplayId> = scap_targets::Display::list()
+        .iter()
+        .map(|display| display.id())
+        .collect();
+    let unplugged = crate::capture_overlay::unplugged_displays(&open, &connected);
+    if unplugged.is_empty() {
+        return;
+    }
+    tracing::info!(?unplugged, "picker display unplugged");
+    if crate::capture_overlay::countdown_screen(cx)
+        .is_some_and(|screen| unplugged.contains(&screen))
+    {
+        crate::capture_overlay::cancel_countdown_for_unplugged_display(cx);
+        return;
+    }
+    for id in &unplugged {
+        close_overlay(id, cx);
+        crate::capture_overlay::display_unplugged(id, cx);
+    }
+    let remaining: Vec<_> = cx.global::<AppWindows>().overlays.clone();
+    if remaining.is_empty() {
+        let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
+        dismiss_target_overlays(cx);
+        if screenshot {
+            crate::text_capture::show_display_disconnected(cx);
+        }
+        return;
+    }
+    let under_pointer = scap_targets::Display::get_containing_cursor().map(|display| display.id());
+    let focused = remaining
+        .iter()
+        .find(|(id, _)| Some(id) == under_pointer.as_ref())
+        .unwrap_or(&remaining[0])
+        .1;
+    focused
+        .update(cx, |view, window, cx| {
+            let focus_handle = view.focus_handle();
+            window.focus(&focus_handle, cx);
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            window.activate_window();
+            window.refresh();
+        })
+        .ok();
+}
+
 fn close_overlay_windows(cx: &mut App) {
     // The Tauri unregister lives next to the close for the same reason: a
     // global Escape may only be swallowed while a picker is actually up.

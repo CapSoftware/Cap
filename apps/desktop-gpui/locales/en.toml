@@ -4898,6 +4898,7 @@ hold_super = "While holding Super"
 hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
 keys = "Space capture now · Esc cancel"
+display_disconnected = "Display disconnected. Screenshot cancelled."
 
 [capture_overlay.settings]
 capture_title = "Picker"

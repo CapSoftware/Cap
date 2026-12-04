@@ -955,3 +955,35 @@ fn capture_defaults_follow_the_shared_install_test() {
     }
 }
 
+
+#[test]
+fn only_display_and_area_captures_read_a_display() {
+    let display: DisplayId = "4".parse().unwrap();
+    assert_eq!(
+        capture_screen(&ScreenCaptureTarget::Display {
+            id: display.clone()
+        }),
+        Some(&display)
+    );
+    assert_eq!(
+        capture_screen(&area(0., 0., 10., 10.)),
+        Some(&"7".parse().unwrap())
+    );
+    let window = ScreenCaptureTarget::Window {
+        id: "12".parse().unwrap(),
+    };
+    assert_eq!(capture_screen(&window), None);
+}
+
+#[test]
+fn an_unplugged_display_drops_only_its_own_overlay() {
+    let ids =
+        |list: &[&str]| -> Vec<DisplayId> { list.iter().map(|id| id.parse().unwrap()).collect() };
+    assert_eq!(
+        unplugged_displays(&ids(&["1", "2"]), &ids(&["1"])),
+        ids(&["2"])
+    );
+    assert!(unplugged_displays(&ids(&["1", "2"]), &ids(&["2", "1", "3"])).is_empty());
+    assert_eq!(unplugged_displays(&ids(&["2"]), &ids(&["1"])), ids(&["2"]));
+    assert!(unplugged_displays(&ids(&["1", "2"]), &[]).is_empty());
+}

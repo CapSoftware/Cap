@@ -448,6 +448,8 @@ impl Global for CaptureState {}
 #[derive(Clone)]
 pub struct Countdown {
     pub display: DisplayId,
+    /// The display the capture itself reads from; none for a window.
+    pub screen: Option<DisplayId>,
     pub region: (f32, f32, f32, f32),
     pub started: Instant,
     pub seconds: u32,
@@ -516,6 +518,59 @@ pub fn cancel_countdown(cx: &mut App) -> Option<Vec<u32>> {
     countdown(cx)?;
     tracing::info!("self-timer countdown cancelled");
     Some(crate::app_windows::dismiss_target_overlays_for_next_picker(cx))
+}
+
+/// The display a capture reads from: a window's capture follows the window
+/// to whichever display it is on.
+pub fn capture_screen(target: &ScreenCaptureTarget) -> Option<&DisplayId> {
+    match target {
+        ScreenCaptureTarget::Display { id } => Some(id),
+        ScreenCaptureTarget::Area { screen, .. } => Some(screen),
+        _ => None,
+    }
+}
+
+/// The picker displays of `open` that are not in `connected`. An empty
+/// `connected` is a display list taken mid-change, not a machine with no
+/// displays, and drops nothing.
+pub fn unplugged_displays(open: &[DisplayId], connected: &[DisplayId]) -> Vec<DisplayId> {
+    if connected.is_empty() {
+        return Vec::new();
+    }
+    open.iter()
+        .filter(|id| !connected.contains(id))
+        .cloned()
+        .collect()
+}
+
+/// A display left while the picker was open: its stills go with its overlay.
+pub fn display_unplugged(display: &DisplayId, cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let key = display.to_string();
+    let current = state(cx);
+    current.frozen.remove(&key);
+    current.backdrop.remove(&key);
+    current.frozen_desktop.remove(&key);
+    current.window_stacks.remove(&key);
+}
+
+/// The display the running countdown will capture, when it reads one.
+pub fn countdown_screen(cx: &App) -> Option<DisplayId> {
+    countdown(cx)?.screen
+}
+
+/// The countdown's display was unplugged: nothing can be taken, so the
+/// picker closes and says why.
+pub fn cancel_countdown_for_unplugged_display(cx: &mut App) {
+    tracing::info!("self-timer cancelled: its display was unplugged");
+    crate::app_windows::dismiss_target_overlays(cx);
+    crate::text_capture::show_display_disconnected(cx);
+}
+
+fn display_connected(display: &DisplayId) -> bool {
+    scap_targets::Display::from_id(display).is_some()
 }
 
 /// The picker closed (cancelled, or handed its capture off): what it froze,
@@ -795,16 +850,24 @@ pub fn start_countdown(
 ) {
     let seconds = clamp_timer(seconds);
     let started = Instant::now();
+    let screen = capture_screen(&target).cloned();
+    let watched = screen.clone();
     let tick = cx.spawn(async move |cx| {
         // Space captures now: a fresh press, not one still held from before.
         let mut space_was_down = space_held();
+        let mut ticks = 0u32;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(33))
                 .await;
+            ticks = ticks.wrapping_add(1);
             let space = space_held();
             let now = space && !space_was_down;
             space_was_down = space;
+            let unplugged = ticks % DISPLAY_CHECK_TICKS == 0
+                && watched
+                    .as_ref()
+                    .is_some_and(|screen| !display_connected(screen));
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
                     return None;
@@ -815,6 +878,10 @@ pub fn start_countdown(
                 if escape_held() {
                     tracing::info!("self-timer cancelled");
                     crate::app_windows::dismiss_target_overlays(cx);
+                    return None;
+                }
+                if unplugged {
+                    cancel_countdown_for_unplugged_display(cx);
                     return None;
                 }
                 if now {
@@ -830,6 +897,13 @@ pub fn start_countdown(
                 None => return,
             }
         }
+        if watched
+            .as_ref()
+            .is_some_and(|screen| !display_connected(screen))
+        {
+            cx.update(cancel_countdown_for_unplugged_display);
+            return;
+        }
         cx.update(|cx| {
             state(cx).countdown = None;
             tracing::info!(seconds, "self-timer fired");
@@ -838,6 +912,7 @@ pub fn start_countdown(
     });
     state(cx).countdown = Some(Countdown {
         display,
+        screen,
         region,
         started,
         seconds,
@@ -846,6 +921,10 @@ pub fn start_countdown(
     set_overlays_click_through(true, cx);
     crate::app_windows::refresh_target_overlays(cx);
 }
+
+/// How many countdown ticks (33 ms) between asks whether the capture's
+/// display is still connected: about twice a second.
+const DISPLAY_CHECK_TICKS: u32 = 15;
 
 /// Windows has no global Escape while the picker is up, and a click-through
 /// countdown leaves the keyboard with whatever app the user clicked into.

@@ -289,6 +289,11 @@ fn os_build() -> Option<String> {
         .filter(|build| !build.is_empty())
 }
 
+/// Said in the same bubble as a text capture's result, where the pointer is.
+pub fn show_display_disconnected(cx: &mut App) {
+    toast::show(toast::Kind::DisplayDisconnected, None, cx);
+}
+
 pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }

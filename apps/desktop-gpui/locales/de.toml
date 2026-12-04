@@ -4896,6 +4896,7 @@ hold_super = "Bei gedrückter Super-Taste"
 hint_title = "Timer"
 hint_body = "Nach der Auswahl wartet Cap einige Sekunden, bevor es aufnimmt."
 keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
+display_disconnected = "Bildschirm getrennt. Bildschirmfoto abgebrochen."
 
 [capture_overlay.settings]
 capture_title = "Auswahl"

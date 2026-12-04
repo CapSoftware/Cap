@@ -1732,6 +1732,8 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     window.refresh();
 }
 
+/// When an overlay that moved looks at the display list a second time.
+const UNPLUG_RECHECK: Duration = Duration::from_millis(500);
 
 impl OverlayWindow {
     pub fn new(
@@ -1751,6 +1753,18 @@ impl OverlayWindow {
                 cx.spawn(async move |_, cx| app_windows::raise_camera_above_overlays(cx))
                     .detach();
             }
+        })
+        .detach();
+        // AppKit and Windows move a window off a display that was unplugged.
+        // The display list can lag that move, so it is read again shortly
+        // after.
+        cx.observe_window_bounds(window, |_, _, cx| {
+            cx.defer(app_windows::close_unplugged_overlays);
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(UNPLUG_RECHECK).await;
+                cx.update(app_windows::close_unplugged_overlays);
+            })
+            .detach();
         })
         .detach();
         let session = crate::session::RecordingSession::global(cx);

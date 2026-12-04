@@ -4896,6 +4896,7 @@ hold_super = "Superを押している間"
 hint_title = "タイマー"
 hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
 keys = "スペースで今すぐキャプチャ · Escでキャンセル"
+display_disconnected = "ディスプレイが切断されました。スクリーンショットをキャンセルしました。"
 
 [capture_overlay.settings]
 capture_title = "ピッカー"
