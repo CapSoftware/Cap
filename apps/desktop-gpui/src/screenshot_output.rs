@@ -465,15 +465,35 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     })
 }
 
+/// The first free variant of `name` in `dir`: `name` itself, then " (1)",
+/// " (2)" and on with no upper bound, so captures quicker than the name's own
+/// clock (a minute, for library bundles) never run out of names.
+fn next_free_name(name: &str, dir: &Path) -> Result<String, String> {
+    cap_utils::ensure_unique_filename_with_attempts(name, dir, std::num::NonZeroI32::MAX)
+}
+
+/// Creates the directory `name` in `dir`, or under the next free variant of
+/// it, and returns its path. `create_dir` claims it, so two captures racing
+/// for one name each get their own.
+pub fn claim_new_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    loop {
+        let path = dir.join(next_free_name(name, dir)?);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create {}: {error}", path.display())),
+        }
+    }
+}
+
 /// Writes `bytes` under `name` in `dir`, or under the next free variant of
 /// it. The file is claimed with `create_new`, so two saves racing for the
 /// same name each get their own file instead of one replacing the other.
 pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write as _;
 
-    for _ in 0..50 {
-        let unique = cap_utils::ensure_unique_filename(name, dir)?;
-        let path = dir.join(unique);
+    loop {
+        let path = dir.join(next_free_name(name, dir)?);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -489,7 +509,6 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
             Err(error) => return Err(format!("Could not write {}: {error}", path.display())),
         }
     }
-    Err(format!("No free file name for {name} in {}", dir.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -672,6 +691,63 @@ mod tests {
         let decoded = image::load_from_memory(&original).unwrap().to_rgba8();
         let file = encode_file(&decoded, &OutputSettings::default()).unwrap();
         assert_eq!(file, original);
+    }
+
+    /// Fullscreen once every 0.7 s puts ~85 captures in one minute-named
+    /// bundle slot; every one of them gets a folder.
+    #[test]
+    fn rapid_captures_never_run_out_of_bundle_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "Display (Display) 2026-12-03 07.14 AM.cap";
+        let paths: Vec<PathBuf> = (0..120)
+            .map(|_| claim_new_dir(dir.path(), name).unwrap())
+            .collect();
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names[0], name);
+        assert_eq!(names[1], "Display (Display) 2026-12-03 07.14 AM (1).cap");
+        assert_eq!(names[50], "Display (Display) 2026-12-03 07.14 AM (50).cap");
+        assert_eq!(names[119], "Display (Display) 2026-12-03 07.14 AM (119).cap");
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), 120);
+        assert!(paths.iter().all(|path| path.is_dir()));
+    }
+
+    #[test]
+    fn racing_captures_each_claim_their_own_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    (0..25)
+                        .map(|_| claim_new_dir(&root, "Race.cap").unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: Vec<PathBuf> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), 200);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 200);
+    }
+
+    #[test]
+    fn saves_never_run_out_of_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_new_file(dir.path(), "Shot 07.14.png", b"a").unwrap();
+        assert_eq!(first.file_name().unwrap(), "Shot 07.14.png");
+        for _ in 1..120 {
+            write_new_file(dir.path(), "Shot 07.14.png", b"a").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 120);
+        assert!(dir.path().join("Shot 07.14 (119).png").is_file());
     }
 
     #[test]

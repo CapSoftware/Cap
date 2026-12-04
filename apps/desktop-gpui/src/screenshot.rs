@@ -369,11 +369,8 @@ async fn write_bundle(
         now.format("%I.%M %p"),
     );
     let filename = crate::recording::project_bundle_filename(&pretty_name);
-    let filename = cap_utils::ensure_unique_filename(&filename, &base)
-        .map_err(|e| anyhow!("unique filename: {e}"))?;
-    let bundle = base.join(filename);
-    std::fs::create_dir_all(&bundle)
-        .with_context(|| format!("creating screenshot bundle {}", bundle.display()))?;
+    let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
+        .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
 
     let meta = cap_project::RecordingMeta {
         platform: Some(cap_project::Platform::default()),
