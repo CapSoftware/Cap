@@ -46,6 +46,73 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
+/// Tools that share one toolbar button, which shows the last one used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolGroup {
+    Shapes,
+    Pens,
+    Redaction,
+}
+
+impl ToolGroup {
+    pub const ALL: [ToolGroup; 3] = [ToolGroup::Shapes, ToolGroup::Pens, ToolGroup::Redaction];
+
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            ToolGroup::Shapes => &[
+                Tool::Rectangle,
+                Tool::FilledRectangle,
+                Tool::Circle,
+                Tool::Line,
+                Tool::Arrow,
+            ],
+            ToolGroup::Pens => &[Tool::Draw, Tool::Highlighter],
+            ToolGroup::Redaction => &[Tool::Mask, Tool::Spotlight],
+        }
+    }
+
+    pub fn of(tool: Tool) -> Option<ToolGroup> {
+        ToolGroup::ALL
+            .into_iter()
+            .find(|group| group.tools().contains(&tool))
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ToolGroup::Shapes => "shapes",
+            ToolGroup::Pens => "pens",
+            ToolGroup::Redaction => "redaction",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ToolGroup::Shapes => keys::LAST_SHAPE,
+            ToolGroup::Pens => keys::LAST_PEN,
+            ToolGroup::Redaction => keys::LAST_REDACTION,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSlot {
+    Single(Tool),
+    Group(ToolGroup),
+}
+
+pub const TOOL_SLOTS: [ToolSlot; 6] = [
+    ToolSlot::Single(Tool::Select),
+    ToolSlot::Group(ToolGroup::Shapes),
+    ToolSlot::Single(Tool::Text),
+    ToolSlot::Single(Tool::Counter),
+    ToolSlot::Group(ToolGroup::Pens),
+    ToolSlot::Group(ToolGroup::Redaction),
+];
+
+pub fn slot_of(tool: Tool) -> ToolSlot {
+    ToolGroup::of(tool).map_or(ToolSlot::Single(tool), ToolSlot::Group)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySlot {
     SizeUp,
@@ -365,6 +432,8 @@ pub struct ToolSettings {
     pub smooth_drawing: bool,
     pub draw_shadow: bool,
     pub show_color_names: bool,
+    /// The tool each grouped toolbar button shows, in `ToolGroup::ALL` order.
+    pub group_last: [Tool; 3],
 }
 
 impl Default for ToolSettings {
@@ -390,6 +459,7 @@ impl Default for ToolSettings {
             smooth_drawing: true,
             draw_shadow: true,
             show_color_names: false,
+            group_last: [Tool::Rectangle, Tool::Draw, Tool::Mask],
         }
     }
 }
@@ -411,6 +481,9 @@ pub mod keys {
     pub const HIGHLIGHTER_OPACITY: &str = "highlighterOpacity";
     pub const LOCK_CANVAS: &str = "lockCanvas";
     pub const FAVORITES: &str = "favoriteColors";
+    pub const LAST_SHAPE: &str = "lastShapeTool";
+    pub const LAST_PEN: &str = "lastPenTool";
+    pub const LAST_REDACTION: &str = "lastRedactionTool";
     pub const TOOL_KEYS: &str = "toolKeys";
     pub const INVERSE_ARROW: &str = "inverseArrowDirection";
     pub const SMOOTH_DRAWING: &str = "smoothDrawing";
@@ -568,7 +641,7 @@ impl ToolSettings {
     pub fn from_map(map: &Map<String, Value>) -> Self {
         let defaults = Self::default();
         let flag = |key: &str, fallback: bool| map.get(key).and_then(Value::as_bool).unwrap_or(fallback);
-        Self {
+        let mut settings = Self {
             tool: map
                 .get(keys::TOOL)
                 .and_then(Value::as_str)
@@ -617,12 +690,42 @@ impl ToolSettings {
             smooth_drawing: flag(keys::SMOOTH_DRAWING, defaults.smooth_drawing),
             draw_shadow: flag(keys::DRAW_SHADOW, defaults.draw_shadow),
             show_color_names: flag(keys::SHOW_COLOR_NAMES, defaults.show_color_names),
+            group_last: ToolGroup::ALL.map(|group| {
+                map.get(group.key())
+                    .and_then(Value::as_str)
+                    .and_then(|id| group.tools().iter().copied().find(|tool| tool.id() == id))
+                    .unwrap_or(defaults.group_last[group as usize])
+            }),
+        };
+        settings.remember_tool(settings.tool);
+        settings
+    }
+
+    pub fn last_in(&self, group: ToolGroup) -> Tool {
+        self.group_last[group as usize]
+    }
+
+    /// The tool a grouped button shows: the active one when it is in the group.
+    pub fn shown_in(&self, group: ToolGroup) -> Tool {
+        if ToolGroup::of(self.tool) == Some(group) {
+            self.tool
+        } else {
+            self.last_in(group)
+        }
+    }
+
+    pub fn remember_tool(&mut self, tool: Tool) {
+        if let Some(group) = ToolGroup::of(tool) {
+            self.group_last[group as usize] = tool;
         }
     }
 
     pub fn to_map(&self) -> Map<String, Value> {
         let mut map = Map::new();
         map.insert(keys::TOOL.into(), Value::from(self.tool.id()));
+        for group in ToolGroup::ALL {
+            map.insert(group.key().into(), Value::from(self.last_in(group).id()));
+        }
         map.insert(keys::COLOR.into(), Value::from(self.color.clone()));
         map.insert(keys::STROKE_WIDTH.into(), Value::from(self.stroke_width));
         map.insert(keys::COUNTER_SIZE.into(), Value::from(self.counter_size));

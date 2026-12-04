@@ -109,6 +109,9 @@ const LINE_SAMPLE_WEIGHTS: [f32; 6] = [1.5, 2., 3.5, 4.5, 5., 6.5];
 
 const TOOL_PITCH: f32 = 36.;
 const TOOL_HEIGHT: f32 = 24.;
+const GROUP_CHEVRON: f32 = 12.;
+const GROUP_ROW: f32 = 30.;
+const GROUP_MENU_WIDTH: f32 = 220.;
 const CONTROL_SIZE: (f32, f32) = (42., 28.);
 
 const CONTROLS_WIDTH: f32 = 220.;
@@ -289,8 +292,13 @@ impl ScreenshotEditorWindow {
             self.selected_annotation = None;
         }
         self.fade_out_tool_popover(cx);
+        self.annotation_state.group_menu = None;
         self.annotation_state.picking = false;
-        if self.annotation_state.tools.tool != tool {
+        let shown = self.annotation_state.tools.group_last;
+        self.annotation_state.tools.remember_tool(tool);
+        if self.annotation_state.tools.tool != tool
+            || self.annotation_state.tools.group_last != shown
+        {
             self.annotation_state.tools.tool = tool;
             self.save_tools();
         }
@@ -595,6 +603,10 @@ impl ScreenshotEditorWindow {
     ) -> bool {
         if key == "escape" {
             self.end_picker_drag(cx);
+            if self.annotation_state.group_menu.take().is_some() {
+                cx.notify();
+                return true;
+            }
             if self.annotation_state.tool_popover.take().is_some() {
                 self.annotation_state.popover_fade = None;
                 cx.notify();
@@ -701,7 +713,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn tooltips_quiet(&self) -> bool {
-        self.annotation_state.tool_popover.is_some() || self.header_menu_open()
+        self.tool_popover_open() || self.header_menu_open()
     }
 
     pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -714,69 +726,11 @@ impl ScreenshotEditorWindow {
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
             .bg(theme.gray_3);
-        for (index, tool) in Tool::ALL.into_iter().enumerate() {
+        for (index, slot) in tools::TOOL_SLOTS.into_iter().enumerate() {
             if index > 0 {
                 group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5));
             }
-            let active = self.tool == tool;
-            let label = tool.label();
-            let key = self.tool_key_label(tool);
-            group = group.child(
-                div()
-                    .relative()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("screenshot-tool-{}", tool.id())))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(TOOL_PITCH - 1.))
-                            .h(px(TOOL_HEIGHT))
-                            .rounded(px(TOOL_HEIGHT / 2.))
-                            .when(active, |this| this.bg(theme.blue_9))
-                            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
-                            .child(svg().path(tool.icon()).size(px(icon_px(tool))).text_color(if active {
-                                gpui::white()
-                            } else {
-                                theme.gray_12.into()
-                            }))
-                            .when(!quiet, |this| {
-                                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY).tooltip(
-                                    move |_window, cx| {
-                                        ToolTooltip::view(
-                                            tr::screenshot_tools::tool::with_key(label, &key),
-                                            theme,
-                                            cx,
-                                        )
-                                    },
-                                )
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.begin_tool_hold(tool, window, cx);
-                                }),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                                    this.end_tool_hold(cx);
-                                }),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                                    this.end_tool_hold(cx);
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                cx.stop_propagation();
-                                this.select_tool(tool, cx);
-                            })),
-                    )
-            );
+            group = group.child(self.render_tool_slot(index, slot, quiet, cx));
         }
         let cell = self.annotation_state.tool_group.clone();
         div()
@@ -791,19 +745,220 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
+    fn render_tool_slot(
+        &self,
+        index: usize,
+        slot: tools::ToolSlot,
+        quiet: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let (tool, group) = match slot {
+            tools::ToolSlot::Single(tool) => (tool, None),
+            tools::ToolSlot::Group(group) => {
+                (self.annotation_state.tools.shown_in(group), Some(group))
+            }
+        };
+        let active = match group {
+            Some(group) => tools::ToolGroup::of(self.tool) == Some(group),
+            None => self.tool == tool,
+        };
+        let menu_open = group.is_some() && self.annotation_state.group_menu == group;
+        let foreground: Hsla = if active {
+            gpui::white()
+        } else {
+            theme.gray_12.into()
+        };
+        let label = tool.label();
+        let key = self.tool_key_label(tool);
+        let slot_id = group.map_or(tool.id(), |group| group.id());
+        let button = div()
+            .id(SharedString::from(format!("screenshot-tool-{slot_id}")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(TOOL_PITCH - 1.))
+            .h(px(TOOL_HEIGHT))
+            .rounded(px(TOOL_HEIGHT / 2.))
+            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
+            .child(
+                svg()
+                    .path(tool.icon())
+                    .size(px(icon_px(tool)))
+                    .text_color(foreground),
+            )
+            .when(!quiet, |this| {
+                this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                    .tooltip(move |_window, cx| {
+                        ToolTooltip::view(
+                            tr::screenshot_tools::tool::with_key(label, &key),
+                            theme,
+                            cx,
+                        )
+                    })
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_tool_hold(tool, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.end_tool_hold(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.end_tool_hold(cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                cx.stop_propagation();
+                this.select_tool(tool, cx);
+            }));
+        let cell = self.annotation_state.slot_anchors[index].clone();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(TOOL_HEIGHT))
+            .rounded(px(TOOL_HEIGHT / 2.))
+            .when(active, |this| this.bg(theme.blue_9))
+            .when(!active && menu_open, |this| this.bg(theme.gray_5))
+            .child(
+                canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(button)
+            .when_some(group, |this, group| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "screenshot-tool-group-{}",
+                            group.id()
+                        )))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(GROUP_CHEVRON))
+                        .h(px(TOOL_HEIGHT))
+                        .mr(px(3.))
+                        .rounded(px(TOOL_HEIGHT / 2.))
+                        .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
+                        .child(
+                            svg()
+                                .path("icons/chevron-down.svg")
+                                .size(px(9.))
+                                .text_color(foreground),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_group_menu(group, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn toggle_group_menu(&mut self, group: tools::ToolGroup, cx: &mut Context<Self>) {
+        let open = self.annotation_state.group_menu == Some(group);
+        self.dismiss_tool_popover(cx);
+        if !open {
+            self.annotation_state.group_menu = Some(group);
+        }
+        cx.notify();
+    }
+
+    fn render_group_menu(
+        &self,
+        group: tools::ToolGroup,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let index = tools::TOOL_SLOTS
+            .iter()
+            .position(|slot| *slot == tools::ToolSlot::Group(group))?;
+        let slot = self.annotation_state.slot_anchors[index].get()?;
+        let theme = self.theme;
+        let mut column = div().flex().flex_col();
+        for &tool in group.tools() {
+            let selected = self.tool == tool;
+            let key = self.tool_key_label(tool);
+            column = column.child(
+                self.popover_row(
+                    SharedString::from(format!("screenshot-tool-group-item-{}", tool.id())),
+                    GROUP_ROW,
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .w_full()
+                        .px(px(8.))
+                        .child(div().w(px(12.)).when(selected, |this| this.child("✓")))
+                        .child(
+                            svg()
+                                .path(tool.icon())
+                                .size(px(icon_px(tool)))
+                                .text_color(theme.gray_12),
+                        )
+                        .child(div().flex_1().child(tool.label()))
+                        .child(div().text_color(theme.gray_10).child(key))
+                        .into_any_element(),
+                    move |this, _window, cx| this.select_tool(tool, cx),
+                    cx,
+                ),
+            );
+        }
+        let viewport = window.viewport_size();
+        let left = slot
+            .origin
+            .x
+            .min(viewport.width - px(GROUP_MENU_WIDTH + 8.))
+            .max(px(8.));
+        Some(
+            div()
+                .id("screenshot-tool-group-menu")
+                .occlude()
+                .absolute()
+                .left(left)
+                .top(slot.origin.y + slot.size.height + px(6.))
+                .w(px(GROUP_MENU_WIDTH))
+                .p(px(POPOVER_INSET))
+                .rounded(px(POPOVER_RADIUS))
+                .border_1()
+                .border_color(theme.gray_5)
+                .bg(theme.gray_2)
+                .shadow_lg()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(column)
+                .into_any_element(),
+        )
+    }
+
     fn render_held_hint(&self) -> Option<AnyElement> {
         let (tool, shown) = self.annotation_state.held_tool?;
-        let group = self.annotation_state.tool_group.get()?;
         if !shown {
             return None;
         }
-        let index = Tool::ALL.iter().position(|entry| *entry == tool)? as f32;
+        let index = tools::TOOL_SLOTS
+            .iter()
+            .position(|slot| *slot == tools::slot_of(tool))?;
+        let slot = self.annotation_state.slot_anchors[index].get()?;
         let theme = self.theme;
         Some(
             div()
                 .absolute()
-                .left(group.origin.x + px(index * TOOL_PITCH + 7.))
-                .top(group.origin.y + group.size.height + px(4.))
+                .left(slot.origin.x + px(7.))
+                .top(slot.origin.y + slot.size.height + px(4.))
                 .min_w(px(20.))
                 .h(px(18.))
                 .px(px(5.))
@@ -1224,6 +1379,27 @@ impl ScreenshotEditorWindow {
                 .into_any_element(),
             );
         }
+        if let Some(group) = self.annotation_state.group_menu {
+            layers.push(
+                div()
+                    .id("screenshot-tool-group-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.annotation_state.group_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            layers.extend(self.render_group_menu(group, window, cx));
+        }
         if let Some(popover) = self.annotation_state.tool_popover {
             layers.push(
                 div()
@@ -1391,9 +1567,14 @@ impl ScreenshotEditorWindow {
         self.annotation_state.favorite_menu = None;
         self.end_picker_drag(cx);
         self.annotation_state.popover_fade = None;
-        if self.annotation_state.tool_popover.take().is_some() {
+        let group_menu = self.annotation_state.group_menu.take().is_some();
+        if self.annotation_state.tool_popover.take().is_some() || group_menu {
             cx.notify();
         }
+    }
+
+    pub(crate) fn tool_popover_open(&self) -> bool {
+        self.annotation_state.tool_popover.is_some() || self.annotation_state.group_menu.is_some()
     }
 
     pub(crate) fn tool_picking(&self) -> bool {

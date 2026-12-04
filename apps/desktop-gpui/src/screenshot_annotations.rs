@@ -1337,6 +1337,9 @@ pub struct AnnotationState {
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
     emoji_button: BoundsCell,
     tool_group: BoundsCell,
+    /// The grouped toolbar button whose tool list is open.
+    group_menu: Option<crate::screenshot_tools::ToolGroup>,
+    slot_anchors: [BoundsCell; 6],
     spotlight_cache: SpotlightCache,
     popover_fade: Option<(tool_bar::ToolPopover, std::time::Instant)>,
     own_button_close: bool,
