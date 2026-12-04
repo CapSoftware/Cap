@@ -17,13 +17,20 @@ try:
     stats = open(f"{out}/stats.txt").read().strip()
 except OSError:
     stats = "(no stats)"
-seams = subprocess.run([sys.executable, f"{sys.argv[0].rsplit('/', 1)[0]}/check_seams.py", f"{out}/result.png"],
-                       capture_output=True, text=True)
+here = sys.argv[0].rsplit('/', 1)[0]
+late = len(sys.argv) > 3 and sys.argv[3] == "late"
+check = "check_placeholders.py" if late else "check_seams.py"
+seams = subprocess.run([sys.executable, f"{here}/{check}", f"{out}/result.png"], capture_output=True, text=True)
 lost = []
+slowest = []
 for line in open(f"{out}/trace.txt"):
     parts = line.split()
     if len(parts) >= 2 and parts[1] == "Lost":
         lost.append(int(parts[0]))
+    m = re.search(r"stitch_ms=([0-9.]+)", line)
+    if m:
+        slowest.append((float(m.group(1)), line.split(" stitch_ms=")[0][:90]))
+slowest.sort(reverse=True)
 ansi = re.compile(r"\x1b\[[0-9;]*m")
 start = None
 prompts = []
@@ -44,8 +51,10 @@ for i, (at, status) in enumerate(prompts):
 false = [s for s in spans if not s[3]]
 print(f"## {label}")
 print(f"stats: {stats}")
-print(f"seams: {seams.stdout.strip()} {seams.stderr.strip()}".strip())
+print(f"{'placeholders' if late else 'seams'}: {seams.stdout.strip()} {seams.stderr.strip()}".strip())
 print(f"lost frames: {len(lost)}" + (f", {min(lost)}..{max(lost)} ms" if lost else ""))
 for at, end, status, explained in spans:
     print(f"prompt {status} {at}..{end} ms {'(lost frames)' if explained else 'FALSE (no lost frame)'}")
 print(f"false prompts: {len(false)}")
+for ms, where in slowest[:5]:
+    print(f"slow frame {ms:.2f} ms: {where}")

@@ -1,10 +1,13 @@
 #!/bin/zsh
-# seam-hosted.sh <app> <out dir>: G's seam run on a hosted macOS runner (any display size).
+# seam-hosted.sh <app> <out dir> [seams|late]: G's seam run on a hosted macOS runner (any display size).
+# late: the lazy page that draws each row 900 ms after it scrolls in, slow steps only, then Return; the
+# saved image must hold no grey placeholder rows.
 # The barcode page in a window, a region from its left edge, 30 slow wheel steps, a fling well past the
 # region, a scroll back, 90 more slow steps, then Return (Done). The app logs its prompts; the stitcher
 # writes a per-frame trace and a stats line (stitch time).
 set -u
-APP=$1; OUT=$2
+APP=$1; OUT=$2; MODE=${3:-seams}
+PAGE=page.html; [ $MODE = late ] && PAGE=lazy-late.html
 R=${0:A:h}; T=$R/bin
 mkdir -p $OUT/appdata
 BIN=$APP/Contents/MacOS/cap-gpui
@@ -23,7 +26,7 @@ X0=2; Y0=$(( 30 + 80 )); X1=$(( W * 55 / 100 )); Y1=$(( H - 170 ))
 CX=$(( (X0 + X1) / 2 )); START_Y=$(( Y1 + 20 + 16 ))
 MX=$(( (X0 + X1) / 2 )); MY=$(( (Y0 + Y1) / 2 ))
 echo "region $X0,$Y0-$X1,$Y1 start $CX,$START_Y wheel $MX,$MY" >> $OUT/display.txt
-$T/tw $R/page.html 0 30 $PW $PH "Scroll Test" > $OUT/tw.log 2>&1 &
+$T/tw $R/$PAGE 0 30 $PW $PH "Scroll Test" > $OUT/tw.log 2>&1 &
 echo $! > $OUT/tw.pid
 sleep 4
 open -n -a $APP --env CAP_GPUI_APP_DATA_DIR=$OUT/appdata --env CAP_GPUI_TAURI_STORE=$OUT/store \
@@ -54,10 +57,15 @@ $T/inp click $CX $START_Y ""; $T/inp mark start_click; $T/inp wait 1200
 allow
 osascript -e 'tell application "System Events" to count windows of process "UserNotificationCenter"' > $OUT/alerts-left.txt 2>&1
 $T/inp move $MX $MY; $T/inp wait 200; $T/inp move $(( MX + 1 )) $MY; $T/inp wait 200; $T/inp move $MX $MY; $T/inp wait 300
-for i in $(seq 1 30); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 150; done
-$T/inp gscroll 0 -400 6 fling; $T/inp wait 700; screencapture -x $OUT/fling.png; $T/inp wait 800
-$T/inp gscroll 0 350 6 back; $T/inp wait 1000
-for i in $(seq 1 90); do $T/inp gscroll 0 -12 20 more$i; $T/inp wait 150; done
+if [ $MODE = late ]; then
+  for i in $(seq 1 40); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 300; done
+  $T/inp wait 2000
+else
+  for i in $(seq 1 30); do $T/inp gscroll 0 -12 20 slow$i; $T/inp wait 150; done
+  $T/inp gscroll 0 -400 6 fling; $T/inp wait 700; screencapture -x $OUT/fling.png; $T/inp wait 800
+  $T/inp gscroll 0 350 6 back; $T/inp wait 1000
+  for i in $(seq 1 90); do $T/inp gscroll 0 -12 20 more$i; $T/inp wait 150; done
+fi
 screencapture -x $OUT/bar.png
 $T/inp key 36 "" return_done; $T/inp wait 5000
 kill $(cat $OUT/app.pid) 2>/dev/null

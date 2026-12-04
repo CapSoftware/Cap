@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Lazy Test</title>
+<style>
+  html, body { margin: 0; background: #fff; font: 15px -apple-system, sans-serif; }
+  .row { height: 40px; box-sizing: border-box; padding: 10px 16px; background: rgb(204, 204, 204); }
+  .row.drawn { color: #111; }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+// Rows start as flat grey placeholders (204,204,204) and are drawn 900 ms after they first
+// come into view; more rows are appended near the bottom, like a lazy-loading feed.
+const list = document.getElementById("list");
+let next = 0;
+const seen = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const row = entry.target;
+    seen.unobserve(row);
+    setTimeout(() => {
+      const n = Number(row.dataset.n);
+      row.style.background = `hsl(${(n * 47) % 360}, 55%, 78%)`;
+      row.textContent = `Row ${n} - drawn after it scrolled in`;
+      row.classList.add("drawn");
+    }, 900);
+  }
+});
+function more(count) {
+  for (let i = 0; i < count; i++) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.dataset.n = String(next++);
+    list.appendChild(row);
+    seen.observe(row);
+  }
+}
+more(200);
+window.addEventListener("scroll", () => {
+  if (window.innerHeight + window.scrollY > document.body.scrollHeight - 2000) more(200);
+});
+</script>
+</body>
+</html>

@@ -15,13 +15,13 @@ permissions:
 
 jobs:
   seams:
-    name: seam run, base bfeebc3c5a then head 7e95312543
+    name: seam + late-content runs, base 7e95312543 then head b14941e903
     runs-on: macos-15
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
-      BASE_RUN: "47341716630"
-      HEAD_RUN: "47348179478"
+      BASE_RUN: "47348179478"
+      HEAD_RUN: "47393513953"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,14 +80,18 @@ jobs:
         run: |
           R=$PWD/probe-rig
           for v in base head; do
-            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v || echo "seam run $v exited $?"
+            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v seams || echo "seam run $v exited $?"
+          done
+          for v in base head; do
+            zsh $R/seam-hosted.sh $PWD/apps/Cap-$v.app $PWD/out/$v-late late || echo "late run $v exited $?"
           done
       - name: Report
         if: always()
         run: |
           R=$PWD/probe-rig
-          for v in base head; do
-            [ -d out/$v ] && python3 $R/report.py $PWD/out/$v $v | tee -a out/report.md
+          for v in base head base-late head-late; do
+            mode=seams; case $v in *-late) mode=late ;; esac
+            [ -d out/$v ] && python3 $R/report.py $PWD/out/$v $v $mode | tee -a out/report.md
             cat out/$v/display.txt 2>/dev/null || true
             echo "alerts left after Start: $(cat out/$v/alerts-left.txt 2>/dev/null)"; tail -3 out/$v/allow.log 2>/dev/null || true
           done
