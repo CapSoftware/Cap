@@ -37,6 +37,10 @@ use crate::store;
 pub use format::{Clip, Recognized, clip_for};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// Whether recognition reads QR and other codes too. Windows' recogniser
+/// reads text only.
+// TODO(#4825): add Linux here once its QR reader lands on this branch.
+pub const READS_CODES: bool = cfg!(target_os = "macos");
 
 pub const STORE_SECTION: &str = "text_recognition";
 pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
@@ -135,6 +139,8 @@ pub fn start(line_breaks: LineBreaks, cx: &mut App) {
         return;
     }
     tracing::info!(?line_breaks, "capture text");
+    // The last result's bubble would sit over the new picker.
+    toast::close(cx);
     #[cfg(target_os = "macos")]
     warm_up_if_cold();
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
@@ -294,12 +300,28 @@ pub fn is_pending() -> bool {
     }
 }
 
+/// What a capture read, with the settings it was read under, so the result
+/// can be laid out again from the toast.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub recognized: Recognized,
+    pub keep_line_breaks: bool,
+    pub detect_links: bool,
+}
+
+impl Found {
+    pub fn clip(&self) -> Option<Clip> {
+        clip_for(&self.recognized, self.keep_line_breaks, self.detect_links)
+    }
+}
+
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    let anchor = toast::Anchor::for_target(&target, cx);
     // Before the one-time model compile for this macOS build has finished, the
     // first recognition waits for it (up to ~25 s), so say so.
     #[cfg(target_os = "macos")]
     if !is_warm() {
-        toast::show(toast::Kind::Initializing, cx);
+        toast::show(toast::Kind::Initializing, anchor, cx);
     }
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let settings = Settings::load();
@@ -321,28 +343,32 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
             let found = found?;
             #[cfg(target_os = "macos")]
             mark_warm();
-            Ok::<_, String>(clip_for(&found, keep_line_breaks, settings.detect_links))
+            Ok::<_, String>(Found {
+                recognized: found,
+                keep_line_breaks,
+                detect_links: settings.detect_links,
+            })
         })
         .await
         .map_err(|error| anyhow::anyhow!("text recognition stopped: {error}"))?
         .map_err(|error| anyhow::anyhow!(error))?;
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
-            found = found.is_some(),
+            found = found.clip().is_some(),
             "text recognised"
         );
         Ok(found)
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| finished(result, cx));
+        cx.update(|cx| finished(result, anchor, cx));
     })
     .detach();
 }
 
-fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
+fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
     app_windows::restore_captures_after_capture(cx);
-    let offer_link = deliver(result, cx);
+    deliver(result, anchor, cx);
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
@@ -352,60 +378,78 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
         app_windows::show_main_window(cx);
     }
-
-    if let Some(link) = offer_link {
-        offer_to_open(link, cx);
-    }
 }
 
-/// What every recognition ends in: the text on the clipboard and the sound,
-/// or the failure bubble. Nothing shows on screen for a success or for an
-/// image with no text (the clipboard is left as it was). Returns a link to
-/// offer to open.
-fn deliver(result: anyhow::Result<Option<Clip>>, cx: &mut App) -> Option<String> {
-    let mut offer_link = None;
-    let failed = match result {
-        Ok(Some(clip)) => match write_clip(&clip, cx) {
-            Ok(()) => {
-                sound::play();
-                if let Clip::CodeLink(link) = &clip {
-                    offer_link = Some(link.clone());
-                }
-                false
-            }
-            Err(error) => {
-                tracing::error!("copying the recognised text failed: {error}");
-                true
-            }
-        },
-        Ok(None) => {
-            tracing::info!("capture text found no text");
-            false
-        }
+/// What every recognition ends in: the result on the clipboard with the sound,
+/// and a bubble at the selection saying what was copied or that nothing was
+/// found there. A link from a code is offered (Open, Copy) rather than copied,
+/// unless "Ask before opening links" is off.
+fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
+    let found = match result {
+        Ok(found) => found,
         Err(error) => {
             tracing::error!("capture text failed: {error:#}");
-            true
+            toast::show(toast::Kind::Failed, anchor, cx);
+            return;
         }
     };
-    if failed {
-        toast::show(toast::Kind::Failed, cx);
+    let Some(clip) = found.clip() else {
+        tracing::info!("capture text found no text");
+        toast::show(toast::Kind::NothingFound, anchor, cx);
+        return;
+    };
+    if let Some(link) = offered_link(&clip, never_open_links()) {
+        sound::play();
+        toast::show(
+            toast::Kind::FoundLink {
+                link: link.to_string(),
+            },
+            anchor,
+            cx,
+        );
+        return;
     }
-    offer_link
+    let before = cx.read_from_clipboard();
+    if let Err(error) = write_clip(&clip, cx) {
+        tracing::error!("copying the recognised text failed: {error}");
+        toast::show(toast::Kind::ClipboardFailed, anchor, cx);
+        return;
+    }
+    sound::play();
+    match clip {
+        Clip::Link(_) | Clip::CodeLink(_) => {
+            toast::show(toast::Kind::CopiedLink { before }, anchor, cx)
+        }
+        Clip::Text(_) => toast::show(
+            toast::Kind::Copied(toast::Copied { found, before }),
+            anchor,
+            cx,
+        ),
+    }
 }
 
-/// Text recognition on an image file, such as a pinned screenshot's, with
-/// Capture Text's result: the clipboard, the sound, the failure bubble and
-/// the link offer.
+/// A link read from a code waits for Open or Copy instead of going straight
+/// to the clipboard, unless the user turned that question off.
+fn offered_link(clip: &Clip, never_open_links: bool) -> Option<&str> {
+    match clip {
+        Clip::CodeLink(link) if !never_open_links => Some(link),
+        _ => None,
+    }
+}
+
+/// Text recognition on an image file, such as a pinned screenshot's, ending
+/// as Copy Text from Screen does: the clipboard, the sound and the result
+/// bubble (no selection to anchor it to, so it takes the default place).
 pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
     if !SUPPORTED {
         return;
     }
     #[cfg(target_os = "macos")]
     if !is_warm() {
-        toast::show(toast::Kind::Initializing, cx);
+        toast::show(toast::Kind::Initializing, None, cx);
     }
     let task = cx.background_executor().spawn(async move {
-        let found = clip_from_file(&path);
+        let found = found_from_file(&path);
         #[cfg(target_os = "macos")]
         if found.is_ok() {
             mark_warm();
@@ -414,13 +458,32 @@ pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let result = task.await.map_err(anyhow::Error::msg);
-        cx.update(|cx| {
-            if let Some(link) = deliver(result, cx) {
-                offer_to_open(link, cx);
-            }
-        });
+        cx.update(|cx| deliver(result, None, cx));
     })
     .detach();
+}
+
+/// What recognition found in an image file, with the saved line-break and
+/// link settings, as a live capture's `Found`.
+fn found_from_file(path: &Path) -> Result<Found, String> {
+    let settings = Settings::load();
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let recognized = recognize_path(path, settings.language.as_deref(), false)?;
+        #[cfg(windows)]
+        let recognized = engine::recognize_file(path, settings.language.as_deref())?;
+        Ok(Found {
+            recognized,
+            keep_line_breaks: settings.keep_line_breaks,
+            detect_links: settings.detect_links,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (path, settings);
+        Err(unsupported())
+    }
 }
 
 pub fn never_open_links() -> bool {
@@ -428,82 +491,6 @@ pub fn never_open_links() -> bool {
         .get(NEVER_OPEN_LINKS_KEY)
         .and_then(Value::as_bool)
         .unwrap_or(false)
-}
-
-/// Runs from a spawned task: the alert's modal loop re-enters gpui, which must
-/// not happen with the App borrowed.
-fn offer_to_open(link: String, cx: &mut App) {
-    if never_open_links() {
-        return;
-    }
-    cx.activate(true);
-    cx.spawn(async move |cx| {
-        let (open, never) = ask_to_open(&link);
-        if never {
-            save(NEVER_OPEN_LINKS_KEY, Value::Bool(true));
-        }
-        if open {
-            cx.update(|cx| cx.open_url(&link));
-        }
-    })
-    .detach();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ask_to_open(link: &str) -> (bool, bool) {
-    use crate::i18n::tr;
-    let open = crate::platform::confirm_dialog(
-        tr::text_capture::link::title(),
-        link,
-        tr::text_capture::link::open(),
-        tr::text_capture::link::copy(),
-        false,
-    );
-    (open, false)
-}
-
-/// Returns whether to open the link, and whether "Never open links" was ticked.
-#[cfg(target_os = "macos")]
-fn ask_to_open(link: &str) -> (bool, bool) {
-    use crate::i18n::tr;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
-    const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
-    const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
-    const NS_CONTROL_STATE_VALUE_ON: isize = 1;
-    const NS_BUTTON_TYPE_SWITCH: usize = 3;
-
-    let title = NSString::from_str(tr::text_capture::link::title());
-    let open = NSString::from_str(tr::text_capture::link::open());
-    let copy = NSString::from_str(tr::text_capture::link::copy());
-    let never = NSString::from_str(tr::text_capture::link::never());
-    unsafe {
-        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
-        let _: () = msg_send![&*alert, setMessageText: &*title];
-        let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(link)];
-        let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
-        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*open];
-        let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*copy];
-        // An accessory checkbox, not the suppression button: AppKit puts the
-        // suppression button under the buttons, and this one sits between the
-        // link and the buttons.
-        let checkbox: Retained<AnyObject> = msg_send![class!(NSButton), new];
-        let _: () = msg_send![&*checkbox, setButtonType: NS_BUTTON_TYPE_SWITCH];
-        let _: () = msg_send![&*checkbox, setTitle: &*never];
-        let _: () = msg_send![&*checkbox, sizeToFit];
-        let _: () = msg_send![&*alert, setAccessoryView: &*checkbox];
-        #[cfg(debug_assertions)]
-        if demo::active() {
-            demo::press_copy_later(&alert);
-        }
-        let response: isize = msg_send![&*alert, runModal];
-        let state: isize = msg_send![&*checkbox, state];
-        let ticked = state == NS_CONTROL_STATE_VALUE_ON;
-        (response == NS_ALERT_FIRST_BUTTON_RETURN, ticked)
-    }
 }
 
 #[cfg(target_os = "macos")]

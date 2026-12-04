@@ -4864,33 +4864,33 @@ summary = "スクリーンショットの後：{steps}"
 upload = "リンクを取得"
 
 [capture_overlay.action]
-previous_area = "前回の範囲をキャプチャ"
-self_timer = "セルフタイマー"
+previous_area = "同じ範囲をもう一度"
+self_timer = "タイマー"
 
 [capture_overlay.crosshair]
-disabled = "無効"
-always = "常に有効"
-hold_command = "⌘ Commandを押している間"
+disabled = "オフ"
+always = "常に"
+hold_command = "⌘を押している間"
 hold_windows = "Winを押している間"
 hold_super = "Superを押している間"
 
 [capture_overlay.timer]
-hint_title = "セルフタイマー"
-hint_body = "選択してから数秒待ってスクリーンショットを撮ります。"
+hint_title = "タイマー"
+hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
+keys = "スペースで今すぐキャプチャ · Escでキャンセル"
 
 [capture_overlay.settings]
-capture_title = "キャプチャ"
+capture_title = "ピッカー"
 crosshair_title = "十字線"
-timer_label = "セルフタイマーの間隔"
+timer_label = "タイマーの長さ"
 timer_value = "{seconds}秒"
-cursor_label = "スクリーンショットにカーソルを表示"
-cursor_description = "全画面モードとセルフタイマーモードでのみ機能します。"
-freeze_label = "スクリーンショット時に画面を固定"
-freeze_description = "範囲を選択している間に変化したり消えたりするホバー状態、メニュー、動的なコンテンツを捉えるのに便利です。"
-coordinates_label = "座標を表示"
-crosshair_label = "十字線モード"
-magnifier_label = "拡大鏡を表示"
-magnifier_description = "拡大鏡を有効にするには、先に十字線モードを有効にする必要があります。"
+cursor_label = "ポインタを含める"
+cursor_description = "ディスプレイとタイマーのスクリーンショットで。"
+freeze_label = "選択中は画面を固定"
+freeze_description = "範囲を選ぶ間、メニューやホバー状態をそのまま保ちます。"
+coordinates_label = "位置とサイズを表示"
+crosshair_label = "十字線"
+magnifier_label = "拡大鏡"
 
 [screenshot_card]
 annotate_tooltip = "編集"
@@ -5018,35 +5018,42 @@ window_title = "ウィンドウのスクリーンショット"
 with_wallpaper = "壁紙あり"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "テキスト"
 
 [text_capture.link]
-copy = "クリップボードにコピー"
-never = "リンクを開かない"
-open = "ブラウザでリンクを開く"
-title = "このリンクを開きますか？"
+copy = "コピー"
+open = "開く"
+title = "リンクが見つかりました"
 
 [text_capture.settings]
-automatic_language = "言語を自動で検出"
+ask_before_opening_links = "リンクを開く前に確認"
+ask_before_opening_links_description = "QRコードのリンクには「開く」と「コピー」が表示されます。オフにするとリンクはすぐにコピーされます。"
+automatic_language = "言語を検出"
 description = "「テキストを取り込む」で選択範囲を読み取る方法です。認識はこのデバイス上で行われます。"
 detect_links = "リンクを検出"
 detect_links_description = "テキストが1つのリンクだけの場合、リンクとしてコピーします。"
 keep_line_breaks = "改行を保持"
 keep_line_breaks_description = "各行を表示どおりにコピーします。オフにすると、行が段落にまとめられます。"
 language = "言語"
-title = "テキスト認識"
+title = "画面のテキスト"
 
 [text_capture.shortcuts]
-with_line_breaks = "改行ありでテキストを取り込む"
+with_line_breaks = "テキストをコピー (改行を保持)"
 with_line_breaks_effect = "範囲内のテキストを改行を保ったままコピーします"
 with_line_breaks_sentence = "範囲内のテキストを改行を保ったままコピーします。"
-without_line_breaks = "改行なしでテキストを取り込む"
+without_line_breaks = "テキストを段落としてコピー"
 without_line_breaks_effect = "範囲内のテキストを段落ごとにつなげてコピーします"
 without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
 
 [text_capture.toast]
-failed = "テキストを読み取れませんでした"
-initializing = "テキスト認識を準備しています。最大1分ほどかかる場合があります…"
+copied_link = "リンクをコピーしました"
+copied_words = { other = "{count}語をコピーしました" }
+failed = "そこにテキストは見つかりませんでした"
+initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"
+keep_lines = "改行を保持"
+paragraphs = "段落"
+undo = "取り消す"
+unreadable = "その範囲を読み取れませんでした"
 
 [pinned_screenshots]
 drag_me = "ドラッグ"
@@ -5055,15 +5062,14 @@ error_save = "Capはこのスクリーンショットを保存できませんで
 error_title = "スクリーンショットを固定できませんでした"
 error_unreadable = "Capはこの画像を開けませんでした。"
 zoom_badge = "{percent}%"
-tooltip_lock = "ロックしてマウスを重ねたときにスクリーンショットを隠す"
-tooltip_unlock = "ロックを解除"
+tooltip_lock = "クリックスルー"
 
 [pinned_screenshots.menu]
 close = "閉じる"
-copy = "クリップボードにコピー"
+copy = "コピー"
 extract_text = "テキストを抽出"
-lock = "ロック"
-open_annotation_tool = "注釈ツールを開く..."
+lock = "クリックスルー"
+open_annotation_tool = "編集"
 save = "別名で保存..."
 border = "枠線"
 opacity = "不透明度"
@@ -5410,3 +5416,14 @@ title = "ウインドウ"
 
 [screenshot_canvas.zoom]
 fit = "フィット"
+
+[capture_overlay.picker]
+idle = "ドラッグで範囲 · クリックでウインドウ"
+
+[capture_overlay.hints]
+keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
+keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · Cでコピー"
+hex_copied = "{hex}をコピーしました"

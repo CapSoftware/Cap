@@ -311,25 +311,12 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
     );
     assert_eq!(
         lock_title(true),
-        (tr::pinned_screenshots::tooltip_unlock().to_string(), false)
+        (tr::pinned_screenshots::menu::lock().to_string(), true)
     );
     for action in [MenuAction::Shadow, MenuAction::RoundedCorners, MenuAction::Border] {
         assert!(!checked(menu_rows(state(false, plain)), action));
         assert!(checked(menu_rows(state(false, PinSettings::default())), action));
     }
-}
-
-#[test]
-fn a_locked_pin_takes_clicks_only_on_its_buttons() {
-    let pin = (400., 300.);
-    assert!(on_control((9., 9.), pin));
-    assert!(on_control((33., 33.), pin));
-    assert!(!on_control((34., 20.), pin));
-    assert!(!on_control((8., 8.), pin));
-    assert!(on_control((400. - 9. - 12., 20.), pin));
-    assert!(!on_control((400. - 5., 20.), pin));
-    assert!(!on_control((200., 150.), pin));
-    assert!(!on_control((20., 290.), pin));
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -531,4 +518,40 @@ fn backdrop_averages_the_area_around_a_point() {
         0.01
     ));
     assert!(close_to(backdrop.mean((0., 0.), pin), [255.; 3], 0.01));
+}
+
+#[test]
+fn the_bar_sits_centred_above_the_pin_or_below_it_at_the_top() {
+    let area = (0., 25., 1920., 1030.);
+    // Room above: centred, 6 pt over the pin's top edge.
+    let (x, y) = bar::bar_origin((660., 360., 600., 300.), 340., area);
+    assert_eq!((x, y), (790., 360. - bar::BAR_GAP - bar::BAR_HEIGHT));
+    // No room above: below the pin instead, still outside the image.
+    let (_, y) = bar::bar_origin((660., 40., 600., 300.), 340., area);
+    assert_eq!(y, 40. + 300. + bar::BAR_GAP);
+    // A pin at the screen's edge keeps its bar on the display.
+    let (x, _) = bar::bar_origin((-200., 400., 300., 200.), 340., area);
+    assert_eq!(x, 0.);
+    let (x, _) = bar::bar_origin((1800., 400., 300., 200.), 340., area);
+    assert_eq!(x, 1920. - 340.);
+    // No room above or below (a pin filling the display's height): inside
+    // the pin's top edge, on the display.
+    let (_, y) = bar::bar_origin((660., 25., 600., 1030.), 340., area);
+    assert_eq!(y, 25. + bar::BAR_GAP);
+    // A pin taller than the display and starting above it: still on screen.
+    let (_, y) = bar::bar_origin((660., -300., 600., 1600.), 340., area);
+    assert_eq!(y, 25. + bar::BAR_GAP);
+    let (_, y) = bar::bar_origin((660., 900., 600., 1600.), 340., area);
+    assert!(y >= 25. && y + bar::BAR_HEIGHT <= 25. + 1030.);
+}
+
+#[test]
+fn the_bar_slider_spans_the_pin_opacity_range() {
+    assert!(close(bar::opacity_fraction(1.), 1.));
+    assert!(close(bar::opacity_fraction(MIN_OPACITY), 0.));
+    assert!(close(bar::opacity_fraction(0.05), 0.));
+    for fraction in [0., 0.25, 0.5, 1.] {
+        assert!(close(bar::opacity_fraction(bar::opacity_at(fraction)), fraction));
+    }
+    assert!(close(bar::opacity_at(2.), 1.));
 }

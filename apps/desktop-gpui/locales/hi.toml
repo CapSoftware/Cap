@@ -4864,33 +4864,33 @@ summary = "स्क्रीनशॉट के बाद: {steps}"
 upload = "लिंक पाएँ"
 
 [capture_overlay.action]
-previous_area = "पिछला क्षेत्र कैप्चर करें"
-self_timer = "सेल्फ़-टाइमर"
+previous_area = "वही क्षेत्र फिर से"
+self_timer = "टाइमर"
 
 [capture_overlay.crosshair]
 disabled = "बंद"
-always = "हमेशा चालू"
-hold_command = "⌘ Command दबाने पर"
-hold_windows = "Win दबाने पर"
-hold_super = "Super दबाने पर"
+always = "हमेशा"
+hold_command = "⌘ दबाए रखने पर"
+hold_windows = "Win दबाए रखने पर"
+hold_super = "Super दबाए रखने पर"
 
 [capture_overlay.timer]
-hint_title = "सेल्फ़-टाइमर"
-hint_body = "चुनने के बाद स्क्रीनशॉट से पहले कुछ सेकंड रुकें।"
+hint_title = "टाइमर"
+hint_body = "चुनें, और Cap कैप्चर करने से पहले कुछ सेकंड रुकता है।"
+keys = "Space अभी कैप्चर · Esc रद्द करें"
 
 [capture_overlay.settings]
-capture_title = "कैप्चर"
+capture_title = "पिकर"
 crosshair_title = "क्रॉसहेयर"
-timer_label = "सेल्फ़-टाइमर अंतराल"
+timer_label = "टाइमर की अवधि"
 timer_value = "{seconds} सेकंड"
-cursor_label = "स्क्रीनशॉट में कर्सर दिखाएँ"
-cursor_description = "यह केवल फ़ुलस्क्रीन या सेल्फ़-टाइमर मोड में काम करता है।"
-freeze_label = "स्क्रीनशॉट लेते समय स्क्रीन रोकें"
-freeze_description = "होवर स्थितियाँ, मेन्यू या ऐसी गतिशील सामग्री पकड़ने में उपयोगी, जो क्षेत्र चुनते समय बदल जाती है या गायब हो जाती है।"
-coordinates_label = "निर्देशांक दिखाएँ"
-crosshair_label = "क्रॉसहेयर मोड"
-magnifier_label = "मैग्निफ़ायर दिखाएँ"
-magnifier_description = "मैग्निफ़ायर चालू करने के लिए, आपको पहले क्रॉसहेयर मोड चालू करना होगा।"
+cursor_label = "पॉइंटर शामिल करें"
+cursor_description = "डिस्प्ले और टाइमर स्क्रीनशॉट में।"
+freeze_label = "चुनते समय स्क्रीन रोकें"
+freeze_description = "क्षेत्र चुनते समय मेन्यू और होवर स्थितियाँ स्थिर रखता है।"
+coordinates_label = "स्थिति और आकार दिखाएँ"
+crosshair_label = "क्रॉसहेयर रेखाएँ"
+magnifier_label = "मैग्निफ़ायर"
 
 [screenshot_card]
 annotate_tooltip = "एडिट करें"
@@ -5018,35 +5018,42 @@ window_title = "विंडो स्क्रीनशॉट"
 with_wallpaper = "वॉलपेपर के साथ"
 
 [text_capture]
-overlay_pill = "OCR"
+overlay_pill = "टेक्स्ट"
 
 [text_capture.link]
-copy = "क्लिपबोर्ड पर कॉपी करें"
-never = "लिंक कभी न खोलें"
-open = "ब्राउज़र में लिंक खोलें"
-title = "क्या आप यह लिंक खोलना चाहते हैं?"
+copy = "कॉपी करें"
+open = "खोलें"
+title = "एक लिंक मिला"
 
 [text_capture.settings]
-automatic_language = "भाषा अपने आप पहचानें"
+ask_before_opening_links = "लिंक खोलने से पहले पूछें"
+ask_before_opening_links_description = "QR कोड में मिले लिंक के लिए खोलें और कॉपी करें दिखते हैं। बंद होने पर लिंक तुरंत कॉपी हो जाता है।"
+automatic_language = "भाषा पहचानें"
 description = "टेक्स्ट कैप्चर करें किसी चुने हुए हिस्से को कैसे पढ़ता है। पहचान इसी डिवाइस पर होती है।"
 detect_links = "लिंक पहचानें"
 detect_links_description = "जब टेक्स्ट सिर्फ़ एक लिंक हो, तो उसे लिंक के रूप में कॉपी करें।"
 keep_line_breaks = "लाइन ब्रेक रखें"
 keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
 language = "भाषा"
-title = "टेक्स्ट पहचान"
+title = "स्क्रीन से टेक्स्ट"
 
 [text_capture.shortcuts]
-with_line_breaks = "लाइन ब्रेक के साथ टेक्स्ट कैप्चर करें"
+with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
 with_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें"
 with_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें।"
-without_line_breaks = "लाइन ब्रेक के बिना टेक्स्ट कैप्चर करें"
+without_line_breaks = "टेक्स्ट को अनुच्छेदों में कॉपी करें"
 without_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें"
 without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
 
 [text_capture.toast]
-failed = "टेक्स्ट पढ़ा नहीं जा सका"
-initializing = "टेक्स्ट पहचान तैयार हो रही है। इसमें एक मिनट तक लग सकता है…"
+copied_link = "लिंक कॉपी किया गया"
+copied_words = { one = "{count} शब्द कॉपी किया गया", other = "{count} शब्द कॉपी किए गए" }
+failed = "वहाँ कोई टेक्स्ट नहीं मिला"
+initializing = "टेक्स्ट पहचान तैयार हो रही है। यह इंस्टॉल या macOS अपडेट के बाद होता है।"
+keep_lines = "लाइनें रखें"
+paragraphs = "अनुच्छेद"
+undo = "पूर्ववत करें"
+unreadable = "वह हिस्सा पढ़ा नहीं जा सका"
 
 [pinned_screenshots]
 drag_me = "मुझे खींचें"
@@ -5055,15 +5062,14 @@ error_save = "Cap यह स्क्रीनशॉट सेव नहीं �
 error_title = "स्क्रीनशॉट पिन नहीं हो सका"
 error_unreadable = "Cap यह इमेज नहीं खोल सका।"
 zoom_badge = "{percent}%"
-tooltip_lock = "लॉक करें और माउस ऊपर आने पर स्क्रीनशॉट छिपाएँ"
-tooltip_unlock = "अनलॉक करें"
+tooltip_lock = "क्लिक आर-पार"
 
 [pinned_screenshots.menu]
 close = "बंद करें"
-copy = "क्लिपबोर्ड पर कॉपी करें"
+copy = "कॉपी करें"
 extract_text = "टेक्स्ट निकालें"
-lock = "लॉक करें"
-open_annotation_tool = "एनोटेशन टूल खोलें..."
+lock = "क्लिक आर-पार"
+open_annotation_tool = "संपादित करें"
 save = "इस रूप में सेव करें..."
 border = "बॉर्डर"
 opacity = "अपारदर्शिता"
@@ -5410,3 +5416,14 @@ title = "विंडो"
 
 [screenshot_canvas.zoom]
 fit = "फ़िट करें"
+
+[capture_overlay.picker]
+idle = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें"
+
+[capture_overlay.hints]
+keys_mac = "कॉपी के लिए ⌃ दबाए रखें · ⇧ बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+keys = "कॉपी के लिए Ctrl दबाए रखें · Shift बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C से कॉपी करें"
+hex_copied = "{hex} कॉपी हुआ"
