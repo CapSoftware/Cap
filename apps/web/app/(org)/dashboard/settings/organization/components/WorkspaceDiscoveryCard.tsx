@@ -3,6 +3,7 @@
 import { Button, Select, Switch } from "@cap/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
 	decideJoinRequest,
@@ -17,6 +18,7 @@ import {
 } from "../_components/settings-ui";
 
 export function WorkspaceDiscoveryCard() {
+	const router = useRouter();
 	const { activeOrganization } = useDashboardContext();
 	const organizationId = activeOrganization?.organization.id;
 	const queryClient = useQueryClient();
@@ -58,6 +60,7 @@ export function WorkspaceDiscoveryCard() {
 			if (result.ok && result.status === "revoked") {
 				toast.message("That person no longer has a verified email here.");
 			}
+			if (result.ok && result.status === "approved") router.refresh();
 			queryClient.invalidateQueries({ queryKey });
 		},
 		onError: () => toast.error("The request couldn't be updated. Try again."),
