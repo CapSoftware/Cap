@@ -572,7 +572,9 @@ impl Mp4ExportSettings {
                         .with_export_settings()
                         .with_external_conversion();
                     let builder = if self.optimize_filesize {
-                        builder.with_crf(self.compression.crf_value())
+                        builder
+                            .with_preset(cap_enc_ffmpeg::h264::H264Preset::Medium)
+                            .with_crf(self.compression.crf_value())
                     } else if software_encoder {
                         builder.with_encoder_priority_override(&["libx264"])
                     } else {

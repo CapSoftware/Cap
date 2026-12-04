@@ -11,7 +11,10 @@
 use super::*;
 use crate::estimates::SampleTiming;
 use cap_editor::SegmentMedia;
-use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
+use cap_enc_ffmpeg::{
+    PacketSink,
+    h264::{H264Preset, SoftwareEncoderTuning},
+};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{
@@ -194,7 +197,7 @@ impl EncoderSettings {
             .with_encoder_priority_override(&["libx264"])
             .with_software_tuning(self.tuning);
         if self.optimize_filesize {
-            builder.with_crf(self.crf)
+            builder.with_preset(H264Preset::Medium).with_crf(self.crf)
         } else {
             builder
         }
