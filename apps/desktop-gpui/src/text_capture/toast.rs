@@ -549,6 +549,9 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         None => Bounds::centered(display_id, window_size, cx),
     };
     let interactive = kind.interactive();
+    if recordable() {
+        log_controls(&kind, bounds, pill, cx);
+    }
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let opened = cx.open_window(
         WindowOptions {
@@ -585,6 +588,44 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
 /// (`CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE=1`).
 fn recordable() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE").is_some()
+}
+
+/// For recorded proof: where each control sits on screen, laid out from the
+/// right edge the way the pill lays them out, so a harness can click them.
+fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &App) {
+    let y = f32::from(bounds.origin.y) + MARGIN + PILL_HEIGHT / 2.;
+    let mut right = f32::from(bounds.origin.x) + MARGIN + f32::from(pill.width) - PAD_X;
+    let mut controls = Vec::new();
+    let mut take = |right: &mut f32, name: &str, label: &str, gap: f32| {
+        let width = control_width(label, cx);
+        controls.push(format!("{name}={:.0},{y:.0}", *right - width / 2.));
+        *right -= width + gap;
+    };
+    if kind.before().is_some() {
+        take(&mut right, "undo", tr::text_capture::toast::undo(), GAP);
+    }
+    if let Kind::Copied(copied) = kind
+        && copied.can_switch()
+    {
+        right -= TRACK_PAD;
+        take(
+            &mut right,
+            "keep_lines",
+            tr::text_capture::toast::keep_lines(),
+            0.,
+        );
+        take(
+            &mut right,
+            "paragraphs",
+            tr::text_capture::toast::paragraphs(),
+            0.,
+        );
+    }
+    if let Kind::FoundLink { .. } = kind {
+        take(&mut right, "copy", tr::text_capture::link::copy(), 0.);
+        take(&mut right, "open", tr::text_capture::link::open(), 0.);
+    }
+    tracing::info!(controls = %controls.join(" "), "text capture toast controls");
 }
 
 /// For the log: which bubble, without the text it carries.
