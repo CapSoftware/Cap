@@ -8,6 +8,8 @@ on:
       - shots064/all
       - shots064-probe/card-p14a
       - shots064-probe/card-p14b
+      - shots064-probe/card-p14d
+      - shots064-probe/card-ownux
   workflow_dispatch:
 
 concurrency:

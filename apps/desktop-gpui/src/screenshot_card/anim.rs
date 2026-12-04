@@ -234,7 +234,7 @@ pub fn outline_changing(elapsed: Duration) -> bool {
 /// How long the outline still holds steady at `elapsed`, if it is holding.
 pub fn outline_hold_left(elapsed: Duration) -> Option<Duration> {
     let hold_ends = OUTLINE_IN + OUTLINE_HOLD;
-    (elapsed >= OUTLINE_IN && elapsed < hold_ends).then(|| hold_ends - elapsed)
+    (elapsed >= OUTLINE_IN && elapsed < hold_ends).then(|| hold_ends.saturating_sub(elapsed))
 }
 
 /// A value that eases between 0 (off) and 1 (on) when it flips, starting
@@ -319,19 +319,19 @@ mod tests {
     #[test]
     fn the_outline_rests_while_it_holds() {
         let ms = Duration::from_millis;
-        assert!(outline_changing(ms(0)) && outline_changing(OUTLINE_IN - ms(1)));
+        assert!(outline_changing(ms(0)) && outline_changing(OUTLINE_IN.saturating_sub(ms(1))));
         assert!(!outline_changing(OUTLINE_IN));
         assert_eq!(outline_hold_left(OUTLINE_IN), Some(OUTLINE_HOLD));
         assert_eq!(
             outline_hold_left(OUTLINE_IN + ms(100)),
-            Some(OUTLINE_HOLD - ms(100))
+            Some(OUTLINE_HOLD.saturating_sub(ms(100)))
         );
         let fade = OUTLINE_IN + OUTLINE_HOLD;
         assert_eq!(outline_hold_left(fade), None);
-        assert!(outline_changing(fade) && outline_changing(fade + OUTLINE_OUT - ms(1)));
+        assert!(outline_changing(fade) && outline_changing((fade + OUTLINE_OUT).saturating_sub(ms(1))));
         assert!(!outline_changing(fade + OUTLINE_OUT));
         // Steady: the same level all through the hold.
-        assert_eq!(outline(OUTLINE_IN), outline(fade - ms(1)));
+        assert_eq!(outline(OUTLINE_IN), outline(fade.saturating_sub(ms(1))));
     }
 
     #[test]

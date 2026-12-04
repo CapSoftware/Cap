@@ -170,8 +170,8 @@ impl Card {
     }
 }
 
-/// A control's tooltip with its shortcut in brackets, as the reference
-/// writes it: "Copy to clipboard (⌘C)", or "(Ctrl+C)" off macOS.
+/// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
+/// "(Ctrl+C)" off macOS.
 fn tooltip_text(label: &str, chips: &[&str]) -> String {
     if chips.is_empty() {
         return label.to_string();
@@ -249,6 +249,12 @@ pub(crate) struct Stack {
     /// Tooltips still fading out, kept until they close so a capture can
     /// close them first.
     tip_fading: Vec<WindowHandle<tooltip::TipView>>,
+    /// Whether the account has Pro, read when a card is hovered (its
+    /// controls only show then): Get link takes the middle for Pro.
+    pub pro: bool,
+    /// The hovered card's key row beside it, and the wait before it shows.
+    key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
+    key_row_pending: Option<Task<()>>,
     /// Where the open window sits, for placing the preview beside a card.
     placed: Option<Placed>,
     preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
@@ -526,7 +532,7 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
 /// register: everything a slot needs, unbound by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayAction {
-    /// Hide/Show Overlays.
+    /// Show or hide cards.
     Toggle,
     SaveAll,
     CloseAll,
@@ -603,7 +609,7 @@ impl OverlayAction {
     }
 }
 
-/// Hide/Show Overlays: folds the stack into its tab, or brings it back.
+/// Show or hide cards: folds the stack into its tab, or brings it back.
 pub fn toggle_overlays(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
@@ -622,12 +628,7 @@ pub fn overlays_hidden(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| model.read(cx).folded)
 }
 
-/// Whether there are cards for the bulk actions to act on.
-pub fn has_overlays(cx: &App) -> bool {
-    existing_model(cx).is_some_and(|model| model.read(cx).visible_cards().next().is_some())
-}
-
-/// Save All Overlays: every card's capture to the export location. The
+/// Save All Cards: every card's capture to the export location. The
 /// cards stay.
 pub fn save_all(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
@@ -646,30 +647,10 @@ pub fn save_all(cx: &mut App) {
     });
 }
 
-/// Close All Overlays: asks first ("Don't ask for confirmation" remembers),
-/// then every card closes. Nothing is saved.
+/// Close All Cards: every card closes at once, with no question. Nothing is
+/// lost: each capture stays in the library, and Restore Last Capture and
+/// Recent Captures bring it back.
 pub fn close_all(cx: &mut App) {
-    if !has_overlays(cx) {
-        return;
-    }
-    if settings::skip_close_all_confirm() {
-        close_all_now(cx);
-        return;
-    }
-    // The alert runs its own event loop, so it waits for a clean borrow.
-    cx.spawn(async move |cx| {
-        let Some(dont_ask) = native::confirm_close_all() else {
-            return;
-        };
-        if dont_ask {
-            settings::set_skip_close_all_confirm(true);
-        }
-        cx.update(close_all_now);
-    })
-    .detach();
-}
-
-fn close_all_now(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
     };
@@ -714,16 +695,16 @@ pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
         stack.capture_excluded = excluded;
         (
             stack.window,
-            stack.tip_window,
+            stack.tip_windows(),
             stack.preview.map(|(_, handle)| handle),
             stack.note_window.map(|(handle, _)| handle),
         )
     });
-    let (stack, tip, preview, note) = windows;
+    let (stack, tips, preview, note) = windows;
     if let Some(handle) = stack {
         exclude_window(handle, excluded, cx);
     }
-    if let Some(handle) = tip {
+    for handle in tips {
         exclude_window(handle, excluded, cx);
     }
     if let Some(handle) = preview {
@@ -1065,8 +1046,7 @@ pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
         .window
         .map(Into::into)
         .into_iter()
-        .chain(stack.tip_window.map(Into::into))
-        .chain(stack.tip_fading.iter().map(|&handle| handle.into()))
+        .chain(stack.tip_windows().into_iter().map(Into::into))
         .chain(stack.preview.map(|(_, preview)| preview.into()))
         .chain(stack.note_window.map(|(note, _)| note.into()))
         .collect()
@@ -1101,15 +1081,10 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
     let mut shown = Vec::new();
     let (window, preview, tips, note) = {
         let stack = model.read(cx);
-        let tips: Vec<_> = stack
-            .tip_window
-            .into_iter()
-            .chain(stack.tip_fading.iter().copied())
-            .collect();
         (
             stack.window,
             stack.preview,
-            tips,
+            stack.tip_windows(),
             stack.note_window.map(|(handle, _)| handle),
         )
     };
@@ -1489,11 +1464,11 @@ fn set_under(reason: u8, open: bool, cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
     };
-    let (stack, tip, preview, note) = {
+    let (stack, tips, preview, note) = {
         let stack = model.read(cx);
         (
             stack.window,
-            stack.tip_window,
+            stack.tip_windows(),
             stack.preview.map(|(_, handle)| handle),
             stack.note_window.map(|(handle, _)| handle),
         )
@@ -1502,7 +1477,7 @@ fn set_under(reason: u8, open: bool, cx: &mut App) {
     if let Some(handle) = stack {
         natives.extend(native_of(handle, cx));
     }
-    if let Some(handle) = tip {
+    for handle in tips {
         natives.extend(native_of(handle, cx));
     }
     if let Some(handle) = preview {
@@ -1782,9 +1757,15 @@ impl Stack {
         cx.notify();
     }
 
+    /// The hover is over: the card's keys go back, and its key row goes at
+    /// once (the callers that let it fade hide it first).
     fn release_keys(&mut self, cx: &mut App) {
         self.keys.release(cx);
         self.hovered = None;
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            tooltip::close(handle, cx);
+        }
     }
 
     pub fn pointer_moved(&mut self, at: gpui::Point<gpui::Pixels>) {
@@ -1835,11 +1816,81 @@ impl Stack {
         // tooltip.
         let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips))
             .style(crate::ui::TooltipStyle::Light);
-        self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
+        self.tip_window = tooltip::open(
+            move |_, cx| cx.new(|_| tip).into(),
+            false,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
         if let Some(handle) = self.tip_window
             && self.capture_excluded
         {
             exclude_window(handle, true, cx);
+        }
+    }
+
+    /// Every tooltip window up: the shown one, the key row, and those still
+    /// fading out.
+    fn tip_windows(&self) -> Vec<WindowHandle<tooltip::TipView>> {
+        self.tip_window
+            .into_iter()
+            .chain(self.key_row.map(|(_, handle)| handle))
+            .chain(self.tip_fading.iter().copied())
+            .collect()
+    }
+
+    /// The key row for a hovered card: it shows once the card's hover has
+    /// eased in, beside the card, and fades out when the pointer leaves.
+    fn schedule_key_row(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.key_row.is_some_and(|(shown, _)| shown == id) {
+            return;
+        }
+        self.hide_key_row(cx);
+        let due = Instant::now() + anim::HOVER_IN;
+        self.key_row_pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(anim::HOVER_IN).await;
+            this.update(cx, |stack, cx| stack.show_key_row(id, due, cx))
+                .ok();
+        }));
+    }
+
+    fn show_key_row(&mut self, id: u64, due: Instant, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if self.hovered != Some(id) || self.folded || self.hidden() || self.window.is_none() {
+            return;
+        }
+        let Some(placed) = self.placed else {
+            return;
+        };
+        let Some(card) = self.card_rect(id, placed.bounds) else {
+            return;
+        };
+        let (bounds, align_end) = tooltip::key_row_bounds(card, placed.work_area, self.prefs.side);
+        let handle = tooltip::open(
+            |window, cx| {
+                let theme = crate::theme::Theme::for_window(window, cx, false);
+                cx.new(|_| tooltip::KeyRow::new(theme)).into()
+            },
+            align_end,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
+        if let Some(handle) = handle {
+            if self.capture_excluded {
+                exclude_window(handle, true, cx);
+            }
+            self.key_row = Some((id, handle));
+        }
+    }
+
+    fn hide_key_row(&mut self, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            self.fade_out_tip(handle, cx);
         }
     }
 
@@ -1849,6 +1900,10 @@ impl Stack {
         let Some(handle) = self.tip_window.take() else {
             return;
         };
+        self.fade_out_tip(handle, cx);
+    }
+
+    fn fade_out_tip(&mut self, handle: WindowHandle<tooltip::TipView>, cx: &mut Context<Self>) {
         let now = Instant::now();
         handle
             .update(cx, |view, _, cx| view.fade_out(now, cx))
@@ -1872,8 +1927,10 @@ impl Stack {
     fn close_tip_now(&mut self, cx: &mut App) {
         self.tip_pending = None;
         self.tip_owner = None;
+        self.key_row_pending = None;
         let fading = std::mem::take(&mut self.tip_fading);
-        for handle in self.tip_window.take().into_iter().chain(fading) {
+        let key_row = self.key_row.take().map(|(_, handle)| handle);
+        for handle in self.tip_window.take().into_iter().chain(key_row).chain(fading) {
             tooltip::close(handle, cx);
         }
     }
@@ -2164,10 +2221,13 @@ impl Stack {
         }
         if hovered && !leaving {
             self.hovered = Some(id);
+            self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
+            self.schedule_key_row(id, cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
             self.keys.release(cx);
+            self.hide_key_row(cx);
             self.schedule_auto_close(id, cx);
         }
         cx.notify();
@@ -2194,6 +2254,7 @@ impl Stack {
             (card.visible, card.exit)
         };
         if self.hovered == Some(id) {
+            self.hide_key_row(cx);
             self.release_keys(cx);
             self.tip_owner = None;
             self.hide_tip(cx);
@@ -2259,6 +2320,7 @@ impl Stack {
             if self.folded || self.fold_anim.is_some_and(|(_, hiding)| hiding) {
                 return;
             }
+            self.hide_key_row(cx);
             self.release_keys(cx);
             self.tip_owner = None;
             self.hide_tip(cx);
@@ -2830,9 +2892,6 @@ impl Stack {
     }
 
     fn watch_preview(&mut self, cx: &mut Context<Self>) {
-        if settings::PIN_AVAILABLE {
-            self.offer_tip(tips::Tip::Pin, cx);
-        }
         self.drop_preview_watch(cx);
         self.preview_esc = crate::hotkeys::hold(
             &[global_hotkey::hotkey::HotKey::new(None, global_hotkey::hotkey::Code::Escape)],
@@ -3036,7 +3095,6 @@ impl Stack {
                     card.swipe_dy = 0.;
                     card.exit = anim::Exit::Swiped;
                     self.leave_from(id, offset, cx);
-                    self.offer_history_tip(cx);
                     return;
                 }
                 if layout::hides_early(card.swipe_dx, card.swipe_dy) {
@@ -3075,10 +3133,7 @@ impl Stack {
                     card.exit = anim::Exit::Swiped;
                 }
                 match outcome {
-                    Some(layout::Swipe::Close) => {
-                        self.leave_from(id, offset, cx);
-                        self.offer_history_tip(cx);
-                    }
+                    Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
                     Some(layout::Swipe::Hide) => self.set_folded(true, cx),
                     None => cx.notify(),
                 }
@@ -3107,16 +3162,8 @@ impl Stack {
             return;
         }
         let shown = settings::tips_shown();
-        if let Some(tip) = tips::for_capture(&shown, self.visible_cards().count()) {
+        if let Some(tip) = tips::for_capture(&shown) {
             self.offer_tip(tip, cx);
-        }
-    }
-
-    /// After a swipe close: History can bring the card back, when there is
-    /// one to point at.
-    fn offer_history_tip(&mut self, cx: &mut Context<Self>) {
-        if hooks(cx).latest_capture.is_some() {
-            self.offer_tip(tips::Tip::History, cx);
         }
     }
 }
@@ -3384,13 +3431,13 @@ mod tooltip_text_tests {
 
     #[test]
     fn tooltips_carry_their_shortcut_in_brackets() {
-        let copy = tooltip_text("Copy to clipboard", Key::Copy.chips());
+        let copy = tooltip_text("Copy", Key::Copy.chips());
         if cfg!(target_os = "macos") {
-            assert_eq!(copy, "Copy to clipboard (⌘C)");
+            assert_eq!(copy, "Copy (⌘C)");
         } else {
-            assert_eq!(copy, "Copy to clipboard (Ctrl+C)");
+            assert_eq!(copy, "Copy (Ctrl+C)");
         }
-        assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
+        assert_eq!(tooltip_text("Pin", &[]), "Pin");
     }
 }
 
