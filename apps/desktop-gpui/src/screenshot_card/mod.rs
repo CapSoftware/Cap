@@ -819,7 +819,8 @@ fn pick_latest(
 /// on top of the stack, exactly as a fresh capture would, unless it is
 /// already showing.
 pub fn restore(png: PathBuf, cx: &mut App) {
-    card_for(png, cx);
+    // The card is all Restore wants; which one it is does not matter here.
+    let _ = card_for(png, cx);
 }
 
 /// Recent Captures' Get link for a screenshot: the capture comes up as a
