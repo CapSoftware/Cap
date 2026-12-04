@@ -299,7 +299,8 @@ fun RecordScreen(
     LaunchedEffect(coordinator.pendingOverlayMode) {
         val pending = coordinator.pendingOverlayMode ?: return@LaunchedEffect
         if (overlayFor == null) overlayFor = pending
-        if (overlayFlow == null) overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
+        if (overlayFlow == null)
+            overlayFlow = OverlayPermissionFlow(declined = false, inSettings = true)
         overlayInSettings = true
         overlayReturned = true
     }
