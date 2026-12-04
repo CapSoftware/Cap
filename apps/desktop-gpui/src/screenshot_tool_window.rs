@@ -450,7 +450,7 @@ impl ScreenshotToolWindow {
     /// The same choice onboarding makes: macOS's own prompt while it can still
     /// grant access, otherwise System Settings with the guide (after a denial,
     /// and always from macOS 27.3). The card's poll ticks the row once it lands.
-    fn allow_screen(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn allow_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let permission = OSPermission::ScreenRecording;
         let state = crate::permissions_ui::PermissionsState::initial();
         match state.action(permission) {
@@ -458,6 +458,7 @@ impl ScreenshotToolWindow {
                 crate::permissions::request_permission(permission)
             }
             Some(crate::permissions_ui::RowAction::OpenSettings) => {
+                set_level(window, 0);
                 crate::permissions::open_permission_settings(permission);
                 cx.defer(move |cx| crate::permission_guide::start(permission, cx));
             }
