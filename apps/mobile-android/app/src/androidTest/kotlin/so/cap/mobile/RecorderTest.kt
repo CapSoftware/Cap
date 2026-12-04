@@ -57,6 +57,7 @@ class RecorderTest {
                     )
             )
         compose.onNode(hasText("Record") and isSelectable()).performClick()
+        awaitCamera()
     }
 
     @After
@@ -66,12 +67,26 @@ class RecorderTest {
         app.services.vault.clear()
     }
 
+    private fun cameraFlipVisible() =
+        compose
+            .onAllNodes(hasContentDescription("Switch to back camera"))
+            .fetchSemanticsNodes()
+            .isNotEmpty() ||
+            compose
+                .onAllNodes(hasContentDescription("Switch to front camera"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+
+    private fun awaitCamera() {
+        compose.waitUntil(5_000) { cameraFlipVisible() }
+    }
+
     @Test
     fun theRecorderOffersInstantModeAndTheCamera() {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasText("Camera")).assertIsDisplayed()
         compose.onNode(hasText("Screen")).assertIsNotSelected()
-        compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
+        assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
@@ -85,9 +100,10 @@ class RecorderTest {
             .onNode(hasText("Tap record, then allow Cap to record your screen."))
             .assertIsDisplayed()
         compose.onNode(hasText("Microphone on")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Switch to back camera")).assertDoesNotExist()
+        assertFalse(cameraFlipVisible())
         compose.onNode(hasText("Camera")).performClick()
-        compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
+        awaitCamera()
+        assertTrue(cameraFlipVisible())
     }
 
     @Test

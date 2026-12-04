@@ -556,7 +556,10 @@ class StudioRecordingService : Service() {
                 StudioRecording(
                     duration = duration,
                     screen = StudioTrack(current.size.width, current.size.height),
-                    camera = current.camera?.let { StudioTrack(it.width, it.height) }.takeIf { hasCamera },
+                    camera =
+                        current.camera
+                            ?.let { StudioTrack(it.width, it.height) }
+                            .takeIf { hasCamera },
                     microphone = current.microphone,
                     cameraOffset =
                         if (hasCamera && screenOrigin != null && cameraOrigin != null) {
