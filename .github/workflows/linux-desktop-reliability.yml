@@ -524,6 +524,70 @@ jobs:
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
+  kde-wayland-shots:
+    name: Screenshots on KDE with kernel input
+    needs: build
+    # KWin reads kernel input (uinput) only on its DRM backend, here on vkms,
+    # which is in the hosted runner's extra kernel modules.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
+
+      - name: Display device and kernel input
+        run: |
+          chmod +x "$RUNNER_TEMP/build/cap-gpui"
+          if ! sudo modprobe vkms 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe vkms
+          fi
+          sudo modprobe uinput
+          sudo apt-get install -y -qq python3-evdev
+          mkdir -p "$RUNNER_TEMP/uinput"
+          sudo nohup python3 scripts/linux-desktop-harness/uinput-pointer.py "$RUNNER_TEMP/uinput" 1920 1080 \
+            >"$RUNNER_TEMP/uinput.log" 2>&1 &
+          sleep 3
+          cat "$RUNNER_TEMP/uinput.log"
+
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+
+      - name: Plasma 6 picker features (freeze, magnifier, text, self-timer, pins, copy)
+        env:
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/kde-wayland-shots/result.txt"
+          sudo -E timeout 30m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+            DOCKER_EXTRA="-v /run/udev:/run/udev:ro -v $RUNNER_TEMP/uinput:/uinput" \
+            bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/build/cap-gpui" \
+            "$RUNNER_TEMP/out/kde-wayland-shots" KDE_BACKEND=drm "STEPS=inputcheck freeze magnifier text timer pin copy" \
+            VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select
+          cat "$result"
+          for line in input_click=1 freeze0=pixels-match-frozen timer_fired=yes timer_click_reached_window=yes \
+            timer_capsule_cancel=yes timer_cancel_took_nothing=yes pin_hidden=yes pin_locked_click_through=1 \
+            pin_hidden_unlocked_click_through=2 copy_clipboard=image text_cer=0.0000 qr=link-read \
+            capture_failed=0 panics=0; do
+            grep -qx "$line" "$result"
+          done
+          grep -Eq '^magnifier=loupe=[1-9]' "$result"
+          grep -q '^text_clipboard=copied' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-reliability-kde-wayland-shots
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
   hyprland:
     name: Record on Hyprland
     needs: build
