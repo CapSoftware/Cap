@@ -305,12 +305,9 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 			}
 			const syncJob = async (job: Job, token: string) => {
 				try {
-					let source = await readLoopsProfile(
-						cap,
-						license,
-						job.userId,
-						config.behaviourExperimentAfter,
-					);
+					let source = await readLoopsProfile(cap, license, job.userId, {
+						behaviourAfter: config.behaviourExperimentAfter,
+					});
 					if (identityChanged(job, source)) {
 						await holdRemovedIdentity(api, job.syncedEmail, job.userId);
 						throw new Error("identity_change_held");
@@ -324,12 +321,9 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 							.limit(1);
 						if (!user) throw new Error("user_removed");
 						await provisionStripeCustomer(db(), user);
-						source = await readLoopsProfile(
-							cap,
-							license,
-							job.userId,
-							config.behaviourExperimentAfter,
-						);
+						source = await readLoopsProfile(cap, license, job.userId, {
+							behaviourAfter: config.behaviourExperimentAfter,
+						});
 						if (!source) throw new Error("user_removed");
 					}
 					const { localProfile, jobConfig, hash } = syncFingerprint(
@@ -408,7 +402,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 						cap,
 						license,
 						jobs.map((job) => job.userId),
-						config.behaviourExperimentAfter,
+						{ behaviourAfter: config.behaviourExperimentAfter },
 					).catch((error) => {
 						console.error("Loops batch profile read failed", { error });
 						return null;

@@ -381,18 +381,21 @@ describe.skipIf(!url)("batched Loops source reads", () => {
 	});
 
 	test("teammate reads cover only recent work-email recorders", async () => {
-		const behaviourAfter = new Date("2026-09-30T00:00:00Z");
+		const behaviour = {
+			behaviourAfter: new Date("2026-09-30T00:00:00Z"),
+			now: new Date("2026-10-10T00:00:00Z"),
+		};
 		const requested = ["legacy", "recent", "quiet", "team", "accent"];
 		const batch = await readLoopsProfiles(
 			fixtures,
 			fixtures,
 			requested,
-			behaviourAfter,
+			behaviour,
 		);
 		for (const userId of requested)
 			expect(withoutClock(batch.get(userId) ?? null)).toEqual(
 				withoutClock(
-					await readLoopsProfile(fixtures, fixtures, userId, behaviourAfter),
+					await readLoopsProfile(fixtures, fixtures, userId, behaviour),
 				),
 			);
 		expect(batch.get("recent")?.input).toMatchObject({
@@ -410,13 +413,26 @@ describe.skipIf(!url)("batched Loops source reads", () => {
 		expect(batch.get("quiet")?.input.hasTeammate).toBeNull();
 		expect(batch.get("legacy")?.input.hasTeammate).toBeNull();
 		statements.length = 0;
-		await readLoopsProfiles(fixtures, fixtures, requested, behaviourAfter);
+		await readLoopsProfiles(fixtures, fixtures, requested, behaviour);
 		expect(
 			statements.filter((sql) => sql.includes("o.ownerId IN")),
 		).toHaveLength(1);
-		statements.length = 0;
-		await readLoopsProfiles(fixtures, fixtures, requested);
-		expect(statements.some((sql) => sql.includes("o.ownerId IN"))).toBe(false);
+		for (const options of [
+			{},
+			{ ...behaviour, now: new Date("2026-11-10T00:00:00Z") },
+		]) {
+			statements.length = 0;
+			const later = await readLoopsProfiles(
+				fixtures,
+				fixtures,
+				requested,
+				options,
+			);
+			expect(statements.some((sql) => sql.includes("o.ownerId IN"))).toBe(
+				false,
+			);
+			expect(later.get("team")?.input.hasTeammate).toBeNull();
+		}
 	});
 
 	test("a batch costs one statement per source table", async () => {

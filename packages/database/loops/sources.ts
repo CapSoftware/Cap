@@ -8,7 +8,11 @@ import {
 	latestVideoId,
 	legacyActivationQuery,
 } from "./activation";
-import { activationSignalsAfter, inFreeExperiment } from "./experiment";
+import {
+	activationSignalsAfter,
+	behaviourWindow,
+	inFreeExperiment,
+} from "./experiment";
 import {
 	type CapUser,
 	isoDate,
@@ -89,13 +93,16 @@ const noActivation: Activation = {
 	lastActivationNotificationAt: null,
 };
 
+export type BehaviourReadOptions = { behaviourAfter?: Date; now?: Date };
+
 const needsTeamRead = (
 	record: Pick<RuntimeUser, "email" | "created_at">,
 	activation: Activation | undefined,
-	behaviourAfter: Date | undefined,
+	{ behaviourAfter, now = new Date() }: BehaviourReadOptions,
 ) =>
 	Boolean(activation?.hasVideo) &&
 	inFreeExperiment(isoDate(record.created_at), behaviourAfter) &&
+	now.getTime() - Date.parse(isoDate(record.created_at)) < behaviourWindow &&
 	isWorkEmail(record.email);
 
 function profileSource(
@@ -136,7 +143,7 @@ export async function readLoopsProfile(
 	cap: Connection,
 	licenses: Connection,
 	userId: string,
-	behaviourAfter?: Date,
+	behaviour: BehaviourReadOptions = {},
 ): Promise<LoopsProfileSource | null> {
 	const [record] = await rows<RuntimeUser & UserSignals>(
 		cap,
@@ -160,7 +167,7 @@ export async function readLoopsProfile(
 		"SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'desktop' AS kind FROM commercialLicenses l JOIN user u ON u.id=l.userId WHERE u.email=? UNION ALL SELECT u.email,l.subscriptionActive,l.nextRenewalDate,'selfhosted' AS kind FROM selfHostedLicenses l JOIN user u ON u.id=l.userId WHERE u.email=?",
 		[record.email, record.email],
 	);
-	const hasTeammate = needsTeamRead(record, activation, behaviourAfter)
+	const hasTeammate = needsTeamRead(record, activation, behaviour)
 		? (await rows<{ userId: string }>(cap, batchTeamQuery(1), [record.id]))
 				.length > 0
 		: null;
@@ -192,7 +199,7 @@ export async function readLoopsProfiles(
 	cap: Connection,
 	licenses: Connection,
 	userIds: string[],
-	behaviourAfter?: Date,
+	behaviour: BehaviourReadOptions = {},
 ): Promise<Map<string, LoopsProfileSource>> {
 	const profiles = new Map<string, LoopsProfileSource>();
 	if (!userIds.length) return profiles;
@@ -250,11 +257,7 @@ export async function readLoopsProfiles(
 	);
 	const teamCandidates = records
 		.filter((record) =>
-			needsTeamRead(
-				record,
-				activationByUser.get(idKey(record.id)),
-				behaviourAfter,
-			),
+			needsTeamRead(record, activationByUser.get(idKey(record.id)), behaviour),
 		)
 		.map((record) => record.id);
 	const withTeammates = new Set(
