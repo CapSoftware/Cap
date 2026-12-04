@@ -119,7 +119,7 @@ beforeEach(() => {
 });
 
 describe("share video player dispatch", () => {
-	it("keeps MP4 sources without an HLS ladder on the progressive player", async () => {
+	it("keeps MP4 sources on the progressive player", async () => {
 		const html = await render(props());
 
 		expect(html).toContain('data-player="mp4"');
@@ -128,46 +128,12 @@ describe("share video player dispatch", () => {
 		expect(playerCalls.hls).toHaveLength(0);
 	});
 
-	it.each(["desktopMP4", "webMP4"] as const)(
-		"routes %s sources with an HLS master key to the ladder player",
-		async (type) => {
-			const html = await render(
-				props({
-					source: {
-						type,
-						hlsMasterKey: "owner/video/hls/master.m3u8",
-					} as ShareVideoProps["data"]["source"],
-				}),
-			);
-
-			expect(html).toContain('data-player="hls"');
-			expect(playerCalls.cap).toHaveLength(0);
-			expect(playerCalls.hls).toHaveLength(1);
-			expect(playerCalls.hls[0]).toContain("videoType=ladder-master");
-		},
-	);
-
-	it("uses a ladder master for other source types that carry one", async () => {
-		await render(
-			props({
-				source: {
-					type: "MediaConvert",
-					hlsMasterKey: "owner/video/hls/master.m3u8",
-				} as ShareVideoProps["data"]["source"],
-			}),
-		);
-
-		expect(playerCalls.cap).toHaveLength(0);
-		expect(playerCalls.hls).toHaveLength(1);
-		expect(playerCalls.hls[0]).toContain("videoType=ladder-master");
-	});
-
-	it("ignores an empty HLS master key", async () => {
+	it("does not route MP4 sources with an HLS master key to a ladder playlist", async () => {
 		const html = await render(
 			props({
 				source: {
 					type: "desktopMP4",
-					hlsMasterKey: "",
+					hlsMasterKey: "owner/video/hls/master.m3u8",
 				} as ShareVideoProps["data"]["source"],
 			}),
 		);
