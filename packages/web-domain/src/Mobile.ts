@@ -596,6 +596,7 @@ export const MobileOrganizationSettings = Schema.Struct({
 	canManage: Schema.Boolean,
 	iconUrl: Schema.NullOr(Schema.String),
 	allowedEmailDomain: Schema.NullOr(Schema.String),
+	allowPublicLinkOverride: Schema.Boolean,
 	customDomain: Schema.NullOr(Schema.String),
 	domainVerified: Schema.Boolean,
 });
