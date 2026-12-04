@@ -41,7 +41,8 @@ newest_png() { ls -td "$PROFILE/appdata/screenshots/"*.cap 2>/dev/null | head -1
 
 for m in $MODES; do
   case "$V:$m" in base:prev|base:aio|base:text|base:timer) continue;; esac
-  app_start "$V" "reliab-$V-$m" "$SCEN" "screenshotCapture.selfTimerSeconds=3"
+  AIO_STORE=; [ "$m" = aio ] && AIO_STORE="gpui_all_in_one.rememberLastSelection=false"
+  app_start "$V" "reliab-$V-$m" "$SCEN" "screenshotCapture.selfTimerSeconds=3" ${AIO_STORE:+"$AIO_STORE"}
   PX=$(( DW / 2 )); PY0=$(( DH / 2 )); [ "$m" = prev ] && { hotkey 1; sleep 0.8; drag $PX $PY0 $((PX + 300)) $((PY0 + 200)); sleep 2; }
   sample "$m" 0
   for n in $(seq 1 "$N"); do

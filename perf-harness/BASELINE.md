@@ -104,3 +104,20 @@ quick user would. Likely the HUD captures a selection that is not the one just d
 1,000/1,000 correct, and during Text mode the independent probe (`screencapture`, no Cap involved)
 saw the whole display white, menu bar and Dock included, while Cap's own windows were only the
 transient picker and the main window. Text results in this job are therefore void; Text needs a box.
+
+## Re-measure on 0e824be59b vs base 9916629ba6 (runs 47131034270 e2e, 47137046976 macOS)
+
+| # | Item | 030cedf545 | 0e824be59b | base | verdict |
+|---|---|---|---|---|---|
+| 1a | Area picker with a card up | 300 ms | 112 ms (freeze grab 26 ms) | 75 ms | FIXED (card wait); +32 ms picker delta remains with or without cards |
+| 1b | Fullscreen with a card up, release -> file | 231 ms | 219 ms | 52 ms | STILL REGRESSED |
+| 1c | Fullscreen with a card up, release -> clipboard | 321 ms | 365 ms | 64 ms | STILL REGRESSED |
+| 2 | Fullscreen captures cards mid-fade | 424/1000 | 426/1000 | 0/1000 | STILL REGRESSED |
+| 3 | Memory peak (Area / Full / Prev / AIO) | 1259 / 1562 / 1679 / 993 MB | 698 / 1385 / 1471 / 763 MB | 185 / 132 MB | STILL REGRESSED |
+| 3b | Previous Area growth | +150 MB/100 | +270 MB/100 over the first 500 (123 -> 1470 MB), then flat | n/a | STILL REGRESSED |
+| 4 | All-In-One wrong/stale rect | 421/1000 | 387/1000 (165 share an identical stale rect) + 3 no file | n/a | STILL REGRESSED |
+| 5 | Area release -> clipboard | +40 ms | +28 ms (238 vs 210) | 210 ms | STILL REGRESSED |
+| 6 | Area drag that captures nothing | 1/1000 | 1/1000 (picker froze, no "taking a screenshot") | 0/1000 | STILL REGRESSED |
+| 7 | Linux Area/Prev off-by-one | 401x301 | 401x301 | Windows 400x300 / 396x300 | STILL REGRESSED |
+| new | Editor on screen after capture | 41 ms | 341 ms (window opened +11 ms in the log, on screen +350) | 40 ms | NEW |
+| new | Idle CPU with 3 pins | 0.77% | 1.61% | n/a | NEW |

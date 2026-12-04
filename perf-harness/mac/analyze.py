@@ -157,7 +157,8 @@ def speed(work):
         app, win, clip = cache[tag]
         evs = [(t, lab) for t, lab in ev if t0 <= t < t_end]
         trig = next((t for t, lab in evs if lab.startswith("key ") and " hk" in lab), None)
-        rel = next((t for t, lab in evs if lab.endswith("release") or "release (down)" in lab), None)
+        rels = [t for t, lab in evs if lab.endswith("release") or "release (down)" in lab]
+        rel = (rels[-1] if mode == "aio" else rels[0]) if rels else None
         conf = next((t for t, lab in evs if "confirm" in lab), None)
         save_key = next((t for t, lab in evs if lab.endswith("save_key")), None)
         a = {k: first(app, k, t0, t_end) for k, _ in APP_EVENTS}
