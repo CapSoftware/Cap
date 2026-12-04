@@ -654,7 +654,7 @@ trait ShareOps {
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
     /// Before an upload into the saved record `id`: see
     /// [`crate::recordings_overlay::distrust_share_link`].
-    fn distrust(&self, bundle: &Path, id: &str);
+    fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String>;
 }
 
 struct AppShare(gpui::AsyncApp);
@@ -689,8 +689,8 @@ impl ShareOps for AppShare {
         crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
     }
 
-    fn distrust(&self, bundle: &Path, id: &str) {
-        crate::recordings_overlay::distrust_share_link(bundle, id);
+    fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
+        crate::recordings_overlay::distrust_share_link(bundle, id)
     }
 }
 
@@ -740,8 +740,8 @@ async fn share_turn(
         }
         let video_id = source.saved_id.or(record.take());
         if let Some(id) = &video_id {
-            ops.distrust(bundle, id);
             *slot.pending() = Some(id.clone());
+            ops.distrust(bundle, id)?;
         }
         let (id, link) = match ops.upload(source.image, video_id).await? {
             ScreenshotUpload::Uploaded { id, link } => (id, link),
@@ -3921,6 +3921,8 @@ mod share_turn_tests {
         release: tokio::sync::Notify,
         /// The upload (1-based) that fails, as a dropped connection would.
         fail: Mutex<Option<usize>>,
+        /// Marking the saved record fails, as a read-only metadata file would.
+        distrust_fails: Mutex<bool>,
     }
 
     impl FakeShare {
@@ -3930,6 +3932,7 @@ mod share_turn_tests {
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
                 fail: Mutex::new(None),
+                distrust_fails: Mutex::new(false),
             }
         }
     }
@@ -3972,8 +3975,11 @@ mod share_turn_tests {
             crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
         }
 
-        fn distrust(&self, bundle: &Path, id: &str) {
-            crate::recordings_overlay::distrust_share_link(bundle, id);
+        fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
+            if *self.distrust_fails.lock().unwrap() {
+                return Err("read-only".into());
+            }
+            crate::recordings_overlay::distrust_share_link(bundle, id)
         }
     }
 
@@ -4175,6 +4181,31 @@ mod share_turn_tests {
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&a));
         assert_eq!(*slot.pending(), None);
         assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+    }
+
+    /// The saved record cannot be marked untrusted: nothing is uploaded into
+    /// it, so the image behind its trusted link never changes.
+    #[tokio::test]
+    async fn an_unmarkable_record_is_never_uploaded_into() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 180);
+        let ops = FakeShare::new();
+        *ops.distrust_fails.lock().unwrap() = true;
+        let slot = UploadSlot::new();
+
+        let result = share_turn(&slot, bundle, &b, &ops).await;
+
+        assert!(result.is_err(), "{result:?}");
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        assert_eq!(slot.pending().as_deref(), Some("saved"));
     }
 
     /// An upload goes stale (the edit changed) and a newer request takes
