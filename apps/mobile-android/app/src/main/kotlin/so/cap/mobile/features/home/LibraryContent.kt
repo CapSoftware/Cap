@@ -138,36 +138,40 @@ fun LibraryContent(
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            when {
-                showsDesignedEmpty -> {
-                    LibraryEmptyState(Modifier.fillMaxSize())
-                }
-                loadedEmpty -> {
-                    Box(Modifier.fillMaxSize(), Alignment.Center) {
-                        EmptyState(
-                            icon = R.drawable.ic_video_library,
-                            title = stringResource(R.string.home_folder_empty_title),
-                            modifier = Modifier.padding(horizontal = CapTheme.pageMargin),
-                            description = stringResource(R.string.home_empty_space),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("library"),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                uploads.visibleJob?.let { job ->
+                    item(key = "upload", contentType = "upload") {
+                        UploadBanner(
+                            job = job,
+                            uploads = uploads,
+                            session = session,
+                            modifier = Modifier.padding(horizontal = CapTheme.spacing),
                         )
                     }
                 }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().testTag("library"),
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                    ) {
-                        uploads.visibleJob?.let { job ->
-                            item(key = "upload", contentType = "upload") {
-                                UploadBanner(
-                                    job = job,
-                                    uploads = uploads,
-                                    session = session,
-                                    modifier = Modifier.padding(horizontal = CapTheme.spacing),
+                when {
+                    showsDesignedEmpty -> {
+                        item(key = "designed-empty", contentType = "empty") {
+                            LibraryEmptyState(Modifier.fillParentMaxSize())
+                        }
+                    }
+                    loadedEmpty -> {
+                        item(key = "empty", contentType = "empty") {
+                            Box(Modifier.fillParentMaxSize(), Alignment.Center) {
+                                EmptyState(
+                                    icon = R.drawable.ic_video_library,
+                                    title = stringResource(R.string.home_folder_empty_title),
+                                    modifier = Modifier.padding(horizontal = CapTheme.pageMargin),
+                                    description = stringResource(R.string.home_empty_space),
                                 )
                             }
                         }
+                    }
+                    else -> {
                         if (library.showingOfflineCache) {
                             item(key = "offline", contentType = "offline") {
                                 Text(
