@@ -11,7 +11,7 @@ import org.w3c.dom.Element
 class LauncherIconTest {
     @Test
     fun foregroundMatchesTheOfficialArtworkAtTheDesignSize() {
-        val paths = resourcePaths("drawable/ic_launcher_foreground.xml")
+        val paths = resourcePaths(foregroundIcon)
 
         assertEquals(
             listOf("#4785FF", "#ADC9FF", "#FFFFFF"),
@@ -25,7 +25,7 @@ class LauncherIconTest {
 
     @Test
     fun monochromeKeepsTheTwoInkBandsOfTheOfficialArtwork() {
-        val paths = resourcePaths("drawable/ic_launcher_monochrome.xml")
+        val paths = resourcePaths(monochromeIcon)
 
         assertEquals(listOf("#000000", "#000000"), paths.map { it.androidAttribute("fillColor") })
         assertEquals("evenOdd", paths[0].androidAttribute("fillType"))
@@ -33,6 +33,18 @@ class LauncherIconTest {
             listOf(outerCircle + middleCircle, innerCircle),
             paths.map { it.androidAttribute("pathData") },
         )
+    }
+
+    @Test
+    fun launcherVectorsUseTheDesignViewportInsideTheAdaptiveIconCanvas() {
+        for (path in listOf(foregroundIcon, monochromeIcon)) {
+            val vector = resource(path).documentElement
+
+            assertEquals("108dp", vector.androidAttribute("width"))
+            assertEquals("108dp", vector.androidAttribute("height"))
+            assertEquals("104", vector.androidAttribute("viewportWidth"))
+            assertEquals("104", vector.androidAttribute("viewportHeight"))
+        }
     }
 
     @Test
@@ -92,6 +104,8 @@ class LauncherIconTest {
         (this as Element).getAttributeNS("http://schemas.android.com/apk/res/android", name)
 
     private companion object {
+        const val foregroundIcon = "drawable/ic_launcher_foreground.xml"
+        const val monochromeIcon = "drawable/ic_launcher_monochrome.xml"
         const val outerCircle =
             "M19.03030303,52a32.96969697,32.96969697 0 1,0 65.93939394,0a32.96969697,32.96969697 0 1,0 -65.93939394,0z"
         const val middleCircle =
