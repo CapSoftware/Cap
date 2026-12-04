@@ -16,6 +16,9 @@
     <string name="cap_action_make_private">Make private</string>
     <string name="cap_action_make_public">Make public</string>
     <string name="cap_action_share">Share</string>
+    <string name="cap_kind_instant">Instant</string>
+    <string name="cap_kind_screenshot">Screenshot</string>
+    <string name="player_duration_of">of %1$s</string>
     <string name="cap_actions_action">show actions</string>
     <string name="cap_delete_confirm">Delete Cap</string>
     <string name="cap_delete_message">“%1$s” will be permanently deleted for everyone, including its link, comments and analytics.</string>
@@ -30,7 +33,6 @@
     <string name="cap_open_in_browser">Open in browser</string>
     <string name="cap_over_share_limit">This Cap is over its free plan limit.</string>
     <string name="cap_over_share_limit_owner">This Cap is over your plan\'s monthly share limit.</string>
-    <string name="cap_owner_fallback">Cap user</string>
     <string name="cap_password_label">Password</string>
     <string name="cap_password_message">Enter the password the owner shared with you to watch it.</string>
     <string name="cap_password_title">This Cap is password protected</string>
@@ -65,17 +67,13 @@
         <item quantity="one">Show %1$d more reply</item>
         <item quantity="other">Show %1$d more replies</item>
     </plurals>
-    <plurals name="comments_count">
-        <item quantity="one">%1$s comment</item>
-        <item quantity="other">%1$s comments</item>
-    </plurals>
     <string name="comments_empty_message">Comments are pinned to the moment you\'re watching, so everyone can jump straight to it.</string>
     <string name="comments_empty_title">Be the first to comment</string>
     <string name="comments_order_newest">Newest first</string>
     <string name="comments_order_oldest">Oldest first</string>
     <string name="comments_order_video">Video order</string>
     <string name="comments_sort_label">Sort comments, %1$s</string>
-    <string name="composer_add">Add a comment…</string>
+    <string name="composer_comment_at">Comment at %1$s</string>
     <string name="composer_cancel_reply">Cancel reply</string>
     <string name="composer_not_pinned">Not pinned to a time</string>
     <string name="composer_pin_to">Pin to %1$s</string>
@@ -83,7 +81,6 @@
     <string name="composer_reply">Reply to %1$s…</string>
     <string name="composer_reply_fallback">comment</string>
     <string name="composer_replying_to">Replying to %1$s</string>
-    <string name="composer_respond">Respond to %1$s…</string>
     <string name="composer_send">Send comment</string>
     <string name="composer_send_reply">Send reply</string>
     <string name="composer_unpin">Don\'t pin to a time</string>
