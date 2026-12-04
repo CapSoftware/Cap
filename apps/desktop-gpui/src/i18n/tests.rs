@@ -537,7 +537,7 @@ fn english_matches_the_literals_it_replaced() {
             tr::capture_output::wallpaper_description(),
             "Covers desktop icons and sits behind window screenshots.".into(),
         ),
-        (tr::capture_output::wallpaper_link(), "wallpaper settings".into()),
+        (tr::capture_output::wallpaper_link(), "wallpaper".into()),
         (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
         (
             tr::capture_output::window_description(),
