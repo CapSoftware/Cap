@@ -477,6 +477,16 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
     .detach();
 }
 
+/// The fingerprint a link made from an edit is saved with: the edited image's
+/// own bytes, so a link is reused only while it carries exactly that image.
+fn edit_fingerprint(edited: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(edited).ok()?;
+    let digest = sha2::Sha256::digest(&bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(format!("edited-png-sha256:{hex}"))
+}
+
 /// What Get link hands out for a capture: the image it shows (the last
 /// Done edit, else `shown`), and the saved link only when that link was made
 /// from this same image. An edit Done after the link was made is uploaded
@@ -487,8 +497,8 @@ struct ShareSource {
     link: Option<String>,
     /// The saved record to upload into (its link stays the same).
     video_id: Option<String>,
-    /// The edit's fingerprint, saved with the link: the screenshot editor's
-    /// own, so either side knows when the link is current.
+    /// The edited image's fingerprint, saved with the link, so a later Get
+    /// link knows whether the link still shows the current edit.
     content_hash: Option<String>,
 }
 
@@ -504,9 +514,7 @@ fn share_source(bundle: &Path, shown: &Path) -> ShareSource {
             content_hash: None,
         };
     };
-    let content_hash = cap_project::ProjectConfiguration::load(bundle)
-        .ok()
-        .and_then(|config| crate::screenshot_export::content_hash(&config).ok());
+    let content_hash = edit_fingerprint(&edited);
     match sharing {
         Some(sharing) if content_hash.is_some() && sharing.content_hash == content_hash => {
             ShareSource {
@@ -3672,22 +3680,32 @@ mod editor_done_tests {
         // Edited after the link was made: the edit is uploaded into the same
         // record, and the old link is not handed out.
         let edited_png = crate::screenshot_canvas::output::edited_path(bundle);
-        image::RgbaImage::new(4, 4).save(&edited_png).unwrap();
-        let hash = crate::screenshot_export::content_hash(
-            &cap_project::ProjectConfiguration::load(bundle).unwrap(),
-        )
-        .unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+            .save(&edited_png)
+            .unwrap();
+        let first = edit_fingerprint(&edited_png).unwrap();
         let source = share_source(bundle, &original);
         assert_eq!(source.image, edited_png);
         assert_eq!(source.link, None);
         assert_eq!(source.video_id.as_deref(), Some("shot1"));
-        assert_eq!(source.content_hash.as_deref(), Some(hash.as_str()));
+        assert_eq!(source.content_hash.as_deref(), Some(first.as_str()));
 
         // A link made from this edit is the current one.
-        save_link(bundle, Some(hash));
+        save_link(bundle, Some(first.clone()));
         let source = share_source(bundle, &original);
         assert_eq!(source.image, edited_png);
         assert_eq!(source.link.as_deref(), Some("https://cap.link/shot1"));
+
+        // A later Done writes another image: the link made from the first edit
+        // is not handed out again, however the project config changed.
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]))
+            .save(&edited_png)
+            .unwrap();
+        cap_project::ProjectConfiguration::default().write(bundle).unwrap();
+        let source = share_source(bundle, &original);
+        assert_eq!(source.link, None);
+        assert_eq!(source.video_id.as_deref(), Some("shot1"));
+        assert_ne!(source.content_hash.as_deref(), Some(first.as_str()));
     }
 }
 
