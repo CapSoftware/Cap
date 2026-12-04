@@ -54,7 +54,7 @@ fn drag_channel() -> &'static (flume::Sender<DragEnded>, flume::Receiver<DragEnd
     CHANNEL.get_or_init(flume::unbounded)
 }
 
-/// Close All Overlays' question. `None` when cancelled, otherwise whether
+/// Close All Cards' question. `None` when cancelled, otherwise whether
 /// "Don't ask for confirmation" was ticked (macOS has the box; elsewhere the
 /// system dialog has none). Runs its own event loop: call it with no gpui
 /// borrow held.

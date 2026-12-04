@@ -171,8 +171,8 @@ impl Card {
     }
 }
 
-/// A control's tooltip with its shortcut in brackets, as the reference
-/// writes it: "Copy to clipboard (⌘C)", or "(Ctrl+C)" off macOS.
+/// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
+/// "(Ctrl+C)" off macOS.
 fn tooltip_text(label: &str, chips: &[&str]) -> String {
     if chips.is_empty() {
         return label.to_string();
@@ -473,7 +473,7 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 /// register: everything a slot needs, unbound by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayAction {
-    /// Hide/Show Overlays.
+    /// Show or hide cards.
     Toggle,
     SaveAll,
     CloseAll,
@@ -540,7 +540,7 @@ impl OverlayAction {
     }
 }
 
-/// Hide/Show Overlays: folds the stack into its tab, or brings it back.
+/// Show or hide cards: folds the stack into its tab, or brings it back.
 pub fn toggle_overlays(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
@@ -564,7 +564,7 @@ pub fn has_overlays(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| model.read(cx).visible_cards().next().is_some())
 }
 
-/// Save All Overlays: every card's capture to the export location. The
+/// Save All Cards: every card's capture to the export location. The
 /// cards stay.
 pub fn save_all(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
@@ -583,7 +583,7 @@ pub fn save_all(cx: &mut App) {
     });
 }
 
-/// Close All Overlays: asks first ("Don't ask for confirmation" remembers),
+/// Close All Cards: asks first ("Don't ask for confirmation" remembers),
 /// then every card closes. Nothing is saved.
 pub fn close_all(cx: &mut App) {
     if !has_overlays(cx) {
@@ -3333,12 +3333,12 @@ mod tooltip_text_tests {
 
     #[test]
     fn tooltips_carry_their_shortcut_in_brackets() {
-        let copy = tooltip_text("Copy to clipboard", Key::Copy.chips());
+        let copy = tooltip_text("Copy", Key::Copy.chips());
         if cfg!(target_os = "macos") {
-            assert_eq!(copy, "Copy to clipboard (⌘C)");
+            assert_eq!(copy, "Copy (⌘C)");
         } else {
-            assert_eq!(copy, "Copy to clipboard (Ctrl+C)");
+            assert_eq!(copy, "Copy (Ctrl+C)");
         }
-        assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
+        assert_eq!(tooltip_text("Pin", &[]), "Pin");
     }
 }

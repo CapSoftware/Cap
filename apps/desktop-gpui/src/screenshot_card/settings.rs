@@ -37,7 +37,7 @@ const LEGACY_EXPORT_LOCATION: &str = "exportLocation";
 /// Save writes to. Absent means the Desktop.
 const OUTPUT_SECTION: &str = "screenshot_output";
 const OUTPUT_EXPORT_PATH: &str = "exportPath";
-/// Close All Overlays' "Don't ask for confirmation".
+/// Close All Cards' "Don't ask again".
 const SKIP_CLOSE_ALL_CONFIRM: &str = "skipCloseAllConfirm";
 /// The first-use tips already shown, by key.
 const TIPS_SHOWN: &str = "tipsShown";
