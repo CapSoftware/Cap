@@ -557,27 +557,24 @@ fn vision_reads_rendered_text_from_an_image_file() {
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
-        (t::capture_text(), "Capture Text (OCR)"),
-        (t::overlay_pill(), "OCR"),
-        (t::link::title(), "Do you want to open this link?"),
-        (t::link::open(), "Open Link in Browser"),
-        (t::link::copy(), "Copy to Clipboard"),
+        (t::capture_text(), "Copy Text from Screen"),
+        (t::overlay_pill(), "Text"),
+        (t::link::title(), "Found a link"),
+        (t::link::open(), "Open"),
+        (t::link::copy(), "Copy"),
         (t::link::never(), "Never open links"),
-        (t::toast::failed(), "Couldn't read the text"),
+        (t::toast::failed(), "No text found there"),
         (
             t::toast::initializing(),
-            "Initializing text recognition. This may take up to a minute…",
+            "Getting text recognition ready. This happens after an install or macOS update.",
         ),
-        (t::settings::title(), "Text recognition"),
+        (t::settings::title(), "Text from screen"),
         (
             t::settings::description(),
             "How Capture Text reads a selection. Recognition runs on this device.",
         ),
         (t::settings::language(), "Language"),
-        (
-            t::settings::automatic_language(),
-            "Automatically detect language",
-        ),
+        (t::settings::automatic_language(), "Detect language"),
         (t::settings::keep_line_breaks(), "Keep line breaks"),
         (
             t::settings::keep_line_breaks_description(),
@@ -588,14 +585,11 @@ fn english_strings_read_as_written() {
             t::settings::detect_links_description(),
             "When the text is a single link, copy it as a link.",
         ),
-        (t::shortcuts::capture_text(), "Capture text"),
-        (
-            t::shortcuts::with_line_breaks(),
-            "Capture text with line breaks",
-        ),
+        (t::shortcuts::capture_text(), "Copy text from screen"),
+        (t::shortcuts::with_line_breaks(), "Copy text, keep lines"),
         (
             t::shortcuts::without_line_breaks(),
-            "Capture text without line breaks",
+            "Copy text as paragraphs",
         ),
         (
             t::shortcuts::capture_text_effect(),

@@ -4666,36 +4666,36 @@ set_up = "设置"
 shortcuts = "键盘快捷键"
 
 [text_capture]
-capture_text = "提取文字 (OCR)"
-overlay_pill = "OCR"
+capture_text = "复制屏幕文字"
+overlay_pill = "文字"
 
 [text_capture.link]
-copy = "复制到剪贴板"
+copy = "复制"
 never = "永不打开链接"
-open = "在浏览器中打开链接"
-title = "要打开此链接吗？"
+open = "打开"
+title = "找到一个链接"
 
 [text_capture.settings]
-automatic_language = "自动检测语言"
+automatic_language = "检测语言"
 description = "“提取文字”读取所选区域的方式。识别在此设备上完成。"
 detect_links = "检测链接"
 detect_links_description = "当文字只是一个链接时，以链接形式复制。"
 keep_line_breaks = "保留换行"
 keep_line_breaks_description = "按原样复制每一行。关闭后，各行会合并为段落。"
 language = "语言"
-title = "文字识别"
+title = "屏幕文字"
 
 [text_capture.shortcuts]
-capture_text = "提取文字"
+capture_text = "复制屏幕文字"
 capture_text_effect = "复制区域中的文字"
 capture_text_sentence = "复制区域中的文字。"
-with_line_breaks = "提取文字（保留换行）"
+with_line_breaks = "复制文字，保留换行"
 with_line_breaks_effect = "复制区域中的文字并保留换行"
 with_line_breaks_sentence = "复制区域中的文字并保留换行。"
-without_line_breaks = "提取文字（不保留换行）"
+without_line_breaks = "按段落复制文字"
 without_line_breaks_effect = "将区域中的文字合并为段落后复制"
 without_line_breaks_sentence = "将区域中的文字合并为段落后复制。"
 
 [text_capture.toast]
-failed = "无法读取文字"
-initializing = "正在准备文字识别。这可能需要最多一分钟…"
+failed = "那里没有找到文字"
+initializing = "正在准备文字识别。这会在安装或 macOS 更新后进行。"

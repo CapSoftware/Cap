@@ -4666,36 +4666,36 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [text_capture]
-capture_text = "टेक्स्ट कैप्चर करें (OCR)"
-overlay_pill = "OCR"
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
+overlay_pill = "टेक्स्ट"
 
 [text_capture.link]
-copy = "क्लिपबोर्ड पर कॉपी करें"
+copy = "कॉपी करें"
 never = "लिंक कभी न खोलें"
-open = "ब्राउज़र में लिंक खोलें"
-title = "क्या आप यह लिंक खोलना चाहते हैं?"
+open = "खोलें"
+title = "एक लिंक मिला"
 
 [text_capture.settings]
-automatic_language = "भाषा अपने आप पहचानें"
+automatic_language = "भाषा पहचानें"
 description = "टेक्स्ट कैप्चर करें किसी चुने हुए हिस्से को कैसे पढ़ता है। पहचान इसी डिवाइस पर होती है।"
 detect_links = "लिंक पहचानें"
 detect_links_description = "जब टेक्स्ट सिर्फ़ एक लिंक हो, तो उसे लिंक के रूप में कॉपी करें।"
 keep_line_breaks = "लाइन ब्रेक रखें"
 keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
 language = "भाषा"
-title = "टेक्स्ट पहचान"
+title = "स्क्रीन से टेक्स्ट"
 
 [text_capture.shortcuts]
-capture_text = "टेक्स्ट कैप्चर करें"
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
 capture_text_effect = "किसी क्षेत्र का टेक्स्ट कॉपी करें"
 capture_text_sentence = "किसी क्षेत्र का टेक्स्ट कॉपी करें।"
-with_line_breaks = "लाइन ब्रेक के साथ टेक्स्ट कैप्चर करें"
+with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
 with_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें"
 with_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें।"
-without_line_breaks = "लाइन ब्रेक के बिना टेक्स्ट कैप्चर करें"
+without_line_breaks = "टेक्स्ट को अनुच्छेदों में कॉपी करें"
 without_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें"
 without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
 
 [text_capture.toast]
-failed = "टेक्स्ट पढ़ा नहीं जा सका"
-initializing = "टेक्स्ट पहचान तैयार हो रही है। इसमें एक मिनट तक लग सकता है…"
+failed = "वहाँ कोई टेक्स्ट नहीं मिला"
+initializing = "टेक्स्ट पहचान तैयार हो रही है। यह इंस्टॉल या macOS अपडेट के बाद होता है।"

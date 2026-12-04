@@ -4666,36 +4666,36 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [text_capture]
-capture_text = "テキストを取り込む (OCR)"
-overlay_pill = "OCR"
+capture_text = "画面のテキストをコピー"
+overlay_pill = "テキスト"
 
 [text_capture.link]
-copy = "クリップボードにコピー"
+copy = "コピー"
 never = "リンクを開かない"
-open = "ブラウザでリンクを開く"
-title = "このリンクを開きますか？"
+open = "開く"
+title = "リンクが見つかりました"
 
 [text_capture.settings]
-automatic_language = "言語を自動で検出"
+automatic_language = "言語を検出"
 description = "「テキストを取り込む」で選択範囲を読み取る方法です。認識はこのデバイス上で行われます。"
 detect_links = "リンクを検出"
 detect_links_description = "テキストが1つのリンクだけの場合、リンクとしてコピーします。"
 keep_line_breaks = "改行を保持"
 keep_line_breaks_description = "各行を表示どおりにコピーします。オフにすると、行が段落にまとめられます。"
 language = "言語"
-title = "テキスト認識"
+title = "画面のテキスト"
 
 [text_capture.shortcuts]
-capture_text = "テキストを取り込む"
+capture_text = "画面のテキストをコピー"
 capture_text_effect = "範囲内のテキストをコピーします"
 capture_text_sentence = "範囲内のテキストをコピーします。"
-with_line_breaks = "改行ありでテキストを取り込む"
+with_line_breaks = "テキストをコピー (改行を保持)"
 with_line_breaks_effect = "範囲内のテキストを改行を保ったままコピーします"
 with_line_breaks_sentence = "範囲内のテキストを改行を保ったままコピーします。"
-without_line_breaks = "改行なしでテキストを取り込む"
+without_line_breaks = "テキストを段落としてコピー"
 without_line_breaks_effect = "範囲内のテキストを段落ごとにつなげてコピーします"
 without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
 
 [text_capture.toast]
-failed = "テキストを読み取れませんでした"
-initializing = "テキスト認識を準備しています。最大1分ほどかかる場合があります…"
+failed = "そこにテキストは見つかりませんでした"
+initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"

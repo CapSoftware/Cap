@@ -2508,7 +2508,7 @@ mod tests {
             "Take a Screenshot",
         ]);
         if crate::text_capture::SUPPORTED {
-            expected.push("Capture Text (OCR)");
+            expected.push("Copy Text from Screen");
         }
         expected.extend([
             "-",
