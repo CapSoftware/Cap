@@ -5,6 +5,9 @@
         <activity
             android:name=".GalleryActivity"
             android:exported="true" />
+        <activity
+            android:name=".DesignSystemTestActivity"
+            android:exported="true" />
     </application>
 
 </manifest>
