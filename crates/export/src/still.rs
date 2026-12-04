@@ -59,7 +59,9 @@ impl ExporterBase {
             fps,
             resolution_base,
             &self.recordings,
-            Some(FrameWindows::new(vec![frame_number..frame_number + 1])),
+            Some(FrameWindows::new(
+                std::iter::once(frame_number..frame_number + 1).collect(),
+            )),
             true,
         );
         let receive = async {
@@ -73,8 +75,7 @@ impl ExporterBase {
         };
         let (rendered, still) = tokio::join!(render, receive);
         rendered?;
-        let frame =
-            still.ok_or_else(|| ExportError::Other("No frame at that time".to_string()))?;
+        let frame = still.ok_or_else(|| ExportError::Other("No frame at that time".to_string()))?;
         rgba_image(&frame)
     }
 }

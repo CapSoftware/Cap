@@ -331,16 +331,27 @@ mod tests {
 
     #[test]
     fn each_action_has_its_own_shortcut_and_plain_keys_do_nothing() {
-        let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
         for action in Action::available() {
             let combo = format!("{primary}-shift-{}", action.key());
-            assert_eq!(Action::for_keystroke(&keystroke(&combo)), Some(action), "{combo}");
+            assert_eq!(
+                Action::for_keystroke(&keystroke(&combo)),
+                Some(action),
+                "{combo}"
+            );
         }
         for text in ["c", "shift-c", "alt-shift-c", "e", "p", "t"] {
             assert_eq!(Action::for_keystroke(&keystroke(text)), None, "{text}");
         }
         // Copy and cut keep their own meaning without Shift.
-        assert_eq!(Action::for_keystroke(&keystroke(&format!("{primary}-c"))), None);
+        assert_eq!(
+            Action::for_keystroke(&keystroke(&format!("{primary}-c"))),
+            None
+        );
         assert_eq!(
             Action::for_keystroke(&keystroke(&format!("{primary}-alt-shift-c"))),
             None
