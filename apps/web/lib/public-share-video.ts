@@ -57,7 +57,9 @@ export const isPublicShareVideoCandidateEligible = (
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
 		video.linkOpenToAnyone) &&
-	!video.hasActiveUpload &&
+	// Web screenshot uploads never move their upload row past "uploading", and
+	// the share page already ignores that row for screenshots.
+	(!video.hasActiveUpload || video.isScreenshot) &&
 	(video.sourceType !== "MediaConvert" ||
 		video.jobStatus === "COMPLETE" ||
 		video.skipProcessing === true);

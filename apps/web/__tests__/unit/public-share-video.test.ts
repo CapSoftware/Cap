@@ -54,13 +54,20 @@ describe("public share video eligibility", () => {
 		{ hasPassword: true },
 		{ hasInheritedPassword: true },
 		{ allowedEmailDomain: "@cap.so" },
-		{ hasActiveUpload: true },
 	])("keeps a screenshot behind %j", (override) => {
 		expect(
 			isPublicShareVideoCandidateEligible(
 				candidate({ isScreenshot: true, ...override }),
 			),
 		).toBe(false);
+	});
+
+	it("accepts a screenshot whose web upload row was never completed", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ isScreenshot: true, hasActiveUpload: true }),
+			),
+		).toBe(true);
 	});
 
 	it("accepts a restricted organization's recording once its link is opened to anyone", () => {
