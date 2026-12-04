@@ -57,6 +57,7 @@ pub mod linux_gpu;
 mod managed_segment;
 mod mask;
 pub mod notch_shape;
+mod nv12_preview;
 mod overlay_layers;
 mod project_recordings;
 mod readiness;
@@ -9477,6 +9478,11 @@ impl RendererLayers {
                         shared_yuv_pipelines.clone(),
                         shared_composite_pipeline.clone(),
                         prefer_cpu_conversion,
+                        matches!(
+                            composite_pipelines,
+                            CompositePipelines::Editor(adapter)
+                                if !composite_frame::editor_plain_pipeline_enabled(adapter)
+                        ),
                     )
                 }),
                 click_ripple: join_layer(click_ripple),
