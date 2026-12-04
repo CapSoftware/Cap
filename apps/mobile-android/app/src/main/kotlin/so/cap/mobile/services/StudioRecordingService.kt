@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.RecordingClock
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -61,7 +62,12 @@ sealed interface StudioRecordingState {
 
     data class Counting(val recordingAt: Long) : StudioRecordingState
 
-    data class Recording(val startedAt: Long) : StudioRecordingState
+    data class Recording(val startedAt: Long, val pausedAt: Long? = null) : StudioRecordingState {
+        val paused: Boolean
+            get() = pausedAt != null
+
+        fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
+    }
 
     data object Saving : StudioRecordingState
 
@@ -103,7 +109,9 @@ class StudioRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var clock = RecordingClock(0)
     private var countdown: Job? = null
+    @Volatile private var microphoneCaptureOn = true
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -125,6 +133,8 @@ class StudioRecordingService : Service() {
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_DISCARD -> discard()
             ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
+            ACTION_TOGGLE_PAUSE -> togglePause()
+            ACTION_TOGGLE_MICROPHONE -> toggleMicrophone()
         }
         return START_NOT_STICKY
     }
@@ -182,6 +192,7 @@ class StudioRecordingService : Service() {
         val withCamera =
             intent.getBooleanExtra(EXTRA_CAMERA, false) && granted(Manifest.permission.CAMERA)
         startedAt = System.currentTimeMillis()
+        clock = RecordingClock(startedAt)
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (microphone) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -260,12 +271,18 @@ class StudioRecordingService : Service() {
                 }
                 return
             }
+        microphoneCaptureOn = true
+        microphoneOn.value = true
+        val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
+            if (!microphoneCaptureOn) pcm.fill(0)
+            writer.appendAudio(pcm, timeUs)
+        }
         val audio =
-            if (microphone) MicrophoneCapture(writer::appendAudio)
-            else ScreenCapture.appAudio(started, writer::appendAudio)
+            if (microphone) MicrophoneCapture(audioSink)
+            else ScreenCapture.appAudio(started, audioSink)
         val camera =
             if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat) else null
-        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, ::finish)
+        val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
         recording =
             Recording(
                 id,
@@ -291,7 +308,7 @@ class StudioRecordingService : Service() {
             IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        state.value = StudioRecordingState.Recording(startedAt)
+        state.value = StudioRecordingState.Recording(clock.startedAt)
         scope.launch {
             val unlimited =
                 screenRecordingIsUnlimited(services.api) {
@@ -299,6 +316,40 @@ class StudioRecordingService : Service() {
                 }
             if (unlimited) stops.lift()
         }
+    }
+
+    private fun togglePause() {
+        val current = recording ?: return
+        val now = System.currentTimeMillis()
+        val nowUs = CaptureClock.nowUs()
+        if (clock.isPaused) {
+            clock.resume(now)
+            current.writer.resume(nowUs)
+            current.camera?.writer?.resume(nowUs)
+            current.stops.resume()
+        } else {
+            clock.pause(now)
+            current.writer.pause(nowUs)
+            current.camera?.writer?.pause(nowUs)
+            current.stops.pause()
+        }
+        state.value = StudioRecordingState.Recording(clock.startedAt, clock.pausedAt)
+        services.notifications.post(
+            NOTIFICATION_ID,
+            services.notifications.recording(
+                clock.startedAt,
+                current.camera != null,
+                stopping = false,
+                studio = true,
+                paused = clock.isPaused,
+            ),
+        )
+    }
+
+    private fun toggleMicrophone() {
+        if (recording == null) return
+        microphoneCaptureOn = !microphoneCaptureOn
+        microphoneOn.value = microphoneCaptureOn
     }
 
     private fun startCamera(
@@ -572,11 +623,17 @@ class StudioRecordingService : Service() {
 
     private fun end() {
         releaseProjection()
+        microphoneOn.value = true
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     companion object {
+        val microphoneOn = MutableStateFlow(true)
+
+        private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.studio-recording.toggle-pause"
+        private const val ACTION_TOGGLE_MICROPHONE =
+            "so.cap.mobile.studio-recording.toggle-microphone"
         private const val ACTION_START = "so.cap.mobile.studio-recording.start"
         private const val ACTION_STOP = "so.cap.mobile.studio-recording.stop"
         private const val ACTION_STOP_FROM_NOTIFICATION =
@@ -631,6 +688,21 @@ class StudioRecordingService : Service() {
 
         private fun clearCountdownRequest() {
             countdownRequested.set(false)
+        }
+
+        fun togglePause(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java).setAction(ACTION_TOGGLE_PAUSE)
+            )
+        }
+
+        fun toggleMicrophone(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java)
+                    .setAction(ACTION_TOGGLE_MICROPHONE)
+            )
         }
 
         fun stop(context: Context) {
