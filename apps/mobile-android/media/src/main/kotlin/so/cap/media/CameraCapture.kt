@@ -21,6 +21,9 @@ class CameraCapture(
     context: Context,
     private val renderer: GlFrameRenderer,
     private val onEvent: (Event) -> Unit,
+    private val targetWidth: Int = CameraChoice.WIDTH,
+    private val targetHeight: Int = CameraChoice.HEIGHT,
+    private val targetFrameRate: Int = CameraChoice.FRAME_RATE,
 ) {
     enum class Facing {
         FRONT,
@@ -282,7 +285,7 @@ class CameraCapture(
                 ?.getOutputSizes(SurfaceTexture::class.java)
                 .orEmpty()
                 .map { it.width to it.height }
-        val size = CameraChoice.size(sizes)
+        val size = CameraChoice.size(sizes, targetWidth, targetHeight)
         if (orientation == null || lens == null || size == null) return null
         val front = lens == CameraMetadata.LENS_FACING_FRONT
         val rates =
@@ -303,7 +306,7 @@ class CameraCapture(
                 characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
                     CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
             ),
-            CameraChoice.frameRate(rates),
+            CameraChoice.frameRate(rates, targetFrameRate),
             stabilisation?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true,
         )
     }
@@ -319,12 +322,23 @@ internal object CameraChoice {
     const val HEIGHT = 1080
     const val FRAME_RATE = 30
 
-    fun size(sizes: List<Pair<Int, Int>>): Pair<Int, Int>? {
-        val fitting = sizes.filter { it.first <= WIDTH && it.second <= HEIGHT }
+    fun size(
+        sizes: List<Pair<Int, Int>>,
+        width: Int = WIDTH,
+        height: Int = HEIGHT,
+    ): Pair<Int, Int>? {
+        val fitting = sizes.filter { it.first <= width && it.second <= height }
         return fitting.maxByOrNull { it.first.toLong() * it.second }
             ?: sizes.minByOrNull { it.first.toLong() * it.second }
     }
 
-    fun frameRate(ranges: List<Pair<Int, Int>>): Pair<Int, Int>? =
-        ranges.filter { it.second == FRAME_RATE }.maxByOrNull { it.first }
+    fun frameRate(
+        ranges: List<Pair<Int, Int>>,
+        target: Int = FRAME_RATE,
+    ): Pair<Int, Int>? {
+        val exact = ranges.filter { it.second == target }.maxByOrNull { it.first }
+        if (exact != null) return exact
+        return ranges.filter { it.second < target }.maxByOrNull { it.second }
+            ?: ranges.minByOrNull { it.second }
+    }
 }
