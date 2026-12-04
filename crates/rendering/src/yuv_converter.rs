@@ -51,6 +51,17 @@ pub enum YuvConversionError {
     D3D11Error(String),
 }
 
+impl YuvConversionError {
+    pub(crate) fn should_warn_for_extent(
+        &self,
+        extent: (u32, u32),
+        last_rejected_extent: &mut Option<(u32, u32)>,
+    ) -> bool {
+        !matches!(self, Self::DimensionExceedsLimit { .. })
+            || last_rejected_extent.replace(extent) != Some(extent)
+    }
+}
+
 fn pad_rows(tight: &[u8], row: u32, padded: u32, height: u32) -> Vec<u8> {
     let mut upload = vec![0u8; (padded * height) as usize];
     for y in 0..height as usize {
@@ -1943,6 +1954,7 @@ impl YuvToRgbaConverter {
                     );
                     return Ok(self.current_output_view());
                 }
+                Err(e @ YuvConversionError::DimensionExceedsLimit { .. }) => return Err(e),
                 Err(e) => {
                     tracing::info!(
                         error = %e,
@@ -2201,6 +2213,21 @@ mod colour_matrix_tests {
     // Each chart colour fills a 4x2 block, so chroma averaging is exact.
     const WIDTH: u32 = 4 * CHART.len() as u32;
     const HEIGHT: u32 = 2;
+
+    #[test]
+    fn dimension_warnings_follow_the_rejected_extent() {
+        let error = YuvConversionError::DimensionExceedsLimit {
+            dimension: "width",
+            value: 4097,
+            max: 4096,
+        };
+        let mut last = None;
+        assert!(error.should_warn_for_extent((4097, 1000), &mut last));
+        assert!(!error.should_warn_for_extent((4097, 1000), &mut last));
+        assert!(error.should_warn_for_extent((4097, 1001), &mut last));
+        last = None;
+        assert!(error.should_warn_for_extent((4097, 1001), &mut last));
+    }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = crate::create_wgpu_instance_sync();

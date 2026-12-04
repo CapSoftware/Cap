@@ -5,7 +5,7 @@ use crate::{
     CompositeVideoFrameUniforms, DecodedFrame, PixelFormat,
     composite_frame::{CompositeUniformsBuffer, CompositeVideoFramePipeline},
     decoder::DecodedFrameStorageIdentity,
-    yuv_converter::{YuvConverterPipelines, YuvToRgbaConverter},
+    yuv_converter::{YuvConversionError, YuvConverterPipelines, YuvToRgbaConverter},
 };
 
 #[cfg(target_os = "macos")]
@@ -21,6 +21,7 @@ pub struct CameraLayer {
     hidden: bool,
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    last_rejected_extent: Option<(u32, u32)>,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -90,12 +91,36 @@ impl CameraLayer {
             hidden: false,
             last_recording_time: None,
             last_frame_storage: None,
+            last_rejected_extent: None,
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
             blur_bind_group: None,
             blur_active: false,
             blur_cache: None,
+        }
+    }
+
+    fn prepare_yuv(&mut self, device: &wgpu::Device, size: XY<u32>) -> bool {
+        if let Err(e) = self
+            .yuv_converter
+            .prepare_for_dimensions(device, size.x, size.y)
+        {
+            if e.should_warn_for_extent((size.x, size.y), &mut self.last_rejected_extent) {
+                tracing::warn!(error = %e, "YUV converter prepare failed");
+            }
+            return false;
+        }
+        true
+    }
+
+    fn finish_yuv_prepare(&mut self, size: XY<u32>, cuda_error: Option<YuvConversionError>) {
+        if let Some(error) = cuda_error {
+            if error.should_warn_for_extent((size.x, size.y), &mut self.last_rejected_extent) {
+                tracing::warn!(%error, "CUDA camera frame conversion failed");
+            }
+        } else {
+            self.last_rejected_extent = None;
         }
     }
 
@@ -139,6 +164,11 @@ impl CameraLayer {
 
             self.resize_frame_texture(device, next_texture, frame_size.x, frame_size.y);
 
+            #[cfg(target_os = "linux")]
+            let mut cuda_error = None;
+            #[cfg(not(target_os = "linux"))]
+            let cuda_error = None;
+
             match format {
                 PixelFormat::Rgba => {
                     let frame_data_bytes = camera_frame.data();
@@ -165,12 +195,7 @@ impl CameraLayer {
                     );
                 }
                 PixelFormat::Nv12 => {
-                    if let Err(e) = self.yuv_converter.prepare_for_dimensions(
-                        device,
-                        frame_size.x,
-                        frame_size.y,
-                    ) {
-                        tracing::warn!(error = %e, "YUV converter prepare failed");
+                    if !self.prepare_yuv(device, frame_size) {
                         return;
                     }
 
@@ -203,6 +228,7 @@ impl CameraLayer {
                                             next_texture,
                                             frame_size,
                                         );
+                                        self.last_rejected_extent = None;
                                         self.last_recording_time = Some(recording_time);
                                         self.last_frame_storage = Some(frame_storage);
                                         self.current_texture = next_texture;
@@ -231,9 +257,7 @@ impl CameraLayer {
                     let iosurface_converted = camera_frame.cuda_nv12().is_some_and(|cuda| {
                         self.yuv_converter
                             .convert_nv12_cuda(device, queue, cuda)
-                            .inspect_err(|error| {
-                                tracing::warn!(%error, "CUDA camera frame conversion failed")
-                            })
+                            .map_err(|error| cuda_error = Some(error))
                             .is_ok()
                     });
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -261,12 +285,7 @@ impl CameraLayer {
                     }
                 }
                 PixelFormat::Yuv420p => {
-                    if let Err(e) = self.yuv_converter.prepare_for_dimensions(
-                        device,
-                        frame_size.x,
-                        frame_size.y,
-                    ) {
-                        tracing::warn!(error = %e, "YUV converter prepare failed");
+                    if !self.prepare_yuv(device, frame_size) {
                         return;
                     }
 
@@ -294,6 +313,7 @@ impl CameraLayer {
                 }
             }
 
+            self.finish_yuv_prepare(frame_size, cuda_error);
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
@@ -411,6 +431,11 @@ impl CameraLayer {
             #[cfg(target_os = "macos")]
             let mut frame_source = None;
 
+            #[cfg(target_os = "linux")]
+            let mut cuda_error = None;
+            #[cfg(not(target_os = "linux"))]
+            let cuda_error = None;
+
             match format {
                 PixelFormat::Rgba => {
                     let frame_data_bytes = camera_frame.data();
@@ -457,12 +482,7 @@ impl CameraLayer {
                     let converted_into_frame = false;
 
                     if !converted_into_frame {
-                        if let Err(e) = self.yuv_converter.prepare_for_dimensions(
-                            device,
-                            frame_size.x,
-                            frame_size.y,
-                        ) {
-                            tracing::warn!(error = %e, "YUV converter prepare failed");
+                        if !self.prepare_yuv(device, frame_size) {
                             return;
                         }
 
@@ -472,9 +492,7 @@ impl CameraLayer {
                         let iosurface_converted = camera_frame.cuda_nv12().is_some_and(|cuda| {
                             self.yuv_converter
                                 .convert_nv12_cuda(device, queue, cuda)
-                                .inspect_err(|error| {
-                                    tracing::warn!(%error, "CUDA camera frame conversion failed")
-                                })
+                                .map_err(|error| cuda_error = Some(error))
                                 .is_ok()
                         });
                         #[cfg(not(target_os = "linux"))]
@@ -504,12 +522,7 @@ impl CameraLayer {
                     }
                 }
                 PixelFormat::Yuv420p => {
-                    if let Err(e) = self.yuv_converter.prepare_for_dimensions(
-                        device,
-                        frame_size.x,
-                        frame_size.y,
-                    ) {
-                        tracing::warn!(error = %e, "YUV converter prepare failed");
+                    if !self.prepare_yuv(device, frame_size) {
                         return;
                     }
 
@@ -540,6 +553,7 @@ impl CameraLayer {
 
             #[cfg(target_os = "macos")]
             RetainedImageBuf::replace(queue, &mut self.frame_sources[next_texture], frame_source);
+            self.finish_yuv_prepare(frame_size, cuda_error);
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
@@ -659,24 +673,29 @@ impl CameraLayer {
             .yuv_converter
             .prepare_for_dimensions(device, width, height)
         {
-            tracing::warn!(
-                width = width,
-                height = height,
-                error = ?e,
-                "Failed to pre-allocate camera YUV converter textures"
-            );
+            if e.should_warn_for_extent((width, height), &mut self.last_rejected_extent) {
+                tracing::warn!(
+                    width = width,
+                    height = height,
+                    error = ?e,
+                    "Failed to pre-allocate camera YUV converter textures"
+                );
+            }
             return;
         }
         let max_dimension = device.limits().max_texture_dimension_2d;
         if width > max_dimension || height > max_dimension {
-            tracing::warn!(
-                width,
-                height,
-                max_dimension,
-                "Camera frame dimensions exceed the texture limit"
-            );
+            if self.last_rejected_extent.replace((width, height)) != Some((width, height)) {
+                tracing::warn!(
+                    width,
+                    height,
+                    max_dimension,
+                    "Camera frame dimensions exceed the texture limit"
+                );
+            }
             return;
         }
+        self.last_rejected_extent = None;
         let mut resized = false;
         for index in 0..self.frame_textures.len() {
             resized |= self.resize_frame_texture(device, index, width, height);

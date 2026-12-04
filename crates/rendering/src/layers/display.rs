@@ -15,6 +15,9 @@ use crate::{
 #[cfg(target_os = "macos")]
 use crate::yuv_converter::RetainedImageBuf;
 
+#[cfg(target_os = "windows")]
+use crate::yuv_converter::YuvConversionError;
+
 struct PendingTextureCopy {
     width: u32,
     height: u32,
@@ -30,6 +33,7 @@ pub struct DisplayLayer {
     bind_groups: [Option<wgpu::BindGroup>; 2],
     last_recording_time: Option<f32>,
     last_frame_storage: Option<DecodedFrameStorageIdentity>,
+    last_rejected_extent: Option<(u32, u32)>,
     yuv_converter: YuvToRgbaConverter,
     #[cfg(target_os = "macos")]
     frame_sources: [Option<RetainedImageBuf>; 2],
@@ -118,6 +122,7 @@ impl DisplayLayer {
             bind_groups: [bind_group_0, bind_group_1],
             last_recording_time: None,
             last_frame_storage: None,
+            last_rejected_extent: None,
             yuv_converter,
             #[cfg(target_os = "macos")]
             frame_sources: [None, None],
@@ -244,35 +249,31 @@ impl DisplayLayer {
         actual_width: u32,
         actual_height: u32,
         next_texture: usize,
-    ) -> bool {
+    ) -> Result<bool, YuvConversionError> {
         let Some(nv12_texture) = screen_frame.d3d11_texture_backing() else {
-            return false;
+            return Ok(false);
         };
 
         let Ok(d3d11_device) = (unsafe { nv12_texture.GetDevice() }) else {
-            return false;
+            return Ok(false);
         };
 
         let Ok(d3d11_context) = (unsafe { d3d11_device.GetImmediateContext() }) else {
-            return false;
+            return Ok(false);
         };
 
-        if self
-            .yuv_converter
-            .convert_nv12_with_fallback(
-                device,
-                queue,
-                &d3d11_device,
-                &d3d11_context,
-                nv12_texture,
-                screen_frame.d3d11_y_handle(),
-                screen_frame.d3d11_uv_handle(),
-                actual_width,
-                actual_height,
-            )
-            .is_ok()
-            && self.yuv_converter.output_texture().is_some()
-        {
+        self.yuv_converter.convert_nv12_with_fallback(
+            device,
+            queue,
+            &d3d11_device,
+            &d3d11_context,
+            nv12_texture,
+            screen_frame.d3d11_y_handle(),
+            screen_frame.d3d11_uv_handle(),
+            actual_width,
+            actual_height,
+        )?;
+        if self.yuv_converter.output_texture().is_some() {
             let (copy_w, copy_h) = self
                 .yuv_converter
                 .output_extent(actual_width, actual_height);
@@ -281,9 +282,9 @@ impl DisplayLayer {
                 height: copy_h,
                 dst_texture_index: next_texture,
             });
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -407,6 +408,9 @@ impl DisplayLayer {
                 ));
             }
 
+            let source_extent = (actual_width, actual_height);
+            let mut upload_error = None;
+            let mut record_error = |error| upload_error = Some(error);
             frame_uploaded = match format {
                 PixelFormat::Rgba => {
                     let frame_data = screen_frame.data();
@@ -440,6 +444,7 @@ impl DisplayLayer {
                             .with_image_buf(|image_buf| {
                                 self.yuv_converter
                                     .convert_nv12_from_iosurface(device, queue, image_buf)
+                                    .map_err(&mut record_error)
                                     .is_ok()
                             })
                             .unwrap_or(false);
@@ -467,7 +472,7 @@ impl DisplayLayer {
                                 uv_stride,
                             );
 
-                            match convert_result {
+                            match convert_result.map_err(&mut record_error) {
                                 Ok(_) => {
                                     if self.yuv_converter.output_texture().is_some() {
                                         self.pending_copy = Some(PendingTextureCopy {
@@ -501,7 +506,7 @@ impl DisplayLayer {
                             uv_stride,
                         );
 
-                        match convert_result {
+                        match convert_result.map_err(&mut record_error) {
                             Ok(_) => {
                                 if self.yuv_converter.output_texture().is_some() {
                                     self.pending_copy = Some(PendingTextureCopy {
@@ -539,6 +544,7 @@ impl DisplayLayer {
                                     actual_width,
                                     actual_height,
                                 )
+                                .map_err(&mut record_error)
                                 .is_ok()
                             && self.yuv_converter.output_texture().is_some()
                         {
@@ -570,6 +576,7 @@ impl DisplayLayer {
                                         y_stride,
                                         uv_stride,
                                     )
+                                    .map_err(&mut record_error)
                                     .is_ok()
                             } else {
                                 self.yuv_converter
@@ -583,6 +590,7 @@ impl DisplayLayer {
                                         y_stride,
                                         uv_stride,
                                     )
+                                    .map_err(&mut record_error)
                                     .is_ok()
                             };
 
@@ -607,6 +615,8 @@ impl DisplayLayer {
                                 actual_height,
                                 next_texture,
                             )
+                            .map_err(&mut record_error)
+                            .unwrap_or(false)
                         }
                     }
 
@@ -629,7 +639,13 @@ impl DisplayLayer {
                                 }
                                 Ok(()) => false,
                                 Err(error) => {
-                                    tracing::warn!(%error, "CUDA frame conversion failed");
+                                    if error.should_warn_for_extent(
+                                        source_extent,
+                                        &mut self.last_rejected_extent,
+                                    ) {
+                                        tracing::warn!(%error, "CUDA frame conversion failed");
+                                    }
+                                    record_error(error);
                                     false
                                 }
                             }
@@ -668,7 +684,7 @@ impl DisplayLayer {
                                 )
                             };
 
-                            match convert_result {
+                            match convert_result.map_err(&mut record_error) {
                                 Ok(_) => {
                                     if self.yuv_converter.output_texture().is_some() {
                                         self.pending_copy = Some(PendingTextureCopy {
@@ -721,7 +737,7 @@ impl DisplayLayer {
                             )
                         };
 
-                        match convert_result {
+                        match convert_result.map_err(&mut record_error) {
                             Ok(_) => {
                                 if self.yuv_converter.output_texture().is_some() {
                                     self.pending_copy = Some(PendingTextureCopy {
@@ -743,13 +759,16 @@ impl DisplayLayer {
             };
 
             if frame_uploaded {
+                self.last_rejected_extent = None;
                 self.last_recording_time = Some(current_recording_time);
                 self.last_frame_storage = Some(frame_storage);
                 self.current_texture = next_texture;
                 self.has_valid_frame = true;
                 self.uploaded_extent = (frame_w, frame_h);
                 self.frame_id = self.frame_id.wrapping_add(1);
-            } else {
+            } else if upload_error.is_none_or(|error| {
+                error.should_warn_for_extent(source_extent, &mut self.last_rejected_extent)
+            }) {
                 tracing::warn!(
                     recording_time = current_recording_time,
                     width = actual_width,
@@ -832,6 +851,9 @@ impl DisplayLayer {
             #[cfg(target_os = "macos")]
             let mut frame_source = None;
 
+            let source_extent = (actual_width, actual_height);
+            let mut upload_error = None;
+            let mut record_error = |error| upload_error = Some(error);
             frame_uploaded = match format {
                 PixelFormat::Rgba => {
                     let frame_data = screen_frame.data();
@@ -878,6 +900,7 @@ impl DisplayLayer {
                                     actual_width,
                                     actual_height,
                                 )
+                                .map_err(&mut record_error)
                                 .is_ok()
                             && self.yuv_converter.output_texture().is_some()
                         {
@@ -913,7 +936,7 @@ impl DisplayLayer {
                                 uv_stride,
                             );
 
-                            match convert_result {
+                            match convert_result.map_err(&mut record_error) {
                                 Ok(_) => {
                                     if self.yuv_converter.output_texture().is_some() {
                                         self.pending_copy = Some(PendingTextureCopy {
@@ -937,6 +960,8 @@ impl DisplayLayer {
                                 actual_height,
                                 next_texture,
                             )
+                            .map_err(&mut record_error)
+                            .unwrap_or(false)
                         }
                     } else if let (Some(y_data), Some(uv_data)) =
                         (screen_frame.y_plane(), screen_frame.uv_plane())
@@ -954,7 +979,7 @@ impl DisplayLayer {
                             uv_stride,
                         );
 
-                        match convert_result {
+                        match convert_result.map_err(&mut record_error) {
                             Ok(_) => {
                                 if self.yuv_converter.output_texture().is_some() {
                                     self.pending_copy = Some(PendingTextureCopy {
@@ -978,6 +1003,8 @@ impl DisplayLayer {
                             actual_height,
                             next_texture,
                         )
+                        .map_err(&mut record_error)
+                        .unwrap_or(false)
                     }
 
                     #[cfg(not(target_os = "windows"))]
@@ -993,6 +1020,7 @@ impl DisplayLayer {
                                             image_buf,
                                             &self.frame_texture_views[next_texture],
                                         )
+                                        .map_err(&mut record_error)
                                         .ok()
                                 })
                                 .flatten();
@@ -1006,9 +1034,15 @@ impl DisplayLayer {
                         let iosurface_converted = screen_frame.cuda_nv12().is_some_and(|cuda| {
                             self.yuv_converter
                                 .convert_nv12_cuda(device, queue, cuda)
-                                .inspect_err(
-                                    |error| tracing::warn!(%error, "CUDA frame conversion failed"),
-                                )
+                                .inspect_err(|error| {
+                                    if error.should_warn_for_extent(
+                                        source_extent,
+                                        &mut self.last_rejected_extent,
+                                    ) {
+                                        tracing::warn!(%error, "CUDA frame conversion failed");
+                                    }
+                                })
+                                .map_err(&mut record_error)
                                 .is_ok()
                         });
                         #[cfg(not(target_os = "linux"))]
@@ -1043,7 +1077,7 @@ impl DisplayLayer {
                                 uv_stride,
                             );
 
-                            match convert_result {
+                            match convert_result.map_err(&mut record_error) {
                                 Ok(_) => {
                                     if self.yuv_converter.output_texture().is_some() {
                                         self.pending_copy = Some(PendingTextureCopy {
@@ -1077,7 +1111,7 @@ impl DisplayLayer {
                             uv_stride,
                         );
 
-                        match convert_result {
+                        match convert_result.map_err(&mut record_error) {
                             Ok(_) => {
                                 if self.yuv_converter.output_texture().is_some() {
                                     self.pending_copy = Some(PendingTextureCopy {
@@ -1130,7 +1164,7 @@ impl DisplayLayer {
                             )
                         };
 
-                        match convert_result {
+                        match convert_result.map_err(&mut record_error) {
                             Ok(_) => {
                                 if self.yuv_converter.output_texture().is_some() {
                                     self.pending_copy = Some(PendingTextureCopy {
@@ -1152,6 +1186,7 @@ impl DisplayLayer {
             };
 
             if frame_uploaded {
+                self.last_rejected_extent = None;
                 #[cfg(target_os = "macos")]
                 RetainedImageBuf::replace(
                     queue,
@@ -1164,7 +1199,9 @@ impl DisplayLayer {
                 self.has_valid_frame = true;
                 self.uploaded_extent = (frame_w, frame_h);
                 self.frame_id = self.frame_id.wrapping_add(1);
-            } else {
+            } else if upload_error.is_none_or(|error| {
+                error.should_warn_for_extent(source_extent, &mut self.last_rejected_extent)
+            }) {
                 tracing::warn!(
                     recording_time = current_recording_time,
                     width = actual_width,
@@ -1242,12 +1279,16 @@ impl DisplayLayer {
             .yuv_converter
             .prepare_for_dimensions(device, width, height)
         {
-            tracing::warn!(
-                width = width,
-                height = height,
-                error = ?e,
-                "Failed to pre-allocate YUV converter textures"
-            );
+            if e.should_warn_for_extent((width, height), &mut self.last_rejected_extent) {
+                tracing::warn!(
+                    width = width,
+                    height = height,
+                    error = ?e,
+                    "Failed to pre-allocate YUV converter textures"
+                );
+            }
+        } else {
+            self.last_rejected_extent = None;
         }
     }
 }
