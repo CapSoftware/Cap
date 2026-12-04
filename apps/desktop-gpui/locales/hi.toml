@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
+[tray.row]
+area = "क्षेत्र"
+display = "डिस्प्ले"
+scrolling = "स्क्रॉलिंग"
+window = "विंडो"
+
+[tray.section]
+more = "और"
+recent = "हाल के"
+record = "रिकॉर्ड"
+screenshot = "स्क्रीनशॉट"
+
 [settings.nav]
 annotate = "इमेज एडिटर"
 automations = "ऑटोमेशन"
@@ -4639,18 +4651,18 @@ set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
 
 [shot_entry.menu]
-all_in_one = "ऑल-इन-वन"
-capture_area = "क्षेत्र कैप्चर करें"
-capture_fullscreen = "पूरी स्क्रीन कैप्चर करें"
-capture_history = "कैप्चर इतिहास..."
-capture_previous_area = "पिछला क्षेत्र कैप्चर करें"
-capture_text = "टेक्स्ट कैप्चर करें (OCR)"
-capture_window = "विंडो कैप्चर करें"
+all_in_one = "क्विक कैप्चर"
+capture_area = "क्षेत्र का स्क्रीनशॉट"
+capture_fullscreen = "डिस्प्ले का स्क्रीनशॉट"
+capture_history = "हाल के कैप्चर…"
+capture_previous_area = "वही क्षेत्र फिर से"
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
+capture_window = "विंडो का स्क्रीनशॉट"
 hide_desktop_icons = "डेस्कटॉप आइकन छिपाएँ"
-open = "खोलें..."
-pin_to_screen = "स्क्रीन पर पिन करें..."
-scrolling_capture = "स्क्रॉलिंग कैप्चर"
-self_timer = "सेल्फ़-टाइमर"
+open = "इमेज एडिट करें…"
+pin_to_screen = "इमेज पिन करें…"
+scrolling_capture = "स्क्रॉलिंग स्क्रीनशॉट"
+self_timer = "टाइमर के साथ स्क्रीनशॉट"
 show_desktop_icons = "डेस्कटॉप आइकन दिखाएँ"
 
 [shot_entry.label]
@@ -4716,9 +4728,9 @@ scrolling = "स्क्रॉलिंग कैप्चर"
 
 [shot_entry.shortcuts]
 no_results = "कोई शॉर्टकट मेल नहीं खाता।"
-not_disabled = "लगता है आपने स्क्रीनशॉट शॉर्टकट बंद नहीं किए हैं।"
+not_disabled = "macOS अभी भी ⇧⌘3 और ⇧⌘4 इस्तेमाल करता है। इन्हें Cap में इस्तेमाल करने के लिए उसके स्क्रीनशॉट शॉर्टकट बंद करें।"
 options_title = "विकल्प"
-reserved = "यह शॉर्टकट macOS के लिए आरक्षित है"
+reserved = "macOS यह शॉर्टकट इस्तेमाल करता है"
 restore_cancel = "रद्द करें"
 restore_confirm = "वापस लाएँ"
 restore_defaults = "डिफ़ॉल्ट वापस लाएँ"
@@ -4726,45 +4738,44 @@ restore_message = "इस पेज के सभी शॉर्टकट Cap �
 restore_title = "डिफ़ॉल्ट शॉर्टकट वापस लाएँ?"
 search = "शॉर्टकट खोजें"
 show_how = "तरीका देखें"
-use_system_defaults = "सिस्टम के डिफ़ॉल्ट शॉर्टकट इस्तेमाल करें..."
+use_system_defaults = "⇧⌘3 और ⇧⌘4 इस्तेमाल करें…"
 
 [shot_entry.defaults]
 all_in_one_accept = "⇧⌘5 इस्तेमाल करें"
 all_in_one_cancel = "अभी नहीं"
-all_in_one_message = "क्या आप सिस्टम का डिफ़ॉल्ट शॉर्टकट ऑल-इन-वन को देना चाहते हैं?"
-all_in_one_title = "macOS वाला ही शॉर्टकट इस्तेमाल करें?"
+all_in_one_message = "⇧⌘5 macOS की स्क्रीनशॉट बार की जगह क्विक कैप्चर खोलता है।"
+all_in_one_title = "क्विक कैप्चर के लिए ⇧⌘5 इस्तेमाल करें?"
 done = "हो गया"
-intro_accept = "हाँ!"
-intro_cancel = "नहीं, धन्यवाद"
-intro_message = "क्या आप Cap को शॉर्टकट देना चाहते हैं?"
-intro_title = "डिफ़ॉल्ट स्क्रीनशॉट टूल के रूप में सेट करें?"
-later = "मैं बाद में करूँगा"
-not_disabled_title = "शॉर्टकट बंद नहीं हुए"
+intro_accept = "Cap इस्तेमाल करें"
+intro_cancel = "अभी नहीं"
+intro_message = "⇧⌘3 और ⇧⌘4 macOS टूल्स की जगह Cap खोलेंगे।"
+intro_title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
+later = "बाद में"
+not_disabled_title = "macOS शॉर्टकट अभी भी चालू हैं"
 ok = "ठीक है"
 
-[shot_entry.steps]
-four = "4.  सभी शॉर्टकट बंद करें।"
-one_after = "।"
-one_before = "1. खोलें: "
-one_link = "सिस्टम सेटिंग्स"
-three = "3.  बाईं सूची से **स्क्रीनशॉट** चुनें।"
-two = "2.  **कीबोर्ड** पैनल खोलें और **कीबोर्ड शॉर्टकट...** बटन पर क्लिक करें।"
+[shot_entry.card]
+allow = "अनुमति दें"
+allowed = "अनुमति है"
+open_settings = "सेटिंग्स खोलें"
+screen = "स्क्रीन रिकॉर्डिंग की अनुमति (स्क्रीनशॉट और वीडियो)"
+shortcuts = "macOS के स्क्रीनशॉट शॉर्टकट बंद करें"
 
 [shot_entry.onboarding]
 description = "macOS के बजाय Cap स्क्रीनशॉट के लिए ⇧⌘3 और ⇧⌘4 इस्तेमाल करें।"
 set_up = "सेट अप करें"
-title = "Cap को अपना स्क्रीनशॉट टूल बनाएँ?"
+title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
 
 [url_api.prompt]
-allow = "खोलें और अनुमति दें"
+allow = "अनुमति दें"
 deny = "अनुमति न दें"
-message = "Cap को एक बाहरी ऐप से कमांड अनुरोध मिला है:\n\n“{command}”\n\nक्या आप तृतीय-पक्ष ऐप्स को कमांड चलाने और आपकी स्क्रीन तक पहुँचने की अनुमति देना चाहते हैं?"
-title = "एक बाहरी ऐप Cap को नियंत्रित करना चाहता है"
+message = "किसी दूसरे ऐप ने Cap से यह चलाने को कहा:\n\n“{command}”\n\nक्या दूसरे ऐप्स को Cap नियंत्रित करने और आपकी स्क्रीन कैप्चर करने की अनुमति दें?"
+title = "क्या किसी दूसरे ऐप को Cap नियंत्रित करने दें?"
 
 [url_api.settings]
-description = "बाहरी ऐप्स को URL स्कीम API के ज़रिए Cap नियंत्रित करने से रोकने के लिए यह विकल्प बंद करें।"
-label = "URL स्कीम API की अनुमति दें"
-title = "API"
+description = "दूसरे ऐप्स cap-desktop:// लिंक से कैप्चर और रिकॉर्डिंग शुरू कर सकते हैं।"
+label = "दूसरे ऐप्स को Cap नियंत्रित करने दें"
+title = "ऑटोमेशन"
 
 [screenshot_output.output]
 background = "बैकग्राउंड प्रीसेट"

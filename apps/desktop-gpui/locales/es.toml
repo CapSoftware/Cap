@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "Captura de pantalla"
 studio = "Studio"
 
+[tray.row]
+area = "Área"
+display = "Pantalla"
+scrolling = "Desplazamiento"
+window = "Ventana"
+
+[tray.section]
+more = "Más"
+recent = "Recientes"
+record = "Grabar"
+screenshot = "Captura"
+
 [settings.nav]
 annotate = "Editor de imágenes"
 automations = "Automatizaciones"
@@ -4639,18 +4651,18 @@ set_up = "Configurar"
 shortcuts = "Atajos de teclado"
 
 [shot_entry.menu]
-all_in_one = "Todo en uno"
-capture_area = "Capturar área"
-capture_fullscreen = "Capturar pantalla completa"
-capture_history = "Historial de capturas..."
-capture_previous_area = "Capturar área anterior"
-capture_text = "Capturar texto (OCR)"
-capture_window = "Capturar ventana"
+all_in_one = "Captura rápida"
+capture_area = "Captura de un área"
+capture_fullscreen = "Captura de la pantalla"
+capture_history = "Capturas recientes…"
+capture_previous_area = "Misma área otra vez"
+capture_text = "Copiar texto de la pantalla"
+capture_window = "Captura de una ventana"
 hide_desktop_icons = "Ocultar iconos del escritorio"
-open = "Abrir..."
-pin_to_screen = "Fijar en la pantalla..."
+open = "Editar una imagen…"
+pin_to_screen = "Fijar una imagen…"
 scrolling_capture = "Captura con desplazamiento"
-self_timer = "Temporizador"
+self_timer = "Captura con temporizador"
 show_desktop_icons = "Mostrar iconos del escritorio"
 
 [shot_entry.label]
@@ -4716,9 +4728,9 @@ scrolling = "Captura con desplazamiento"
 
 [shot_entry.shortcuts]
 no_results = "Ningún atajo coincide."
-not_disabled = "Parece que no has desactivado los atajos de Capturas de pantalla."
+not_disabled = "macOS todavía usa ⇧⌘3 y ⇧⌘4. Desactiva sus atajos de captura para usarlos en Cap."
 options_title = "Opciones"
-reserved = "El atajo está reservado para macOS"
+reserved = "macOS usa este atajo"
 restore_cancel = "Cancelar"
 restore_confirm = "Restaurar"
 restore_defaults = "Restaurar valores"
@@ -4726,45 +4738,44 @@ restore_message = "Todos los atajos de esta página vuelven a los de Cap. Se qui
 restore_title = "¿Restaurar los atajos predeterminados?"
 search = "Buscar atajos"
 show_how = "Ver cómo"
-use_system_defaults = "Usar los atajos del sistema..."
+use_system_defaults = "Usar ⇧⌘3 y ⇧⌘4…"
 
 [shot_entry.defaults]
 all_in_one_accept = "Usar ⇧⌘5"
 all_in_one_cancel = "Ahora no"
-all_in_one_message = "¿Quieres asignar el atajo del sistema a Todo en uno?"
-all_in_one_title = "¿Usar el mismo atajo que macOS?"
+all_in_one_message = "⇧⌘5 abre Captura rápida en lugar de la barra de capturas de macOS."
+all_in_one_title = "¿Usar ⇧⌘5 para Captura rápida?"
 done = "Listo"
-intro_accept = "¡Sí!"
-intro_cancel = "No, gracias"
-intro_message = "¿Quieres asignar atajos a Cap?"
-intro_title = "¿Usar como herramienta de capturas predeterminada?"
-later = "Lo haré más tarde"
-not_disabled_title = "Atajos no desactivados"
+intro_accept = "Usar Cap"
+intro_cancel = "Ahora no"
+intro_message = "⇧⌘3 y ⇧⌘4 abrirán Cap en lugar de las herramientas de macOS."
+intro_title = "¿Usar Cap para capturas de pantalla?"
+later = "Más tarde"
+not_disabled_title = "Los atajos de macOS siguen activos"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  Desactiva todos los atajos."
-one_after = "."
-one_before = "1.  Abre "
-one_link = "Ajustes del Sistema"
-three = "3.  Elige **Capturas de pantalla** en la lista de la izquierda."
-two = "2.  Abre el panel **Teclado** y haz clic en **Funciones rápidas de teclado...**"
+[shot_entry.card]
+allow = "Permitir"
+allowed = "Permitido"
+open_settings = "Abrir Ajustes"
+screen = "Acceso a la grabación de pantalla (capturas y vídeo)"
+shortcuts = "Desactivar los atajos de captura de macOS"
 
 [shot_entry.onboarding]
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."
 set_up = "Configurar"
-title = "¿Usar Cap para tus capturas de pantalla?"
+title = "¿Usar Cap para capturas de pantalla?"
 
 [url_api.prompt]
-allow = "Abrir y permitir"
+allow = "Permitir"
 deny = "No permitir"
-message = "Cap ha recibido una solicitud de comando de una app externa:\n\n«{command}»\n\n¿Quieres permitir que apps de terceros ejecuten comandos y accedan a tu pantalla?"
-title = "Una app externa quiere controlar Cap"
+message = "Otra app ha pedido a Cap que ejecute:\n\n«{command}»\n\n¿Permitir que otras apps controlen Cap y capturen tu pantalla?"
+title = "¿Dejar que otra app controle Cap?"
 
 [url_api.settings]
-description = "Desactiva esta opción para impedir que apps externas controlen Cap mediante la API de esquema de URL."
-label = "Permitir la API de esquema de URL"
-title = "API"
+description = "Permite que otras apps inicien capturas y grabaciones con enlaces cap-desktop://."
+label = "Permitir que otras apps controlen Cap"
+title = "Automatización"
 
 [screenshot_output.output]
 background = "Fondo predefinido"

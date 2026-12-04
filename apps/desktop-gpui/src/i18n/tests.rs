@@ -601,6 +601,8 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
                 && !key.starts_with("shot_entry.")
+                && !key.starts_with("tray.row.")
+                && !key.starts_with("tray.section.")
                 && !key.starts_with("screenshot_output.")
                 && !key.starts_with("capture_overlay.")
                 && !key.starts_with("screenshot_card.")

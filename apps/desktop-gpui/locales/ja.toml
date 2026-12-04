@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "スクリーンショット"
 studio = "Studio"
 
+[tray.row]
+area = "範囲"
+display = "ディスプレイ"
+scrolling = "スクロール"
+window = "ウインドウ"
+
+[tray.section]
+more = "その他"
+recent = "最近"
+record = "収録"
+screenshot = "スクリーンショット"
+
 [settings.nav]
 annotate = "画像エディタ"
 automations = "オートメーション"
@@ -4639,18 +4651,18 @@ set_up = "設定"
 shortcuts = "キーボードショートカット"
 
 [shot_entry.menu]
-all_in_one = "オールインワン"
-capture_area = "範囲をキャプチャ"
-capture_fullscreen = "全画面をキャプチャ"
-capture_history = "キャプチャ履歴…"
-capture_previous_area = "前回の範囲をキャプチャ"
-capture_text = "テキストをキャプチャ (OCR)"
-capture_window = "ウインドウをキャプチャ"
+all_in_one = "クイックキャプチャ"
+capture_area = "範囲のスクリーンショット"
+capture_fullscreen = "ディスプレイのスクリーンショット"
+capture_history = "最近のキャプチャ…"
+capture_previous_area = "同じ範囲をもう一度"
+capture_text = "画面のテキストをコピー"
+capture_window = "ウインドウのスクリーンショット"
 hide_desktop_icons = "デスクトップアイコンを隠す"
-open = "開く…"
-pin_to_screen = "画面にピン留め…"
-scrolling_capture = "スクロールキャプチャ"
-self_timer = "セルフタイマー"
+open = "画像を編集…"
+pin_to_screen = "画像をピン留め…"
+scrolling_capture = "スクロールスクリーンショット"
+self_timer = "タイマー付きスクリーンショット"
 show_desktop_icons = "デスクトップアイコンを表示"
 
 [shot_entry.label]
@@ -4716,9 +4728,9 @@ scrolling = "スクロールキャプチャ"
 
 [shot_entry.shortcuts]
 no_results = "一致するショートカットはありません。"
-not_disabled = "「スクリーンショット」のショートカットがオフになっていないようです。"
+not_disabled = "macOSがまだ⇧⌘3と⇧⌘4を使っています。Capで使うには、macOSのスクリーンショットのショートカットをオフにしてください。"
 options_title = "オプション"
-reserved = "このショートカットはmacOSで予約されています"
+reserved = "macOSがこのショートカットを使っています"
 restore_cancel = "キャンセル"
 restore_confirm = "戻す"
 restore_defaults = "デフォルトに戻す"
@@ -4726,45 +4738,44 @@ restore_message = "このページのショートカットはすべてCapの初�
 restore_title = "ショートカットをデフォルトに戻しますか？"
 search = "ショートカットを検索"
 show_how = "手順を見る"
-use_system_defaults = "システムのショートカットを使用…"
+use_system_defaults = "⇧⌘3と⇧⌘4を使う…"
 
 [shot_entry.defaults]
 all_in_one_accept = "⇧⌘5を使う"
 all_in_one_cancel = "今はしない"
-all_in_one_message = "システムのショートカットをオールインワンに割り当てますか？"
-all_in_one_title = "macOSと同じショートカットを使いますか？"
+all_in_one_message = "⇧⌘5でmacOSのスクリーンショットバーの代わりにクイックキャプチャを開きます。"
+all_in_one_title = "クイックキャプチャに⇧⌘5を使いますか？"
 done = "完了"
-intro_accept = "はい！"
-intro_cancel = "いいえ"
-intro_message = "Capにショートカットを割り当てますか？"
-intro_title = "デフォルトのスクリーンショットツールにしますか？"
-later = "後でやる"
-not_disabled_title = "ショートカットがオフになっていません"
+intro_accept = "Capを使う"
+intro_cancel = "今はしない"
+intro_message = "⇧⌘3と⇧⌘4でmacOSのツールの代わりにCapが開きます。"
+intro_title = "スクリーンショットにCapを使いますか？"
+later = "あとで"
+not_disabled_title = "macOSのショートカットがまだオンです"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  すべてのショートカットをオフにします。"
-one_after = "を開きます。"
-one_before = "1. "
-one_link = "システム設定"
-three = "3.  左のリストから「**スクリーンショット**」を選びます。"
-two = "2.  「**キーボード**」パネルを開き、「**キーボードショートカット…**」をクリックします。"
+[shot_entry.card]
+allow = "許可"
+allowed = "許可済み"
+open_settings = "設定を開く"
+screen = "画面収録へのアクセス（スクリーンショットとビデオ）"
+shortcuts = "macOSのスクリーンショットのショートカットをオフにする"
 
 [shot_entry.onboarding]
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
 set_up = "設定する"
-title = "Capをスクリーンショットツールにしますか？"
+title = "スクリーンショットにCapを使いますか？"
 
 [url_api.prompt]
-allow = "起動して許可"
+allow = "許可"
 deny = "許可しない"
-message = "Capは外部アプリからコマンドの要求を受け取りました:\n\n「{command}」\n\nサードパーティアプリにコマンドの実行と画面へのアクセスを許可しますか？"
-title = "外部アプリがCapを操作しようとしています"
+message = "別のアプリがCapに次の実行を求めています:\n\n「{command}」\n\n他のアプリにCapの操作と画面の取り込みを許可しますか？"
+title = "別のアプリにCapの操作を許可しますか？"
 
 [url_api.settings]
-description = "外部アプリがURLスキームAPIでCapを操作できないようにするには、このオプションをオフにします。"
-label = "URLスキームAPIを許可"
-title = "API"
+description = "他のアプリがcap-desktop://リンクでキャプチャや収録を開始できます。"
+label = "他のアプリにCapの操作を許可"
+title = "自動化"
 
 [screenshot_output.output]
 background = "背景プリセット"

@@ -106,6 +106,18 @@ instant = "Instant"
 screenshot = "Capture d'écran"
 studio = "Studio"
 
+[tray.row]
+area = "Zone"
+display = "Écran"
+scrolling = "Défilement"
+window = "Fenêtre"
+
+[tray.section]
+more = "Plus"
+recent = "Récents"
+record = "Enregistrer"
+screenshot = "Capture d’écran"
+
 [settings.nav]
 annotate = "Éditeur d’images"
 automations = "Automatisations"
@@ -4639,18 +4651,18 @@ set_up = "Configurer"
 shortcuts = "Raccourcis clavier"
 
 [shot_entry.menu]
-all_in_one = "Tout-en-un"
-capture_area = "Capturer une zone"
-capture_fullscreen = "Capturer le plein écran"
-capture_history = "Historique des captures…"
-capture_previous_area = "Capturer la zone précédente"
-capture_text = "Capturer du texte (OCR)"
-capture_window = "Capturer une fenêtre"
+all_in_one = "Capture rapide"
+capture_area = "Capture d’une zone"
+capture_fullscreen = "Capture de l’écran"
+capture_history = "Captures récentes…"
+capture_previous_area = "Même zone à nouveau"
+capture_text = "Copier le texte de l’écran"
+capture_window = "Capture d’une fenêtre"
 hide_desktop_icons = "Masquer les icônes du bureau"
-open = "Ouvrir…"
-pin_to_screen = "Épingler à l’écran…"
+open = "Modifier une image…"
+pin_to_screen = "Épingler une image…"
 scrolling_capture = "Capture défilante"
-self_timer = "Retardateur"
+self_timer = "Capture avec minuteur"
 show_desktop_icons = "Afficher les icônes du bureau"
 
 [shot_entry.label]
@@ -4716,9 +4728,9 @@ scrolling = "Capture défilante"
 
 [shot_entry.shortcuts]
 no_results = "Aucun raccourci ne correspond."
-not_disabled = "Il semble que vous n’ayez pas désactivé les raccourcis de Captures d’écran."
+not_disabled = "macOS utilise encore ⇧⌘3 et ⇧⌘4. Désactivez ses raccourcis de capture pour les utiliser dans Cap."
 options_title = "Options"
-reserved = "Raccourci réservé à macOS"
+reserved = "macOS utilise ce raccourci"
 restore_cancel = "Annuler"
 restore_confirm = "Rétablir"
 restore_defaults = "Rétablir les valeurs par défaut"
@@ -4726,45 +4738,44 @@ restore_message = "Tous les raccourcis de cette page reviennent à ceux de Cap. 
 restore_title = "Rétablir les raccourcis par défaut ?"
 search = "Rechercher un raccourci"
 show_how = "Voir comment"
-use_system_defaults = "Utiliser les raccourcis du système…"
+use_system_defaults = "Utiliser ⇧⌘3 et ⇧⌘4…"
 
 [shot_entry.defaults]
 all_in_one_accept = "Utiliser ⇧⌘5"
 all_in_one_cancel = "Pas maintenant"
-all_in_one_message = "Voulez-vous attribuer le raccourci du système à Tout-en-un ?"
-all_in_one_title = "Utiliser le même raccourci que macOS ?"
+all_in_one_message = "⇧⌘5 ouvre Capture rapide au lieu de la barre de capture de macOS."
+all_in_one_title = "Utiliser ⇧⌘5 pour Capture rapide ?"
 done = "Terminé"
-intro_accept = "Oui !"
-intro_cancel = "Non merci"
-intro_message = "Voulez-vous attribuer des raccourcis à Cap ?"
-intro_title = "Définir comme outil de capture par défaut ?"
+intro_accept = "Utiliser Cap"
+intro_cancel = "Pas maintenant"
+intro_message = "⇧⌘3 et ⇧⌘4 ouvriront Cap au lieu des outils de macOS."
+intro_title = "Utiliser Cap pour les captures d’écran ?"
 later = "Plus tard"
-not_disabled_title = "Raccourcis non désactivés"
+not_disabled_title = "Les raccourcis de macOS sont toujours actifs"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  Désactivez tous les raccourcis."
-one_after = "."
-one_before = "1.  Ouvrez "
-one_link = "Réglages Système"
-three = "3.  Choisissez **Captures d’écran** dans la liste de gauche."
-two = "2.  Ouvrez le panneau **Clavier** et cliquez sur **Raccourcis clavier…**"
+[shot_entry.card]
+allow = "Autoriser"
+allowed = "Autorisé"
+open_settings = "Ouvrir les Réglages"
+screen = "Accès à l’enregistrement de l’écran (captures et vidéo)"
+shortcuts = "Désactiver les raccourcis de capture de macOS"
 
 [shot_entry.onboarding]
 description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."
 set_up = "Configurer"
-title = "Faire de Cap votre outil de capture ?"
+title = "Utiliser Cap pour les captures d’écran ?"
 
 [url_api.prompt]
-allow = "Lancer et autoriser"
+allow = "Autoriser"
 deny = "Ne pas autoriser"
-message = "Cap a reçu une demande de commande d’une app externe :\n\n« {command} »\n\nVoulez-vous autoriser des apps tierces à exécuter des commandes et à accéder à votre écran ?"
-title = "Une app externe veut contrôler Cap"
+message = "Une autre app a demandé à Cap d’exécuter :\n\n« {command} »\n\nAutoriser d’autres apps à contrôler Cap et à capturer votre écran ?"
+title = "Laisser une autre app contrôler Cap ?"
 
 [url_api.settings]
-description = "Désactivez cette option pour empêcher les apps externes de contrôler Cap via l’API de schéma d’URL."
-label = "Autoriser l’API de schéma d’URL"
-title = "API"
+description = "Permet à d’autres apps de lancer des captures et des enregistrements avec des liens cap-desktop://."
+label = "Autoriser d’autres apps à contrôler Cap"
+title = "Automatisation"
 
 [screenshot_output.output]
 background = "Fond prédéfini"

@@ -304,15 +304,16 @@ pub fn refresh_previous(cx: &mut App) {
     tray.previous_generation = tray.previous_generation.wrapping_add(1);
     let generation = tray.previous_generation;
     cx.spawn(async move |cx| {
-        let previous = cx
+        let (previous, recent) = cx
             .background_executor()
-            .spawn(async { scan_previous(true) })
+            .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
             .await;
         cx.update(|cx| {
             if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation {
                 return;
             }
             cx.global_mut::<Tray>().previous = previous;
+            super::screenshots::set_recent(recent, cx);
             refresh_menu(cx);
         });
     })
