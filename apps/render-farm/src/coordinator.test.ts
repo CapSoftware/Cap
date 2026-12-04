@@ -697,6 +697,32 @@ describe("coordinator recovery", () => {
 		expect(next.kind === "video" && next.upload.firstPart).toBe(23);
 	});
 
+	test("dead and resumed hedge tasks are retired instead of queued as regular work", async () => {
+		const h = harness();
+		const j = job();
+		h.jobs.set(j.id, j);
+		const original = videoState(j);
+		await h.journalJob(j);
+		await h.dispatchedTask(j, original);
+		const hedge = videoState(j, true);
+		await h.dispatchedTask(j, hedge);
+
+		h.requeue(hedge, "worker went away");
+		expect(hedge.state).toBe("done");
+		expect(h.queue).toHaveLength(0);
+
+		h.jobs.clear();
+		h.queue.length = 0;
+		await h.resumeJobs();
+		const resumed = h.jobs.get(j.id) as Job;
+		expect(h.queue.map((item) => item.task.taskId)).toEqual([
+			original.task.taskId,
+		]);
+		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("queued");
+		await h.fetch(heartbeat("worker-b", hedge.task.taskId, 1));
+		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("running");
+	});
+
 	test("a first dispatch writes nothing, stays retired after resume and any worker can re-attach it", async () => {
 		const h = harness();
 		const j = job();

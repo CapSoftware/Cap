@@ -1395,7 +1395,7 @@ async function resumeJournal() {
 						heldUntil: done ? undefined : Date.now() + RESUME_HOLD_MS,
 					};
 					job.tasks.set(task.taskId, state);
-					if (!done) queue.push(state);
+					if (!done && !duplicateOf) queue.push(state);
 				}
 				if ((task.attempt ?? 0) >= state.attempts) {
 					state.attempts = task.attempt ?? 0;
@@ -1546,7 +1546,12 @@ function retireTask(state: TaskState) {
 /** Put a task back in the queue, at most once. */
 function requeue(state: TaskState, reason: string) {
 	const job = jobs.get(state.task.jobId);
-	if (!job || job.status !== "rendering" || taskAccepted(job, state.task)) {
+	if (
+		!job ||
+		job.status !== "rendering" ||
+		state.duplicateOf ||
+		taskAccepted(job, state.task)
+	) {
 		retireTask(state);
 		return;
 	}
