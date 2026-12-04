@@ -1443,6 +1443,25 @@ pub(crate) async fn upload_screenshot_file(
     }
 }
 
+/// Before an upload into the saved record `id`: its link stops counting as
+/// showing any particular edit (the fingerprint goes) until an upload of the
+/// capture's current edit lands and is saved. A failed or overtaken upload
+/// leaves it so, and the next Get link uploads again.
+pub(crate) fn distrust_share_link(bundle: &Path, id: &str) {
+    let Ok(mut meta) = RecordingMeta::load_for_project(bundle) else {
+        return;
+    };
+    if let Some(sharing) = meta.sharing.as_mut()
+        && sharing.id == id
+        && sharing.content_hash.is_some()
+    {
+        sharing.content_hash = None;
+        if let Err(error) = meta.save_for_project() {
+            tracing::warn!(?error, "marking the screenshot share link as stale failed");
+        }
+    }
+}
+
 /// Saves the link of an upload on the bundle, with the fingerprint of the
 /// image it carries.
 pub(crate) fn save_share_link(
