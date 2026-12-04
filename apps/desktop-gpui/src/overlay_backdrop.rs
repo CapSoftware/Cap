@@ -99,7 +99,10 @@ async fn capture_wayland_bgra(
     })
     .await;
     let images = match captured {
-        Ok(Ok(Ok(images))) => images,
+        Ok(Ok(Ok(images))) => {
+            crate::screenshot::wayland_screenshots_allowed();
+            images
+        }
         Ok(Ok(Err(error))) => {
             tracing::info!("overlay backdrop: Wayland desktop capture failed: {error:#}");
             return Vec::new();

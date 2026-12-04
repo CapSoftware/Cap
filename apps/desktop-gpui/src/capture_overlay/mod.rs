@@ -733,6 +733,8 @@ pub fn freeze_first(
         }
         #[cfg(target_os = "macos")]
         let shown = frozen.clone();
+        #[cfg(target_os = "linux")]
+        let grabbed_nothing = frozen.is_empty();
         cx.update(|cx| {
             let current = state(cx);
             current.freezing = false;
@@ -744,6 +746,10 @@ pub fn freeze_first(
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
             reopen(cx);
+            #[cfg(target_os = "linux")]
+            if grabbed_nothing {
+                crate::screenshot::ask_for_wayland_screenshots_with_picker(cx);
+            }
         });
         // It lands only on the picker that froze it.
         #[cfg(target_os = "macos")]
@@ -867,32 +873,70 @@ fn escape_held() -> bool {
 }
 
 fn set_overlays_click_through(click_through: bool, cx: &mut App) {
+    // The capsule's place on its display, while it shows.
+    let capsule = countdown(cx)
+        .filter(|countdown| capsule_shown(countdown.seconds, countdown.started.elapsed()))
+        .map(|countdown| (countdown.display, countdown.region));
     let handles: Vec<_> = cx
         .global::<crate::app_windows::AppWindows>()
         .overlays
         .iter()
-        .map(|(_, handle)| *handle)
+        .map(|(display, handle)| {
+            let capsule = capsule
+                .as_ref()
+                .filter(|(on, _)| on == display)
+                .map(|(_, region)| *region);
+            (*handle, capsule)
+        })
         .collect();
     cx.defer(move |cx| {
-        for handle in handles {
-            if !set_click_through(handle.into(), click_through, cx) {
+        for (handle, capsule) in handles {
+            if !set_click_through(handle.into(), click_through, capsule, cx) {
                 tracing::info!("this platform keeps the countdown overlay clickable");
             }
         }
     });
 }
 
+/// Wayland has no Escape to read while another app has the keyboard, so the
+/// countdown's capsule keeps taking clicks there, and a click on it cancels.
 #[cfg(target_os = "linux")]
-fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+fn set_click_through(
+    handle: gpui::AnyWindowHandle,
+    click_through: bool,
+    capsule: Option<(f32, f32, f32, f32)>,
+    cx: &mut App,
+) -> bool {
     handle
         .update(cx, |_, window, _| {
+            if click_through
+                && let Some(region) = capsule
+                && window.wayland_surface().is_some()
+            {
+                let display = window.bounds().size;
+                let (left, top) = capsule_origin(
+                    region,
+                    (f32::from(display.width), f32::from(display.height)),
+                );
+                let capsule = [gpui::Bounds {
+                    origin: gpui::point(px(left), px(top)),
+                    size: gpui::size(px(CAPSULE_SIZE.0), px(CAPSULE_SIZE.1)),
+                }];
+                window.set_input_region(Some(&capsule[..]));
+                return true;
+            }
             crate::linux_input::set_click_through(window, click_through)
         })
         .unwrap_or(false)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+fn set_click_through(
+    handle: gpui::AnyWindowHandle,
+    click_through: bool,
+    _capsule: Option<(f32, f32, f32, f32)>,
+    cx: &mut App,
+) -> bool {
     let native = handle
         .update(cx, |_, window, _| crate::platform::native_window(window))
         .ok()
@@ -2186,6 +2230,13 @@ pub fn countdown_view(
                 .top(px(top))
                 .w(px(CAPSULE_SIZE.0))
                 .h(px(CAPSULE_SIZE.1))
+                // Reached only where the overlay keeps taking clicks on its
+                // capsule (Wayland); elsewhere clicks go through it.
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                    tracing::info!("self-timer cancelled from its capsule");
+                    crate::app_windows::dismiss_target_overlays(cx);
+                })
                 .rounded_full()
                 .bg(gpui::black())
                 .border_1()
