@@ -9,6 +9,7 @@
 #              clipboard;
 #   timer      the self-timer over another app's window: a click during the
 #              countdown goes through Cap's overlay to the window (GNOME);
+#   copy       an area with after-capture Copy on, the clipboard read back
 #   scroll     scrolling capture of another app's window, scrolled with the
 #              wheel through Cap's backdrop: the stitched image must be one
 #              unbroken run of the window's rows (GNOME);
@@ -324,6 +325,44 @@ PY
   fi
   stop
   kill "$scroller" 2>/dev/null
+fi
+
+# After-capture Copy: a person drags an area with Copy on; GNOME Shell reads
+# back what the clipboard offers.
+if want copy && [[ $kde == no ]]; then
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": False,
+                                     "upload": False, "openEditor": False, "pin": False}
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  shell_json "imports.gi.St.Clipboard.get_default().set_text(imports.gi.St.ClipboardType.CLIPBOARD, 'placeholder')" >/dev/null
+  pointer "move-to 100 600"
+  launch copy CAP_GPUI_AUTO_HOTKEY=wait,screenshotArea
+  if wait_log "overlays opened" 30; then
+    sleep 1.5
+    pointer "drag 300 300 700 600"
+    if wait_log "screenshot captured" 30; then
+      sleep 2
+      types=$(shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)")
+      note "copy clipboard types: $types"
+      note "copy log: $(grep -a 'clipboard' "$log" | tail -3 | cut -c1-200 | tr '\n' ' ')"
+      result copy_clipboard "$([[ $types == *image/png* ]] && echo image || echo "missing ($types)")"
+    else
+      result copy_clipboard no-capture
+    fi
+  else
+    result copy_clipboard no-picker
+  fi
+  stop
+  python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store.pop("screenshot_after_capture", None)
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
 fi
 
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
