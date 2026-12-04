@@ -35,6 +35,8 @@ class StudioEditorModel(
         BACKGROUND,
         CAMERA,
         ZOOM,
+        FRAME,
+        REFRAME,
     }
 
     sealed interface ZoomAnalysis {
@@ -65,6 +67,9 @@ class StudioEditorModel(
         private set
 
     var reframe: SocialAspect? by mutableStateOf(null)
+        private set
+
+    var exportAll by mutableStateOf(false)
         private set
 
     val shown: StudioProject
@@ -152,6 +157,10 @@ class StudioEditorModel(
         reframe = aspect
     }
 
+    fun exportAll(next: Boolean) {
+        exportAll = next
+    }
+
     fun changeShown(next: StudioProject) = change(project.editingReframe(reframe, next))
 
     fun adjustShown(next: StudioProject) = adjust(project.editingReframe(reframe, next))
@@ -212,6 +221,11 @@ class StudioEditorModel(
     fun keepZoom() {
         val index = selectedZoom ?: return
         change(project.keepingZoom(index))
+    }
+
+    fun keepAllZooms() {
+        if (project.zoomSegments.none { it.suggested }) return
+        change(project.copy(zoomSegments = project.zoomSegments.map { it.copy(suggested = false) }))
     }
 
     fun deleteZoom() {

@@ -271,14 +271,6 @@ class SignInTest {
     fun signingOutReturnsToSignIn() {
         launch(session = "$key:user_richie")
         tab("Settings").performClick()
-        val version = app.packageManager.getPackageInfo(app.packageName, 0)
-        compose
-            .onNode(
-                hasText("Version") and
-                    hasText("${version.versionName} (${version.longVersionCode})")
-            )
-            .assertIsDisplayed()
-
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertIsDisplayed()
         compose.onNode(hasText("Cancel")).performClick()

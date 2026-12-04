@@ -17,6 +17,7 @@ data class DeviceStyle(
     val finish: DeviceFinish = DeviceFinish.DARK,
     val punchHole: Boolean = true,
     val cleanStatusBar: Boolean = false,
+    val line: Boolean = false,
 )
 
 @Serializable data class InsetRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
