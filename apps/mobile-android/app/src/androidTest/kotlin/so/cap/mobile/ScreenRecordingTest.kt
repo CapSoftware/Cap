@@ -111,7 +111,7 @@ class ScreenRecordingTest {
         compose.onNode(hasText("Camera")).assertDoesNotExist()
         compose.onNode(hasText("Screen")).assertDoesNotExist()
         compose.onNode(hasContentDescription("Cancel")).performClick()
-        awaitCountdownCancel()
+        awaitCountdownCancelled()
     }
 
     @Test
@@ -136,7 +136,7 @@ class ScreenRecordingTest {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        awaitCountdownCancel()
+        awaitCountdownCancelButton()
 
         compose.onNode(hasContentDescription("Cancel")).performClick()
 
@@ -153,7 +153,7 @@ class ScreenRecordingTest {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        awaitCountdownCancel()
+        awaitCountdownCancelButton()
 
         compose.onNode(hasContentDescription("Close")).performClick()
         compose.onNode(hasContentDescription("Close")).performClick()
@@ -446,9 +446,15 @@ class ScreenRecordingTest {
         )
     }
 
-    private fun awaitCountdownCancel() {
+    private fun awaitCountdownCancelButton() {
         compose.waitUntil(2_000) {
             compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun awaitCountdownCancelled() {
+        compose.waitUntil(2_000) {
+            compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isEmpty()
         }
     }
 
