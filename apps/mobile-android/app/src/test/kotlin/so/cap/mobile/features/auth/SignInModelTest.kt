@@ -82,19 +82,21 @@ class SignInModelTest {
     @Test
     fun anInvalidEmailIsRefusedWithoutARequest() {
         val model = model { json("""{"success":true}""") }
+        model.showEmail()
         model.email.setTextAndPlaceCursorAtEnd("richie@cap")
 
         assertFalse(model.canSubmitEmail)
         assertNull(model.sendCode())
 
         assertEquals("Enter a valid email address.", model.errorMessage)
-        assertEquals(SignInModel.Step.Start, model.step)
+        assertEquals(SignInModel.Step.Email, model.step)
         assertTrue(requests.isEmpty())
     }
 
     @Test
     fun sendingACodeNormalisesTheEmailAndMovesToTheCodeStep() = runBlocking {
         val model = model { json("""{"success":true}""") }
+        model.showEmail()
         model.email.setTextAndPlaceCursorAtEnd("  Richie@Cap.so ")
 
         assertTrue(model.canSubmitEmail)
@@ -135,26 +137,28 @@ class SignInModelTest {
     }
 
     @Test
-    fun aFailedSendStaysOnTheStartStepWithTheError() = runBlocking {
+    fun aFailedSendStaysOnTheEmailStepWithTheError() = runBlocking {
         val model = model { json("{}", status = 500) }
+        model.showEmail()
         model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
 
         checkNotNull(model.sendCode()).join()
 
-        assertEquals(SignInModel.Step.Start, model.step)
+        assertEquals(SignInModel.Step.Email, model.step)
         assertEquals("Cap is having trouble right now. Try again shortly.", model.errorMessage)
         assertNull(model.activity)
     }
 
     @Test
-    fun differentEmailReturnsToTheStartStepAndKeepsTheAddress() = runBlocking {
+    fun differentEmailReturnsToTheEmailStepAndKeepsTheAddress() = runBlocking {
         val model = model { json("""{"success":true}""") }
+        model.showEmail()
         model.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
         checkNotNull(model.sendCode()).join()
 
         model.useDifferentEmail()
 
-        assertEquals(SignInModel.Step.Start, model.step)
+        assertEquals(SignInModel.Step.Email, model.step)
         assertEquals("richie@cap.so", model.email.text.toString())
         assertNull(model.errorMessage)
     }
@@ -217,6 +221,21 @@ class SignInModelTest {
     }
 
     @Test
+    fun aResentCodeShowsAConfirmationUntilTheCodeIsEdited() = runBlocking {
+        val model = model(codeFlow(json(session)))
+        model.reachTheCodeStep()
+        clock.advance(30.seconds)
+
+        checkNotNull(model.resend()).join()
+
+        assertEquals(SignInModel.CodeNotice.Resent, model.codeNotice)
+
+        model.noteCodeEdited()
+
+        assertNull(model.codeNotice)
+    }
+
+    @Test
     fun aFailedResendKeepsTheCodeStepAndShowsTheError() = runBlocking {
         var failing = false
         val model = model {
@@ -268,7 +287,7 @@ class SignInModelTest {
     }
 
     @Test
-    fun aWrongCodeClearsTheCodeAndAllowsAResendAtOnce() = runBlocking {
+    fun aWrongCodeKeepsTheDigitsAndRejectsOnlyThatAttempt() = runBlocking {
         val model = model(codeFlow(json("{}", status = 403)))
         model.reachTheCodeStep()
         assertEquals(30, model.resendRemaining)
@@ -277,13 +296,21 @@ class SignInModelTest {
         checkNotNull(model.verify()).join()
 
         assertTrue(sessions.isEmpty())
-        assertEquals("", model.code.text.toString())
+        assertEquals("654321", model.code.text.toString())
+        assertFalse(model.canVerify)
         assertEquals(0, model.resendRemaining)
-        assertNotNull(model.errorMessage)
+        assertEquals(
+            "That code didn't match. Check the email and enter it again.",
+            model.errorMessage,
+        )
+        assertTrue(model.isWrongCodeError)
         assertEquals(SignInModel.Step.Code("richie@cap.so"), model.step)
 
-        clock.advance(30.seconds)
-        assertEquals(0, model.resendRemaining)
+        model.code.setTextAndPlaceCursorAtEnd("65432")
+        model.noteCodeEdited()
+        model.code.setTextAndPlaceCursorAtEnd("654321")
+        assertTrue(model.canVerify)
+
         checkNotNull(model.resend()).join()
         assertEquals(30, model.resendRemaining)
     }
@@ -628,9 +655,7 @@ class SignInModelTest {
         model.errorMessage
     }
 
-    private val wrongCode =
-        "That code didn't work. Codes can be used once and expire after a few minutes, " +
-            "so request a new one."
+    private val wrongCode = "That code didn't match. Check the email and enter it again."
 
     @Test
     fun aRateLimitHasItsOwnMessageOnBothSteps() {
