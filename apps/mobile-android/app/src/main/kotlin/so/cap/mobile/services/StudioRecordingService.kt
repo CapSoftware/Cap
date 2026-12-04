@@ -109,6 +109,7 @@ class StudioRecordingService : Service() {
     private var clock = RecordingClock(0)
     private var overlay: RecordingOverlay? = null
     private var countdown: Job? = null
+    @Volatile private var microphoneCaptureOn = true
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -130,6 +131,8 @@ class StudioRecordingService : Service() {
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_DISCARD -> discard()
             ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
+            ACTION_TOGGLE_PAUSE -> togglePause()
+            ACTION_TOGGLE_MICROPHONE -> toggleMicrophone()
         }
         return START_NOT_STICKY
     }
@@ -268,9 +271,15 @@ class StudioRecordingService : Service() {
                 }
                 return
             }
+        microphoneCaptureOn = true
+        microphoneOn.value = true
+        val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
+            if (!microphoneCaptureOn) pcm.fill(0)
+            writer.appendAudio(pcm, timeUs)
+        }
         val audio =
-            if (microphone) MicrophoneCapture(writer::appendAudio)
-            else ScreenCapture.appAudio(started, writer::appendAudio)
+            if (microphone) MicrophoneCapture(audioSink)
+            else ScreenCapture.appAudio(started, audioSink)
         val camera =
             if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
@@ -395,6 +404,13 @@ class StudioRecordingService : Service() {
         overlay?.update()
     }
 
+    private fun toggleMicrophone() {
+        if (recording == null) return
+        microphoneCaptureOn = !microphoneCaptureOn
+        microphoneOn.value = microphoneCaptureOn
+        overlay?.update()
+    }
+
     private fun dismissOverlay() {
         overlay?.dismiss()
         overlay = null
@@ -422,6 +438,7 @@ class StudioRecordingService : Service() {
             return
         }
         state.value = StudioRecordingState.Idle
+        microphoneOn.value = true
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -621,6 +638,11 @@ class StudioRecordingService : Service() {
     }
 
     companion object {
+        val microphoneOn = MutableStateFlow(true)
+
+        private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.studio-recording.toggle-pause"
+        private const val ACTION_TOGGLE_MICROPHONE =
+            "so.cap.mobile.studio-recording.toggle-microphone"
         private const val ACTION_START = "so.cap.mobile.studio-recording.start"
         private const val ACTION_STOP = "so.cap.mobile.studio-recording.stop"
         private const val ACTION_STOP_FROM_NOTIFICATION =
@@ -631,6 +653,8 @@ class StudioRecordingService : Service() {
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
+        private const val EXTRA_STATUS_BAR = "status-bar"
+        private const val EXTRA_STATUS_BAR_TURNED = "status-bar-turned"
         private const val EXTRA_OVERLAY = "overlay"
         private const val EXTRA_QUALITY = "quality"
         private const val EXTRA_FPS = "fps"
@@ -678,6 +702,21 @@ class StudioRecordingService : Service() {
 
         private fun clearCountdownRequest() {
             countdownRequested.set(false)
+        }
+
+        fun togglePause(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java).setAction(ACTION_TOGGLE_PAUSE)
+            )
+        }
+
+        fun toggleMicrophone(context: Context) {
+            if (state.value !is StudioRecordingState.Recording) return
+            context.startService(
+                Intent(context, StudioRecordingService::class.java)
+                    .setAction(ACTION_TOGGLE_MICROPHONE)
+            )
         }
 
         fun stop(context: Context) {
