@@ -1,7 +1,5 @@
 package so.cap.mobile
 
-import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -62,6 +60,7 @@ import so.cap.kit.CapId
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.ScreenshotProjects
@@ -88,6 +87,10 @@ import so.cap.mobile.features.home.OpenLinkSheet
 import so.cap.mobile.features.home.isLargeWindow
 import so.cap.mobile.features.home.openCap
 import so.cap.mobile.features.home.openFromLibrary
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
+import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.screenshot.ScreenshotRoute
 import so.cap.mobile.features.settings.CaptionSettingsScreen
@@ -154,6 +157,7 @@ fun MainShell(
     onShareLinkOpened: () -> Unit,
     version: AppVersion,
     settings: SettingsPreferences,
+    firstRun: FirstRunPreferences,
     signingOut: Boolean,
     onSignOut: () -> Unit,
     studioProjects: StudioProjects,
@@ -227,11 +231,11 @@ fun MainShell(
     val largeWindow = isLargeWindow()
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
-    val notificationPermission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (!RuntimeAppPermission.Notifications.granted(context)) {
+            notificationPermissions.ask(RuntimeAppPermission.Notifications) {}
         }
     }
     val leaveRecorder = {
@@ -585,6 +589,7 @@ fun MainShell(
                 studioProjects = studioProjects,
                 screenshotProjects = screenshotProjects,
                 settings = settings,
+                firstRun = firstRun,
                 onClose = leaveRecorder,
                 onOpenStudio = { id ->
                     recorderOpen = false
@@ -603,6 +608,7 @@ fun MainShell(
                 },
             )
         }
+        RuntimePermissionPrimeSheet(notificationPermissions)
     }
 }
 
