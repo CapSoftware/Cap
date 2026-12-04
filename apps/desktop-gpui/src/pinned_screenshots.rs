@@ -599,6 +599,9 @@ pub fn toggle_visibility(cx: &mut App) {
     let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
     tracing::info!(hidden, pins = handles.len(), "pins visibility toggled");
     for handle in handles {
+        handle
+            .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
+            .ok();
         set_window_visible(handle, !hidden, cx);
     }
     crate::tray::refresh_menu(cx);
@@ -1483,6 +1486,7 @@ impl PinView {
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing
+            && !pins_hidden(cx)
             && !capture_overlay_up(cx)
             && ((!self.locked && self.hovered)
                 || (self.locked && self.locked_hover)
@@ -1812,12 +1816,28 @@ impl PinView {
 
     /// The pointer entered or left the hover bar.
     fn bar_crossed(&mut self, entered: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.closing || entered == self.bar_hovered {
+        if self.closing || entered == self.bar_hovered || (entered && pins_hidden(cx)) {
             return;
         }
         self.bar_hovered = entered;
         if !entered {
             self.pointer_left(window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+    }
+
+    /// Hide Pins / Show Pins. The bar is a window of its own, so it hides
+    /// with its pin here, and no hover state is kept that could bring it back
+    /// while the pins are hidden.
+    fn pins_hidden_changed(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if hidden {
+            self.hovered = false;
+            self.locked_hover = false;
+            self.bar_hovered = false;
+            self.leave_grace = false;
+            self.leave_task = None;
+            self.set_bar_visible(false, window, cx);
         }
         self.sync_transitions(cx);
         cx.notify();
@@ -2046,7 +2066,11 @@ impl PinView {
             pointer.1 - f32::from(bounds.origin.y),
         );
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
+        let inside = !pins_hidden(cx)
+            && local.0 >= 0.
+            && local.1 >= 0.
+            && local.0 < size.0
+            && local.1 < size.1;
         if inside != self.locked_hover {
             self.locked_hover = inside;
             if !inside {
@@ -2431,8 +2455,9 @@ impl Render for PinView {
             );
         }
         self.chrome_now = chrome;
-        if (chrome > 0.001) != self.bar_visible {
-            self.set_bar_visible(chrome > 0.001, window, cx);
+        let bar_shown = chrome > 0.001 && !pins_hidden(cx);
+        if bar_shown != self.bar_visible {
+            self.set_bar_visible(bar_shown, window, cx);
         }
         let fit = controls_fit((
             f32::from(window.viewport_size().width),
