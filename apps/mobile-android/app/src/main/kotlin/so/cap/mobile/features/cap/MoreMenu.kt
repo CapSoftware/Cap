@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -174,7 +176,11 @@ private fun CapShareSheet(
         scrimColor = Color(0x80111111),
         dragHandle = null,
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 20.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, bottom = 20.dp)
+        ) {
             Row(
                 Modifier.fillMaxWidth().height(48.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -288,6 +294,14 @@ private fun CapShareSheet(
                 SheetRow(stringResource(R.string.cap_action_analytics)) { onAnalytics(cap) }
                 SheetRow(stringResource(R.string.cap_action_delete_this_cap), destructive = true) {
                     dialog = MoreDialog.Delete
+                }
+            }
+            if (!owned && detail.viewer.canDownload && !detail.viewer.isScreenshot) {
+                SheetRow(
+                    stringResource(R.string.cap_action_download_to_phone),
+                    enabled = !management.isSaving && !cap.isProcessing,
+                ) {
+                    management.saveToDevice(videos)
                 }
             }
             val time = player?.currentTime?.takeIf { it > 0.5 && !detail.viewer.isScreenshot }
