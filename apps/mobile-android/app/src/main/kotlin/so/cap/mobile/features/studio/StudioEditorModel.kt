@@ -29,7 +29,6 @@ class StudioEditorModel(
     private val onChange: (StudioProject) -> Unit,
 ) : TimelineEditing, PreviewListener {
     enum class Tool {
-        CLIPS,
         BACKGROUND,
         CAMERA,
         ZOOM,
@@ -56,7 +55,7 @@ class StudioEditorModel(
     override val timeline: EditTimeline
         get() = history.current.timeline
 
-    var tool by mutableStateOf(Tool.CLIPS)
+    var tool by mutableStateOf<Tool?>(null)
         private set
 
     var selectedZoom: Int? by mutableStateOf(null)
@@ -97,14 +96,7 @@ class StudioEditorModel(
         get() = trimPreview ?: timeline
 
     override val activeClip: Int?
-        get() {
-            selectedClip
-                ?.takeIf { it in timeline.clips.indices }
-                ?.let {
-                    return it
-                }
-            return if (timeline.clips.size == 1) 0 else null
-        }
+        get() = selectedClip?.takeIf { it in timeline.clips.indices }
 
     override val playheadSource: Double
         get() = displayedTimeline.sourceTime(outputTime)
@@ -130,6 +122,11 @@ class StudioEditorModel(
     fun choose(tool: Tool) {
         this.tool = tool
         if (tool != Tool.ZOOM) selectedZoom = null
+    }
+
+    fun closePanel() {
+        tool = null
+        selectedZoom = null
     }
 
     fun change(next: StudioProject) {
@@ -253,7 +250,11 @@ class StudioEditorModel(
     override fun seekSource(time: Double) = seek(timeline.outputTime(time))
 
     override fun select(index: Int?) {
-        selectedClip = if (selectedClip == index) null else index
+        selectedClip = index?.takeIf { it in timeline.clips.indices }
+    }
+
+    fun clearSelection() {
+        selectedClip = null
     }
 
     override fun beginScrub() {
@@ -308,7 +309,7 @@ class StudioEditorModel(
 
     fun split() {
         val next = timeline.splitting(outputTime) ?: return
-        selectedClip = null
+        selectedClip = next.locate(outputTime)?.index
         edit(next, outputTime)
     }
 
