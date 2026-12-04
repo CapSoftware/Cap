@@ -660,14 +660,11 @@ fun FramePanel(
     }
 }
 
-
 @Composable
 fun ReframePanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .heightIn(min = 64.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 64.dp),
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
