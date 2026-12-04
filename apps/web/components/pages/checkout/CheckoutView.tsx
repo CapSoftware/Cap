@@ -12,7 +12,7 @@ import {
 	createProCheckout,
 } from "@/actions/billing/checkout";
 import { BTN_PRIMARY, BTN_SECONDARY } from "@/components/pages/HomeTwo/theme";
-import type { CheckoutPlan } from "@/lib/checkout/plans";
+import type { CheckoutPlan, CheckoutSource } from "@/lib/checkout/plans";
 import { CHECKOUT_FONTS, checkoutAppearance } from "./appearance";
 import { CheckoutForm } from "./CheckoutForm";
 import {
@@ -32,8 +32,8 @@ export type CheckoutViewProps = {
 	plan: CheckoutPlan;
 	seats: number;
 	onboarding: boolean;
+	source?: CheckoutSource | null;
 	promo?: string | null;
-	source?: string | null;
 	priceIds: Record<CheckoutPlan, string>;
 };
 
@@ -227,8 +227,8 @@ function HostedFallback({
 	plan,
 	seats,
 	onboarding,
-	promo,
 	source,
+	promo,
 	priceIds,
 	onRetry,
 }: Omit<CheckoutViewProps, "session"> & { onRetry: () => void }) {
@@ -252,7 +252,7 @@ function HostedFallback({
 						isOnBoarding: onboarding,
 						hosted: true,
 						promo,
-						source,
+						...(source ? { source } : {}),
 					}),
 				},
 			);

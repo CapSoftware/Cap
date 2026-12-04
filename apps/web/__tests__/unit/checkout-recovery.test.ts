@@ -19,6 +19,7 @@ vi.mock("@cap/env", () => ({
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 
 import { CheckoutRecovery } from "@cap/database/emails/checkout-recovery";
+import { parseCheckoutSource } from "@/lib/checkout/plans";
 import {
 	type ExpiredCheckoutSession,
 	isNewerSession,
@@ -30,7 +31,6 @@ import {
 	recoveryCheckoutUrl,
 	recoveryTarget,
 } from "@/lib/checkout/recovery";
-import { parseCheckoutSource } from "@/lib/checkout/source";
 import {
 	unsubscribeToken,
 	verifyUnsubscribeToken,

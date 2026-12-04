@@ -34,6 +34,7 @@ import { DrizzleAdapter } from "./drizzle-adapter.ts";
 import { signInTimestamp } from "./fresh-sign-in.ts";
 import { GoogleOneTapProvider } from "./google-one-tap.ts";
 import { verifyPasskeySignIn } from "./passkeys.ts";
+import { recordProvenEmail } from "./proven-email.ts";
 import {
 	provisionSsoMembership,
 	type SsoAuthContext,
@@ -622,8 +623,26 @@ export const authOptions = (
 			},
 		},
 		events: {
-			async signIn({ user, isNewUser }) {
+			async signIn({ user, account, profile, isNewUser }) {
 				if (isNewUser && user?.id) await trackReferralSignup(user);
+				if (!user?.id) return;
+				try {
+					await recordProvenEmail(User.UserId.make(user.id), {
+						provider: account?.provider,
+						profile,
+						idToken: account?.id_token,
+						oneTapEmail: (user as { provenEmail?: unknown }).provenEmail,
+						ssoEmail:
+							account?.provider === "workos"
+								? (validatedSsoIdentity?.email ?? null)
+								: null,
+					});
+				} catch (error) {
+					console.error("[auth] Could not record a proven email", {
+						provider: account?.provider,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
 			},
 		},
 	};

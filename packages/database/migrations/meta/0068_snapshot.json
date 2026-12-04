@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "e77de240-bce7-4b5a-b176-69d6f6474b1d",
+	"id": "0f619d02-c2b0-4c18-8c5d-cf30255e1955",
 	"prevId": "6b499e71-fe96-4123-8a0a-6efafb6c93ac",
 	"tables": {
 		"accounts": {
@@ -690,42 +690,6 @@
 				"auth_challenges_id": {
 					"name": "auth_challenges_id",
 					"columns": ["id"]
-				}
-			},
-			"uniqueConstraints": {},
-			"checkConstraint": {}
-		},
-		"checkout_recovery_emails": {
-			"name": "checkout_recovery_emails",
-			"columns": {
-				"userId": {
-					"name": "userId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"checkoutSessionId": {
-					"name": "checkoutSessionId",
-					"type": "varchar(255)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"sentAt": {
-					"name": "sentAt",
-					"type": "datetime",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				}
-			},
-			"indexes": {},
-			"foreignKeys": {},
-			"compositePrimaryKeys": {
-				"checkout_recovery_emails_userId": {
-					"name": "checkout_recovery_emails_userId",
-					"columns": ["userId"]
 				}
 			},
 			"uniqueConstraints": {},
@@ -6004,6 +5968,17 @@
 					"notNull": true,
 					"autoincrement": false,
 					"default": "'unknown'"
+				},
+				"emailDomain": {
+					"name": "emailDomain",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false,
+					"generated": {
+						"as": "LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))",
+						"type": "stored"
+					}
 				}
 			},
 			"indexes": {
@@ -6011,6 +5986,11 @@
 					"name": "email_idx",
 					"columns": ["email"],
 					"isUnique": true
+				},
+				"email_domain_verified_idx": {
+					"name": "email_domain_verified_idx",
+					"columns": ["emailDomain", "emailVerified"],
+					"isUnique": false
 				}
 			},
 			"foreignKeys": {},

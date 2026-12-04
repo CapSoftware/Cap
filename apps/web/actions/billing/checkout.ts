@@ -20,6 +20,7 @@ import {
 	isCheckoutPlan,
 	isYearlyOnlyPromotion,
 	parseCheckoutSeats,
+	parseCheckoutSource,
 	pickCheckoutCurrency,
 	planForPriceId,
 	planPriceId,
@@ -32,10 +33,6 @@ import {
 	referralDiscountMetadata,
 	referralDiscountParams,
 } from "@/lib/checkout/referral";
-import {
-	CHECKOUT_SOURCE_METADATA_KEY,
-	parseCheckoutSource,
-} from "@/lib/checkout/source";
 import { checkoutStripe } from "@/lib/checkout/stripe";
 import { formatUsEin } from "@/lib/checkout/us-ein";
 import { MAX_CHECKOUT_QUANTITY } from "@/lib/checkout-quantity";
@@ -175,8 +172,8 @@ export async function createProCheckout(input: {
 						platform: "web",
 						checkoutUi: "elements",
 						isOnBoarding: onboarding ? "true" : "false",
+						...(source ? { checkoutSource: source } : {}),
 						...(user ? { dubCustomerId: user.id } : { guestCheckout: "true" }),
-						...(source ? { [CHECKOUT_SOURCE_METADATA_KEY]: source } : {}),
 						...referralDiscountMetadata(discount),
 					},
 				}),

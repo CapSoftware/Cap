@@ -9,6 +9,7 @@ import { customCheckoutEnabled } from "@/lib/checkout/enabled";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
 import {
 	checkoutPath,
+	parseCheckoutSource,
 	planForPriceId,
 	promotionForPlan,
 } from "@/lib/checkout/plans";
@@ -23,10 +24,6 @@ import {
 	referralDiscountMetadata,
 	referralDiscountParams,
 } from "@/lib/checkout/referral";
-import {
-	CHECKOUT_SOURCE_METADATA_KEY,
-	parseCheckoutSource,
-} from "@/lib/checkout/source";
 import { parseCheckoutQuantity } from "@/lib/checkout-quantity";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { trackServerEvent } from "@/lib/server-analytics";
@@ -88,6 +85,7 @@ export async function POST(request: NextRequest) {
 					seats: safeQuantity,
 					onboarding: Boolean(isOnBoarding),
 					promo,
+					source: checkoutSource,
 				}),
 			},
 			{ status: 200 },
@@ -146,9 +144,7 @@ export async function POST(request: NextRequest) {
 							platform: "web",
 							dubCustomerId: user.id,
 							isOnBoarding: isOnBoarding ? "true" : "false",
-							...(checkoutSource
-								? { [CHECKOUT_SOURCE_METADATA_KEY]: checkoutSource }
-								: {}),
+							...(checkoutSource ? { checkoutSource } : {}),
 							...referralDiscountMetadata(discount),
 						},
 					}),
@@ -160,7 +156,6 @@ export async function POST(request: NextRequest) {
 				price_id: priceId,
 				quantity: safeQuantity,
 				platform: "web",
-				...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 			});
 
 			return Response.json({ url: checkoutSession.url }, { status: 200 });

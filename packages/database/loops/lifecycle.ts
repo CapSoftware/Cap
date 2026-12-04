@@ -1,5 +1,9 @@
 import {
 	activationSignalsAfter,
+	behaviourExperiment,
+	behaviourVariant,
+	behaviourVariants,
+	behaviourWindow,
 	freeOnboardingExperiment,
 	freeOnboardingVariant,
 	inFreeExperiment,
@@ -21,6 +25,9 @@ export type LifecycleContact = RemoteContact & {
 	capFreeOnboardingVariant?: string;
 	capFreeOnboardingExperiment?: string;
 	capFreeOnboardingAssignedAt?: string;
+	capBehaviourExperiment?: string;
+	capBehaviourVariant?: string;
+	capBehaviourAssignedAt?: string;
 };
 
 export type LoopsRuntimeConfig = {
@@ -31,6 +38,8 @@ export type LoopsRuntimeConfig = {
 	teammateJoinedAt?: string | null;
 	freeExperimentAfter?: Date;
 	freeExperimentEnrollmentEnabled?: boolean;
+	behaviourExperimentAfter?: Date;
+	behaviourExperimentEnrollmentEnabled?: boolean;
 };
 
 export function enrollmentWindow(signupAt: string, config: LoopsRuntimeConfig) {
@@ -60,6 +69,60 @@ export function activationFollowUps(input: LoopsProfileSource["input"]) {
 		capNeedsRecordingHelp: !input.hasVideo && !recentlyNotified,
 	};
 }
+
+const hour = 60 * 60_000;
+export const firstViewerDelay = 48 * hour;
+export const teammateDelay = 24 * hour;
+
+export function inBehaviourWindow(
+	signupAt: string,
+	config: LoopsRuntimeConfig,
+) {
+	return inFreeExperiment(signupAt, config.behaviourExperimentAfter);
+}
+
+export function behaviourEnrollmentOpen(
+	signupAt: string,
+	config: LoopsRuntimeConfig,
+) {
+	return (
+		config.behaviourExperimentEnrollmentEnabled === true &&
+		inBehaviourWindow(signupAt, config)
+	);
+}
+
+export function behaviourSignals(
+	input: LoopsProfileSource["input"],
+	signupAt: string,
+) {
+	const now = input.now.getTime();
+	const firstVideoAt = input.firstVideoAt
+		? Date.parse(isoDate(input.firstVideoAt))
+		: Number.NaN;
+	const recorded =
+		input.hasVideo &&
+		Number.isFinite(firstVideoAt) &&
+		now - Date.parse(isoDate(signupAt)) < behaviourWindow;
+	const needsFirstViewer =
+		recorded &&
+		!input.hasOutsideView &&
+		Boolean(input.latestVideoId) &&
+		now - firstVideoAt >= firstViewerDelay;
+	return {
+		capNeedsFirstViewer: needsFirstViewer,
+		capNeedsTeammate:
+			recorded &&
+			input.hasTeammate === false &&
+			now - firstVideoAt >= teammateDelay,
+		capFirstViewerCapId: needsFirstViewer ? (input.latestVideoId ?? "") : "",
+	};
+}
+
+const noBehaviourSignals = {
+	capNeedsFirstViewer: false,
+	capNeedsTeammate: false,
+	capFirstViewerCapId: "",
+};
 
 export function lifecycleUpdate(
 	source: LoopsProfileSource,
@@ -101,12 +164,15 @@ export function lifecycleUpdate(
 	} = profile;
 	const assigned =
 		remote.capFreeOnboardingExperiment === freeOnboardingExperiment;
+	const behaviourOpen = behaviourEnrollmentOpen(profile.capSignupAt, config);
 	const canAssign =
 		config.freeExperimentEnrollmentEnabled === true &&
+		!inBehaviourWindow(profile.capSignupAt, config) &&
 		eligible &&
 		audience === "free" &&
 		!teammate &&
 		!remote.capFreeOnboardingExperiment &&
+		!remote.capBehaviourExperiment &&
 		(!remote.capLifecycleStage || remote.capLifecycleStage === "idle") &&
 		inFreeExperiment(profile.capSignupAt, config.freeExperimentAfter);
 	const assignment = canAssign
@@ -127,12 +193,48 @@ export function lifecycleUpdate(
 			!Number.isFinite(Date.parse(remote.capFreeOnboardingAssignedAt ?? "")))
 	)
 		throw new Error("invalid_free_experiment_assignment");
+	const behaviourAssigned =
+		remote.capBehaviourExperiment === behaviourExperiment;
+	const canAssignBehaviour =
+		behaviourOpen &&
+		eligible &&
+		audience === "free" &&
+		!teammate &&
+		!remote.capFreeOnboardingExperiment &&
+		!remote.capBehaviourExperiment &&
+		(!remote.capLifecycleStage || remote.capLifecycleStage === "idle");
+	const behaviourAssignment = canAssignBehaviour
+		? {
+				capBehaviourVariant: behaviourVariant(profile.userId),
+				capBehaviourExperiment: behaviourExperiment,
+				capBehaviourAssignedAt: source.input.now.toISOString(),
+			}
+		: {};
+	const behaviourArm = canAssignBehaviour
+		? behaviourAssignment.capBehaviourVariant
+		: behaviourAssigned
+			? remote.capBehaviourVariant
+			: undefined;
+	if (
+		behaviourAssigned &&
+		(!behaviourVariants.some(
+			(variant) => variant === remote.capBehaviourVariant,
+		) ||
+			!Number.isFinite(Date.parse(remote.capBehaviourAssignedAt ?? "")))
+	)
+		throw new Error("invalid_behaviour_experiment_assignment");
 	return {
 		...attributes,
 		...(inFreeExperiment(profile.capSignupAt, activationSignalsAfter)
 			? activationFollowUps(source.input)
 			: {}),
+		...(inBehaviourWindow(profile.capSignupAt, config)
+			? audience === "free"
+				? behaviourSignals(source.input, profile.capSignupAt)
+				: noBehaviourSignals
+			: {}),
 		...assignment,
+		...behaviourAssignment,
 		capTeammate: teammate,
 		capAudience: audience,
 		capOrigin: teammate ? "teammate" : profile.capOrigin,
@@ -148,7 +250,9 @@ export function lifecycleUpdate(
 		capLifecycleStage: eligible
 			? audience === "free" && variant === "pro-v2"
 				? "free-v2"
-				: audience
+				: audience === "free" && behaviourArm === "behaviour"
+					? "free-behaviour"
+					: audience
 			: "idle",
 	};
 }
@@ -166,4 +270,17 @@ export function nextProfileCheck(
 
 export function retryDelay(failures: number) {
 	return Math.min(60 * 60_000, 30_000 * 2 ** Math.min(failures, 7));
+}
+
+// A changed address stays held until it is reconciled in Loops, so retrying
+// it hourly only spends API calls; any new profile change still re-queues it.
+const heldIdentityRecheckMs = 30 * 24 * 60 * 60_000;
+// A contact owned by another user id waits for someone to fix the contact, so
+// recheck it daily instead of on the normal retry schedule.
+const identityConflictRecheckMs = 24 * 60 * 60_000;
+
+export function deferDelay(reason: string, failures: number) {
+	if (reason === "identity_change_held") return heldIdentityRecheckMs;
+	if (reason === "identity_conflict") return identityConflictRecheckMs;
+	return retryDelay(failures);
 }

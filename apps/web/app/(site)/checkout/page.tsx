@@ -19,10 +19,10 @@ import {
 	isCheckoutPlan,
 	isYearlyOnlyPromotion,
 	parseCheckoutSeats,
+	parseCheckoutSource,
 	parsePromotionCode,
 	planPriceId,
 } from "@/lib/checkout/plans";
-import { parseCheckoutSource } from "@/lib/checkout/source";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +51,7 @@ export default async function CheckoutPage(props: {
 
 	if (!publishableKey || !customCheckoutEnabled()) redirect("/pricing");
 	const seats = parseCheckoutSeats(first(searchParams.seats));
+	const requestedPlan = first(searchParams.plan);
 
 	if (user && userIsPro(user)) {
 		const promo = parsePromotionCode(first(searchParams.promo));
@@ -61,11 +62,15 @@ export default async function CheckoutPage(props: {
 				: Promise.resolve(null),
 		]);
 		return (
-			<ManagePlan plan={plan} requestedSeats={seats} capFriday={capFriday} />
+			<ManagePlan
+				plan={plan}
+				requestedSeats={seats}
+				requestedYearly={requestedPlan === "yearly"}
+				capFriday={capFriday}
+			/>
 		);
 	}
 
-	const requestedPlan = first(searchParams.plan);
 	const promo = parsePromotionCode(first(searchParams.promo));
 	const plan = isYearlyOnlyPromotion(promo)
 		? "yearly"
@@ -79,12 +84,9 @@ export default async function CheckoutPage(props: {
 
 	// Not awaited: the page streams straight away and the session arrives in
 	// the same response, instead of a second request after hydration.
-	const session = createProCheckout({
-		plan,
-		seats,
-		onboarding,
-		source,
-	}).catch((): CreateCheckoutResult => ({ ok: false, reason: "unavailable" }));
+	const session = createProCheckout({ plan, seats, onboarding, source }).catch(
+		(): CreateCheckoutResult => ({ ok: false, reason: "unavailable" }),
+	);
 	preconnect("https://js.stripe.com");
 
 	return (
@@ -95,8 +97,8 @@ export default async function CheckoutPage(props: {
 			plan={plan}
 			seats={seats}
 			onboarding={onboarding}
-			promo={promo}
 			source={source}
+			promo={promo}
 			priceIds={{
 				monthly: planPriceId("monthly", environment),
 				yearly: planPriceId("yearly", environment),

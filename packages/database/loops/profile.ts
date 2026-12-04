@@ -45,6 +45,10 @@ export type ProfileInput = {
 	hasSharedVideo: boolean;
 	lastActivationNotificationAt?: string | null;
 	hasPendingUpload?: boolean;
+	firstVideoAt?: string | null;
+	latestVideoId?: string | null;
+	hasOutsideView?: boolean;
+	hasTeammate?: boolean | null;
 	now: Date;
 };
 

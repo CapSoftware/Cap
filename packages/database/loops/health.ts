@@ -6,6 +6,7 @@ export type LoopsHealth = {
 	totalJobs: number;
 	overdueJobs: number;
 	failingJobs: number;
+	identityConflicts: number;
 };
 
 const expectedHolds = [
@@ -14,33 +15,61 @@ const expectedHolds = [
 	"identity_change_held",
 	"remote_contact_removed",
 ];
+const heldErrors = [...expectedHolds, "identity_conflict"];
+
+// Contacts owned by another user id need a manual fix in Loops. A few of them
+// are routine; many at once points at a sync problem rather than bad contacts.
+export const identityConflictLimit = 5;
+
+export function queueHealth(
+	counts: Partial<
+		Record<
+			"totalJobs" | "overdueJobs" | "failingJobs" | "identityConflicts",
+			unknown
+		>
+	>,
+): LoopsHealth {
+	const totalJobs = Number(counts.totalJobs);
+	const overdueJobs = Number(counts.overdueJobs);
+	const failingJobs = Number(counts.failingJobs);
+	const identityConflicts = Number(counts.identityConflicts);
+	if (
+		![totalJobs, overdueJobs, failingJobs, identityConflicts].every(
+			(value) => Number.isSafeInteger(value) && value >= 0,
+		)
+	)
+		throw new Error("invalid_queue_health");
+	return {
+		healthy:
+			totalJobs > 0 &&
+			overdueJobs === 0 &&
+			failingJobs === 0 &&
+			identityConflicts <= identityConflictLimit,
+		checkedAt: new Date().toISOString(),
+		totalJobs,
+		overdueJobs,
+		failingJobs,
+		identityConflicts,
+	};
+}
 
 export async function readQueueHealth(
 	database: Connection,
 ): Promise<LoopsHealth> {
 	const [rows] = await database.query<RowDataPacket[]>(
 		{
-			sql: "SELECT COUNT(*) AS totalJobs,COALESCE(SUM(nextAttemptAt<DATE_SUB(UTC_TIMESTAMP(),INTERVAL 5 MINUTE) AND COALESCE(lastError,'') NOT IN (?)),0) AS overdueJobs,COALESCE(SUM(failures>=3 AND COALESCE(lastError,'') NOT IN (?)),0) AS failingJobs FROM loops_sync_jobs",
+			sql: "SELECT COUNT(*) AS totalJobs,COALESCE(SUM(nextAttemptAt<DATE_SUB(UTC_TIMESTAMP(),INTERVAL 5 MINUTE) AND COALESCE(lastError,'') NOT IN (?)),0) AS overdueJobs,COALESCE(SUM(failures>=3 AND COALESCE(lastError,'') NOT IN (?)),0) AS failingJobs,COALESCE(SUM(lastError='identity_conflict'),0) AS identityConflicts FROM loops_sync_jobs",
 			timeout: 10_000,
 		},
-		[expectedHolds, expectedHolds],
+		[heldErrors, heldErrors],
 	);
-	const totalJobs = Number(rows[0]?.totalJobs);
-	const overdueJobs = Number(rows[0]?.overdueJobs);
-	const failingJobs = Number(rows[0]?.failingJobs);
-	if (
-		![totalJobs, overdueJobs, failingJobs].every(
-			(value) => Number.isSafeInteger(value) && value >= 0,
-		)
-	)
-		throw new Error("invalid_queue_health");
-	return {
-		healthy: totalJobs > 0 && overdueJobs === 0 && failingJobs === 0,
-		checkedAt: new Date().toISOString(),
-		totalJobs,
-		overdueJobs,
-		failingJobs,
-	};
+	const row = rows[0];
+	return queueHealth({
+		totalJobs: row?.totalJobs,
+		overdueJobs: row?.overdueJobs,
+		failingJobs: row?.failingJobs,
+		identityConflicts: row?.identityConflicts,
+	});
 }
 
 export async function readLoopsHealth(): Promise<LoopsHealth> {
@@ -55,6 +84,7 @@ export async function readLoopsHealth(): Promise<LoopsHealth> {
 			totalJobs: 0,
 			overdueJobs: 0,
 			failingJobs: 0,
+			identityConflicts: 0,
 		};
 	if (!process.env.DATABASE_URL) throw new Error("missing_database_url");
 	const database = await mysql.createConnection({

@@ -17,7 +17,6 @@ import {
 	parseCheckoutSeats,
 	planForPriceId,
 } from "@/lib/checkout/plans";
-import { CHECKOUT_RECOVERY_SOURCE } from "@/lib/checkout/source";
 import { checkoutStripe } from "@/lib/checkout/stripe";
 import {
 	unsubscribeOneClickUrl,
@@ -136,7 +135,7 @@ export const recoveryTarget = (
 };
 
 export const recoveryCheckoutUrl = (webUrl: string, target: RecoveryTarget) =>
-	`${webUrl}${checkoutPath(target)}&source=${CHECKOUT_RECOVERY_SOURCE}`;
+	`${webUrl}${checkoutPath({ ...target, source: "recovery_email" })}`;
 
 export const firstName = (name: string | null) =>
 	name?.trim().split(/\s+/)[0] || null;

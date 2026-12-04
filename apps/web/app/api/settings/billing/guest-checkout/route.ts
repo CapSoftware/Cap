@@ -5,6 +5,7 @@ import type { NextRequest } from "next/server";
 import { customCheckoutEnabled } from "@/lib/checkout/enabled";
 import {
 	checkoutPath,
+	parseCheckoutSource,
 	planForPriceId,
 	promotionForPlan,
 } from "@/lib/checkout/plans";
@@ -14,10 +15,6 @@ import {
 	promotionParams,
 } from "@/lib/checkout/promotion";
 import { guestReferralParams } from "@/lib/checkout/referral";
-import {
-	CHECKOUT_SOURCE_METADATA_KEY,
-	parseCheckoutSource,
-} from "@/lib/checkout/source";
 import { parseCheckoutQuantity } from "@/lib/checkout-quantity";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
@@ -95,9 +92,7 @@ export async function POST(request: NextRequest) {
 					metadata: {
 						platform: checkoutPlatform,
 						guestCheckout: "true",
-						...(checkoutSource
-							? { [CHECKOUT_SOURCE_METADATA_KEY]: checkoutSource }
-							: {}),
+						...(checkoutSource ? { checkoutSource } : {}),
 					},
 				}),
 		);
