@@ -99,6 +99,7 @@ data class StudioRecording(
     val microphone: Boolean = false,
     val cameraOffset: Double = 0.0,
     val insets: List<InsetSpan> = emptyList(),
+    val cameraDuration: Double? = null,
 )
 
 @Serializable
