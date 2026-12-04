@@ -55,6 +55,15 @@ impl ProbeController {
         self.lifecycle.end_recording();
     }
 
+    pub fn cancel_probe(&self) {
+        self.lifecycle.cancel_probe();
+        if let Ok(task) = self.task.try_lock()
+            && let Some(task) = task.as_ref()
+        {
+            task.abort();
+        }
+    }
+
     pub async fn quiesce(&self) {
         let mut task = self.task.lock().await;
         if let Some(task) = task.take() {

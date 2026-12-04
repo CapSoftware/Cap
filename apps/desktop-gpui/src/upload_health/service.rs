@@ -38,6 +38,12 @@ impl ProbeService {
         self.updated.subscribe()
     }
 
+    pub fn invalidate(&self) {
+        self.controller.cancel_probe();
+        *self.cache.lock().unwrap() = Cache::default();
+        self.updated.send_replace(());
+    }
+
     pub fn snapshot(&self, scope: &Scope, now: Instant) -> Option<Result<f64, ProbeError>> {
         let cache = self.cache.lock().unwrap();
         if cache.scope.as_ref() != Some(scope) {
@@ -121,6 +127,38 @@ mod tests {
             service.snapshot(&scope("a"), now + Duration::from_secs(600)),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn invalidation_clears_cached_results_and_cancels_pending_probe() {
+        let controller = Arc::new(ProbeController::default());
+        let service = ProbeService::new(controller.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let signal = entered.clone();
+        assert!(
+            service
+                .refresh(scope("a"), move || async move {
+                    signal.notify_one();
+                    std::future::pending().await
+                })
+                .await
+        );
+        entered.notified().await;
+        let mut updates = service.subscribe();
+        service.invalidate();
+        assert!(updates.has_changed().unwrap());
+        updates.borrow_and_update();
+        controller.quiesce().await;
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), None);
+        assert!(service.refresh(scope("a"), || async { Ok(9.0) }).await);
+        tokio::time::timeout(Duration::from_secs(2), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), Some(Ok(9.0)));
+        service.invalidate();
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), None);
+        controller.quiesce().await;
     }
 
     #[tokio::test]

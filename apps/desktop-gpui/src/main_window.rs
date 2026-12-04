@@ -1476,6 +1476,10 @@ impl MainWindow {
         let sign_in = SignIn::global(cx);
         cx.observe(&sign_in, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&sign_in, |this, _, event, cx| {
+            if matches!(event, SignInEvent::Finished { outcome: SignInOutcome::SignedIn, .. }) {
+                this.session.read(cx).upload_health_service.invalidate();
+                this.refresh_upload_health(cx);
+            }
             let SignInEvent::Finished { origin, outcome } = event else {
                 return;
             };
@@ -1593,6 +1597,11 @@ impl MainWindow {
     /// some unrelated event forces a redraw. Calling this once the window
     /// handle exists is what makes the refresh land.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_upload_health(cx);
+        self.enumerate_devices(window, cx);
+    }
+
+    pub(crate) fn refresh_upload_health(&mut self, cx: &mut Context<Self>) {
         let service = self.session.read(cx).upload_health_service.clone();
         let probe = gpui_tokio::Tokio::spawn(cx, async move {
             crate::upload_health::refresh_authenticated(service).await;
@@ -1602,6 +1611,9 @@ impl MainWindow {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    fn enumerate_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let snapshot = cx
                 .background_executor()

@@ -53,6 +53,12 @@ impl ProbeLifecycle {
         self.state.lock().unwrap().recording = false;
     }
 
+    pub fn cancel_probe(&self) {
+        if let Some(lease) = self.state.lock().unwrap().active.take() {
+            lease.cancelled.store(true, Ordering::Release);
+        }
+    }
+
     pub fn finish_probe(&self, lease: &ProbeLease) -> bool {
         self.finish_probe_with(lease, || {})
     }

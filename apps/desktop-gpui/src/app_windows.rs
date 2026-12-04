@@ -1377,6 +1377,14 @@ pub(crate) fn refresh_settings(cx: &mut App) {
     }
 }
 
+pub(crate) fn refresh_upload_status(cx: &mut App) {
+    let Some(windows) = cx.try_global::<AppWindows>() else {
+        return;
+    };
+    let main = windows.main;
+    let _ = main.update(cx, |_, _, cx| cx.notify());
+}
+
 /// Open the settings window on a page, and hide the main window.
 ///
 /// The header gear in `new-main/index.tsx` is
