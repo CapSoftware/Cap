@@ -1066,6 +1066,7 @@ devices_not_ready = "Recording devices are not ready. Open the recorder and try 
 title = "Something went wrong"
 
 [main.header]
+editor = "Editor"
 help = "Help & Tour"
 library = "Library"
 notes = "Notes"
@@ -1187,19 +1188,24 @@ title = "Low storage"
 
 [main.target]
 area = { text = "Area", max_px = 84, size = 12 }
+audio = { text = "Audio", max_px = 84, size = 12 }
 audio_only = { text = "Audio Only", max_px = 84, size = 12 }
+camera = { text = "Camera", max_px = 82, size = 12 }
 camera_only = { text = "Camera Only", max_px = 84, size = 12 }
+choose_camera = "Choose a camera"
 choose_display = "Choose a display"
 choose_window = "Choose a window"
-display = { text = "Display", max_px = 100, size = 12 }
+display = { text = "Display", max_px = 82, size = 12 }
 heading = "Choose a capture source"
 no_displays = "No displays found"
 no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
-solo_title = { text = "Camera or audio only", context = "Title of the panel choosing between camera-only and audio-only recording, and the tooltip on its chevron." }
-window = { text = "Window", max_px = 100, size = 12 }
-
+notes = { text = "Notes", max_px = 84, size = 12 }
+read_text = { text = "Text", max_px = 100, size = 12 }
+scrolling = { text = "Scrolling", max_px = 100, size = 12 }
+timer = { text = "Timer", max_px = 100, size = 12 }
+window = { text = "Window", max_px = 82, size = 12 }
 [recordings_overlay]
 close = "Close"
 copy = "Copy to clipboard"
@@ -4636,3 +4642,27 @@ yes = "yes"
 [documents.transcript_toggle]
 hide = "Hide transcript"
 show = "Show transcript"
+
+[main.after_shot]
+copy = "Copy to clipboard"
+edit = "Edit"
+editor = "Open in editor"
+heading = "After a screenshot"
+set_up = "Set up"
+shortcuts = "Keyboard shortcuts"
+
+[main.after_capture]
+change = "Change"
+copy = "copy it"
+freeze = "Freeze screen"
+keep = "keep it in Recent"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open = "Open"
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+recent = "Recent captures"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"

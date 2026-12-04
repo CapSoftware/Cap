@@ -41,6 +41,18 @@ const FONTS: &[(&str, &[u8])] = assets!("fonts":
 /// illustration would come out as a filled silhouette.
 const ICONS: &[(&str, &[u8])] = assets!("icons":
     "volume-2.svg",
+    "header-library.svg",
+    "header-editor.svg",
+    "tile-notes.svg",
+    "tile-audio.svg",
+    "tile-chevron.svg",
+    "tooltip-arrow.svg",
+    "row-copy.svg",
+    "tile-scrolling.svg",
+    "tile-text.svg",
+    "tile-timer.svg",
+    "tile-freeze.svg",
+    "tile-recent.svg",
     "app-window-mac.svg",
     "app-window.svg",
     "audio-lines.svg",

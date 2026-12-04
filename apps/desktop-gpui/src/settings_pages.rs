@@ -1485,7 +1485,7 @@ fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     keys
 }
 
-fn hotkey_inline_text(hotkey: &Hotkey) -> String {
+pub(crate) fn hotkey_inline_text(hotkey: &Hotkey) -> String {
     let separator = if cfg!(target_os = "macos") { "" } else { "+" };
     hotkey_display_keys(hotkey)
         .iter()
@@ -1571,6 +1571,23 @@ impl SettingsWindow {
         // Keys must reach the root's on_key_down, not a focused field.
         self.focus_root(window, cx);
         cx.notify();
+    }
+
+    /// Open on the Shortcuts page with `action` already recording: the main
+    /// window's "Keyboard shortcuts" row lands here, so one click then the
+    /// keys is all it takes. The Screenshots group leads the page, so the
+    /// page opens at the top.
+    pub(crate) fn listen_for_shortcut(
+        &mut self,
+        action: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Shortcuts {
+            self.set_page(Page::Shortcuts, window, cx);
+        }
+        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.shortcuts_start_listening(action, window, cx);
     }
 
     pub(crate) fn shortcut_listening(&self) -> bool {
@@ -1719,6 +1736,7 @@ impl SettingsWindow {
             if !crate::hotkeys::resume(cx) {
                 crate::hotkeys::reload(cx);
             }
+            crate::app_windows::reload_main_screenshot_prefs(cx);
             cx.refresh_windows();
         });
         cx.notify();
@@ -1752,6 +1770,7 @@ impl SettingsWindow {
                     if let Some((value, _)) = SCREENSHOT_OUTCOMES.get(index) {
                         this.settings.post_screenshot_behaviour = *value;
                         this.write_enum("postScreenshotBehaviour", *value, cx);
+                        cx.defer(crate::app_windows::reload_main_screenshot_prefs);
                     }
                 },
                 cx,
