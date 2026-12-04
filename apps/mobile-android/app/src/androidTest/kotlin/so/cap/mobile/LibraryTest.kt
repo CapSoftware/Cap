@@ -262,6 +262,20 @@ class LibraryTest {
     }
 
     @Test
+    fun anEmptySpaceKeepsItsEmptyStateInTheLibraryList() {
+        relay.emptySpaceId = "space_design"
+        launch()
+
+        val spaceRequests = { relay.requests.count { "spaceId=space_design" in it } }
+        val before = spaceRequests()
+        chip("Design").performClick()
+        await { spaceRequests() > before }
+
+        compose.onNode(list).performScrollToNode(hasText("This folder is empty"))
+        compose.onNode(hasText("Caps shared to this space will appear here.")).assertIsDisplayed()
+    }
+
+    @Test
     fun aFolderOpensWithItsCapsAndBackReturnsToTheList() {
         launch()
 
