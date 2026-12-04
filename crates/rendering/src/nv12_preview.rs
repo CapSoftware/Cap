@@ -15,8 +15,8 @@ pub(crate) const HALF_PREVIEW: (u32, u32) = (1248, 702);
 ///
 /// `(src_w, src_h)` at or below a 2.2x shrink, where the composite's 4-tap
 /// box is the cheaper filter, and when blur, source alpha, or Enhance still
-/// needs the full frame. Above 2.2x the shrink ring moves into the conversion
-/// and the output is the crop scaled to the preview.
+/// needs the full frame. Only move the shrink ring for a full-frame crop:
+/// its prefilter clamps taps to the frame's one-texel inset.
 pub(crate) fn preview_nv12_output_size(
     src_w: u32,
     src_h: u32,
@@ -25,55 +25,15 @@ pub(crate) fn preview_nv12_output_size(
     target_origin: [f32; 2],
     blocked: bool,
 ) -> (u32, u32) {
-    if blocked || src_w < 2 || src_h < 2 {
+    if blocked || src_w < 2 || src_h < 2 || crop_bounds != [0.0, 0.0, src_w as f32, src_h as f32] {
         return (src_w, src_h);
     }
-    let crop_w = crop_bounds[2] - crop_bounds[0];
-    let crop_h = crop_bounds[3] - crop_bounds[1];
-    if !crop_w.is_finite()
-        || !crop_h.is_finite()
-        || !target_size[0].is_finite()
-        || !target_size[1].is_finite()
-        || crop_w <= 1.0
-        || crop_h <= 1.0
-        || target_size[0] <= 1.0
-        || target_size[1] <= 1.0
+    let out_w = even_le(target_size[0].round() as u32, src_w);
+    let out_h = even_le(target_size[1].round() as u32, src_h);
+    if target_size != [out_w as f32, out_h as f32]
+        || target_origin.iter().any(|v| v.fract() != 0.0)
+        || (src_w as f32 / target_size[0]).max(src_h as f32 / target_size[1]) <= 2.2
     {
-        return (src_w, src_h);
-    }
-    // Only the shrink ring (above 2.2x) is worth moving into this pass. The
-    // 4-tap box below that, which is a 1080p recording in the Half preview
-    // (about 1.54x), is cheaper as the composite's own taps: the preview
-    // shader's extra loads made that case slower on llvmpipe. Each axis is
-    // scaled by the crop-to-target ratio so the crop lands on the preview.
-    let shrink = (crop_w / target_size[0]).max(crop_h / target_size[1]);
-    if !shrink.is_finite() || shrink <= 2.2 {
-        return (src_w, src_h);
-    }
-    let out_w = even_le(
-        (src_w as f32 * target_size[0] / crop_w).round() as u32,
-        src_w,
-    );
-    let out_h = even_le(
-        (src_h as f32 * target_size[1] / crop_h).round() as u32,
-        src_h,
-    );
-    if out_w >= src_w && out_h >= src_h {
-        return (src_w, src_h);
-    }
-    if u64::from(out_w) * u64::from(out_h) >= u64::from(src_w) * u64::from(src_h) {
-        return (src_w, src_h);
-    }
-    let aligned = |axis: usize, src: u32, out: u32| {
-        let origin = f64::from(crop_bounds[axis]) * f64::from(out);
-        let span =
-            (f64::from(crop_bounds[axis + 2]) - f64::from(crop_bounds[axis])) * f64::from(out);
-        target_origin[axis].fract() == 0.0
-            && target_size[axis].fract() == 0.0
-            && origin % f64::from(src) == 0.0
-            && span == f64::from(target_size[axis]) * f64::from(src)
-    };
-    if !aligned(0, src_w, out_w) || !aligned(1, src_h, out_h) {
         return (src_w, src_h);
     }
     (out_w, out_h)
@@ -500,21 +460,48 @@ mod tests {
     }
 
     #[test]
-    fn preview_requires_pixel_aligned_crop_and_target() {
-        let size = |left, width, x| {
+    fn aligned_interior_crop_at_fourfold_shrink_stays_full_size() {
+        let size =
+            |crop, target| preview_nv12_output_size(384, 192, crop, target, [-2.0, 0.0], false);
+        assert_eq!(size(full_crop(384, 192), [96.0, 48.0]), (96, 48));
+        assert_eq!(size([4.0, 0.0, 260.0, 192.0], [64.0, 48.0]), (384, 192));
+    }
+
+    #[test]
+    fn preview_requires_pixel_aligned_target() {
+        let size = |width, x| {
             preview_nv12_output_size(
                 384,
                 192,
-                [left, 0.0, left + width, 192.0],
-                [64.0, 48.0],
+                full_crop(384, 192),
+                [width, 48.0],
                 [x, 0.0],
                 false,
             )
         };
-        assert_eq!(size(4.0, 256.0, -2.0), (96, 48));
-        assert_eq!(size(1.0, 256.0, -2.0), (384, 192));
-        assert_eq!(size(4.0, 256.0, -2.5), (384, 192));
-        assert_eq!(size(0.0, 255.0, 0.0), (384, 192));
+        assert_eq!(size(96.0, -2.5), (384, 192));
+        assert_eq!(size(95.5, -2.0), (384, 192));
+    }
+
+    #[test]
+    fn odd_cpu_preview_samples_last_chroma_texel() {
+        let mut uv = [128; 18];
+        uv[16] = 240;
+        let mut preview = [0; 16];
+        nv12_to_rgba_scaled(
+            &[120; 25],
+            &uv,
+            5,
+            5,
+            5,
+            6,
+            2,
+            2,
+            &mut preview,
+            YuvMatrix::Bt709,
+        );
+        assert_eq!(preview[0], preview[2]);
+        assert!(preview[14] > preview[12]);
     }
 
     #[test]
@@ -824,12 +811,18 @@ mod tests {
 
     /// Warmup 5, n=31, median. Ignored so a normal test run stays a correctness
     /// check. `cargo test -p cap-rendering --release nv12_preview::tests::nv12_preview_convert_bench -- --ignored --exact`
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[ignore]
     fn nv12_preview_convert_bench() {
-        let Some(gpu) = gpu_device(false).or_else(|| gpu_device(true)) else {
+        let Ok(shared) = pollster::block_on(crate::create_shared_device()) else {
             eprintln!("no wgpu adapter, no NV12 preview timing");
             return;
+        };
+        let gpu = Gpu {
+            info: shared.adapter.get_info(),
+            device: shared.device,
+            queue: shared.queue,
         };
         eprintln!("NV12 preview bench adapter: {}", gpu.info.name);
         let mut converter = crate::yuv_converter::YuvToRgbaConverter::new(&gpu.device);

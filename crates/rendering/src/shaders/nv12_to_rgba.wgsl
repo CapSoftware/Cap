@@ -60,7 +60,8 @@ fn load_rgb(px: vec2<i32>) -> vec3<f32> {
     let p = clamp(px, vec2<i32>(0), src - vec2<i32>(1));
     let coords = vec2<u32>(p);
     let y_raw = textureLoad(y_plane, coords, 0).r;
-    let uv_raw = textureLoad(uv_plane, coords / 2u, 0).rg;
+    let uv_coords = min(coords / 2u, textureDimensions(uv_plane) - vec2<u32>(1u));
+    let uv_raw = textureLoad(uv_plane, uv_coords, 0).rg;
 
     let y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
     let u = uv_raw.r - 128.0 / 255.0;

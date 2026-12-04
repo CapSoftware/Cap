@@ -796,7 +796,8 @@ impl YuvToRgbaConverter {
         let initial_height = INITIAL_TEXTURE_HEIGHT;
 
         let (y_texture, y_view) = Self::create_y_texture(device, initial_width, initial_height);
-        let (uv_texture, uv_view) = Self::create_uv_texture(device, initial_width, initial_height);
+        let (uv_texture, uv_view) =
+            Self::create_uv_texture(device, initial_width / 2, initial_height / 2);
         let (u_texture, u_view) = Self::create_u_texture(device, initial_width, initial_height);
         let (v_texture, v_view) = Self::create_v_texture(device, initial_width, initial_height);
         let (output_textures, output_views) =
@@ -872,6 +873,7 @@ impl YuvToRgbaConverter {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
         self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_uv_extent(device, width, height, width / 2, height / 2)?;
         self.swap_output_buffer();
 
         let pitch = u64::from(width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
@@ -997,8 +999,8 @@ impl YuvToRgbaConverter {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("UV Plane Texture"),
             size: wgpu::Extent3d {
-                width: width / 2,
-                height: height / 2,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1010,6 +1012,32 @@ impl YuvToRgbaConverter {
         });
         let view = texture.create_view(&Default::default());
         (texture, view)
+    }
+
+    fn ensure_uv_extent(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        uv_width: u32,
+        uv_height: u32,
+    ) -> Result<(), YuvConversionError> {
+        if uv_width == 0 || uv_height == 0 {
+            return Err(YuvConversionError::PlaneSizeMismatch {
+                plane: "UV",
+                expected: 2,
+                actual: 0,
+            });
+        }
+        // An odd hardware frame can fill only floor-half of a padded allocation.
+        // The shader clamps to the view, so its last reachable texel must be current.
+        if self.uv_texture.width().min(width.div_ceil(2)) != uv_width
+            || self.uv_texture.height().min(height.div_ceil(2)) != uv_height
+        {
+            (self.uv_texture, self.uv_view) = Self::create_uv_texture(device, uv_width, uv_height);
+            self.bind_group_cache.invalidate();
+        }
+        Ok(())
     }
 
     fn create_u_texture(
@@ -1111,7 +1139,7 @@ impl YuvToRgbaConverter {
         );
 
         let (y_texture, y_view) = Self::create_y_texture(device, new_width, new_height);
-        let (uv_texture, uv_view) = Self::create_uv_texture(device, new_width, new_height);
+        let (uv_texture, uv_view) = Self::create_uv_texture(device, new_width / 2, new_height / 2);
         let (u_texture, u_view) = Self::create_u_texture(device, new_width, new_height);
         let (v_texture, v_view) = Self::create_v_texture(device, new_width, new_height);
         let (output_textures, output_views) =
@@ -1175,6 +1203,7 @@ impl YuvToRgbaConverter {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
         self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_uv_extent(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1244,6 +1273,7 @@ impl YuvToRgbaConverter {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
         self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_uv_extent(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1625,6 +1655,7 @@ impl YuvToRgbaConverter {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
         self.ensure_texture_size(wgpu_device, effective_width, effective_height);
+        self.ensure_uv_extent(wgpu_device, width, height, width / 2, height / 2)?;
         tracing::debug!(
             width = width,
             height = height,
@@ -2312,6 +2343,50 @@ mod colour_matrix_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn odd_preview_clamps_to_the_uploaded_chroma_extent() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let mut converter = YuvToRgbaConverter::new(&device);
+        converter.set_preview_dst(Some((2, 2)));
+        let mut uv = [128; 18];
+        uv[16] = 240;
+        let host_preview = |converter: &mut YuvToRgbaConverter| {
+            converter
+                .convert_nv12(&device, &queue, &[120; 25], &uv, 5, 5, 5, 6)
+                .unwrap();
+            read_rgba(&device, &queue, converter.current_output_texture())
+        };
+        let host = host_preview(&mut converter);
+        let corner = ((WIDTH + 1) * 4) as usize;
+        assert!(host[corner + 2] > host[corner]);
+
+        converter.ensure_uv_extent(&device, 5, 5, 2, 2).unwrap();
+        assert_eq!(
+            (converter.uv_texture.width(), converter.uv_texture.height()),
+            (2, 2)
+        );
+        queue.write_texture(
+            converter.uv_texture.as_image_copy(),
+            &[128; 8],
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(4),
+                ..Default::default()
+            },
+            converter.uv_texture.size(),
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        converter.encode_owned_nv12(&device, &mut encoder, 5, 5, "floor-half UV");
+        queue.submit([encoder.finish()]);
+        let hardware = read_rgba(&device, &queue, converter.current_output_texture());
+        assert_eq!(&hardware[corner..corner + 4], &host[..4]);
+        assert_eq!(
+            host_preview(&mut converter)[corner..corner + 4],
+            host[corner..corner + 4]
+        );
     }
 
     #[test]
