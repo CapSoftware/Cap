@@ -308,7 +308,11 @@ private fun PreviewFrame(
                     if (zooming && selectedZoom != null) model::finishAdjusting else null,
                 onMoveCamera =
                     if (cameraMovable) {
-                        { model.changeShown(project.copy(camera = project.camera.copy(position = it))) }
+                        {
+                            model.changeShown(
+                                project.copy(camera = project.camera.copy(position = it))
+                            )
+                        }
                     } else {
                         null
                     },
