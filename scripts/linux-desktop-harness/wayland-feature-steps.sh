@@ -93,6 +93,11 @@ kde_input=no
 pointer() { # pointer <command>: prints its one-line answer
   if [[ $kde_input == yes ]]; then
     local reply
+    if [[ -z ${UINPUT_LAYOUT_SENT:-} ]]; then
+      UINPUT_LAYOUT_SENT=1
+      echo "layout $layout_width $layout_height" >/uinput/in
+      read -r -t 10 reply </uinput/out && note "pointer: $reply"
+    fi
     echo "$1" >/uinput/in
     read -r -t "${2:-30}" reply </uinput/out && note "pointer: $reply"
     return

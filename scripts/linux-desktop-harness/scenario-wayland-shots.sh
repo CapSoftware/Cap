@@ -468,7 +468,7 @@ else:
 PY
 )"
   result window_copy_focus_after "$(focused_title)"
-  result window_copy_helper "$(count "clipboard window opened for the copy")"
+  result window_copy_data_control "$(count "clipboard written through the desktop's data control")"
   note "window copy log: $(grep -a 'clipboard\|held windows' "$log" | tail -4 | cut -c1-200 | tr '\n' ' ')"
 else
   result window "no-capture"

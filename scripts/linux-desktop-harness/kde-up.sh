@@ -68,6 +68,14 @@ for _ in $(seq 600); do
 done
 [[ -S "$XDG_RUNTIME_DIR/wayland-0" ]] || { echo "kde-up: no Wayland socket" >&2; exit 1; }
 export WAYLAND_DISPLAY=wayland-0 "${session[@]}"
+# vkms starts at 1024x768; the other desktops in this harness run at 1920x1080.
+if [[ ${KDE_BACKEND:-virtual} == drm ]]; then
+  sleep 2
+  kscreen-doctor output.1.mode.1920x1080@60 >>"$out/compositor.log" 2>&1 ||
+    echo "kde-up: the vkms output stays at its first mode" >&2
+  sleep 2
+  kscreen-doctor -o >>"$out/compositor.log" 2>&1 || true
+fi
 systemctl --user set-environment WAYLAND_DISPLAY=wayland-0
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY "${session[@]%%=*}"
 

@@ -11,8 +11,10 @@ Usage: uinput-pointer.py <dir> <layout width> <layout height>
   drag <x1> <y1> <x2> <y2>
   scroll <x> <y> <steps> <ms between steps>   (wheel steps down at x, y)
   key <name>                                  (an evdev key name, e.g. KEY_ESC)
+  layout <width> <height>                     (the desktop's real size)
 The pointer is absolute: x, y are pixels of the whole desktop layout, which
-KWin maps the device's range onto.
+KWin maps the device's range onto; `layout` says how big that layout is once
+the desktop is up (the device's range stays the size it was made with).
 """
 import os
 import sys
@@ -47,9 +49,12 @@ def main() -> int:
     )
     print(f"uinput devices: {pointer.device.path} {keyboard.device.path}", flush=True)
 
+    layout = [width, height]
+
     def move(x: float, y: float) -> None:
-        pointer.write(e.EV_ABS, e.ABS_X, int(min(max(x, 0), width - 1)))
-        pointer.write(e.EV_ABS, e.ABS_Y, int(min(max(y, 0), height - 1)))
+        dx, dy = x * width / layout[0], y * height / layout[1]
+        pointer.write(e.EV_ABS, e.ABS_X, int(min(max(round(dx), 0), width - 1)))
+        pointer.write(e.EV_ABS, e.ABS_Y, int(min(max(round(dy), 0), height - 1)))
         pointer.syn()
 
     def button(down: bool) -> None:
@@ -88,6 +93,9 @@ def main() -> int:
                 pointer.syn()
                 time.sleep(gap)
             return f"scrolled {steps} steps at {x:.0f},{y:.0f}"
+        if parts[0] == "layout" and len(parts) == 3:
+            layout[:] = [int(parts[1]), int(parts[2])]
+            return f"layout {layout[0]}x{layout[1]}"
         if parts[0] == "key" and len(parts) == 2 and parts[1] in e.ecodes:
             code = e.ecodes[parts[1]]
             keyboard.write(e.EV_KEY, code, 1)
