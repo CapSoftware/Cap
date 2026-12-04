@@ -266,15 +266,27 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
             .ok_or_else(|| format!("No image in {}", bundle.display()))?;
-        return tokio::task::spawn_blocking(move || {
-            image::open(&path)
-                .map(|image| image.to_rgba8())
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+        let inset = config.as_ref().map_or(0, |config| config.background.inset);
+        return tokio::task::spawn_blocking(move || unstyled_pixels(&bundle, &path, inset))
+            .await
+            .map_err(|error| error.to_string())?;
     }
     render_bundle(bundle).await
+}
+
+// Crop, rotation, resize and combined images live in `canvas-edit.json`, not
+// in the project config, so a bundle whose config is unstyled can still have
+// been edited.
+fn canvas_untouched(bundle: &Path) -> bool {
+    crate::screenshot_canvas::model::CanvasEdit::load(bundle).is_identity()
+}
+
+fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
+    let image = image::open(path).map_err(|error| error.to_string())?;
+    if canvas_untouched(bundle) {
+        return Ok(image.to_rgba8());
+    }
+    crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
 }
 
 async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
@@ -526,7 +538,8 @@ pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let plain = ProjectConfiguration::load(&bundle)
         .ok()
         .as_ref()
-        .is_none_or(is_unstyled);
+        .is_none_or(is_unstyled)
+        && canvas_untouched(&bundle);
     let untouched = plain && leaves_pixels_alone(&settings, &info);
     // Unchanged from before these settings: the source image as it is.
     if untouched
@@ -774,6 +787,30 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 120);
         assert!(dir.path().join("Shot 07.14 (119).png").is_file());
+    }
+
+    #[test]
+    fn an_unstyled_bundle_exports_its_canvas_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.png");
+        let mut source = RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]));
+        source.put_pixel(0, 0, image::Rgba([10, 200, 10, 255]));
+        source.save(&path).unwrap();
+
+        assert!(canvas_untouched(dir.path()));
+        let untouched = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(untouched, source);
+
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        assert!(!canvas_untouched(dir.path()));
+        let edited = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(edited.dimensions(), (20, 40));
+        assert_ne!(edited, untouched);
     }
 
     #[test]
