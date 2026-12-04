@@ -74,7 +74,7 @@ internal fun CapMoreActions(
                 .height(CapTheme.touchTarget)
                 .clickable(role = Role.Button) { sheetOpen = true }
                 .padding(horizontal = 12.dp)
-                .semantics { role = Role.Button },
+                .semantics(mergeDescendants = true) { role = Role.Button },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -189,7 +189,7 @@ private fun CapShareSheet(
                             .height(CapTheme.touchTarget)
                             .clickable(role = Role.Button, onClick = onDismiss)
                             .padding(horizontal = 8.dp)
-                            .semantics { role = Role.Button },
+                            .semantics(mergeDescendants = true) { role = Role.Button },
                     color = MaterialTheme.colorScheme.onSurface,
                     style = CapType.bodyStrong,
                 )
@@ -318,7 +318,7 @@ private fun SheetRow(
         Modifier.fillMaxWidth()
             .height(52.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { role = Role.Button },
+            .semantics(mergeDescendants = true) { role = Role.Button },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
