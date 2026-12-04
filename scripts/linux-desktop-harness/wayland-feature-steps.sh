@@ -326,7 +326,7 @@ else:
     target=$!
     sleep 3
     launch pin-lock CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
-      "CAP_GPUI_AUTO_PIN_STEPS=wait:3000;lock;wait:60000"
+      "CAP_GPUI_AUTO_PIN_STEPS=wait:3000;lock;wait:8000;toggle;wait:2000;unlock;wait:60000"
     if wait_log "screenshot pinned" 30; then
       # Cap's main window out of the way: the target is under the pin.
       shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.get_frame_rect().height > 300).forEach(w => w.minimize())" >/dev/null
@@ -340,6 +340,15 @@ else:
         pointer "click-at $((px + 150)) $((py + 100))"
         sleep 1
         result pin_locked_click_through "$(grep -c 'target window clicked' "$out/target-lock.log")"
+        # Hidden, then unlocked: the hidden pin still lets clicks through.
+        if wait_log "pin lock changed id=1 locked=false" 20; then
+          sleep 1
+          pointer "click-at $((px + 150)) $((py + 120))"
+          sleep 1
+          result pin_hidden_unlocked_click_through "$(grep -c 'target window clicked' "$out/target-lock.log")"
+        else
+          result pin_hidden_unlocked_click_through no-unlock
+        fi
       else
         result pin_locked_click_through no-pin
       fi

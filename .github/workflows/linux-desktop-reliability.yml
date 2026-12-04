@@ -505,7 +505,7 @@ jobs:
           for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
             freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
             timer_fired=yes timer_click_reached_window=yes timer_capsule_cancel=yes timer_cancel_took_nothing=yes \
-            pin_hidden=yes pin_locked_click_through=1 copy_pixels=0 copy_clipboard=image \
+            pin_hidden=yes pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 copy_pixels=0 copy_clipboard=image \
             capture_failed=0 panics=0; do
             grep -qx "$line" "$result"
           done
