@@ -3122,8 +3122,6 @@ impl ScreenshotEditorWindow {
             )
     }
 
-    /// Where the content area starts: under the header and, when shown, the
-    /// properties row.
     fn chrome_top(&self) -> f32 {
         if self.properties_row_visible() {
             HEADER_HEIGHT + crate::screenshot_annotations::PROPERTIES_ROW_HEIGHT

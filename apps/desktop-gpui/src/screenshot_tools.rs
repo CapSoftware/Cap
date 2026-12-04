@@ -46,7 +46,6 @@ pub fn controls(tool: Tool) -> &'static [Control] {
     }
 }
 
-/// Tools that share one toolbar button, which shows the last one used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolGroup {
     Shapes,
@@ -432,7 +431,7 @@ pub struct ToolSettings {
     pub smooth_drawing: bool,
     pub draw_shadow: bool,
     pub show_color_names: bool,
-    /// The tool each grouped toolbar button shows, in `ToolGroup::ALL` order.
+    /// Indexed by `ToolGroup as usize`.
     pub group_last: [Tool; 3],
 }
 
@@ -705,7 +704,6 @@ impl ToolSettings {
         self.group_last[group as usize]
     }
 
-    /// The tool a grouped button shows: the active one when it is in the group.
     pub fn shown_in(&self, group: ToolGroup) -> Tool {
         if ToolGroup::of(self.tool) == Some(group) {
             self.tool

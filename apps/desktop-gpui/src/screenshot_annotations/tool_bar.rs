@@ -1325,9 +1325,7 @@ impl ScreenshotEditorWindow {
         self.crop.is_none()
     }
 
-    /// The selected object's or the current tool's controls, under the
-    /// toolbar. The row keeps its height for every tool, so the canvas
-    /// never moves when the tool changes.
+    // Shown for every tool, even with nothing to change, so the canvas never moves on a tool switch.
     pub(crate) fn render_properties_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.properties_row_visible() {
             return None;
