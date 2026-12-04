@@ -437,16 +437,6 @@ async function EmbedContent({
 			canStartInHtmlPromise,
 		]);
 
-	if (firstView === "pending") {
-		return (
-			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
-				<meta httpEquiv="refresh" content="3" />
-				<Logo className="w-auto h-7" white />
-				<p className="text-sm text-white/60">Preparing video…</p>
-			</div>
-		);
-	}
-
 	if (overShareLimit || overDurationLimit || firstView === "held") {
 		return (
 			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
@@ -467,6 +457,18 @@ async function EmbedContent({
 				>
 					Open on Cap
 				</a>
+			</div>
+		);
+	}
+
+	// Checked after the known limits: the first-view probe runs concurrently,
+	// so a video already over a limit must show why, not a refreshing wait.
+	if (firstView === "pending") {
+		return (
+			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
+				<meta httpEquiv="refresh" content="3" />
+				<Logo className="w-auto h-7" white />
+				<p className="text-sm text-white/60">Preparing video…</p>
 			</div>
 		);
 	}
