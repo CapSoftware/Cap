@@ -18,6 +18,7 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
 | `mac/analyze.py` | `speed|reliab|idle <work dir>` -> markdown + `trials.csv` |
 | `mac/tools/pw.swift` | `pw clip` (pasteboard change times), `pw winwatch` (window appear times), `pw fixture` (coordinate-coded full-screen fixture + a text band), `pw wins`, `pw displays`, `pw wall` |
 | `mac/tools/inp.swift`, `rec120.swift` | synthetic input with an event log, 120 fps region recorder (from the audit rigs) |
+| `mac/tools/paint.swift` | `paint <log> <pid> [s]`: ScreenCaptureKit at 60 fps on that app's windows only; one line per painted frame (16x10 gray blocks). speed.sh runs one per block |
 | `mac/check_out.py` | one capture vs the fixture: ok / black / flat / empty / wrong region / wrong size |
 | `quality/` | corpus + `shotenc` (Rust: Cap's own encoders and the candidates) + `metrics.py` (SSIMULACRA2, Butteraugli, SSIM) |
 | `e2e/linux.sh`, `e2e/windows.ps1`, `e2e/steps.py` | end-to-end screenshot run per platform, PASS/FAIL table |
@@ -33,9 +34,8 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
   `screenshot saved`; clipboard = first pasteboard change (`pw clip`, 2 ms poll); card = first
   small window on screen after the capture, and the `screenshot cards shown` log; editor = first
   editor-sized window after the capture.
-- **Not logged by the app:** the moment pixels are grabbed (inside `capture_and_write`), the
-  editor's first paint. Window-on-screen time is the proxy; for paint-exact numbers run speed with
-  rec120 on a box (`REC=1`, see entry.sh in the capture audit for the ROI method).
+- **Not logged by the app:** the moment pixels are grabbed (inside `capture_and_write`). First
+  paint comes from `paint` (below); window-on-screen is still reported next to it.
 - **Fairness:** both variants get the same store (test shortcuts cmd+alt+1..9/0/P, onboarding done,
   sounds off, light theme), the same fixture under the capture, the same rects. Scenario
   `copysave`: base = postScreenshotBehaviour copy; combined = card + copy + save to export folder.
@@ -51,6 +51,21 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
 - All-In-One runs start with `gpui_all_in_one.rememberLastSelection=false`, and its latency is timed
   from the A key, not mouse-up.
 - Correctness rows (cards in Fullscreen, All-In-One rect, Area no-file) need 1,000-capture runs.
+- `quiet_screen` (lib.sh) quits App Store and Tips before each reliab mode, at every sample and per
+  speed/idle block: an App Store "What's New" window over the fixture voided a whole base Area run.
+
+## Metrics we judge (12-04)
+
+- **Speed = first painted frame.** `shortcut_to_picker_first_paint`: the first frame after the
+  shortcut where at least half the display changed in the app's own windows. `captured_to_editor_first_paint`:
+  after the picker has gone, the first frame where at least 15% changed. `*_window` (window on screen)
+  stays in the table, but an empty window counts there (base shows one before it paints), so it is
+  not the number we judge. Checked on rmac6: picker first paint 40-70 ms after the app's
+  `overlays opened` line.
+- **Memory = phys_footprint** (what Activity Monitor shows), sampled next to RSS. RSS on the CI VM keeps
+  freed allocator pages resident with no memory pressure, so RSS growth there is not a leak. The bar:
+  footprint plateaus (reliab's "last quarter vs third quarter" column near 0) and sits at or near
+  base's plateau, or the gap is bounded and explained.
 
 ## Run on a Mac box (rmini2-4, rmac5-8; auditors and builders first)
 

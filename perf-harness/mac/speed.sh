@@ -58,6 +58,8 @@ run_block() { # run_block <variant> <mode> <round>
   [ "$m" = editor ] && scen=editor
   AIO_STORE=; [ "$m" = aio ] && AIO_STORE="gpui_all_in_one.rememberLastSelection=false"
   app_start "$V" "$tag" "$scen" "screenshotCapture.selfTimerSeconds=3" ${AIO_STORE:+"$AIO_STORE"}
+  # First painted frames: only this app's windows, one line per new frame (analyze.py *_first_paint).
+  "$TOOLS/paint" "$WORK/$tag.paint.log" "$APP_PID" 3600 & local paint_pid=$!; sleep 0.5
   cal
   if [ "$m" = prev ]; then mark setup prev; capture_one area 0; fi
   for i in $(seq 1 "$PER"); do
@@ -66,6 +68,7 @@ run_block() { # run_block <variant> <mode> <round>
   done
   cal
   printf '%s\t%s\t%s\t%s\t%s\n' "$tag" "$V" "$m" "$r" "$APP_PID" >> "$WORK/blocks.tsv"
+  kill "$paint_pid" 2>/dev/null
   app_stop
 }
 
@@ -74,7 +77,7 @@ for r in $(seq 1 "$ROUNDS"); do
   for m in $MODES; do
     for V in $ORDER; do
       case "$V:$m" in base:prev|base:timer|base:aio|base:text|base:scroll) continue;; esac
-      echo "$(date -u +%H:%M:%S) round $r $V $m"
+      echo "$(date -u +%H:%M:%S) round $r $V $m"; quiet_screen
       run_block "$V" "$m" "$r"
     done
   done

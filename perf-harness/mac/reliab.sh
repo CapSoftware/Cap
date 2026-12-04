@@ -13,7 +13,7 @@ export EVLOG=$WORK/ev-reliab.log; : > "$EVLOG"
 read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW PTS_H=$DH
 "$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 [ -f "$WORK/results.tsv" ] || printf 'variant\tmode\tn\tx\ty\tw\th\tverdict\tow\toh\tox\toy\tmatch\tclip\tfaillog\tms\n' > "$WORK/results.tsv"
-[ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\n' > "$WORK/samples.tsv"
+[ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\tfootprint_mb\n' > "$WORK/samples.tsv"
 
 RANDOM=$SEED
 rnd_rect() { # random rect inside the fixture, clear of the text band (top-left) and the card stack (bottom-left)
@@ -25,6 +25,8 @@ rnd_rect() { # random rect inside the fixture, clear of the text band (top-left)
   echo "$x $y $w $h"
 }
 sample() { # sample <mode> <n>
+  quiet_screen
+  local fp; fp=$(footprint_mb "$APP_PID")
   local rc; rc=$(ps -o rss=,%cpu= -p "$APP_PID" 2>/dev/null)
   local fds; fds=$(lsof -p "$APP_PID" 2>/dev/null | wc -l | tr -d ' ')
   local wins; wins=$("$TOOLS/pw" wins "$APP_PID" | tr ' ' '/')
@@ -35,12 +37,13 @@ sample() { # sample <mode> <n>
   $G screencapture -x -R$px,$py,100,60 "$WORK/probe.png" 2>/dev/null
   local scr; scr=$("$PY" "$SP/mac/check_out.py" "$WORK/probe.png" $px $py 100 60 "$SCALE" | awk '{print $1}')
   [ "$scr" != ok ] && cp "$WORK/probe.png" "$WORK/probe-$V-$1-$2.png" && $G screencapture -x "$WORK/probe-full-$V-$1-$2.png"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V" "$1" "$2" $(echo $rc | awk '{print $1}') $(echo $rc | awk '{print $2}') "$fds" "$wins" "$th" "$fx" "$scr" >> "$WORK/samples.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V" "$1" "$2" $(echo $rc | awk '{print $1}') $(echo $rc | awk '{print $2}') "$fds" "$wins" "$th" "$fx" "$scr" "$fp" >> "$WORK/samples.tsv"
 }
 newest_png() { ls -td "$PROFILE/appdata/screenshots/"*.cap 2>/dev/null | head -1 | sed 's|$|/original.png|'; }
 
 for m in $MODES; do
   case "$V:$m" in base:prev|base:aio|base:text|base:timer) continue;; esac
+  quiet_screen
   AIO_STORE=; [ "$m" = aio ] && AIO_STORE="gpui_all_in_one.rememberLastSelection=false"
   app_start "$V" "reliab-$V-$m" "$SCEN" "screenshotCapture.selfTimerSeconds=3" ${AIO_STORE:+"$AIO_STORE"}
   PX=$(( DW / 2 )); PY0=$(( DH / 2 )); [ "$m" = prev ] && { p0=$(picker_count); hotkey 1; wait_picker "$p0"; drag $PX $PY0 $((PX + 300)) $((PY0 + 200)); sleep 2; }

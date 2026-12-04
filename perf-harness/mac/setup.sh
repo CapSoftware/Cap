@@ -19,14 +19,14 @@ for v in base all; do
   xattr -dr com.apple.quarantine "$APPS/$v" 2>/dev/null || true
 done
 APP_base=$(ls -d "$APPS/base/"*.app | head -1); APP_all=$(ls -d "$APPS/all/"*.app | head -1)
-for t in inp pw rec120; do swiftc -O "$T/$t.swift" -o "$T/$t" 2>&1 | grep -v warning || true; done
+for t in inp pw rec120 paint; do swiftc -O "$T/$t.swift" -o "$T/$t" 2>&1 | grep -v warning || true; done
 python3 -m pip install --quiet --user numpy pillow 2>/dev/null || python3 -m pip install --quiet --break-system-packages numpy pillow
 PY=$(command -v python3)
 
 binof() { echo "$1/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist")"; }
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 now=$(date +%s)
-clients="$(binof "$APP_base") $(binof "$APP_all") $T/inp $T/pw $T/rec120 /bin/bash /bin/zsh /usr/sbin/screencapture $PY"
+clients="$(binof "$APP_base") $(binof "$APP_all") $T/inp $T/pw $T/rec120 $T/paint /bin/bash /bin/zsh /usr/sbin/screencapture $PY"
 for c in /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener /usr/libexec/sshd-keygen-wrapper; do [ -e "$c" ] && clients="$clients $c"; done
 for client in $clients; do
   for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do

@@ -14,19 +14,20 @@ read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW
 
 cputime() { ps -o time= -p "$APP_PID" | awk -F: '{ if (NF==3) print $1*3600+$2*60+$3; else print $1*60+$2 }'; }
 measure() { # measure <state>
-  local f=$WORK/idle-$V-$1.tsv; printf 't\tcpu\trss_kb\twins\n' > "$f"
+  local f=$WORK/idle-$V-$1.tsv; printf 't\tcpu\trss_kb\twins\tfootprint_mb\n' > "$f"
   sleep 5
   local c0 t0 c1 t1; c0=$(cputime); t0=$("$TOOLS/pw" wall | awk '{print $2}')
   for _ in $(seq 1 $((SECS / 5))); do
     sleep 5
     c1=$(cputime); t1=$("$TOOLS/pw" wall | awk '{print $2}')
-    printf '%s\t%s\t%s\t%s\n' "$t1" "$(echo "$c0 $c1 $t0 $t1" | awk '{printf "%.3f", ($2-$1)/($4-$3)*100}')" \
-      "$(ps -o rss= -p "$APP_PID" | tr -d ' ')" "$("$TOOLS/pw" wins "$APP_PID" | tr ' ' '/')" >> "$f"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$t1" "$(echo "$c0 $c1 $t0 $t1" | awk '{printf "%.3f", ($2-$1)/($4-$3)*100}')" \
+      "$(ps -o rss= -p "$APP_PID" | tr -d ' ')" "$("$TOOLS/pw" wins "$APP_PID" | tr ' ' '/')" "$(footprint_mb "$APP_PID")" >> "$f"
     c0=$c1; t0=$t1
   done
 }
 
 for V in $VARIANTS; do
+  quiet_screen
   app_start "$V" "idle-$V" copy
   measure fresh
   for i in $(seq 1 "$CARDS"); do

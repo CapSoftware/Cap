@@ -98,6 +98,16 @@ wait_picker() {
   echo "nopicker" >> "$WORK/picker.log"; return 1
 }
 
+# footprint_mb <pid>: phys_footprint in MB (what Activity Monitor shows), "-" when footprint can't read it.
+footprint_mb() {
+  footprint -p "$1" 2>/dev/null | awk '/phys_footprint:/ { v = $2; u = $3; if (u == "KB") v /= 1024; else if (u == "GB") v *= 1024; printf "%.1f", v; found = 1; exit } END { if (!found) print "-" }'
+}
+# quiet_screen: close apps that pop up over the fixture on hosted VMs (App Store "What's New", Tips).
+quiet_screen() {
+  for a in "App Store" "Tips"; do pgrep -xq "$a" && { osascript -e "quit app \"$a\"" >/dev/null 2>&1; killall "$a" 2>/dev/null; }; done
+  return 0
+}
+
 # drag x0 y0 x1 y1: press, move in steps, release. The "up" event is what the analyser calls release.
 drag() { I down "$1" "$2" none drag_down >/dev/null; I dragto "$3" "$4" "${DRAG_STEPS:-12}" 12 >/dev/null; I wait 60 >/dev/null; I up "$3" "$4" none release >/dev/null; }
 

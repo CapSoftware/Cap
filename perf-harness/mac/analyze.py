@@ -134,6 +134,79 @@ def first(events, key, after, before):
     return None, {}
 
 
+PAINT_BLOCK = 10   # a 16x10 block changed when its gray moves by more than this (0-255)
+PAINT_LIT = 8      # a block shows the app when its gray is above this (paint captures only the app's windows)
+
+
+def read_paint(path):
+    """paint.log -> [(unix time, [160 gray values])], one per painted frame."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    for line in open(path, errors="replace"):
+        p = line.split()
+        if len(p) == 4 and p[2] == "PAINT" and len(p[3]) == 320:
+            try:
+                out.append((float(p[1]), bytes.fromhex(p[3])))
+            except ValueError:
+                pass
+    return out
+
+
+def changed_share(a, b):
+    return sum(1 for x, y in zip(a, b) if abs(x - y) > PAINT_BLOCK) / len(a)
+
+
+def lit_share(g):
+    return sum(1 for x in g if x > PAINT_LIT) / len(g)
+
+
+def frame_before(paint, t):
+    """The last painted frame at or before t (what was on screen then)."""
+    last = None
+    for ft, g in paint:
+        if ft > t:
+            break
+        last = g
+    return last
+
+
+def picker_first_paint(paint, trig, before):
+    """First frame after the shortcut where at least half the display changed: a display-sized picker drew."""
+    base = frame_before(paint, trig - 0.001)
+    if base is None:
+        return None
+    for ft, g in paint:
+        if ft < trig:
+            continue
+        if ft >= before:
+            return None
+        if changed_share(g, base) >= 0.5:
+            return ft
+    return None
+
+
+def editor_first_paint(paint, trig, taking, captured, before):
+    """After the capture: once the picker is gone (under 40% of the display lit), the first frame where at
+    least 15% of the display changed from the screen before the shortcut: the editor drew."""
+    base = frame_before(paint, trig - 0.001)
+    if base is None:
+        return None
+    gone = False
+    for ft, g in paint:
+        if ft < (taking or captured):
+            continue
+        if ft >= before:
+            return None
+        if not gone:
+            gone = lit_share(g) < 0.4
+            if not gone:
+                continue
+        if ft >= captured and changed_share(g, base) >= 0.15:
+            return ft
+    return None
+
+
 def speed(work):
     ev = read_evlog(os.path.join(work, "ev.log"))
     disp_w = None
@@ -153,8 +226,9 @@ def speed(work):
                 read_app_log(os.path.join(work, f"{tag}.app.log")),
                 read_pw_log(os.path.join(work, f"{tag}.win.log")),
                 read_pw_log(os.path.join(work, f"{tag}.clip.log")),
+                read_paint(os.path.join(work, f"{tag}.paint.log")),
             )
-        app, win, clip = cache[tag]
+        app, win, clip, paint = cache[tag]
         evs = [(t, lab) for t, lab in ev if t0 <= t < t_end]
         trig = next((t for t, lab in evs if lab.startswith("key ") and " hk" in lab), None)
         rels = [t for t, lab in evs if lab.endswith("release") or "release (down)" in lab]
@@ -183,10 +257,17 @@ def speed(work):
                 if editor_win is None and w >= 700 and h >= 450 and (disp_w is None or w < disp_w - 1):
                     editor_win = t
         clip_t = next((t for t, kind, _ in clip if kind == "clip" and act and t >= act and t < t_end), None)
+        # First painted frames, from this block's paint log (only Cap's own windows are captured).
+        picker_paint = editor_paint = None
+        if paint and trig:
+            picker_paint = picker_first_paint(paint, trig, at["taking"] or t_end)
+            if at["captured"] and mode == "editor":
+                editor_paint = editor_first_paint(paint, trig, at["taking"], at["captured"], t_end)
         row = {
             "tag": tag, "variant": v, "mode": mode, "round": int(rnd), "i": int(i),
             "shortcut_to_hotkey_rx": ms(trig, at["hotkey_rx"]),
             "shortcut_to_picker_window": ms(trig, picker_win),
+            "shortcut_to_picker_first_paint": ms(trig, picker_paint),
             "freeze_grab_ms": a["frozen"][1].get("elapsed_ms") if at["frozen"] else None,
             "release_to_capture_start": ms(act, at["taking"]),
             "release_to_bundle_file": ms(act, at["captured"]),
@@ -195,6 +276,7 @@ def speed(work):
             "release_to_cards_log": ms(act, at["cards_shown"]),
             "release_to_card_window": ms(act, card_win),
             "captured_to_editor_window": ms(at["captured"], editor_win),
+            "captured_to_editor_first_paint": ms(at["captured"], editor_paint) if mode == "editor" else None,
             "save_key_to_saved": ms(save_key, at["saved"] if at["saved"] and save_key and at["saved"] > save_key else None),
             "failed": int(bool(at["capture_failed"] or at["text_failed"] or at["copy_failed"])),
             "base_confirm_click": int(conf is not None),
@@ -268,8 +350,8 @@ def reliab(work):
     if os.path.exists(sp):
         s = list(csv.DictReader(open(sp), delimiter="\t"))
         print("\n## Growth per 100 captures (least squares over the loop)\n")
-        print("| variant | mode | samples | rss MB start -> end | rss MB peak | rss MB/100 | fds start -> end | windows start -> end | threads start -> end | screen probe not ok |")
-        print("|---|---|---|---|---|---|---|---|---|---|")
+        print("| variant | mode | samples | rss MB start -> end | rss MB peak | rss MB/100 | footprint MB start -> end | footprint MB peak | footprint last quarter vs third quarter | fds start -> end | windows start -> end | threads start -> end | screen probe not ok |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         by = {}
         for r in s:
             by.setdefault((r["variant"], r["mode"]), []).append(r)
@@ -282,14 +364,21 @@ def reliab(work):
                 slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs) * 100
             f = lambda k: f"{rs[0][k]} -> {rs[-1][k]}"
             bad = [r["n"] for r in rs if r.get("screen") not in (None, "", "ok")]
-            print(f"| {v} | {m} | {len(rs)} | {ys[0]:.0f} -> {ys[-1]:.0f} | {max(ys):.0f} | {slope:+.2f} | {f('fds')} | {f('wins')} | {f('threads')} | "
+            fps = [float(r["footprint_mb"]) for r in rs if r.get("footprint_mb") not in (None, "", "-")]
+            if len(fps) >= 8:
+                q = len(fps) // 4
+                q3, q4 = statistics.mean(fps[2 * q:3 * q]), statistics.mean(fps[3 * q:])
+                fp_cols = f"{fps[0]:.0f} -> {fps[-1]:.0f} | {max(fps):.0f} | {q4:.0f} vs {q3:.0f} ({q4 - q3:+.0f})"
+            else:
+                fp_cols = "- | - | -"
+            print(f"| {v} | {m} | {len(rs)} | {ys[0]:.0f} -> {ys[-1]:.0f} | {max(ys):.0f} | {slope:+.2f} | {fp_cols} | {f('fds')} | {f('wins')} | {f('threads')} | "
                   + (f"{len(bad)} (first at {bad[0]})" if bad else "0") + " |")
 
 
 def idle(work):
     print(f"# Screenshot idle cost: {work}\n")
-    print("| variant | state | samples | CPU % mean | CPU % p90 | RSS MB mean | windows |")
-    print("|---|---|---|---|---|---|---|")
+    print("| variant | state | samples | CPU % mean | CPU % p90 | RSS MB mean | footprint MB mean | windows |")
+    print("|---|---|---|---|---|---|---|---|")
     for p in sorted(glob.glob(os.path.join(work, "idle-*.tsv"))):
         rs = list(csv.DictReader(open(p), delimiter="\t"))
         if not rs:
@@ -298,7 +387,9 @@ def idle(work):
         rss = [float(r["rss_kb"]) / 1024 for r in rs]
         name = os.path.basename(p)[5:-4]
         v, state = name.split("-", 1)
-        print(f"| {v} | {state} | {len(rs)} | {statistics.mean(cpu):.2f} | {pct(cpu, 0.9):.2f} | {statistics.mean(rss):.0f} | {rs[-1]['wins']} |")
+        fps = [float(r["footprint_mb"]) for r in rs if r.get("footprint_mb") not in (None, "", "-")]
+        fp = f"{statistics.mean(fps):.0f}" if fps else "-"
+        print(f"| {v} | {state} | {len(rs)} | {statistics.mean(cpu):.2f} | {pct(cpu, 0.9):.2f} | {statistics.mean(rss):.0f} | {fp} | {rs[-1]['wins']} |")
 
 
 if __name__ == "__main__":
