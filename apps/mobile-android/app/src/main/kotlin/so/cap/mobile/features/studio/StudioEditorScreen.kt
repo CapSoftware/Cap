@@ -261,6 +261,9 @@ private fun PreviewFrame(
                 modifier = Modifier.fillMaxSize(),
                 focus = selectedZoom?.takeIf { zooming && !model.isPlaying },
                 onTapScreen = if (zooming && selectedZoom != null) model::focusZoom else null,
+                onDragScreen = if (zooming && selectedZoom != null) model::adjustZoom else null,
+                onDragFinished =
+                    if (zooming && selectedZoom != null) model::finishAdjusting else null,
                 onMoveCamera = {
                     model.change(project.copy(camera = project.camera.copy(position = it)))
                 },
