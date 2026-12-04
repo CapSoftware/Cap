@@ -47,6 +47,12 @@
     <string name="camera_mirror">Mirror</string>
     <string name="camera_hide">Hide camera</string>
     <string name="camera_drag_hint">Drag the bubble in the preview to move it.</string>
+    <string name="camera_move_top_left">Move camera to top left</string>
+    <string name="camera_move_top_centre">Move camera to top centre</string>
+    <string name="camera_move_top_right">Move camera to top right</string>
+    <string name="camera_move_bottom_left">Move camera to bottom left</string>
+    <string name="camera_move_bottom_centre">Move camera to bottom centre</string>
+    <string name="camera_move_bottom_right">Move camera to bottom right</string>
     <string name="camera_none">This recording has no camera.</string>
     <string name="zoom_amount">Zoom</string>
     <string name="zoom_focus_hint">Drag the frame in the preview to aim a zoom.</string>
