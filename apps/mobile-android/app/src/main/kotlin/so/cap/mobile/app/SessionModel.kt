@@ -308,10 +308,12 @@ class SessionModel(
         val writes = visibilityWrites.getOrPut(cap.id) { Mutex() }
         return scope.async(start = CoroutineStart.UNDISPATCHED) {
             writes.withLock {
+                var publishedFirst = false
                 try {
                     val updated =
                         if (linkAccess != null && isPublic && !cap.isPublic) {
                             api.updateSharing(id, isPublic)
+                            publishedFirst = true
                             api.updateSharing(id, isPublic, linkAccess)
                         } else {
                             api.updateSharing(id, isPublic, linkAccess)
@@ -351,19 +353,41 @@ class SessionModel(
                     }
                     SharingResult.Saved(updated)
                 } catch (failure: CapApiException) {
+                    var actual: CapSummary? = null
+                    var actualVisibility: Boolean? = null
+                    if (publishedFirst) {
+                        try {
+                            actual = api.updateSharing(id, isPublic = false)
+                            actualVisibility = false
+                        } catch (_: CapApiException) {
+                            actual =
+                                try {
+                                    api.cap(id).cap
+                                } catch (_: CapApiException) {
+                                    null
+                                }
+                            actualVisibility = actual?.isPublic ?: true
+                        }
+                    }
                     val shown =
-                        edits.visibilityFailed(cap.id, token)
+                        edits.visibilityFailed(cap.id, token, actualVisibility)
                             ?: return@withLock SharingResult.Superseded(
                                 edits.latestVisibility(cap.id)
                             )
+                    val shownAccess = actual?.linkAccess ?: cap.linkAccess
+                    val shownRestricted = actual?.linkRestricted ?: cap.linkRestricted
                     libraries.values.toList().forEach { library ->
                         library.update(cap.id) {
-                            it.copy(isPublic = shown, linkAccess = cap.linkAccess)
+                            it.copy(
+                                isPublic = shown,
+                                linkAccess = shownAccess,
+                                linkRestricted = shownRestricted,
+                            )
                         }
                         library.saveSnapshot()
                     }
                     toasts.show(failure.error)
-                    SharingResult.Refused(shown)
+                    SharingResult.Refused(shown, shownAccess, shownRestricted)
                 }
             }
         }
@@ -444,7 +468,11 @@ class SessionHolder(
 sealed interface SharingResult {
     data class Saved(val cap: CapSummary) : SharingResult
 
-    data class Refused(val isPublic: Boolean) : SharingResult
+    data class Refused(
+        val isPublic: Boolean,
+        val linkAccess: LinkAccess?,
+        val linkRestricted: Boolean?,
+    ) : SharingResult
 
     data class Superseded(val isPublic: Boolean?) : SharingResult
 }

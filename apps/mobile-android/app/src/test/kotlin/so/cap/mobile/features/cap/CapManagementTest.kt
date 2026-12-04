@@ -473,6 +473,60 @@ class CapManagementTest {
     }
 
     @Test
+    fun aRefusedAudienceChoiceIsMadePrivateAgain() = runBlocking {
+        val writes = AtomicInteger()
+        val model =
+            loaded(Samples.cap("cap_a", isPublic = false)) {
+                if (it.path.endsWith("/sharing")) {
+                    when (writes.getAndIncrement()) {
+                        0 -> json(Samples.cap("cap_a"))
+                        1 -> json("{}", status = 403)
+                        else -> json(Samples.cap("cap_a", isPublic = false))
+                    }
+                } else {
+                    null
+                }
+            }
+
+        model.management.setAudience(isPublic = true, LinkAccess.ANYONE)?.join()
+
+        assertEquals(
+            listOf(
+                """{"public":true}""",
+                """{"public":true,"linkAccess":"anyone"}""",
+                """{"public":false}""",
+            ),
+            sent("PATCH", "/api/mobile/caps/cap_a/sharing").map { it.body },
+        )
+        assertFalse(model.cap.isPublic)
+    }
+
+    @Test
+    fun aFailedAudienceUndoShowsTheAccessStillOnTheServer() = runBlocking {
+        val writes = AtomicInteger()
+        val reads = AtomicInteger()
+        val model =
+            loaded(Samples.cap("cap_a", isPublic = false)) {
+                when {
+                    it.path.endsWith("/sharing") ->
+                        when (writes.getAndIncrement()) {
+                            0 -> json(Samples.cap("cap_a"))
+                            1 -> json("{}", status = 403)
+                            else -> json("{}", status = 500)
+                        }
+                    it.method == "GET" &&
+                        it.path == "/api/mobile/caps/cap_a" &&
+                        reads.getAndIncrement() > 0 -> json(detail(Samples.cap("cap_a")))
+                    else -> null
+                }
+            }
+
+        model.management.setAudience(isPublic = true, LinkAccess.ANYONE)?.join()
+
+        assertTrue(model.cap.isPublic)
+    }
+
+    @Test
     fun openingTheLinkToAnyoneSaysSo() = runBlocking {
         val model =
             loaded(withLink(Samples.cap("cap_a"), "restricted", restricted = true)) {

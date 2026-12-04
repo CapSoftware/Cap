@@ -328,7 +328,19 @@ private fun LoadedContent(
                         !detail.viewer.isScreenshot &&
                         !detail.viewer.overShareLimit &&
                         (player.duration ?: 0.0) > 0
-                val stageHeight = capPlayerStageHeight(width, height, showsTimeline)
+                val stageHeight =
+                    capPlayerStageHeight(
+                        width,
+                        height,
+                        showsTimeline,
+                        reservesDetailHeight = layout != CapPageLayout.SideBySide,
+                        minimumHeight =
+                            if (layout == CapPageLayout.SideBySide) {
+                                MINIMUM_SCROLLING_STAGE_HEIGHT
+                            } else {
+                                0.dp
+                            },
+                    )
                 AnimatedVisibility(showsVideo) {
                     PlayerStage(
                         model,
@@ -615,13 +627,18 @@ internal fun capPlayerStageHeight(
     width: Dp,
     availableHeight: Dp,
     showsPlaybackChrome: Boolean,
+    reservesDetailHeight: Boolean = true,
+    minimumHeight: Dp = 0.dp,
 ): Dp {
     val designed = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
-    val reserved = MINIMUM_DETAIL_HEIGHT + if (showsPlaybackChrome) PLAYBACK_CHROME_HEIGHT else 0.dp
-    return minOf(designed, (availableHeight - reserved).coerceAtLeast(0.dp))
+    val reserved =
+        (if (reservesDetailHeight) MINIMUM_DETAIL_HEIGHT else 0.dp) +
+            if (showsPlaybackChrome) PLAYBACK_CHROME_HEIGHT else 0.dp
+    return minOf(designed, (availableHeight - reserved).coerceAtLeast(minimumHeight))
 }
 
 private val MINIMUM_DETAIL_HEIGHT = 96.dp
+private val MINIMUM_SCROLLING_STAGE_HEIGHT = 120.dp
 private val PLAYBACK_CHROME_HEIGHT = 92.dp
 
 @Composable
