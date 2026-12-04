@@ -384,6 +384,7 @@ impl Muxer for WindowsMuxer {
                             Arc::new(AtomicBool::default()),
                             || loop {
                                 let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                                    Paced::Paused => continue,
                                     Paced::Frame(frame, timestamp) => {
                                         let texture = frame.texture().clone();
                                         last_texture = Some(texture.clone());
@@ -449,44 +450,43 @@ impl Muxer for WindowsMuxer {
                     either::Right(mut encoder) => {
                         trace!("Running FFmpeg encoder with frame pacing");
                         let mut pacer = FramePacer::new(config.frame_rate);
-                        let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
+                        let mut readback = super::win_readback::SoftwareFrameReadback::new();
                         let mut first_timestamp: Option<Duration> = None;
+                        let mut submit = |delivered: super::win_readback::DeliveredFrame| {
+                            let normalized_ts =
+                                normalize_timestamp(delivered.timestamp, &mut first_timestamp);
+                            let Ok(mut output) = output.lock() else {
+                                return Ok(());
+                            };
+                            encoder
+                                .queue_frame(delivered.frame, normalized_ts, &mut output)
+                                .context("queue_frame")
+                        };
 
                         loop {
-                            let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
-                                Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
-                                    Ok(f) => {
-                                        last_ffmpeg_frame = Some(reference_video_frame(&f));
-                                        (Some(f), timestamp)
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to convert frame: {e:?}");
-                                        (
-                                            last_ffmpeg_frame.as_ref().map(reference_video_frame),
-                                            timestamp,
-                                        )
-                                    }
-                                },
-                                Paced::Repeat(timestamp) => (
-                                    last_ffmpeg_frame.as_ref().map(reference_video_frame),
-                                    timestamp,
-                                ),
-                                Paced::End => break,
+                            let batch = match pacer.next(&video_rx, &pause_flag) {
+                                Paced::Paused => readback.flush_for_pause(),
+                                Paced::Frame(frame, timestamp) => {
+                                    readback.on_frame(frame, timestamp)
+                                }
+                                Paced::Repeat(timestamp) => readback.on_repeat(timestamp),
+                                Paced::End => {
+                                    let batch = readback.finish();
+                                    super::win_readback::submit_batch(
+                                        &mut readback,
+                                        batch,
+                                        true,
+                                        &mut submit,
+                                    )?;
+                                    break;
+                                }
                             };
-
-                            let Some(ffmpeg_frame) = ffmpeg_frame else {
-                                continue;
-                            };
-
-                            let normalized_ts = normalize_timestamp(ts, &mut first_timestamp);
-
-                            let Ok(mut output) = output.lock() else {
-                                continue;
-                            };
-
-                            encoder
-                                .queue_frame(ffmpeg_frame, normalized_ts, &mut output)
-                                .context("queue_frame")?;
+                            super::win_readback::submit_batch(
+                                &mut readback,
+                                batch,
+                                true,
+                                &mut submit,
+                            )?;
                         }
 
                         Ok(())
@@ -928,6 +928,7 @@ impl Muxer for WindowsCameraMuxer {
                             Arc::new(AtomicBool::default()),
                             || loop {
                                 let timestamp = match pacer.next(&video_rx, &pause_flag) {
+                                    Paced::Paused => continue,
                                     Paced::Frame(frame, timestamp) => {
                                         last_frame = Some(frame);
                                         timestamp
@@ -1009,6 +1010,7 @@ impl Muxer for WindowsCameraMuxer {
 
                         loop {
                             let ts = match pacer.next(&video_rx, &pause_flag) {
+                                Paced::Paused => continue,
                                 Paced::Frame(frame, timestamp) => {
                                     last_frame = Some(frame);
                                     timestamp

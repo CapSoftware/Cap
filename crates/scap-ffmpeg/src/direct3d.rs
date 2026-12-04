@@ -105,54 +105,40 @@ fn pooled_frame(format: Pixel, width: u32, height: u32) -> ffmpeg::frame::Video 
     })
 }
 
+fn buffer_to_ffmpeg(
+    buffer: &scap_direct3d::FrameBuffer,
+) -> Result<ffmpeg::frame::Video, AsFFmpegError> {
+    let width = buffer.width();
+    let height = buffer.height() as usize;
+    let src_bytes = buffer.data();
+    let src_stride = buffer.stride() as usize;
+    let row_length = width as usize * 4;
+    let ffmpeg_pixel = match buffer.pixel_format() {
+        PixelFormat::R8G8B8A8Unorm => Pixel::RGBA,
+        PixelFormat::B8G8R8A8Unorm => Pixel::BGRA,
+    };
+    let mut ff_frame = pooled_frame(ffmpeg_pixel, width, buffer.height());
+    copy_frame_data(
+        src_bytes,
+        src_stride,
+        ff_frame.data_mut(0),
+        ff_frame.stride(0),
+        row_length,
+        height,
+    );
+    Ok(ff_frame)
+}
+
 impl super::AsFFmpeg for scap_direct3d::Frame {
     fn as_ffmpeg(&self) -> Result<ffmpeg::frame::Video, AsFFmpegError> {
-        let buffer = self.as_buffer()?;
-
-        let width = self.width() as usize;
-        let height = self.height() as usize;
-
-        let src_bytes = buffer.data();
-        let src_stride = buffer.stride() as usize;
-        let row_length = width * 4;
-
-        match self.pixel_format() {
-            PixelFormat::R8G8B8A8Unorm => {
-                let mut ff_frame = pooled_frame(Pixel::RGBA, self.width(), self.height());
-
-                let dest_stride = ff_frame.stride(0);
-                let dest_bytes = ff_frame.data_mut(0);
-
-                copy_frame_data(
-                    src_bytes,
-                    src_stride,
-                    dest_bytes,
-                    dest_stride,
-                    row_length,
-                    height,
-                );
-
-                Ok(ff_frame)
-            }
-            PixelFormat::B8G8R8A8Unorm => {
-                let mut ff_frame = pooled_frame(Pixel::BGRA, self.width(), self.height());
-
-                let dest_stride = ff_frame.stride(0);
-                let dest_bytes = ff_frame.data_mut(0);
-
-                copy_frame_data(
-                    src_bytes,
-                    src_stride,
-                    dest_bytes,
-                    dest_stride,
-                    row_length,
-                    height,
-                );
-
-                Ok(ff_frame)
-            }
-        }
+        buffer_to_ffmpeg(&self.as_buffer()?)
     }
+}
+
+pub fn staging_copy_into_ffmpeg(
+    copy: scap_direct3d::StagingCopy,
+) -> Result<ffmpeg::frame::Video, AsFFmpegError> {
+    buffer_to_ffmpeg(&copy.map()?)
 }
 
 pub trait PixelFormatExt {
