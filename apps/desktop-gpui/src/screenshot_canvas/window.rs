@@ -84,8 +84,6 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 
 /// How long a new editor stays hidden waiting for its first image.
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
-/// A hidden new editor's opacity: invisible, but still composited.
-const HIDDEN_ALPHA: f64 = 0.01;
 /// How long the reveal waits for the image frame's presented callback before
 /// showing the window anyway.
 #[cfg(target_os = "macos")]
@@ -103,12 +101,10 @@ pub(crate) fn hide_until_first_frame(
     let Some(native) = fade_handle(window) else {
         return false;
     };
-    // The reference's editor appears without the system's open animation.
+    // AppKit's open animation draws the window as it orders in, whatever its
+    // alpha, which showed the editor's skeleton and "Loading" frames.
     native.no_open_animation();
-    // Not 0: the window server stops taking a fully transparent window's new
-    // frames, so on reveal it showed an older one ("Loading"). At 1% it keeps
-    // compositing the window, and the presented callback means on screen.
-    native.set(HIDDEN_ALPHA);
+    native.set(0.);
     view.canvas.revealed = false;
     view.canvas.window_shown = false;
     cx.spawn_in(window, async move |this, cx| {
