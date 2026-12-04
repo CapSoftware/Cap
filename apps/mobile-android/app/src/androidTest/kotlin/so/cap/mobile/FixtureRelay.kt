@@ -83,6 +83,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var storageStatus: Int? = null
 
+    @Volatile var organizationSettingsBody: String? = null
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -208,6 +210,11 @@ class FixtureRelay(private val fixture: String) : Closeable {
         }
         if (refusesLaterPages && isRootList(method, target) && pageOf(target) > 1) {
             return Reply(500, "application/json", "{}".toByteArray())
+        }
+        organizationSettingsBody?.let { settings ->
+            if (method == "GET" && target == "/api/mobile/organization/settings") {
+                return Reply(200, "application/json", settings.toByteArray())
+            }
         }
         val forwarded =
             Request.Builder()

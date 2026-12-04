@@ -291,7 +291,7 @@ class H(BaseHTTPRequestHandler):
                 time.sleep(random.uniform(0, 0.3))  # lets concurrent saves finish out of order
                 NOTIFICATIONS.update({k: v for k, v in self.body().items() if k in NOTIFICATIONS and isinstance(v, bool)})
             return self.send(200, NOTIFICATIONS)
-        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "customDomain": "videos.cap.so", "domainVerified": True})
+        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "allowPublicLinkOverride": True, "customDomain": "videos.cap.so", "domainVerified": True})
         for done in [k for k, v in EDITS.items() if v["until"] <= datetime.now(timezone.utc).timestamp()]:
             edited = next((x for x in caps if x["id"] == done), None)
             if edited and edited.get("upload") and edited["upload"].get("processingMessage") == "Applying your edit": edited["upload"] = None

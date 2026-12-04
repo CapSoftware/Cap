@@ -925,7 +925,9 @@ class ApiClientTest {
             assertEquals("Richie", api.updateProfile(name = "Richie", lastName = "McIlroy").name)
             assertFalse(api.notificationPreferences().replies)
             api.setNotification(NotificationPreferences.Kind.ANONYMOUS_VIEWS, enabled = false)
-            assertEquals("Cap", api.organizationSettings().name)
+            val organization = api.organizationSettings()
+            assertEquals("Cap", organization.name)
+            assertTrue(organization.allowPublicLinkOverride)
             api.updateOrganizationSettings(name = "Cap", allowedEmailDomain = "cap.so")
             assertTrue(api.plan().upgraded)
             server.assertShapes(
@@ -1338,7 +1340,7 @@ private const val COMMENT_JSON =
     """{"id":"c","videoId":"cap_1","type":"emoji","content":"👍","timestamp":null,"parentCommentId":null,"createdAt":"2026-10-28T11:00:00.000Z","updatedAt":"2026-10-28T11:00:00.000Z","author":{"id":"u","name":null,"imageUrl":null}}"""
 
 private const val SETTINGS_JSON =
-    """{"id":"org_123","name":"Cap","role":"admin","canManage":true,"iconUrl":null,"allowedEmailDomain":"cap.so","customDomain":null,"domainVerified":false}"""
+    """{"id":"org_123","name":"Cap","role":"admin","canManage":true,"iconUrl":null,"allowedEmailDomain":"cap.so","allowPublicLinkOverride":true,"customDomain":null,"domainVerified":false}"""
 
 private fun cannedReply(request: RecordedRequest): Reply {
     val path = request.path.removePrefix("/api/mobile/")
