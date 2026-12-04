@@ -1347,6 +1347,7 @@ const getOrganizationSettings = Effect.fn("Mobile.getOrganizationSettings")(
 					memberRole: Db.organizationMembers.role,
 					iconUrl: Db.organizations.iconUrl,
 					allowedEmailDomain: Db.organizations.allowedEmailDomain,
+					organizationSettings: Db.organizations.settings,
 					customDomain: Db.organizations.customDomain,
 					domainVerified: Db.organizations.domainVerified,
 				})
@@ -1386,6 +1387,8 @@ const getOrganizationSettings = Effect.fn("Mobile.getOrganizationSettings")(
 			canManage: role === "owner" || role === "admin",
 			iconUrl,
 			allowedEmailDomain: row.allowedEmailDomain || null,
+			allowPublicLinkOverride:
+				row.organizationSettings?.allowPublicLinkOverride === true,
 			customDomain: row.customDomain,
 			domainVerified: Boolean(row.domainVerified),
 		};
