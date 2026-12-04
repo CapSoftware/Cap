@@ -723,6 +723,22 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
 }
 
 #[test]
+fn the_key_hints_show_for_the_first_three_area_captures() {
+    assert!(key_hints_due_after(0));
+    assert!(key_hints_due_after(2));
+    assert!(!key_hints_due_after(3));
+    assert!(!key_hints_due_after(40));
+    assert_eq!(
+        tr::capture_overlay::hints::keys_mac(),
+        "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+    );
+    assert_eq!(
+        tr::capture_overlay::hints::keys(),
+        "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+    );
+}
+
+#[test]
 fn capture_strings_read_as_written_in_english() {
     assert_eq!(tr::capture_overlay::action::previous_area(), "Same Area Again");
     assert_eq!(tr::capture_overlay::action::self_timer(), "Timer");

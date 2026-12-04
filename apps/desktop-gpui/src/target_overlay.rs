@@ -1558,6 +1558,8 @@ pub struct OverlayWindow {
     area_locked: bool,
     area_snap: Vec<NormRect>,
     area_windows_requested: bool,
+    /// The key hint strip, for the first few Area captures.
+    key_hints: bool,
     area_hover: Option<AreaZone>,
     /// The camera still has to follow the area: after a drag step (so it
     /// moves once a frame) or a restored area.
@@ -1785,6 +1787,7 @@ impl OverlayWindow {
             area_locked: locked_area.is_some(),
             area_snap: area_snap_rects(controls_work_area, &[], logical),
             area_windows_requested: false,
+            key_hints: crate::capture_overlay::key_hints_due(),
             area_hover: None,
             area_camera_pending: locked_area.is_some(),
             recording_area: false,
@@ -4345,6 +4348,9 @@ impl OverlayWindow {
         if self.screenshot_aids(cx) {
             self.show_picker_cursor(cx);
             root = root.children(self.render_capture_aids(window, cx));
+            if self.key_hints && self.is_active_display(window, cx) {
+                root = root.child(crate::capture_overlay::key_hint_strip(self.display_size));
+            }
         }
         if crop.is_none() && !interacting && !shot {
             root = root.child(self.render_selection_hint(hint_started, window, cx));
@@ -6338,6 +6344,9 @@ impl OverlayWindow {
         let modifiers = crate::capture_overlay::keys_at_capture(modifiers);
         let mut options = crate::capture_overlay::CaptureOptions::from_modifiers(&modifiers);
         options.remember_area = matches!(target, ScreenCaptureTarget::Area { .. });
+        if options.remember_area && self.screenshot_aids(cx) {
+            crate::capture_overlay::key_hint_capture_taken();
+        }
         let region = self.capture_region(&target, cx);
         if let Some(seconds) = crate::capture_overlay::armed_timer(cx) {
             options.cursor = Some(true);

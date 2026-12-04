@@ -4686,6 +4686,10 @@ hold_super = "按住 Super 时"
 hint_title = "定时"
 hint_body = "选择后，Cap 会等待几秒再截取。"
 
+[capture_overlay.hints]
+keys_mac = "按住 ⌃ 复制 · ⇧ 不加背景 · 方向键微移 1 pt"
+keys = "按住 Ctrl 复制 · Shift 不加背景 · 方向键微移 1 pt"
+
 [capture_overlay.settings]
 capture_title = "选择器"
 crosshair_title = "十字线"

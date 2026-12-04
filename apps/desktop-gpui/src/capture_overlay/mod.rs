@@ -41,6 +41,7 @@ const TIMER_KEY: &str = "selfTimerSeconds";
 const CURSOR_KEY: &str = "showCursor";
 const COORDINATES_KEY: &str = "showCoordinates";
 const PREVIOUS_KEY: &str = "previousArea";
+const KEY_HINTS_KEY: &str = "keyHintCaptures";
 
 pub const TIMER_MIN: u32 = 1;
 pub const TIMER_MAX: u32 = 99;
@@ -248,6 +249,34 @@ fn write(key: &str, value: Value) {
         true
     }) {
         tracing::warn!(key, "could not save a screenshot capture setting");
+    }
+}
+
+/// The Area picker's key hint strip shows until this many Area captures,
+/// then never again.
+pub const KEY_HINT_CAPTURES: u64 = 3;
+
+fn key_hint_captures() -> u64 {
+    crate::store::store_section(STORE)
+        .get(KEY_HINTS_KEY)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// Whether an Area picker opening now shows the key hint strip.
+pub fn key_hints_due() -> bool {
+    key_hints_due_after(key_hint_captures())
+}
+
+fn key_hints_due_after(captures: u64) -> bool {
+    captures < KEY_HINT_CAPTURES
+}
+
+/// An Area capture was taken: one fewer before the key hints stop.
+pub fn key_hint_capture_taken() {
+    let taken = key_hint_captures();
+    if taken < KEY_HINT_CAPTURES {
+        write(KEY_HINTS_KEY, (taken + 1).into());
     }
 }
 
@@ -1600,6 +1629,43 @@ fn pill(label: String) -> gpui::Div {
         .text_color(gpui::white())
         .whitespace_nowrap()
         .child(label)
+}
+
+const KEY_HINT_FILL: gpui::Rgba = gpui::Rgba {
+    r: 20. / 255.,
+    g: 20. / 255.,
+    b: 22. / 255.,
+    a: 0.82,
+};
+
+/// The keys the Area picker answers to, one line at the bottom edge of the
+/// display, text only.
+pub fn key_hint_strip(display: (f32, f32)) -> impl IntoElement {
+    let keys = if cfg!(target_os = "macos") {
+        tr::capture_overlay::hints::keys_mac()
+    } else {
+        tr::capture_overlay::hints::keys()
+    };
+    div()
+        .absolute()
+        .left_0()
+        .w(px(display.0))
+        .bottom(px((display.1 * 0.04).max(24.)))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .h(px(28.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .rounded(px(14.))
+                .bg(KEY_HINT_FILL)
+                .text_size(px(12.))
+                .text_color(gpui::rgb(0xe4e4e7))
+                .whitespace_nowrap()
+                .child(keys),
+        )
 }
 
 /// A selection being drawn: a light wash over it and nothing around it, so
