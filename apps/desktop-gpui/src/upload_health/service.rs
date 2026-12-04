@@ -21,6 +21,7 @@ pub struct ProbeService {
     controller: Arc<ProbeController>,
     cache: Arc<Mutex<Cache>>,
     refresh: tokio::sync::Mutex<()>,
+    updated: tokio::sync::watch::Sender<()>,
 }
 
 impl ProbeService {
@@ -29,7 +30,12 @@ impl ProbeService {
             controller,
             cache: Arc::default(),
             refresh: tokio::sync::Mutex::new(()),
+            updated: tokio::sync::watch::channel(()).0,
         }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.updated.subscribe()
     }
 
     pub fn snapshot(&self, scope: &Scope, now: Instant) -> Option<Result<f64, ProbeError>> {
@@ -65,6 +71,7 @@ impl ProbeService {
         }
         let cache = self.cache.clone();
         let lifecycle = self.controller.lifecycle.clone();
+        let updated = self.updated.clone();
         self.controller
             .start_probe(move |lease| async move {
                 let result = build().await.and_then(|speed| {
@@ -78,6 +85,7 @@ impl ProbeService {
                     let mut cache = cache.lock().unwrap();
                     if cache.scope.as_ref() == Some(&scope) {
                         cache.result = Some((Instant::now(), result));
+                        updated.send_replace(());
                     }
                 });
             })
@@ -113,6 +121,22 @@ mod tests {
             service.snapshot(&scope("a"), now + Duration::from_secs(600)),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn subscribers_are_notified_after_result_is_visible() {
+        let controller = Arc::new(ProbeController::default());
+        let service = ProbeService::new(controller.clone());
+        let mut updates = service.subscribe();
+        assert!(service.refresh(scope("a"), || async { Ok(6.0) }).await);
+        tokio::time::timeout(Duration::from_secs(2), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), Some(Ok(6.0)));
+        assert!(!service.refresh(scope("a"), || async { Ok(7.0) }).await);
+        assert!(!updates.has_changed().unwrap());
+        controller.quiesce().await;
     }
 
     #[tokio::test]

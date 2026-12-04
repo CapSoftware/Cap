@@ -1593,6 +1593,15 @@ impl MainWindow {
     /// some unrelated event forces a redraw. Calling this once the window
     /// handle exists is what makes the refresh land.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let service = self.session.read(cx).upload_health_service.clone();
+        let probe = gpui_tokio::Tokio::spawn(cx, async move {
+            crate::upload_health::refresh_authenticated(service).await;
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = probe.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let snapshot = cx
                 .background_executor()
