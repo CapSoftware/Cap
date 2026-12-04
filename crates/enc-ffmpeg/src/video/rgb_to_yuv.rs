@@ -2934,6 +2934,18 @@ mod tests {
         rgb: impl Fn(usize, usize) -> (u8, u8, u8),
     ) -> (Plane, Plane, Plane, Plane) {
         let (dst_width, dst_height) = dst;
+        // `assert`, not `debug_assert`: release tests strip `debug_assert` and
+        // would still size a short source for a partial tile.
+        match ratio {
+            BoxRatio::ThreeToTwo => assert!(
+                dst_width.is_multiple_of(2) && dst_height.is_multiple_of(2),
+                "3:2 dest {dst_width}x{dst_height} is not a whole 2x2 tile"
+            ),
+            BoxRatio::FiveToFour => assert!(
+                dst_width.is_multiple_of(4) && dst_height.is_multiple_of(4),
+                "5:4 dest {dst_width}x{dst_height} is not a whole 4x4 tile"
+            ),
+        }
         let (src_w, src_h) = ratio_src(ratio, dst_width, dst_height);
         let mut src = plane(src_w * 4, pad, src_h);
         for y in 0..src_h {
@@ -2968,6 +2980,36 @@ mod tests {
         };
         dispatch_area(kernel, ratio, &job);
         (y_plane, u_plane, v_plane, uv_plane)
+    }
+
+    #[test]
+    fn run_area_rejects_partial_tiles() {
+        let bad = [
+            (BoxRatio::FiveToFour, 6usize, 4usize, "5:4 dest 6x4"),
+            (BoxRatio::FiveToFour, 4, 6, "5:4 dest 4x6"),
+            (BoxRatio::ThreeToTwo, 3, 2, "3:2 dest 3x2"),
+            (BoxRatio::ThreeToTwo, 2, 3, "3:2 dest 2x3"),
+        ];
+        for (ratio, width, height, needle) in bad {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = run_area(
+                    Kernel::Scalar,
+                    ratio,
+                    ChannelOrder::Bgr,
+                    false,
+                    (width, height),
+                    0,
+                    |_, _| (0, 0, 0),
+                );
+            }));
+            let payload = panicked.expect_err("partial tile must panic");
+            let text = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("");
+            assert!(text.contains(needle), "{text}");
+        }
     }
 
     fn dispatch_area(kernel: Kernel, ratio: BoxRatio, job: &BoxJob) {
@@ -3257,14 +3299,6 @@ mod tests {
                 "{label} {sw}x{sh}->{dw}x{dh} NV12"
             );
         }
-        if avx2_ready() {
-            let src = frame::Video::new(Pixel::BGRA, 96, 54);
-            let mut yuv = frame::Video::new(Pixel::YUV420P, 64, 36);
-            assert!(try_convert(&src, &mut yuv), "3:2 YUV420P");
-            let src = frame::Video::new(Pixel::BGRA, 80, 40);
-            let mut yuv = frame::Video::new(Pixel::YUV420P, 64, 32);
-            assert!(try_convert(&src, &mut yuv), "5:4 YUV420P");
-        }
         for (sw, sh, dw, dh, label) in [(96u32, 54, 64, 36, "3:2"), (80, 40, 64, 32, "5:4")] {
             let mut src = frame::Video::new(Pixel::BGRA, sw, sh);
             fill_smooth(&mut src);
@@ -3453,9 +3487,9 @@ mod tests {
         }
     }
 
-    // Plane max on a frame of 1px strokes is the edge gap versus bicubic.
-    // 3:2, 96x54 to 64x36: luma 27, chroma 16.
-    // 5:4, 80x40 to 64x32: luma 25, chroma 22.
+    // Regression baselines for the dense stroke grid below. They freeze one
+    // measured gap to bicubic (3:2 luma 27 chroma 16, 5:4 luma 25 chroma 22).
+    // The quality bar is the isolated-stroke contrast check.
     const STROKE_32_LUMA_MAX: u8 = 27;
     const STROKE_32_CHROMA_MAX: u8 = 16;
     const STROKE_54_LUMA_MAX: u8 = 25;
@@ -3495,6 +3529,117 @@ mod tests {
                 "{sw}x{sh}->{dw}x{dh} stroke fixture did not separate box from bicubic (luma {ratio_luma} chroma {ratio_chroma})"
             );
         }
+    }
+
+    #[test]
+    fn isolated_stroke_keeps_half_of_bicubic_contrast() {
+        ffmpeg::init().unwrap();
+        if !avx2_ready() {
+            return;
+        }
+        // Lightest column weight over the tile. 3:2 center column is 3/9.
+        // 5:4 center column is the tap 2, times the vertical sum 5, so 10/25.
+        // Each is half the heaviest column (6/9 and 20/25). The floor is that
+        // lightest weight on full-range grey, from the taps. At the phase
+        // where the box keeps the least contrast, it must also keep at least
+        // half of bicubic's contrast on that same frame: half is the
+        // lightest/heaviest tap ratio, so the area box may be softer than
+        // bicubic and may not be softer than the spread of its own taps.
+        for (sw, sh, dw, dh, period, origin, ink_weight, total) in [
+            (96u32, 54, 64, 36, 3usize, 30usize, 3i32, 9i32),
+            (80, 40, 64, 32, 5, 20, 10, 25),
+        ] {
+            let floor = tap_contrast(ink_weight, total);
+            let mut worst_box = u8::MAX;
+            let mut bicubic_at_worst = 0u8;
+            for phase in 0..period {
+                for vertical in [true, false] {
+                    let (box_contrast, bicubic_contrast) =
+                        isolated_stroke_contrast(sw, sh, dw, dh, vertical, origin + phase);
+                    if box_contrast < worst_box {
+                        worst_box = box_contrast;
+                        bicubic_at_worst = bicubic_contrast;
+                    }
+                }
+            }
+            assert!(
+                worst_box >= floor,
+                "{sw}x{sh}->{dw}x{dh} worst-phase contrast {worst_box} is under the tap floor {floor}"
+            );
+            assert!(
+                u16::from(worst_box) * 2 >= u16::from(bicubic_at_worst),
+                "{sw}x{sh}->{dw}x{dh} worst-phase box contrast {worst_box} is under half of bicubic {bicubic_at_worst}"
+            );
+        }
+    }
+
+    fn tap_contrast(ink_weight: i32, total: i32) -> u8 {
+        let mixed = (total - ink_weight) * 255;
+        let stroke = limited_luma(mixed, mixed, mixed, total);
+        luma(255, 255, 255) - stroke
+    }
+
+    fn fill_isolated_stroke(frame: &mut frame::Video, vertical: bool, at: usize) {
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let stride = frame.stride(0);
+        let data = frame.data_mut(0);
+        for y in 0..height {
+            for x in 0..width {
+                let ink = if vertical { x == at } else { y == at };
+                let value = if ink { 0 } else { 255 };
+                let offset = y * stride + x * 4;
+                data[offset..offset + 4].copy_from_slice(&[value, value, value, 255]);
+            }
+        }
+    }
+
+    fn retained_luma_contrast(frame: &frame::Video) -> u8 {
+        let stride = frame.stride(0);
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let data = frame.data(0);
+        let paper = data[0];
+        let mut darkest = paper;
+        for y in 0..height {
+            let row = &data[y * stride..y * stride + width];
+            for sample in row {
+                darkest = darkest.min(*sample);
+            }
+        }
+        paper.saturating_sub(darkest)
+    }
+
+    fn isolated_stroke_contrast(
+        sw: u32,
+        sh: u32,
+        dw: u32,
+        dh: u32,
+        vertical: bool,
+        at: usize,
+    ) -> (u8, u8) {
+        let mut src = frame::Video::new(Pixel::BGRZ, sw, sh);
+        fill_isolated_stroke(&mut src, vertical, at);
+        let mut kernel = frame::Video::new(Pixel::YUV420P, dw, dh);
+        let mut sws = frame::Video::new(Pixel::YUV420P, dw, dh);
+        assert!(try_convert(&src, &mut kernel));
+        let mut bicubic = ffmpeg::software::scaling::Context::get(
+            Pixel::BGRZ,
+            sw,
+            sh,
+            Pixel::YUV420P,
+            dw,
+            dh,
+            ffmpeg::software::scaling::flag::Flags::BICUBIC,
+        )
+        .unwrap();
+        super::super::colour::use_bt709_for_rgb_input(&mut bicubic, Pixel::BGRZ, Pixel::YUV420P)
+            .unwrap();
+        bicubic.run(&src, &mut sws).unwrap();
+        (
+            retained_luma_contrast(&kernel),
+            retained_luma_contrast(&sws),
+        )
     }
 
     struct StrokeAxes {
