@@ -504,13 +504,6 @@ impl WindowsOOPFragmentedM4SMuxer {
                                     return Err(e);
                                 }
                             }
-                            finalize_tracker_once(
-                                &mut tracker,
-                                last_timestamp
-                                    .map(|t| normalize_timestamp(t, &mut first_timestamp))
-                                    .unwrap_or(Duration::ZERO),
-                                &tracker_finalized,
-                            );
                             break;
                         }
                         _ => {}

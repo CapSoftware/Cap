@@ -448,9 +448,23 @@ mod tests {
             4u8,
             false,
         ));
-        assert_eq!(remembered, Some(4));
-        assert!(clock.observe(Duration::from_millis(30)));
-        assert_eq!(remembered, Some(4));
+        assert_eq!(
+            repeat_emission(&mut clock, &remembered, Duration::from_millis(30)),
+            Some(4)
+        );
+    }
+
+    fn repeat_emission<T: Clone>(
+        clock: &mut EmissionClock,
+        remembered: &Option<T>,
+        timestamp: Duration,
+    ) -> Option<T> {
+        let pixels = remembered.clone()?;
+        if clock.observe(timestamp) {
+            Some(pixels)
+        } else {
+            None
+        }
     }
 
     #[test]
