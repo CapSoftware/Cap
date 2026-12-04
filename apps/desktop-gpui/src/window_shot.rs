@@ -623,12 +623,14 @@ pub async fn capture(
     .context("the window placement task died")
 }
 
+/// Each file is written under a `.part` name and moved into place whole, the
+/// window first and its placement last: a reader that finds the placement
+/// finds the whole window beside it.
 pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
     let write = || -> anyhow::Result<()> {
-        let json = serde_json::to_vec_pretty(meta)?;
-        std::fs::write(bundle.join(SIDECAR_META), json)?;
         let (width, height) = window.dimensions();
-        let file = std::fs::File::create(bundle.join(SIDECAR_IMAGE))?;
+        let image_part = bundle.join(format!("{SIDECAR_IMAGE}.part"));
+        let file = std::fs::File::create(&image_part)?;
         cap_gpui_kernels::codec::write_png_file(
             file,
             window.as_raw(),
@@ -638,6 +640,10 @@ pub fn write_sidecar(bundle: &Path, window: RgbaImage, meta: &SidecarMeta) {
             image::codecs::png::CompressionType::Fast,
             image::codecs::png::FilterType::Adaptive,
         )?;
+        std::fs::rename(&image_part, bundle.join(SIDECAR_IMAGE))?;
+        let meta_part = bundle.join(format!("{SIDECAR_META}.part"));
+        std::fs::write(&meta_part, serde_json::to_vec_pretty(meta)?)?;
+        std::fs::rename(&meta_part, bundle.join(SIDECAR_META))?;
         Ok(())
     };
     if let Err(error) = write() {
