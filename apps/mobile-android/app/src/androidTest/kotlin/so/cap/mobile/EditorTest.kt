@@ -207,7 +207,7 @@ class EditorTest {
         compose.onNode(hasTestTag("library")).performScrollToNode(hasText(FAR_DOWN))
         compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
 
-        compose.onNode(hasContentDescription("More") and hasClickAction()).performClick()
+        compose.onNode(hasText("Share") and hasClickAction()).performClick()
         compose.onNode(hasText("Edit") and hasClickAction()).performClick()
         compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
         compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
