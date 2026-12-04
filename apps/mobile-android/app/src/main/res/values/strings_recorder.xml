@@ -78,9 +78,5 @@
     <string name="overlay_sheet_allow">Continue</string>
     <string name="overlay_sheet_not_now">Not now</string>
     <string name="overlay_off">Floating controls off</string>
-    <string name="recorder_camera_on">Camera on</string>
-    <string name="recorder_camera_off">Camera off</string>
-    <string name="recorder_coming_soon">Coming soon</string>
-    <string name="recorder_mode_coming_soon">%1$s is coming soon</string>
     <string name="recorder_screenshot_caption">One frame of whatever is on screen. Mark it up, then share.</string>
 </resources>
