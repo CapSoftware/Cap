@@ -124,6 +124,7 @@ class StudioTest {
         assertNotNull(project.recording.camera)
         assertEquals(listOf("video"), tracks(app.services.studioProjects.camera(project.id)))
         assertTrue(abs(project.recording.cameraOffset) < 5.0)
+        compose.onNode(hasTestTag("studio-timeline")).assertExists()
         compose.onNode(hasTestTag("studio-export")).performClick()
         compose.onNode(hasText("Upload to Cap")).performClick()
         compose.waitUntil(EXPORT_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
