@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -197,6 +196,7 @@ class CapMenuTest {
             .performTextReplacement(original)
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
         awaitToast("Title updated")
+        compose.onNode(hasText("Done") and hasClickAction()).performClick()
         compose.onNode(hasText(original)).assertIsDisplayed()
     }
 

@@ -444,6 +444,35 @@ class CapManagementTest {
     }
 
     @Test
+    fun restrictingAPrivateCapPublishesItBeforeChoosingTheAudience() = runBlocking {
+        val writes = AtomicInteger()
+        val model =
+            loaded(Samples.cap("cap_a", isPublic = false)) {
+                if (it.path.endsWith("/sharing")) {
+                    val write = writes.getAndIncrement()
+                    if (write == 0 && it.body.contains("linkAccess")) {
+                        json("{}", status = 409)
+                    } else if (write == 0) {
+                        json(Samples.cap("cap_a"))
+                    } else {
+                        json(withLink(Samples.cap("cap_a"), "restricted", restricted = true))
+                    }
+                } else {
+                    null
+                }
+            }
+
+        model.management.setAudience(isPublic = true, LinkAccess.RESTRICTED)?.join()
+
+        assertEquals(
+            listOf("""{"public":true}""", """{"public":true,"linkAccess":"restricted"}"""),
+            sent("PATCH", "/api/mobile/caps/cap_a/sharing").map { it.body },
+        )
+        assertEquals(LinkAccess.RESTRICTED, model.cap.linkAccess)
+        assertEquals("Only your organization's emails can view", toast)
+    }
+
+    @Test
     fun openingTheLinkToAnyoneSaysSo() = runBlocking {
         val model =
             loaded(withLink(Samples.cap("cap_a"), "restricted", restricted = true)) {
