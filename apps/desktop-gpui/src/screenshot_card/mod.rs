@@ -882,20 +882,38 @@ fn pick_latest(
 /// on top of the stack, exactly as a fresh capture would, unless it is
 /// already showing.
 pub fn restore(png: PathBuf, cx: &mut App) {
+    // The card is all Restore wants; which one it is does not matter here.
+    let _ = card_for(png, cx);
+}
+
+/// Recent Captures' Get link for a screenshot: the capture comes up as a
+/// card (or the card already showing it is used), and Get link runs there,
+/// exactly as a click on the card's own Get link: one click, the ring, the
+/// link on the clipboard.
+pub fn get_link(png: PathBuf, cx: &mut App) {
+    if let Some((model, id)) = card_for(png, cx) {
+        model.update(cx, |stack, cx| stack.upload(id, cx));
+    }
+}
+
+/// The card for `png`: the one showing it, or a new one on top of the stack,
+/// as a fresh capture brings. `None` when the file is gone.
+fn card_for(png: PathBuf, cx: &mut App) -> Option<(Entity<Stack>, u64)> {
     if !png.exists() {
-        return;
+        return None;
     }
     let model = model(cx);
-    model.update(cx, |stack, cx| {
-        if stack.visible_cards().any(|card| card.png == png) {
-            return;
+    let id = model.update(cx, |stack, cx| {
+        if let Some(card) = stack.visible_cards().find(|card| card.png == png) {
+            return card.id;
         }
         stack.prefs = Settings::load().card;
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        stack.bring_back(png, cx);
+        stack.bring_back(png, cx)
     });
+    Some((model, id))
 }
 
 /// What other features lend the card, registered once at startup. Each is
