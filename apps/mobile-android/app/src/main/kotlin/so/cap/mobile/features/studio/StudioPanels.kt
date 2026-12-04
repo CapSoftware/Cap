@@ -104,6 +104,7 @@ private enum class SourceKind(@StringRes val label: Int) {
 
 private fun BackgroundSource.kind(): SourceKind =
     when (this) {
+        BackgroundSource.None -> SourceKind.Color
         is BackgroundSource.Wallpaper -> SourceKind.Wallpaper
         is BackgroundSource.Gradient -> SourceKind.Gradient
         is BackgroundSource.Color -> SourceKind.Color
@@ -257,6 +258,7 @@ private fun Swatch(
             }
     ) {
         when (source) {
+            BackgroundSource.None -> Unit
             is BackgroundSource.Wallpaper -> {
                 val design = DesignWallpaper.of(source.id)
                 if (design != null) {

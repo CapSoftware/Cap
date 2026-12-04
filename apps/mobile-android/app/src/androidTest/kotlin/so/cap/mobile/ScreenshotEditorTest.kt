@@ -3,8 +3,12 @@ package so.cap.mobile
 import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.graphics.createBitmap
 import androidx.test.core.app.ActivityScenario
@@ -15,6 +19,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.Annotation
+import so.cap.kit.AnnotationPoint
+import so.cap.kit.AnnotationType
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.Rgb
@@ -69,6 +76,101 @@ class ScreenshotEditorTest {
             val crop = checkNotNull(compose.runOnIdle { model.project.crop })
             assertEquals(800.0, crop.height, CROP_TOLERANCE)
             assertTrue("the crop is ${crop.width} wide", crop.width > 700.0)
+        }
+    }
+
+    @Test
+    fun theRootToolsAreVisibleTextAndPixelateStaysLast() {
+        val model = editorModel("root-tools")
+        withEditor(model) {
+            compose.onNode(hasText("Arrow")).assertExists()
+            compose.onNode(hasText("Box")).assertExists()
+            compose.onNode(hasText("Circle")).assertExists()
+            compose.onNode(hasText("Text")).assertExists()
+            compose.onNode(hasText("Draw")).assertExists()
+            compose.onNode(hasText("Blur")).assertExists()
+            compose.onNode(hasText("Highlight")).assertExists()
+            compose.onNode(hasText("Crop")).assertExists()
+            compose.onNode(hasText("Style")).assertExists()
+            compose.onNode(hasText("Pixelate")).assertExists()
+
+            val style = compose.onNode(hasTestTag("screenshot-tool-style")).fetchSemanticsNode()
+            val pixelate =
+                compose.onNode(hasTestTag("screenshot-tool-pixelate")).fetchSemanticsNode()
+            assertTrue(pixelate.positionInRoot.x > style.positionInRoot.x)
+        }
+    }
+
+    @Test
+    fun theArrowPanelShowsColourWidthAndDeleteControls() {
+        val model = editorModel("arrow-panel", arrow = true)
+        withEditor(model) {
+            compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
+            compose.onNode(hasText("Width")).assertExists()
+            compose.onNode(hasContentDescription("Blue")).assertExists()
+            compose.runOnIdle { model.tap(AnnotationPoint(0.4, 0.35), 1.0) }
+            compose.onNode(hasText("Delete this arrow")).performScrollTo().assertExists()
+        }
+    }
+
+    @Test
+    fun theStylePanelShowsTheFourSourcesAndThreeTickSliders() {
+        val model = editorModel("style-panel")
+        withEditor(model) {
+            compose.onNode(hasTestTag("screenshot-tool-style")).performScrollTo().performClick()
+
+            compose.onNode(hasText("Wallpaper")).assertExists()
+            compose.onNode(hasText("Gradient")).assertExists()
+            compose.onNode(hasText("Colour")).assertExists()
+            compose.onNode(hasText("None")).assertExists()
+            compose.onNode(hasText("Padding")).assertExists()
+            compose.onNode(hasText("Rounding")).assertExists()
+            compose.onNode(hasText("Shadow")).assertExists()
+        }
+    }
+
+    private fun editorModel(id: String, arrow: Boolean = false): ScreenshotEditorModel =
+        ScreenshotEditorModel(
+            ScreenshotProject(
+                id,
+                1000,
+                1000,
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(0x00, 0x00, 0x00)),
+                        padding = 0.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                    ),
+                annotations =
+                    if (arrow) {
+                        listOf(
+                            Annotation(
+                                "selected-arrow",
+                                AnnotationType.ARROW,
+                                0.2,
+                                0.2,
+                                0.4,
+                                0.3,
+                            )
+                        )
+                    } else {
+                        emptyList()
+                    },
+            ),
+            {},
+            { 0.0 to 0.0 },
+        )
+
+    private fun withEditor(model: ScreenshotEditorModel, test: () -> Unit) {
+        val images = ScreenshotImages.of(createBitmap(1000, 1000))
+        val intent =
+            Intent(ApplicationProvider.getApplicationContext(), GalleryActivity::class.java)
+        ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
+            scenario.onActivity {
+                it.setContent { ScreenshotEditorScreen(model, images, onClose = {}, onDone = {}) }
+            }
+            test()
         }
     }
 

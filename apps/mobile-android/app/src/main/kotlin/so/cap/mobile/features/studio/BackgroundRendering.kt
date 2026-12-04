@@ -52,6 +52,7 @@ fun DrawScope.drawBackground(
     clouds: SkyClouds = SkyClouds.STUDIO,
 ) {
     when (source) {
+        BackgroundSource.None -> Unit
         is BackgroundSource.Color -> drawRect(Color(source.value.argb))
         is BackgroundSource.Gradient -> drawRect(gradientBrush(source, size))
         is BackgroundSource.Wallpaper -> {
