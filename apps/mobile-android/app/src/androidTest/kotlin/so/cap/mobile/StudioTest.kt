@@ -36,6 +36,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,6 +120,21 @@ class StudioTest {
         relay.close()
         app.services.vault.clear()
         app.services.studioProjects.removeAll()
+    }
+
+    @Test
+    fun changingModesDuringTheStudioCountdownDoesNotStartStudioRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        compose.onNode(hasContentDescription("Instant Mode")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+        }
+
+        assertNull(started)
     }
 
     @Test

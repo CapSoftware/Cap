@@ -1,5 +1,6 @@
 package so.cap.mobile.features.record
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -45,6 +46,26 @@ class RecordingCountdownTest {
         runCurrent()
         assertEquals(null, countdown.remaining)
         assertTrue(started)
+    }
+
+    @Test
+    fun cancellingWhileTheStartActionIsRunningStopsBeforeItFinishes() = runTest {
+        val actionStarted = CompletableDeferred<Unit>()
+        val finishAction = CompletableDeferred<Unit>()
+        var finished = false
+        val countdown = RecordingCountdown(backgroundScope)
+
+        countdown.start(0) {
+            actionStarted.complete(Unit)
+            finishAction.await()
+            finished = true
+        }
+        actionStarted.await()
+        countdown.cancel()
+        finishAction.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(finished)
     }
 
     @Test
