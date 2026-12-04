@@ -3,6 +3,7 @@ package so.cap.mobile.features.screenshot
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,8 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -148,27 +151,30 @@ fun ScreenshotEditorScreen(
                 },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-            AnimatedContent(
-                targetState = model.tool == ScreenshotEditorModel.Tool.STYLE,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "screenshot-context",
-            ) { styling ->
-                if (styling) {
-                    BackgroundPanel(
-                        background = model.project.background,
-                        onChange = { model.change(model.project.copy(background = it)) },
-                        onAdjust = { model.adjust(model.project.copy(background = it)) },
-                        onAdjusted = model::finishAdjusting,
-                        modifier =
-                            Modifier.fillMaxWidth()
-                                .height(300.dp)
-                                .verticalScroll(rememberScrollState()),
-                        aspectRatio = model.project.aspectRatio,
-                        onAspectRatio = { model.change(model.project.copy(aspectRatio = it)) },
-                        statusBarKnown = model.project.insets != null,
-                    )
-                } else {
-                    ContextStrip(model)
+            val designScale = min(maxWidth.value / 412f, maxHeight.value / 915f).coerceAtMost(1f)
+            PreviewStage(
+                model = model,
+                images = images,
+                scale = motionScale,
+                width = (194f * designScale).dp,
+                height = (344f * designScale).dp,
+                gesturesEnabled = !sharing,
+                modifier =
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = maxHeight * PREVIEW_TOP_FRACTION),
+            )
+            if (panelOpen) {
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .fillMaxWidth()
+                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .testTag("screenshot-panel")
+                ) {
+                    if (sharing) sharePanel()
+                    else model.panel?.let { EditorToolPanel(model = model, tool = it) }
                 }
             } else {
                 RootToolRow(
@@ -178,6 +184,39 @@ fun ScreenshotEditorScreen(
                 )
             }
         }
+    }
+}
+
+private fun Modifier.horizontalScrollFade(
+    scrollState: ScrollState,
+    color: Color,
+): Modifier = drawWithContent {
+    drawContent()
+    val width = 28.dp.toPx().coerceAtMost(size.width / 2f)
+    if (scrollState.canScrollBackward) {
+        drawRect(
+            brush =
+                Brush.horizontalGradient(
+                    0f to color,
+                    1f to Color.Transparent,
+                    startX = 0f,
+                    endX = width,
+                ),
+            size = Size(width, size.height),
+        )
+    }
+    if (scrollState.canScrollForward) {
+        drawRect(
+            brush =
+                Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    1f to color,
+                    startX = size.width - width,
+                    endX = size.width,
+                ),
+            topLeft = Offset(size.width - width, 0f),
+            size = Size(width, size.height),
+        )
     }
 }
 
@@ -271,11 +310,13 @@ private fun RootToolRow(
     onChoose: (ScreenshotEditorModel.Tool) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState()
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                .horizontalScroll(scrollState)
                 .padding(horizontal = 24.dp)
                 .testTag("screenshot-tool-row"),
         horizontalArrangement = Arrangement.spacedBy(26.dp),
@@ -475,12 +516,14 @@ private fun edits(tool: ScreenshotEditorModel.Tool, annotation: Annotation): Boo
 
 @Composable
 private fun AnnotationColours(model: ScreenshotEditorModel) {
+    val scrollState = rememberScrollState()
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                .horizontalScroll(scrollState)
                 .padding(top = 2.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Screenshots.COLORS.forEachIndexed { index, rgb ->
             CapColorSwatch(
@@ -608,8 +651,12 @@ private fun StylePanel(model: ScreenshotEditorModel) {
         onDone = model::closePanel,
         doneLabel = stringResource(R.string.screenshot_done),
     ) {
+        val scrollState = rememberScrollState()
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                    .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             StyleSource.entries.forEach { mode ->
@@ -681,12 +728,14 @@ private fun StylePanel(model: ScreenshotEditorModel) {
 
 @Composable
 private fun WallpaperSwatches(model: ScreenshotEditorModel) {
+    val scrollState = rememberScrollState()
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                .horizontalScroll(scrollState)
                 .padding(top = 6.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         DesignWallpaper.entries.forEach { wallpaper ->
             val source = BackgroundSource.Wallpaper(wallpaper.id)
@@ -742,12 +791,14 @@ private fun WallpaperSwatch(
 
 @Composable
 private fun GradientSwatches(model: ScreenshotEditorModel) {
+    val scrollState = rememberScrollState()
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                .horizontalScroll(scrollState)
                 .padding(top = 6.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Studio.GRADIENT_PRESETS.forEachIndexed { index, gradient ->
             CapColorSwatch(
@@ -769,12 +820,14 @@ private fun GradientSwatches(model: ScreenshotEditorModel) {
 
 @Composable
 private fun ColourSwatches(model: ScreenshotEditorModel) {
+    val scrollState = rememberScrollState()
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                .horizontalScroll(scrollState)
                 .padding(top = 6.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Studio.COLORS.forEachIndexed { index, rgb ->
             val source = BackgroundSource.Color(rgb)
