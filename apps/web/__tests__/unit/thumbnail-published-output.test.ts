@@ -30,8 +30,8 @@ import { GET } from "@/app/api/thumbnail/route";
 
 const prefix = "owner/video/";
 const thumbnailKey = `${prefix}.recording/outputs/edit-11111111-1111-4111-8111-111111111111/thumbnail.jpg`;
-const request = () =>
-	new NextRequest("https://cap.test/api/thumbnail?videoId=video");
+const request = (headers?: Record<string, string>) =>
+	new NextRequest("https://cap.test/api/thumbnail?videoId=video", { headers });
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.access.mockReturnValue(
@@ -89,5 +89,40 @@ describe("published edit thumbnails", () => {
 		expect((await GET(request())).status).toBe(404);
 		expect(mocks.access).not.toHaveBeenCalled();
 		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+	it.each([
+		[
+			"a public video",
+			{ public: true },
+			{},
+			"public, max-age=300, s-maxage=300",
+		],
+		[
+			"a password-protected public video",
+			{ public: true, password: "secret" },
+			{},
+			"private, max-age=300",
+		],
+		["a private video", { public: false }, {}, "private, max-age=300"],
+		[
+			"a signed-in viewer",
+			{ public: true },
+			{ cookie: "session=1" },
+			"private, max-age=300",
+		],
+	])("caches %s per origin", async (_, video, headers, cacheControl) => {
+		mocks.policy.mockResolvedValue(
+			Exit.succeed([
+				{
+					id: "video",
+					ownerId: "owner",
+					source: { type: "desktopMP4", thumbnailKey },
+					...video,
+				},
+			]),
+		);
+		const response = await GET(request(headers));
+		expect(response.headers.get("Cache-Control")).toBe(cacheControl);
+		expect(response.headers.get("Vary")).toBe("Origin");
 	});
 });

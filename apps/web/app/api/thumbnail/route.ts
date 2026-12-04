@@ -107,8 +107,9 @@ export async function GET(request: NextRequest) {
 			status: 200,
 			headers: {
 				...getHeaders(origin),
+				Vary: "Origin",
 				"Cache-Control":
-					query.public && !request.headers.get("cookie")
+					query.public && !query.password && !request.headers.get("cookie")
 						? "public, max-age=300, s-maxage=300"
 						: "private, max-age=300",
 			},
