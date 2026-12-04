@@ -61,8 +61,10 @@ impl ExporterBase {
         );
         let receive = async {
             let mut still = None;
-            while let Some((frame, number)) = rx.recv().await {
-                if number == frame_number {
+            // The loop keeps one frame in flight, so the number sent beside a
+            // frame is the one just submitted, not the frame's own.
+            while let Some((frame, _)) = rx.recv().await {
+                if frame.frame_number == frame_number {
                     still = Some(frame);
                 }
             }
