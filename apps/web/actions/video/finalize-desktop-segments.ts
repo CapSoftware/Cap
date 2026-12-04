@@ -4,40 +4,40 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import type { Video } from "@cap/web-domain";
 import { completeDesktopSegmentsManifestAndQueue } from "@/lib/desktop-segments-recovery";
 
+type FinalizeResult = Awaited<
+	ReturnType<typeof completeDesktopSegmentsManifestAndQueue>
+>;
+
+const FAILURE_MESSAGES: Partial<Record<FinalizeResult["status"], string>> = {
+	"not-found": "Video not found",
+	"not-segmented": "Video is not a segmented recording",
+	"missing-manifest": "Segment manifest not found",
+	"invalid-manifest": "Segment manifest is invalid",
+	"no-video-segments": "No video segments found",
+	"manifest-changed": "Segment manifest changed while finalizing",
+	"source-incomplete":
+		"This recording has not finished uploading. Keep Cap open on the recording device to complete the upload. Uploaded files are retained.",
+};
+
+// Production builds replace a thrown server action error with a generic React
+// error, so expected failures come back as values the share page can show.
 export async function finalizeDesktopSegmentsRecording({
 	videoId,
 }: {
 	videoId: Video.VideoId;
-}) {
+}): Promise<
+	{ success: true; result: FinalizeResult } | { success: false; error: string }
+> {
 	const user = await getCurrentUser();
-	if (!user) throw new Error("Unauthorized");
+	if (!user) return { success: false, error: "Unauthorized" };
 
 	const result = await completeDesktopSegmentsManifestAndQueue({
 		videoId,
 		userId: user.id,
 	});
 
-	if (result.status === "not-found") throw new Error("Video not found");
-	if (result.status === "not-segmented") {
-		throw new Error("Video is not a segmented recording");
-	}
-	if (result.status === "missing-manifest") {
-		throw new Error("Segment manifest not found");
-	}
-	if (result.status === "invalid-manifest") {
-		throw new Error("Segment manifest is invalid");
-	}
-	if (result.status === "no-video-segments") {
-		throw new Error("No video segments found");
-	}
-	if (result.status === "manifest-changed") {
-		throw new Error("Segment manifest changed while finalizing");
-	}
-	if (result.status === "source-incomplete") {
-		throw new Error(
-			"This recording has not finished uploading. Keep Cap open on the recording device to complete the upload. Uploaded files are retained.",
-		);
-	}
+	const error = FAILURE_MESSAGES[result.status];
+	if (error) return { success: false, error };
 
-	return result;
+	return { success: true, result };
 }
