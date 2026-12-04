@@ -15,13 +15,13 @@ permissions:
 
 jobs:
   seams:
-    name: seam + late-content runs, base 7e95312543 then head b14941e903
+    name: seam + late-content runs, base 7e95312543 then head 6d3625b3e8
     runs-on: macos-15
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       BASE_RUN: "47348179478"
-      HEAD_RUN: "47393513953"
+      HEAD_RUN: "47398978263"
     steps:
       - uses: actions/checkout@v4
         with:
