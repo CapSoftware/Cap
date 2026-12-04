@@ -11,12 +11,14 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture.Facing
@@ -116,6 +118,8 @@ class RecordModel(
     private var cameraRunning = false
     private var rotation = 0
     private var recordingRotation: Int? = null
+    private var starting = false
+    private var stateVersion = 0
 
     val recordingQuality: Int
         get() = defaults.quality
@@ -153,6 +157,7 @@ class RecordModel(
     }
 
     fun pause() {
+        stateVersion++
         wantsCamera = false
         stop()
         cameraRunning = false
@@ -164,6 +169,7 @@ class RecordModel(
     }
 
     fun teardown() {
+        stateVersion++
         if (isRecording) discard()
         wantsCamera = false
         cameraRunning = false
@@ -186,26 +192,38 @@ class RecordModel(
         send(RecorderCommand.Rotate(degrees))
     }
 
-    fun record() {
-        if (phase != RecordPhase.Ready) return
-        val landscape = rotation % 180 != 0
+    suspend fun record() {
+        if (phase != RecordPhase.Ready || starting) return
+        starting = true
+        val version = stateVersion
+        val rotationAtStart = rotation
+        val format =
+            try {
+                withContext(Dispatchers.Default) {
+                    RecordingVideoFormats.camera(
+                        defaults.quality,
+                        defaults.framesPerSecond,
+                        rotationAtStart % 180 != 0,
+                        supportsVideoFormat,
+                    )
+                }
+            } finally {
+                starting = false
+            }
+        if (phase != RecordPhase.Ready || version != stateVersion || rotationAtStart != rotation) {
+            return
+        }
         val job =
             RecordingJob(
                 userId = session.credentials.userId,
                 title = title(now()),
-                format =
-                    RecordingVideoFormats.camera(
-                        defaults.quality,
-                        defaults.framesPerSecond,
-                        landscape,
-                        supportsVideoFormat,
-                    ),
+                format = format,
                 organizationId = session.organizationId,
                 folderId = folderId,
                 hasAudio = hasMicrophone && screenMicrophone,
             )
         jobId = job.id
-        recordingRotation = rotation
+        recordingRotation = rotationAtStart
         stopping = false
         RecordingUploads.markActive(job.id, true)
         coordinator.activeModel = this
