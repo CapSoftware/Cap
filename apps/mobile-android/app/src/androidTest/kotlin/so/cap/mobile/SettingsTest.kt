@@ -193,13 +193,13 @@ class SettingsTest {
     }
 
     @Test
-    fun aFreeAccountShowsFreeWhileWebUpgradeIsDisabled() {
+    fun aFreeAccountShowsFreeAndKeepsUpgradeReachable() {
         launch(session = empty)
         tab("Settings").performClick()
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Free")).assertIsDisplayed()
-        compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
+        compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
     }
 
     @Test
