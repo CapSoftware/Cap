@@ -99,6 +99,7 @@ class StudioTest {
     @After
     fun signOut() {
         DebugRecordingControl.holdEndOfInputStream = false
+        DebugRecordingControl.holdCameraEndOfInputStream = false
         StudioRecordingService.stop(app)
         runBlocking {
             StudioRecordingService.current.first { it !is StudioRecordingState.Recording }
@@ -170,6 +171,49 @@ class StudioTest {
             retriever.release()
         } finally {
             DebugRecordingControl.holdEndOfInputStream = false
+        }
+
+        compose.waitUntil(WAIT_MILLIS) {
+            notificationTexts().any { it.matches(KEPT_NOTIFICATION) }
+        }
+    }
+
+    @Test
+    fun aCameraDrainThatNeverAnswersKeepsTheCameraTrack() {
+        val projects = app.services.studioProjects
+        DebugRecordingControl.holdCameraEndOfInputStream = true
+        try {
+            compose.onNode(hasContentDescription("Start recording")).performClick()
+            acceptCaptureConsent()
+            runBlocking {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+            val id = checkNotNull(projects.directory("").listFiles()).single().name
+            compose.waitUntil(WAIT_MILLIS) {
+                projects.screenSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 2 &&
+                    projects.cameraSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 1
+            }
+
+            compose.onNode(hasContentDescription("Stop recording")).performClick()
+            compose.waitUntil(SAVE_MILLIS) {
+                compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            val project = checkNotNull(projects.load(id))
+            assertNotNull(project.recording.camera)
+            assertTrue(projects.camera(id).isFile)
+            assertFalse(projects.cameraSegments(id).exists())
+            assertEquals(emptyList<String>(), projects.unfinished())
+            assertEquals(listOf("video"), tracks(projects.camera(id)))
+
+            val video = trackDuration(projects.camera(id), "video")
+            assertTrue(video > 0.0)
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(projects.camera(id).path)
+            assertNotNull(frame(retriever, video / 2))
+            retriever.release()
+        } finally {
+            DebugRecordingControl.holdCameraEndOfInputStream = false
         }
 
         compose.waitUntil(WAIT_MILLIS) {
