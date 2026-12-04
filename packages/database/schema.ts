@@ -275,8 +275,19 @@ export const organizations = mysqlTable(
 		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
 		workosOrganizationId: varchar("workosOrganizationId", { length: 255 }),
 		workosConnectionId: varchar("workosConnectionId", { length: 255 }),
+		discoveryDomain: varchar("discoveryDomain", { length: 255 }),
+		discoveryAutoApprove: boolean("discoveryAutoApprove")
+			.notNull()
+			.default(false),
+		discoveryEnabledByUserId: nanoIdNullable(
+			"discoveryEnabledByUserId",
+		).$type<User.UserId>(),
+		discoveryEnabledAt: timestamp("discoveryEnabledAt"),
 	},
 	(table) => ({
+		discoveryDomainIndex: index("discovery_domain_idx").on(
+			table.discoveryDomain,
+		),
 		ownerIdTombstoneIndex: index("owner_id_tombstone_idx").on(
 			table.ownerId,
 			table.tombstoneAt,
@@ -414,6 +425,41 @@ export const integrationInstallations = mysqlTable(
 		organizationProviderDisplayNameIndex: index(
 			"organization_provider_display_name_idx",
 		).on(table.organizationId, table.provider, table.displayName),
+	}),
+);
+
+export type OrganizationJoinRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "revoked";
+
+export const organizationJoinRequests = mysqlTable(
+	"organization_join_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationJoinRequestStatus>(),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("join_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("join_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+		),
 	}),
 );
 

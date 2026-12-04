@@ -129,6 +129,12 @@ function createServerEnv() {
 			CAP_TEAM_PATH_CARD: boolString(false).describe(
 				"Show the shared workspace card to people whose work domain already has other Cap users",
 			),
+			CAP_WORKSPACE_DISCOVERY: boolString(false).describe(
+				"Let admins make a workspace findable by people with a verified email on its domain",
+			),
+			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
+				"Email workspace admins when someone asks to join through discovery",
+			),
 			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
 				.string()
 				.optional()
