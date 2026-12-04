@@ -12,7 +12,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
 	Suspense,
 	startTransition,
-	use,
 	useCallback,
 	useEffect,
 	useId,
@@ -34,6 +33,7 @@ import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
+import { MergedComments } from "./_components/resolve-comments";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
@@ -359,12 +359,12 @@ export const Share = ({
 	const playerRef = useRef<HTMLVideoElement | null>(null);
 	const stageRef = useRef<HTMLDivElement | null>(null);
 	const activityRef = useRef<{ scrollToBottom: () => void }>(null);
-	const initialComments: CommentType[] =
-		comments instanceof Promise ? use(comments) : comments;
-	const [commentsData, setCommentsData] =
-		useState<CommentType[]>(initialComments);
-	const [optimisticComments, setOptimisticComments] = useOptimistic(
-		commentsData,
+	const [addedComments, setAddedComments] = useState<CommentType[]>([]);
+	const [deletedCommentIds, setDeletedCommentIds] = useState<
+		CommentType["id"][]
+	>([]);
+	const [optimisticAddedComments, setOptimisticComments] = useOptimistic(
+		addedComments,
 		(state, newComment: CommentType) => {
 			return [...state, newComment];
 		},
@@ -584,26 +584,42 @@ export const Share = ({
 
 	const handleCommentSuccess = useCallback((realComment: CommentType) => {
 		startTransition(() => {
-			setCommentsData((prev) => [...prev, realComment]);
+			setAddedComments((prev) => [...prev, realComment]);
 		});
 		setTimeout(() => {
 			activityRef.current?.scrollToBottom();
 		}, 100);
 	}, []);
 
+	const handleCommentsChange = useCallback(
+		(initialComments: CommentType[], nextComments: CommentType[]) => {
+			const initialIds = new Set(initialComments.map((comment) => comment.id));
+			const nextIds = new Set(nextComments.map((comment) => comment.id));
+			setDeletedCommentIds(
+				initialComments.flatMap((comment) =>
+					nextIds.has(comment.id) ? [] : [comment.id],
+				),
+			);
+			setAddedComments(
+				nextComments.filter((comment) => !initialIds.has(comment.id)),
+			);
+		},
+		[],
+	);
+
 	// If the settle ever commits the saved comment while its optimistic twin is
 	// still applied, both would render under the same clientKey; keep only the
 	// settled one. Almost always a no-op passthrough.
-	const visibleComments = useMemo(() => {
+	const visibleAddedComments = useMemo(() => {
 		const settledKeys = new Set<string>();
-		for (const comment of optimisticComments)
+		for (const comment of optimisticAddedComments)
 			if (!comment.sending && comment.clientKey)
 				settledKeys.add(comment.clientKey);
-		if (settledKeys.size === 0) return optimisticComments;
-		return optimisticComments.filter(
+		if (settledKeys.size === 0) return optimisticAddedComments;
+		return optimisticAddedComments.filter(
 			(comment) => !(comment.sending && settledKeys.has(comment.id)),
 		);
-	}, [optimisticComments]);
+	}, [optimisticAddedComments]);
 
 	// Stable identities for the spreads handed to ShareVideo and Sidebar —
 	// without these, every Share render (each 2s status poll while a video is
@@ -1082,19 +1098,26 @@ export const Share = ({
 												className="lg:col-span-full lg:row-start-2"
 											>
 												<Suspense fallback={<TimelineSkeleton />}>
-													<TimelineView
-														comments={visibleComments}
-														videoId={data.id}
-														chapters={aiData?.chapters ?? undefined}
-														transcriptionStatus={transcriptionStatus}
-														filmstripSource={filmstripSource}
-														onOptimisticComment={handleOptimisticComment}
-														onCommentSuccess={handleCommentSuccess}
-														canRecordMedia={canRecordMedia}
-														viewerSignedIn={viewerSignedIn}
-														disableReactions={areReactionStampsDisabled}
-														onRecordingActiveChange={setTimelineRecording}
-														onControlsSlotChange={setControlsSlot}
+													<MergedComments<CommentType>
+														comments={comments}
+														addedComments={visibleAddedComments}
+														deletedCommentIds={deletedCommentIds}
+														render={(timelineComments) => (
+															<TimelineView
+																comments={timelineComments}
+																videoId={data.id}
+																chapters={aiData?.chapters ?? undefined}
+																transcriptionStatus={transcriptionStatus}
+																filmstripSource={filmstripSource}
+																onOptimisticComment={handleOptimisticComment}
+																onCommentSuccess={handleCommentSuccess}
+																canRecordMedia={canRecordMedia}
+																viewerSignedIn={viewerSignedIn}
+																disableReactions={areReactionStampsDisabled}
+																onRecordingActiveChange={setTimelineRecording}
+																onControlsSlotChange={setControlsSlot}
+															/>
+														)}
 													/>
 												</Suspense>
 											</motion.div>
@@ -1195,9 +1218,11 @@ export const Share = ({
 									sidebarId={sidebarId}
 									data={sidebarData}
 									videoSettings={videoSettings}
-									commentsData={commentsData}
-									setCommentsData={setCommentsData}
-									optimisticComments={visibleComments}
+									comments={comments}
+									addedComments={addedComments}
+									optimisticAddedComments={visibleAddedComments}
+									deletedCommentIds={deletedCommentIds}
+									onCommentsChange={handleCommentsChange}
 									setOptimisticComments={setOptimisticComments}
 									handleCommentSuccess={handleCommentSuccess}
 									views={views}
