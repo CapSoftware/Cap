@@ -243,6 +243,9 @@ export function HLSVideoPlayer({
 		isLiveSegments,
 		hasActiveUpload: hasActiveUpload ?? false,
 		earlyPlayback,
+		// Safari's own player cannot tell a 409 from a network failure, so it
+		// keeps the probe to show the incomplete-recording message.
+		nativePlayback: typeof window !== "undefined" && !canUseMse(),
 	});
 	const [isPlaybackSourceReady, setIsPlaybackSourceReady] = useState(
 		!needsProbe,

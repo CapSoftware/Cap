@@ -802,6 +802,30 @@ describe("Instant player readiness and failure UX", () => {
 		expect(mocks.loadSource).toHaveBeenCalledWith(videoSrc);
 	});
 
+	it("keeps the status probe for a finished recording on the native player", async () => {
+		vi.stubGlobal("MediaSource", undefined);
+		await act(async () => {
+			root.render(
+				createElement(HLSVideoPlayer, {
+					videoId: "recording" as Parameters<
+						typeof HLSVideoPlayer
+					>[0]["videoId"],
+					videoSrc:
+						"/api/playlist?videoId=recording&videoType=segments-master&requireComplete=1",
+					videoRef,
+					chaptersSrc: "",
+					captionsSrc: "",
+					isLiveSegments: true,
+					hasActiveUpload: false,
+				}),
+			);
+		});
+
+		expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain(
+			"videoType=segments-status",
+		);
+	});
+
 	it("keeps a playable source available when only final processing fails", async () => {
 		await render();
 		await decodeFrame();

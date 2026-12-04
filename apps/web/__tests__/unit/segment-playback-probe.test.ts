@@ -147,6 +147,17 @@ describe("needsSegmentPlaybackProbe", () => {
 		).toBe(true);
 	});
 
+	it("keeps the probe for the native player, which cannot see a 409", () => {
+		expect(
+			needsSegmentPlaybackProbe({
+				isLiveSegments: true,
+				hasActiveUpload: false,
+				earlyPlayback: false,
+				nativePlayback: true,
+			}),
+		).toBe(true);
+	});
+
 	it("never probes a source that is not a segment recording", () => {
 		expect(
 			needsSegmentPlaybackProbe({
