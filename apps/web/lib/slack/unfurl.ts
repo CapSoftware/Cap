@@ -86,6 +86,27 @@ export const buildSlackVideoBlock = ({
 	};
 };
 
+export const buildSlackScreenshotBlock = ({
+	video,
+	webUrl,
+}: {
+	video: PublicShareVideo;
+	webUrl: string;
+}) => ({
+	type: "image",
+	title: {
+		type: "plain_text",
+		text: truncate(video.name.trim() || "Cap screenshot", 199),
+		emoji: true,
+	},
+	image_url: buildVideoOgImageUrl({
+		videoId: video.id,
+		webUrl,
+		thumbnailVersion: video.thumbnailVersion,
+	}),
+	alt_text: truncate(video.name.trim() || "Cap screenshot", 200),
+});
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
@@ -194,7 +215,9 @@ export const processSlackEvent = async ({
 			if (!video) return null;
 			const shareUrl = new URL(`/s/${video.id}`, webUrl).toString();
 			const blocks: unknown[] = [
-				buildSlackVideoBlock({ video, shareUrl, webUrl }),
+				video.isScreenshot
+					? buildSlackScreenshotBlock({ video, webUrl })
+					: buildSlackVideoBlock({ video, shareUrl, webUrl }),
 			];
 			return [
 				link.url,

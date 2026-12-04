@@ -44,7 +44,6 @@ export type PublicShareVideo = Omit<
 	| "hasInheritedPassword"
 	| "allowedEmailDomain"
 	| "linkOpenToAnyone"
-	| "isScreenshot"
 	| "hasActiveUpload"
 	| "jobStatus"
 	| "skipProcessing"
@@ -58,7 +57,6 @@ export const isPublicShareVideoCandidateEligible = (
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
 		video.linkOpenToAnyone) &&
-	!video.isScreenshot &&
 	!video.hasActiveUpload &&
 	(video.sourceType !== "MediaConvert" ||
 		video.jobStatus === "COMPLETE" ||
@@ -140,6 +138,7 @@ export async function getPublicShareVideo(
 		name: candidate.name,
 		ownerId: candidate.ownerId,
 		ownerName: candidate.ownerName,
+		isScreenshot: candidate.isScreenshot,
 		sourceType: candidate.sourceType,
 		width: candidate.width,
 		height: candidate.height,
