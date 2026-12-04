@@ -499,10 +499,6 @@ struct Canvas {
     /// one compare.
     below_hash: Vec<u64>,
     above_hash: Vec<u64>,
-    /// The line shows something (not one flat colour): an unpainted tile a
-    /// browser redraws over it never replaces it.
-    below_drawn: Vec<bool>,
-    above_drawn: Vec<bool>,
     anchor: i64,
 }
 
@@ -516,8 +512,6 @@ impl Canvas {
             above_changed: Vec::new(),
             below_hash: Vec::new(),
             above_hash: Vec::new(),
-            below_drawn: Vec::new(),
-            above_drawn: Vec::new(),
             anchor,
         }
     }
@@ -542,25 +536,21 @@ impl Canvas {
         self.below.truncate(below * self.line_bytes);
         self.below_changed.truncate(below);
         self.below_hash.truncate(below);
-        self.below_drawn.truncate(below);
         self.above.truncate(above * self.line_bytes);
         self.above_changed.truncate(above);
         self.above_hash.truncate(above);
-        self.above_drawn.truncate(above);
     }
 
     fn push_below(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.below, line);
         self.below_changed.push(changed);
         self.below_hash.push(hash_line(line));
-        self.below_drawn.push(line_has_detail(line));
     }
 
     fn push_above(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.above, line);
         self.above_changed.push(changed);
         self.above_hash.push(hash_line(line));
-        self.above_drawn.push(line_has_detail(line));
     }
 
     /// Rewrites the line at content position `at` with a placed frame's
@@ -568,12 +558,11 @@ impl Canvas {
     /// placeholder) at any time while it is in view, and the drawn version
     /// must win.
     fn refresh(&mut self, at: i64, line: &[u8], hash: u64, drawn: bool, followed: u32) -> bool {
-        let (pixels, changes, hashes, drawns, index) = if at >= self.anchor {
+        let (pixels, changes, hashes, index) = if at >= self.anchor {
             (
                 &mut self.below,
                 &mut self.below_changed,
                 &mut self.below_hash,
-                &mut self.below_drawn,
                 (at - self.anchor) as usize,
             )
         } else {
@@ -581,20 +570,13 @@ impl Canvas {
                 &mut self.above,
                 &mut self.above_changed,
                 &mut self.above_hash,
-                &mut self.above_drawn,
                 (self.anchor - 1 - at) as usize,
             )
         };
-        if hashes.get(index).is_none_or(|stored| *stored == hash) {
-            return false;
-        }
-        // Scrolling back over drawn content can show it blank for a frame or
-        // two while the browser repaints; what was captured stays.
-        if !drawn && drawns[index] {
+        if !drawn || hashes.get(index).is_none_or(|stored| *stored == hash) {
             return false;
         }
         hashes[index] = hash;
-        drawns[index] = drawn;
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
         for (to, from) in out.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
             to.copy_from_slice(&from[..3]);
@@ -625,6 +607,30 @@ impl Canvas {
             &self.below[i * self.line_bytes..(i + 1) * self.line_bytes]
         }
     }
+}
+
+/// A browser shows content it has not painted yet, including content already
+/// captured when scrolling back over it, as one long run of a single flat
+/// colour. Lines in such a run never replace stored lines; short flat runs
+/// are the page's own gaps and do.
+fn unpainted_lines(signature: &Signature, start: usize, end: usize) -> Vec<bool> {
+    let least = ((end - start) / 4).max(4 * MIN_MOVING_LINES);
+    let mut unpainted = vec![false; end - start];
+    let mut i = start;
+    while i < end {
+        let run_start = i;
+        while i < end
+            && !signature.detailed[i]
+            && signature.hashes[i] == signature.hashes[run_start]
+        {
+            i += 1;
+        }
+        if i - run_start >= least {
+            unpainted[run_start - start..i - start].fill(true);
+        }
+        i = i.max(run_start + 1);
+    }
+    unpainted
 }
 
 fn push_rgb(out: &mut Vec<u8>, rgba: &[u8]) {
@@ -898,6 +904,7 @@ impl Stitcher {
         let Some(canvas) = self.canvas.as_mut() else {
             return;
         };
+        let unpainted = unpainted_lines(signature, start, end);
         let (top, bottom) = (canvas.top(), canvas.bottom());
         for i in start..end {
             let at = position + i as i64;
@@ -907,7 +914,7 @@ impl Stitcher {
                     at,
                     frame.line(i),
                     signature.hashes[i],
-                    signature.detailed[i],
+                    !unpainted[i - start],
                     followed,
                 )
             {
@@ -1823,8 +1830,8 @@ mod tests {
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 250));
     }
 
-    /// Scrolling back over captured rows that the browser shows blank for a
-    /// moment keeps what was captured.
+    /// Scrolling back over captured rows, drawn or plain, that the browser
+    /// shows blank for a moment keeps what was captured.
     #[test]
     fn a_blank_redraw_never_replaces_captured_rows() {
         let width = 100;
