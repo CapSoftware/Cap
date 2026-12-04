@@ -297,6 +297,8 @@ private fun LoadedContent(
             val layout =
                 if (player?.isPictureInPicture == true) CapPageLayout.Stacked
                 else capPageLayout(maxWidth, fullHeight, maxHeight, WindowInsets.isImeVisible)
+            val width = maxWidth
+            val height = maxHeight
             val showsVideo = layout != CapPageLayout.VideoAside
             LaunchedEffect(showsVideo) {
                 if (showsVideo) return@LaunchedEffect
@@ -319,14 +321,6 @@ private fun LoadedContent(
                 }
             }
             val stage: @Composable ColumnScope.() -> Unit = {
-                AnimatedVisibility(showsVideo) {
-                    PlayerStage(
-                        model,
-                        player,
-                        detail,
-                        Modifier.fillMaxWidth(),
-                    )
-                }
                 val showsTimeline =
                     showsVideo &&
                         player != null &&
@@ -334,6 +328,16 @@ private fun LoadedContent(
                         !detail.viewer.isScreenshot &&
                         !detail.viewer.overShareLimit &&
                         (player.duration ?: 0.0) > 0
+                val stageHeight = capPlayerStageHeight(width, height, showsTimeline)
+                AnimatedVisibility(showsVideo) {
+                    PlayerStage(
+                        model,
+                        player,
+                        detail,
+                        Modifier.fillMaxWidth(),
+                        stageHeight,
+                    )
+                }
                 if (player != null && showsTimeline) {
                     MarkerLayer(
                         comments = detail.comments,
@@ -511,12 +515,11 @@ internal fun capPageLayout(
 ): CapPageLayout {
     if (width > fullHeight) return CapPageLayout.SideBySide
     if (!keyboardOpen) return CapPageLayout.Stacked
-    val video = (width - CapTheme.spacing * 2) * VIDEO_HEIGHT_RATIO
-    val room = if (width < SMALL_PHONE_WIDTH) 200.dp else 150.dp
+    val video = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
+    val room = if (width < SMALL_PHONE_WIDTH) 260.dp else 220.dp
     return if (height >= video + room) CapPageLayout.Stacked else CapPageLayout.VideoAside
 }
 
-private const val VIDEO_HEIGHT_RATIO = 9f / 16f
 private val HIGHLIGHT_DURATION = 3.seconds
 private val REVEAL_DELAY = 350.milliseconds
 private val SMALL_PHONE_WIDTH = 390.dp
@@ -553,9 +556,10 @@ private fun PlayerStage(
     player: CapPlayer?,
     detail: CapDetail,
     modifier: Modifier = Modifier,
+    heightLimit: Dp = 360.dp,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().background(CapTheme.colors.dialFace)) {
-        val stageHeight = (maxWidth * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
+        val stageHeight = (maxWidth * STAGE_HEIGHT_RATIO).coerceAtMost(heightLimit)
         Box(
             modifier = Modifier.fillMaxWidth().height(stageHeight),
             contentAlignment = Alignment.Center,
@@ -606,6 +610,19 @@ private fun PlayerStage(
 }
 
 private val STAGE_HEIGHT_RATIO = 360f / 412f
+
+internal fun capPlayerStageHeight(
+    width: Dp,
+    availableHeight: Dp,
+    showsPlaybackChrome: Boolean,
+): Dp {
+    val designed = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
+    val reserved = MINIMUM_DETAIL_HEIGHT + if (showsPlaybackChrome) PLAYBACK_CHROME_HEIGHT else 0.dp
+    return minOf(designed, (availableHeight - reserved).coerceAtLeast(0.dp))
+}
+
+private val MINIMUM_DETAIL_HEIGHT = 96.dp
+private val PLAYBACK_CHROME_HEIGHT = 92.dp
 
 @Composable
 internal fun StageNotice(@DrawableRes icon: Int, text: String) {
