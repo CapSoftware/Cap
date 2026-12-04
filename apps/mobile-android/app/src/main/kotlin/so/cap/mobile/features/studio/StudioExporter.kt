@@ -78,7 +78,9 @@ import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.mobile.R
-import so.cap.mobile.features.edit.cameraWaits
+import so.cap.mobile.features.edit.CameraSequencePiece
+import so.cap.mobile.features.edit.cameraCovers
+import so.cap.mobile.features.edit.cameraSequencePieces
 
 sealed interface StudioExportResult {
     data class Done(val file: File) : StudioExportResult
@@ -385,33 +387,37 @@ private fun cameraSequence(
             )
         )
     }
-    val offset = project.recording.cameraOffset
     val builder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-    project.clips.forEach { clip ->
-        val start = clip.start - offset
-        val end = clip.end - offset
-        if (end <= 0) {
-            builder.addGap(((clip.end - clip.start) * MICROS).roundToLong())
-            return@forEach
-        }
-        if (start < 0) builder.addGap((-start * MICROS).roundToLong())
-        builder.addItem(
-            EditedMediaItem.Builder(clipped(camera, max(0.0, start), end))
-                .setRemoveAudio(true)
-                .setEffects(Effects(emptyList(), effects))
-                .build()
+    cameraSequencePieces(
+            project.clips,
+            project.recording.cameraOffset,
+            project.recording.cameraDuration,
         )
-    }
+        .forEach { piece ->
+            when (piece) {
+                is CameraSequencePiece.Gap -> builder.addGap(piece.durationMs * 1000)
+                is CameraSequencePiece.Media ->
+                    builder.addItem(
+                        EditedMediaItem.Builder(clipped(camera, piece.startMs, piece.endMs))
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), effects))
+                            .build()
+                    )
+            }
+        }
     return builder.build()
 }
 
 private fun clipped(file: File, start: Double, end: Double): MediaItem =
+    clipped(file, (start * 1000).roundToLong(), (end * 1000).roundToLong())
+
+private fun clipped(file: File, startMs: Long, endMs: Long): MediaItem =
     MediaItem.Builder()
         .setUri(file.toURI().toString())
         .setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs((start * 1000).roundToLong())
-                .setEndPositionMs((end * 1000).roundToLong())
+                .setStartPositionMs(startMs)
+                .setEndPositionMs(endMs)
                 .build()
         )
         .build()
@@ -478,6 +484,17 @@ private class CameraPlacement(
         val track = project.recording.camera
         if (inputId == 0 || full == null || track == null)
             return StaticOverlaySettings.Builder().build()
+        val seconds = presentationTimeUs / MICROS
+        if (
+            !cameraCovers(
+                project.clips,
+                project.recording.cameraOffset,
+                seconds,
+                project.recording.cameraDuration,
+            )
+        ) {
+            return StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+        }
         val zoom = StudioLayout.zoom(project.zoomSegments, presentationTimeUs / MICROS)
         val rect = StudioLayout.camera(project.camera, track, output, zoom.progress)
         val scale = (rect.width / full.width).toFloat()
@@ -501,7 +518,13 @@ private class CameraCutout(private val project: StudioProject, private val outpu
             val seconds = timeUs / MICROS
             val track = project.recording.camera
             if (
-                track == null || cameraWaits(project.clips, project.recording.cameraOffset, seconds)
+                track == null ||
+                    !cameraCovers(
+                        project.clips,
+                        project.recording.cameraOffset,
+                        seconds,
+                        project.recording.cameraDuration,
+                    )
             )
                 return@CameraCutoutProgram NO_HOLE
             val zoom = StudioLayout.zoom(project.zoomSegments, seconds)
