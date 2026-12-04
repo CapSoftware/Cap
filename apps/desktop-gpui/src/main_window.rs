@@ -85,6 +85,44 @@ fn header_label(slot: usize) -> &'static str {
     }
 }
 const TILE_LABEL_INSET: f32 = 2.;
+/// The tiles' shortcut text size.
+const TILE_SHORTCUT_TEXT: f32 = 9.5;
+
+/// Room for a tile's shortcut text between its icon and the tile's right
+/// edge, or the chevron on a split tile.
+fn tile_shortcut_room(split: bool) -> f32 {
+    let tile = (MAIN_WINDOW_WIDTH - 26. - 16.) / 3.;
+    let face = if split {
+        tile - TILE_CHEVRON_WIDTH
+    } else {
+        tile
+    };
+    let icon_right = face / 2. + 10.;
+    let edge = if split { 4. } else { 5. };
+    face - edge - icon_right - 3.
+}
+
+fn ui_text_width(text: &str, size: f32, window: &Window) -> f32 {
+    let mut font = gpui::font(crate::theme::UI_FONT);
+    font.weight = FontWeight::MEDIUM;
+    font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text.to_string().into(), px(size), &[run], None)
+            .width,
+    )
+    .ceil()
+}
+
 /// A tile row: 1px border and 8px padding each side, the 20px icon, 4px gap
 /// and the 16px label. Rows lay out at their own height; this is only how
 /// far the second row folds.
@@ -1417,6 +1455,13 @@ pub struct MainWindow {
     extra_hotkeys: [Option<crate::store::Hotkey>; 3],
     after_steps: Vec<AfterStep>,
     freeze_on: bool,
+    /// Whether the hooks' state has been read since they registered; they
+    /// can register after the window first draws.
+    screenshot_hooks_loaded: bool,
+    /// Per tile (Display, Window, Area, Scrolling, Text, Timer): whether its
+    /// shortcut fits beside the icon. One that does not goes in the tooltip.
+    shortcut_fits: [bool; 6],
+    shortcut_text_widths: std::collections::HashMap<String, f32>,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1815,6 +1860,9 @@ impl MainWindow {
             extra_hotkeys: [None, None, None],
             after_steps: Vec::new(),
             freeze_on: false,
+            screenshot_hooks_loaded: false,
+            shortcut_fits: [true; 6],
+            shortcut_text_widths: std::collections::HashMap::new(),
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -4817,26 +4865,52 @@ impl MainWindow {
         if let Some(width) = self.header_label_widths.get(label) {
             return *width;
         }
-        let mut font = gpui::font(crate::theme::UI_FONT);
-        font.weight = FontWeight::MEDIUM;
-        font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
-        let run = gpui::TextRun {
-            len: label.len(),
-            font,
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let width = f32::from(
-            window
-                .text_system()
-                .shape_line(label.into(), px(HEADER_TOOLTIP_TEXT), &[run], None)
-                .width,
-        )
-        .ceil();
+        let width = ui_text_width(label, HEADER_TOOLTIP_TEXT, window);
         self.header_label_widths.insert(label, width);
         width
+    }
+
+    /// Which tiles have room for their shortcut text beside the icon.
+    fn measure_shortcut_fits(&mut self, window: &Window) {
+        for index in 0..6 {
+            let hotkey = if index < 3 {
+                self.screenshot_hotkeys[index].as_ref()
+            } else {
+                self.extra_hotkeys[index - 3].as_ref()
+            };
+            let Some(text) = hotkey.map(crate::settings_pages::hotkey_inline_text) else {
+                self.shortcut_fits[index] = true;
+                continue;
+            };
+            let width = match self.shortcut_text_widths.get(&text) {
+                Some(width) => *width,
+                None => {
+                    let width = ui_text_width(&text, TILE_SHORTCUT_TEXT, window);
+                    self.shortcut_text_widths.insert(text, width);
+                    width
+                }
+            };
+            self.shortcut_fits[index] = width <= tile_shortcut_room(index < 2);
+        }
+    }
+
+    /// "Display · Alt+Shift+1" for a tile whose shortcut did not fit inline.
+    fn hidden_shortcut(&self, index: usize, label: &str) -> Option<SharedString> {
+        if self.tile_morph_level <= 0. || self.shortcut_fits[index] {
+            return None;
+        }
+        let hotkey = if index < 3 {
+            self.screenshot_hotkeys[index].as_ref()
+        } else {
+            self.extra_hotkeys[index - 3].as_ref()
+        }?;
+        Some(
+            format!(
+                "{label} \u{b7} {}",
+                crate::settings_pages::hotkey_inline_text(hotkey)
+            )
+            .into(),
+        )
     }
 
     fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 5] {
@@ -8388,6 +8462,10 @@ impl MainWindow {
             .child(
                 self.tile_body(id, icon, label, false, false)
                     .aria_label(label)
+                    .when_some(self.hidden_shortcut(slot + 3, label), |this, text| {
+                        this.tooltip(move |_, cx| ui::Tooltip::new(&theme, text.clone()).view(cx))
+                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_screenshot_tile(slot, cx);
                     })),
@@ -8396,6 +8474,7 @@ impl MainWindow {
             .children(
                 self.extra_hotkeys[slot]
                     .as_ref()
+                    .filter(|_| self.shortcut_fits[slot + 3])
                     .map(|hotkey| self.shortcut_chip(hotkey, 5.)),
             )
             .into_any_element()
@@ -8608,9 +8687,12 @@ impl MainWindow {
             && !self.tile_morph_started;
         self.tile_morph_started = true;
         let animate = !first && !cx.reduce_motion();
-        if self.tile_morph.to != want && want == 1. {
+        if (self.tile_morph.to != want && want == 1.)
+            || (!self.screenshot_hooks_loaded && screenshot_mode_hooks(cx).is_some())
+        {
             self.reload_screenshot_prefs(cx);
         }
+        self.measure_shortcut_fits(window);
         self.tile_morph.aim(want, now, animate);
         let (level, animating) = self.tile_morph.level(now);
         self.tile_morph_level = level;
@@ -8632,6 +8714,7 @@ impl MainWindow {
             });
             self.after_steps = (hooks.after_capture)();
             self.freeze_on = hooks.freeze.is_some_and(|freeze| (freeze.get)());
+            self.screenshot_hooks_loaded = true;
         }
         cx.notify();
     }
@@ -8746,6 +8829,9 @@ impl MainWindow {
         if self.tile_morph_level <= 0. {
             return None;
         }
+        if !self.shortcut_fits[index] {
+            return None;
+        }
         let hotkey = self.screenshot_hotkeys[index].as_ref()?;
         Some(self.shortcut_chip(hotkey, if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
     }
@@ -8756,7 +8842,7 @@ impl MainWindow {
             .absolute()
             .top(px(4.))
             .right(px(right))
-            .text_size(px(9.5))
+            .text_size(px(TILE_SHORTCUT_TEXT))
             .line_height(px(12.))
             .text_color(self.theme.gray_9)
             .opacity(self.tile_morph_level)
@@ -9001,6 +9087,13 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = self.target == Some(target);
+        let theme = self.theme;
+        let index = match target {
+            TargetType::Display => Some(0),
+            TargetType::Window => Some(1),
+            TargetType::Area => Some(2),
+            _ => None,
+        };
         self.tile_body(
             SharedString::from(target.label()),
             target.icon(),
@@ -9009,6 +9102,13 @@ impl MainWindow {
             split,
         )
         .aria_label(target.label())
+        .when_some(
+            index.and_then(|index| self.hidden_shortcut(index, target.display_label())),
+            |this, text| {
+                this.tooltip(move |_, cx| ui::Tooltip::new(&theme, text.clone()).view(cx))
+                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+            },
+        )
         .on_click(cx.listener(move |this, _, _window, cx| {
             this.toggle_target(target, cx);
         }))
@@ -10315,6 +10415,16 @@ mod after_screenshot_tests {
             "screenshotDisplay"
         );
         assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
+    }
+
+    #[test]
+    fn tile_shortcuts_fit_beside_the_icon_only_when_short() {
+        let split = tile_shortcut_room(true);
+        let plain = tile_shortcut_room(false);
+        assert!(split > 20. && split < plain, "{split} {plain}");
+        // "Alt+Shift+1" at the tile text size is about 50px: wider than either
+        // room, so Windows and Linux move it to the tooltip.
+        assert!(plain < 50.);
     }
 
     #[test]
