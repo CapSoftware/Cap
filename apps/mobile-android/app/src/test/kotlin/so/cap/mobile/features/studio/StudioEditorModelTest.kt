@@ -276,6 +276,17 @@ class StudioEditorModelTest {
         assertNull(model.tool)
     }
 
+    @Test
+    fun openingAPanelPausesPlayback() {
+        val model = model()
+        model.togglePlay()
+        assertTrue(model.isPlaying)
+
+        model.choose(StudioEditorModel.Tool.BACKGROUND)
+
+        assertTrue(!model.isPlaying)
+    }
+
     private companion object {
         const val DURATION = 20.0
         const val WIDTH = 90
