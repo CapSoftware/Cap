@@ -1,6 +1,5 @@
 package so.cap.mobile.features.cap
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,7 +79,7 @@ internal fun CommentComposer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         so.cap.mobile.designsystem.CapHairline()
-        AnimatedVisibility(reply != null) {
+        if (reply != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
