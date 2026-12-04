@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +41,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -259,7 +265,7 @@ private fun GradientChoices(
                 label = stringResource(R.string.background_gradient_name, index + 1),
                 selected = background.source == gradient,
                 onClick = { onChange(background.copy(source = gradient)) },
-                brush = gradientBrush(gradient, Size(48f, 48f)),
+                brush = gradientBrush(gradient),
                 size = 48,
             )
         }
@@ -488,8 +494,10 @@ internal fun PanelTickSlider(
     onAdjust: (Double) -> Unit,
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    step: Double = 1.0,
     format: (Double) -> String = { it.roundToInt().toString() },
 ) {
+    val currentValue by rememberUpdatedState(value)
     val currentOnAdjust by rememberUpdatedState(onAdjust)
     val currentOnFinished by rememberUpdatedState(onFinished)
     Column(modifier.fillMaxWidth()) {
@@ -508,6 +516,26 @@ internal fun PanelTickSlider(
         Box(
             Modifier.fillMaxWidth()
                 .height(44.dp)
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    val direction =
+                        when (event.key) {
+                            Key.DirectionLeft,
+                            Key.DirectionDown -> -1.0
+                            Key.DirectionRight,
+                            Key.DirectionUp -> 1.0
+                            else -> return@onKeyEvent false
+                        }
+                    currentOnAdjust(
+                        (currentValue + direction * step).coerceIn(
+                            range.start.toDouble(),
+                            range.endInclusive.toDouble(),
+                        )
+                    )
+                    currentOnFinished()
+                    true
+                }
+                .focusable()
                 .semantics {
                     contentDescription = label
                     progressBarRangeInfo =
@@ -712,6 +740,7 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                     model.adjust(project.replacingZoom(index, selected.copy(amount = it)))
                 },
                 onFinished = model::finishAdjusting,
+                step = 0.1,
                 format = { String.format(Locale.ROOT, "%.1f×", it) },
                 modifier = Modifier.testTag("studio-zoom-amount"),
             )
