@@ -93,7 +93,10 @@ mod mac {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{DefinedClass, class, define_class, msg_send};
-    use objc2_foundation::{NSArray, NSData, NSObject, NSString};
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType,
+    };
+    use objc2_foundation::{NSArray, NSData, NSObject, NSObjectProtocol, NSString};
 
     struct TiffIvars {
         png: Retained<NSData>,
@@ -107,31 +110,37 @@ mod mac {
         #[ivars = TiffIvars]
         struct TiffProvider;
 
-        impl TiffProvider {
-            /// A paste asked for TIFF: draw it from the copy's PNG now.
+        unsafe impl NSObjectProtocol for TiffProvider {}
+
+        // AppKit only takes a provider that declares this protocol.
+        unsafe impl NSPasteboardItemDataProvider for TiffProvider {
+            /// A paste asked for TIFF, or Cap is quitting and AppKit collects
+            /// what it promised: draw it from the copy's PNG now.
             #[unsafe(method(pasteboard:item:provideDataForType:))]
             fn provide(
                 &self,
-                _pasteboard: *mut AnyObject,
-                item: *mut AnyObject,
-                kind: *mut AnyObject,
+                _pasteboard: Option<&NSPasteboard>,
+                item: &NSPasteboardItem,
+                kind: &NSPasteboardType,
             ) {
-                unsafe {
-                    let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
-                    let image: *mut AnyObject = msg_send![image, initWithData: &*self.ivars().png];
-                    if let Some(image) = Retained::<AnyObject>::from_raw(image) {
-                        let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
-                        if !tiff.is_null() {
-                            let _: Bool = msg_send![item, setData: tiff, forType: kind];
-                        }
-                    }
-                }
+                autoreleasepool(|_| unsafe { set_tiff(&self.ivars().png, item, kind) });
             }
-
-            #[unsafe(method(pasteboardFinishedWithDataProvider:))]
-            fn finished(&self, _pasteboard: *mut AnyObject) {}
         }
     );
+
+    /// Sets `kind` on `item` to the TIFF drawn from `png`.
+    unsafe fn set_tiff(png: &NSData, item: &AnyObject, kind: &NSString) {
+        unsafe {
+            let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            let image: *mut AnyObject = msg_send![image, initWithData: png];
+            if let Some(image) = Retained::<AnyObject>::from_raw(image) {
+                let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
+                if !tiff.is_null() {
+                    let _: Bool = msg_send![item, setData: tiff, forType: kind];
+                }
+            }
+        }
+    }
 
     impl TiffProvider {
         fn new(png: Retained<NSData>) -> Retained<Self> {
@@ -173,12 +182,18 @@ mod mac {
             let _: Bool = msg_send![&*item, setData: &*data, forType: &*png_type];
 
             // Plenty of apps only read TIFF images off the clipboard. It is
-            // promised, and drawn from the PNG only when a paste asks for it,
-            // so a copy never decodes the image on the main thread.
+            // promised, and drawn from the PNG only when a paste asks for it
+            // or when Cap quits, so a copy never decodes the image on the main
+            // thread. Should AppKit refuse the promise, it is drawn now.
             let provider = TiffProvider::new(data.clone());
-            let tiff_type = NSArray::from_retained_slice(&[NSString::from_str("public.tiff")]);
-            let _: Bool = msg_send![&*item, setDataProvider: &*provider, forTypes: &*tiff_type];
-            TIFF_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
+            let tiff_type = NSString::from_str("public.tiff");
+            let types = NSArray::from_slice(&[&*tiff_type]);
+            let promised: Bool = msg_send![&*item, setDataProvider: &*provider, forTypes: &*types];
+            if promised.as_bool() {
+                TIFF_PROVIDER.with(|slot| *slot.borrow_mut() = Some(provider));
+            } else {
+                set_tiff(&data, &item, &tiff_type);
+            }
 
             let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*item];
             let _: isize = msg_send![pasteboard, clearContents];
@@ -189,6 +204,27 @@ mod mac {
                 Err(crate::i18n::tr::dialog::clipboard::copy_image_failed().into())
             }
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// AppKit only keeps a provider that declares the data provider
+        /// protocol; without it the TIFF would quietly be missing.
+        #[test]
+        fn appkit_takes_the_tiff_promise() {
+            autoreleasepool(|_| unsafe {
+                let item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+                let item: Retained<AnyObject> = Retained::from_raw(item).unwrap();
+                let provider = TiffProvider::new(NSData::with_bytes(b"png"));
+                let tiff_type = NSString::from_str("public.tiff");
+                let types = NSArray::from_slice(&[&*tiff_type]);
+                let promised: Bool =
+                    msg_send![&*item, setDataProvider: &*provider, forTypes: &*types];
+                assert!(promised.as_bool());
+            });
+        }
     }
 }
 
