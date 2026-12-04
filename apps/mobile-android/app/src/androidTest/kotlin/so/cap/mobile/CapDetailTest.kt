@@ -139,7 +139,7 @@ class CapDetailTest {
         player(Route.Cap("cap_stress"))
 
         compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
-        compose.onNode(hasText("of 1:29")).assertIsDisplayed()
+        compose.onNode(hasText("of 3:00")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback speed 1×")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback position")).assertIsDisplayed()
         compose.onNode(hasText("Share")).assertIsDisplayed()
