@@ -1571,6 +1571,7 @@ fn wayland_layout_crop(
 /// out (the KDE screenshot portal always draws it in); KWin answers only an
 /// app whose installed desktop entry asks for that interface, so elsewhere,
 /// and when KWin refuses (an AppImage, an older KWin), through the portal.
+/// `CAP_KWIN_SCREENSHOTS=off` keeps Cap on the portal.
 #[cfg(target_os = "linux")]
 async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -1582,7 +1583,10 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
         }
     };
 
-    if is_kde_session() && !KWIN_REFUSED.load(Ordering::Relaxed) {
+    if is_kde_session()
+        && !KWIN_REFUSED.load(Ordering::Relaxed)
+        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
+    {
         match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
             Ok(Ok(image)) => {
                 log_path(1, "KWin");
