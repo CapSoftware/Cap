@@ -27,7 +27,7 @@
     <string name="recording_defaults_title">Recording defaults</string>
     <string name="recording_defaults_subtitle">What the shutter does when you haven\'t said otherwise.</string>
     <string name="recording_defaults_countdown_label">Countdown, in seconds</string>
-    <string name="recording_defaults_camera">Start with the camera on</string>
+    <string name="recording_defaults_camera">Start screen and studio recordings with the camera on</string>
     <string name="recording_defaults_microphone">Start with the microphone on</string>
 
     <string name="organisation_title">Organisation</string>

@@ -37,6 +37,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,6 +132,74 @@ class StudioTest {
         relay.close()
         app.services.vault.clear()
         app.services.studioProjects.removeAll()
+    }
+
+    @Test
+    fun changingModesDuringTheStudioCountdownDoesNotStartStudioRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        compose.onNode(hasContentDescription("Instant Mode")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+        }
+
+        assertNull(started)
+    }
+
+    @Test
+    fun leavingCapDuringTheStudioCountdownStartsStudioRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val started = runBlocking {
+            withTimeoutOrNull(5_000) {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        assertNotNull(started)
+    }
+
+    @Test
+    fun tappingTheShutterDuringTheStudioCountdownCancelsIt() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        awaitCountdownCancel()
+
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+        }
+        assertNull(started)
+    }
+
+    @Test
+    fun closingTheRecorderDuringTheStudioCountdownCancelsIt() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        awaitCountdownCancel()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.onNode(hasContentDescription("Close")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+            }
+        }
+        assertNull(started)
     }
 
     @Test
@@ -923,6 +992,22 @@ class StudioTest {
         app.getSystemService(NotificationManager::class.java).activeNotifications.mapNotNull {
             it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         }
+
+    private fun awaitServiceCountdown() {
+        assertNotNull(
+            runBlocking {
+                withTimeoutOrNull(2_000) {
+                    StudioRecordingService.current.first { it is StudioRecordingState.Counting }
+                }
+            }
+        )
+    }
+
+    private fun awaitCountdownCancel() {
+        compose.waitUntil(2_000) {
+            compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 
     private fun acceptCaptureConsent() {
         val entireScreen = By.text(ENTIRE_SCREEN)

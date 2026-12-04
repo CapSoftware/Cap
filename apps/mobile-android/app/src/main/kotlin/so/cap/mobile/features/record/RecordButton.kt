@@ -31,13 +31,26 @@ import so.cap.mobile.R
 val RecordRed = Color(0xFFFF3B30)
 
 @Composable
-fun RecordButton(isRecording: Boolean, isBusy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+fun RecordButton(
+    isRecording: Boolean,
+    isBusy: Boolean,
+    enabled: Boolean,
+    isCancelling: Boolean = false,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.92f else 1f, spring(stiffness = 900f))
     val side by animateDpAsState(if (isRecording) 32.dp else 64.dp, spring(dampingRatio = 0.8f))
     val corner by animateDpAsState(if (isRecording) 8.dp else 32.dp, spring(dampingRatio = 0.8f))
-    val label = stringResource(if (isRecording) R.string.recorder_stop else R.string.recorder_start)
+    val label =
+        stringResource(
+            when {
+                isCancelling -> R.string.action_cancel
+                isRecording -> R.string.recorder_stop
+                else -> R.string.recorder_start
+            }
+        )
     Box(
         Modifier.size(88.dp)
             .scale(scale)

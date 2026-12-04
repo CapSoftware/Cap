@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +28,8 @@ import java.util.regex.Pattern
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,12 +47,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
+import so.cap.kit.RecordingUploadEvent
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.ScreenRecordingStops
 
 @RunWith(AndroidJUnit4::class)
 class ScreenRecordingTest {
@@ -96,6 +101,74 @@ class ScreenRecordingTest {
         scenario.close()
         relay.close()
         app.services.vault.clear()
+    }
+
+    @Test
+    fun changingModesDuringTheScreenCountdownDoesNotStartScreenRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        compose.onNode(hasText("Camera")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+
+        assertNull(started)
+    }
+
+    @Test
+    fun leavingCapDuringTheScreenCountdownStartsScreenRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val started = runBlocking {
+            withTimeoutOrNull(5_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        assertNotNull(started)
+    }
+
+    @Test
+    fun tappingTheShutterDuringTheScreenCountdownCancelsIt() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        awaitCountdownCancel()
+
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+        assertNull(started)
+    }
+
+    @Test
+    fun closingTheRecorderDuringTheScreenCountdownCancelsIt() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitServiceCountdown()
+        awaitCountdownCancel()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.onNode(hasContentDescription("Close")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+            }
+        }
+        assertNull(started)
     }
 
     @Test
@@ -282,11 +355,27 @@ class ScreenRecordingTest {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         assumeTrue(TALL_CUTOUT in shell("cmd overlay list android"))
         relay.createsRecordings = true
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
         }
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingUploads.jobs
+                .firstOrNull { it.id !in existingJobs }
+                ?.recordedDuration
+                ?.let { it >= ScreenRecordingStops.MINIMUM_SECONDS } == true
+        }
+        val jobId =
+            checkNotNull(
+                app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }?.id
+            )
+        val uploadEvents = Channel<RecordingUploadEvent>(Channel.UNLIMITED)
+        val collectingEvents =
+            MainScope().launch {
+                app.services.recordingUploads.events.collect { uploadEvents.send(it) }
+            }
         val displays = app.getSystemService(DisplayManager::class.java)
         val cutout = CompletableDeferred<Unit>()
         val listener =
@@ -327,9 +416,44 @@ class ScreenRecordingTest {
             }
 
             assertNotNull(idle)
+            val saved = runBlocking {
+                withTimeoutOrNull(WAIT_MILLIS) {
+                    for (event in uploadEvents) {
+                        when (event) {
+                            is RecordingUploadEvent.Completed ->
+                                if (event.job.id == jobId) return@withTimeoutOrNull event.job
+                            is RecordingUploadEvent.Discarded ->
+                                if (event.jobId == jobId) return@withTimeoutOrNull null
+                            is RecordingUploadEvent.Failed ->
+                                if (event.job.id == jobId) return@withTimeoutOrNull null
+                            else -> Unit
+                        }
+                    }
+                    null
+                }
+            }
+            assertNotNull(saved)
+            assertTrue((saved?.durationSeconds ?: 0.0) > 0.0)
         } finally {
+            collectingEvents.cancel()
             displays.unregisterDisplayListener(listener)
             shell("cmd overlay disable $TALL_CUTOUT")
+        }
+    }
+
+    private fun awaitServiceCountdown() {
+        assertNotNull(
+            runBlocking {
+                withTimeoutOrNull(2_000) {
+                    ScreenRecordingService.current.first { it is ScreenRecordingState.Counting }
+                }
+            }
+        )
+    }
+
+    private fun awaitCountdownCancel() {
+        compose.waitUntil(2_000) {
+            compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

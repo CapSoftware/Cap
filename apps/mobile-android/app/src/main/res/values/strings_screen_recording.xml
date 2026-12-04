@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="screen_recording_countdown">Recording starts soon</string>
+    <string name="screen_recording_countdown_detail">Cap starts recording when the timer ends.</string>
     <string name="screen_recording_saved">Your recording is saved</string>
     <string name="screen_recording_saved_link">Link copied. Tap to open Cap.</string>
     <string name="screen_recording_saved_uploading">Tap to open Cap, where it\'s uploading.</string>
