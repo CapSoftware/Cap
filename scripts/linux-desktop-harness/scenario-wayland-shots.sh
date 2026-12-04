@@ -396,11 +396,9 @@ note "window target: $target_rect"
 sleep 4
 dialog="Share Screen|xdg-desktop-portal-gnome"
 [[ $kde == yes ]] && dialog="xdg-desktop-portal-kde"
-# Every frame GNOME shows through the pick and the copy: anything that flashes
-# up is a change between two frames.
-if [[ $kde == no ]]; then
-  timeout 40 python3 "$here/frame-watch.py" 20 "$out/window-frames" >"$out/frame-watch.log" 2>&1 &
-fi
+# Every frame the desktop shows through the pick and the copy: anything that
+# flashes up is a change between two frames.
+timeout 40 python3 "$here/frame-watch.py" 20 "$out/window-frames" >"$out/frame-watch.log" 2>&1 &
 # The row is picked the way a person can: through the list's selection, with
 # the keyboard on the focused row, or with the pointer on the row; the first
 # that makes Cap report the picked window counts.

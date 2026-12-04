@@ -1,29 +1,98 @@
 #!/usr/bin/env python3
 """Usage: frame-watch.py <seconds> <out dir>
 
-Watches the first monitor through a Mutter ScreenCast stream (every frame the
-compositor shows, at its refresh rate) for <seconds>, and writes
+Watches the screen for <seconds>: on GNOME the first monitor through a Mutter
+ScreenCast stream (every frame the compositor shows, at its refresh rate); on
+Plasma the whole workspace through KWin's ScreenShot2 as fast as it answers
+(the rate is printed). Writes
 <out dir>/frames.txt: one line per frame that differs from the one before,
 `<unix time> changed=<pixels> box=<x>,<y>,<w>x<h>`, with that frame saved as
 <out dir>/frame-<n>.png. Prints `watching` once frames arrive and `frames=<n>
-changed=<n>` at the end. GNOME only."""
+changed=<n> fps=<n>` at the end."""
 import os
 import sys
 import time
 
-import gi
-
-gi.require_version("Gst", "1.0")
-from gi.repository import Gio, GLib, Gst  # noqa: E402
-from PIL import Image, ImageChops  # noqa: E402
+from gi.repository import Gio, GLib
+from PIL import Image, ImageChops
 
 SCALE = 2  # compare at half size: a flash is far larger than a pixel
 THRESHOLD = 24  # per-channel difference that counts as a change
 
 
+class Diff:
+    """Each frame against the one before: where anything changed, and when."""
+
+    def __init__(self, out_dir):
+        self.out_dir, self.previous, self.frames, self.changed, self.lines = out_dir, None, 0, 0, []
+        self.started = None
+
+    def add(self, frame, now):
+        if self.started is None:
+            self.started = now
+            print("watching", flush=True)
+        self.frames += 1
+        previous, self.previous = self.previous, frame
+        if previous is None:
+            return
+        mask = ImageChops.difference(frame, previous).convert("L").point(lambda v: 255 if v > THRESHOLD else 0)
+        box = mask.getbbox()
+        if box is None:
+            return
+        self.changed += 1
+        x1, y1, x2, y2 = (v * SCALE for v in box)
+        self.lines.append(f"{now:.3f} changed={mask.histogram()[255] * SCALE * SCALE} "
+                          f"box={x1},{y1},{x2 - x1}x{y2 - y1} frame={self.changed}")
+        if self.changed <= 40:
+            frame.save(os.path.join(self.out_dir, f"frame-{self.changed}.png"))
+
+    def finish(self, now):
+        with open(os.path.join(self.out_dir, "frames.txt"), "w") as file:
+            file.write("\n".join(self.lines) + "\n")
+        seconds = max(now - (self.started or now), 0.001)
+        print(f"frames={self.frames} changed={self.changed} fps={self.frames / seconds:.1f}", flush=True)
+
+
+def watch_kwin(seconds, out_dir) -> int:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    diff = Diff(out_dir)
+    end = time.time() + seconds
+    while time.time() < end:
+        read_end, write_end = os.pipe()
+        try:
+            reply, _ = bus.call_with_unix_fd_list_sync(
+                "org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2", "CaptureWorkspace",
+                GLib.Variant("(a{sv}h)", ({}, 0)), GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 5000,
+                Gio.UnixFDList.new_from_array([write_end]), None)
+        except GLib.Error as error:
+            os.close(read_end)
+            print(f"no capture: {error.message}", flush=True)
+            return 1
+        meta = reply.unpack()[0]
+        chunks = []
+        with os.fdopen(read_end, "rb") as pipe:
+            while chunk := pipe.read(1 << 20):
+                chunks.append(chunk)
+        data = b"".join(chunks)
+        width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
+        if len(data) < stride * height:
+            continue
+        frame = Image.frombuffer("RGBA", (width, height), data, "raw", "BGRA", stride, 1).convert("RGB")
+        diff.add(frame.resize((width // SCALE, height // SCALE)), time.time())
+    diff.finish(time.time())
+    return 0
+
+
 def main() -> int:
     seconds, out_dir = float(sys.argv[1]), sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
+    if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""):
+        return watch_kwin(seconds, out_dir)
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
     Gst.init(None)
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
@@ -58,7 +127,7 @@ def main() -> int:
         "videoscale ! video/x-raw,format=RGB,width=960,height=540 ! "
         "appsink name=sink emit-signals=true sync=false max-buffers=4 drop=false")
     sink = pipeline.get_by_name("sink")
-    state = {"previous": None, "frames": 0, "changed": 0, "lines": [], "started": None}
+    diff = Diff(out_dir)
 
     def on_sample(appsink):
         sample = appsink.emit("pull-sample")
@@ -68,29 +137,8 @@ def main() -> int:
             return Gst.FlowReturn.OK
         data = bytes(info.data)
         buffer.unmap(info)
-        if len(data) < 960 * 540 * 3:
-            return Gst.FlowReturn.OK
-        now = time.time()
-        if state["started"] is None:
-            state["started"] = now
-            print("watching", flush=True)
-        state["frames"] += 1
-        frame = Image.frombytes("RGB", (960, 540), data)
-        previous = state["previous"]
-        state["previous"] = frame
-        if previous is None:
-            return Gst.FlowReturn.OK
-        mask = ImageChops.difference(frame, previous).convert("L").point(lambda v: 255 if v > THRESHOLD else 0)
-        box = mask.getbbox()
-        if box is None:
-            return Gst.FlowReturn.OK
-        changed = mask.histogram()[255]
-        state["changed"] += 1
-        n = state["changed"]
-        x1, y1, x2, y2 = (v * SCALE for v in box)
-        state["lines"].append(f"{now:.3f} changed={changed * SCALE * SCALE} box={x1},{y1},{x2 - x1}x{y2 - y1} frame={n}")
-        if n <= 40:
-            frame.save(os.path.join(out_dir, f"frame-{n}.png"))
+        if len(data) >= 960 * 540 * 3:
+            diff.add(Image.frombytes("RGB", (960, 540), data), time.time())
         return Gst.FlowReturn.OK
 
     sink.connect("new-sample", on_sample)
@@ -103,9 +151,7 @@ def main() -> int:
         call(session, "org.gnome.Mutter.ScreenCast.Session", "Stop")
     except GLib.Error:
         pass
-    with open(os.path.join(out_dir, "frames.txt"), "w") as file:
-        file.write("\n".join(state["lines"]) + "\n")
-    print(f"frames={state['frames']} changed={state['changed']}", flush=True)
+    diff.finish(time.time())
     return 0
 
 

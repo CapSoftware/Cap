@@ -105,9 +105,26 @@ pointer() { # pointer <command>: prints its one-line answer
   read -r -t "${2:-10}" reply <&"${POINTER[0]}" && note "pointer: $reply"
 }
 
+# Steps that move the pointer: GNOME, and Plasma with kernel input.
+input=no
+[[ $kde == no || $kde_input == yes ]] && input=yes
+press_escape() {
+  if [[ $kde_input == yes ]]; then
+    pointer "key KEY_ESC"
+  else
+    timeout 20 python3 "$here/mutter-keys.py" Escape >>"$out/actions.log" 2>&1
+  fi
+}
+minimize_cap_main() {
+  if [[ $kde == yes ]]; then
+    kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass) && w.frameGeometry.height > 300).forEach(w => { w.minimized = true; })" >/dev/null
+  else
+    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.get_frame_rect().height > 300).forEach(w => w.minimize())" >/dev/null
+  fi
+}
 # A desktop has a pointer from the start; headless GNOME has none until one
 # is made.
-[[ $kde == no ]] && pointer "move-to 100 600"
+[[ $input == yes ]] && pointer "move-to 100 600"
 
 # window_rect <title>: x y width height of another app's window, or zeros.
 window_rect() {
@@ -214,7 +231,7 @@ PY
   settle
 fi
 
-if want magnifier && [[ $kde == no ]]; then
+if want magnifier && [[ $input == yes ]]; then
   capture_settings '{"freezeScreen": true, "showMagnifier": true, "crosshairMode": "always"}'
   pointer "move-to 700 500"
   launch magnifier CAP_GPUI_AUTO_HOTKEY=wait,screenshotArea
@@ -228,20 +245,21 @@ if want magnifier && [[ $kde == no ]]; then
     sleep 1
     reference "$out/shots/magnifier-screen.png"
     result magnifier "$(python3 "$here/loupe.py" "$out/shots/magnifier-screen.png" 704 504)"
-    timeout 20 python3 "$here/mutter-keys.py" Escape >>"$out/actions.log" 2>&1
+    press_escape
   else
     result magnifier not-frozen
   fi
   stop
 fi
 
-if want timer && [[ $kde == no ]]; then
+if want timer && [[ $input == yes ]]; then
   capture_settings '{"freezeScreen": false, "showMagnifier": false, "selfTimerSeconds": 5}'
   # Control: with nothing over it, the harness click reaches the window.
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-control.log" 2>&1 &
   target=$!
   sleep 3
-  pointer "click-at 993 556"
+  read -r cx0 cy0 cw0 ch0 < <(window_rect "Harness target")
+  pointer "click-at $((cx0 + cw0 / 2)) $((cy0 + ch0 / 2))"
   sleep 1
   result timer_control_click "$(grep -c 'target window clicked' "$out/target-control.log")"
   # Control: a plain GTK window over it with an empty input region; does the
@@ -249,7 +267,7 @@ if want timer && [[ $kde == no ]]; then
   GDK_BACKEND=wayland gjs -m "$here/passthrough-window.js" >"$out/passthrough.log" 2>&1 &
   passthrough=$!
   sleep 3
-  pointer "click-at 733 560"
+  pointer "click-at $((cx0 + 60)) $((cy0 + ch0 / 2 + 4))"
   sleep 1
   result passthrough_control_click "$(grep -c 'target window clicked' "$out/target-control.log") (region: $(grep -c 'emptied' "$out/passthrough.log"))"
   kill "$passthrough" 2>/dev/null
@@ -258,8 +276,7 @@ if want timer && [[ $kde == no ]]; then
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-window.log" 2>&1 &
   target=$!
   sleep 3
-  read -r tx ty tw th < <(python3 -c 'import json, sys; print(*json.loads(sys.argv[1] or "[0,0,0,0]"))' \
-    "$(shell_json "(w => { if (!w) return [0, 0, 0, 0]; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === 'Harness target'))")")
+  read -r tx ty tw th < <(window_rect "Harness target")
   note "timer target: $tx,$ty ${tw}x$th"
   pointer "move-to 100 600"
   launch timer WAYLAND_DEBUG=1 CAP_GPUI_AUTO_HOTKEY=wait,screenshotSelfTimer
@@ -357,8 +374,8 @@ else:
   fi
   result pin_layer "$(grep -ac 'pins open as normal windows' "$log")"
   stop
-  # A locked pin lets clicks through to the window beneath it (GNOME).
-  if [[ $kde == no ]]; then
+  # A locked pin lets clicks through to the window beneath it.
+  if [[ $input == yes ]]; then
     GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/target-lock.log" 2>&1 &
     target=$!
     sleep 3
@@ -366,7 +383,7 @@ else:
       "CAP_GPUI_AUTO_PIN_STEPS=wait:3000;lock;wait:8000;toggle;wait:2000;unlock;wait:60000"
     if wait_log "screenshot pinned" 30; then
       # Cap's main window out of the way: the target is under the pin.
-      shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '') && w.get_frame_rect().height > 300).forEach(w => w.minimize())" >/dev/null
+      minimize_cap_main
       wait_log "pin lock changed" 15
       sleep 1.5
       reference "$out/shots/pin-locked.png"
@@ -397,12 +414,11 @@ else:
   fi
 fi
 
-if want scroll && [[ $kde == no ]]; then
+if want scroll && [[ $input == yes ]]; then
   GDK_BACKEND=wayland gjs -m "$here/scroll-window.js" >"$out/scroll-window.log" 2>&1 &
   scroller=$!
   sleep 3
-  read -r wx wy ww wh < <(python3 -c 'import json, sys; print(*json.loads(sys.argv[1] or "[0,0,0,0]"))' \
-    "$(shell_json "(w => { if (!w) return [0, 0, 0, 0]; const r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height]; })(global.display.list_all_windows().find(w => w.get_title() === 'Harness scroll'))")")
+  read -r wx wy ww wh < <(window_rect "Harness scroll")
   note "scroll window: $wx,$wy ${ww}x$wh"
   python3 - "$profile/store" <<'PY'
 import json, sys
@@ -435,7 +451,7 @@ fi
 
 # After-capture Copy: a person drags an area with Copy on; GNOME Shell reads
 # back what the clipboard offers.
-if want copy && [[ $kde == no ]]; then
+if want copy && [[ $input == yes ]]; then
   capture_settings '{"freezeScreen": false, "showMagnifier": false}'
   python3 - "$profile/store" <<'PY'
 import json, sys
@@ -444,7 +460,7 @@ store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": Fal
                                      "upload": False, "openEditor": False, "pin": False}
 json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
-  shell_json "imports.gi.St.Clipboard.get_default().set_text(imports.gi.St.ClipboardType.CLIPBOARD, 'placeholder')" >/dev/null
+  clip_placeholder
   desktop_picture "$coded"
   settle
   # The picker stays up, empty, until the copy is written: the shot must
@@ -460,7 +476,7 @@ PY
       result copy_pixels "$(match_area copy "$out/shots/copy.png" "$out/shots/copy-before.png" 120 160 400 300 "")"
       result copy_picker_held "$(count "picker held until the screenshot is copied")"
       sleep 2
-      types=$(shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)")
+      types=$(clip_types)
       note "copy clipboard types: $types"
       note "copy log: $(grep -a 'clipboard' "$log" | tail -3 | cut -c1-200 | tr '\n' ' ')"
       result copy_clipboard "$([[ $types == *image/png* ]] && echo image || echo "missing ($types)")"
@@ -517,14 +533,19 @@ print(f"{d[-1] / max(len(b), 1):.4f}")' "$got" "$want_text")"
     fi
     stop
   done
-  # The clipboard, after a person drags the area: GNOME Shell reads it back.
-  if [[ $kde == no ]]; then
+  # The clipboard, after a person drags the area, read back from the desktop.
+  if [[ $input == yes ]]; then
     pointer "move-to 100 600"
     launch text-clipboard CAP_GPUI_AUTO_HOTKEY=wait,screenshotText
     if wait_log "overlays opened" 30; then
       sleep 1.5
       pointer "drag 280 290 980 380"
-      if wait_log "text recognised" 30; then
+      if wait_log "text recognised" 30 && [[ $kde == yes ]]; then
+        sleep 1
+        clip=$(timeout 5 wl-paste --no-newline 2>/dev/null | tr -s ' \n' ' ' | sed 's/^ *//; s/ *$//')
+        note "text clipboard: $clip (types $(clip_types))"
+        result text_clipboard "$([[ -n $clip && $clip != placeholder ]] && echo "copied ($(printf '%s' "$clip" | wc -c) bytes)" || echo empty)"
+      elif [[ $(count "text recognised") -gt 0 ]]; then
         sleep 1
         gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
           --method org.gnome.Shell.Eval "imports.gi.St.Clipboard.get_default().get_text(imports.gi.St.ClipboardType.CLIPBOARD, (_, text) => { global._capClip = text || ''; })" \

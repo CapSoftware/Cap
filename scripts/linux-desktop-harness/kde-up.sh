@@ -53,7 +53,8 @@ else
 fi
 systemctl --user reset-failed kwin-headless.service >/dev/null 2>&1 || true
 # KWin brings its own Qt platform; the session's is for the apps it hosts.
-kwin_env=()
+# The harness reads frames through KWin's own screenshot interface.
+kwin_env=(KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1)
 for variable in "${session[@]}"; do
   [[ $variable == QT_QPA_PLATFORM=* ]] || kwin_env+=("$variable")
 done
