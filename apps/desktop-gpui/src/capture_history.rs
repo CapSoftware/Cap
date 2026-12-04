@@ -2475,6 +2475,10 @@ impl HistoryView {
     fn render_keys(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette();
         let (text, pill_fill, pill_text) = (palette.text, palette.pill_fill, palette.pill_text);
+        // A Studio recording is a project, not a file to put on the clipboard.
+        let has_file = self
+            .selected_item()
+            .is_some_and(|item| item.file().is_some());
         let keys: [(&'static str, &'static str, &'static str, Action); 4] = [
             (
                 "history-key-bring-back",
@@ -2514,14 +2518,18 @@ impl HistoryView {
             .text_size(px(11.))
             .text_color(rgba(palette.caption))
             .children(keys.into_iter().map(|(id, key, label, action)| {
+                let enabled = action != Action::Copy || has_file;
                 div()
                     .id(id)
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(5.))
-                    .cursor_pointer()
-                    .hover(move |row| row.text_color(rgba(text)))
+                    .when(!enabled, |row| row.opacity(0.4))
+                    .when(enabled, |row| {
+                        row.cursor_pointer()
+                            .hover(move |row| row.text_color(rgba(text)))
+                    })
                     .child(
                         div()
                             .px(px(4.))
@@ -2535,7 +2543,11 @@ impl HistoryView {
                     )
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| this.run(action, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if enabled {
+                            this.run(action, cx);
+                        }
+                    }))
             }))
             .into_any_element()
     }

@@ -300,14 +300,38 @@ fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
     let model = model(cx);
     model.update(cx, |overlay, cx| {
         overlay.add(path.clone(), kind, cx);
-        if let Some(id) = overlay
+        let Some(id) = overlay
             .entries
             .iter()
             .find(|entry| entry.path == path)
             .map(|entry| entry.id)
+        else {
+            return;
+        };
+        if kind == MediaKind::Screenshot
+            || overlay
+                .entry(id)
+                .is_some_and(|entry| entry.details.is_some())
         {
             overlay.share(id, cx);
+            return;
         }
+        // A recording's length decides the plan check, so share once it is
+        // read rather than exporting first.
+        let task = cx
+            .background_executor()
+            .spawn(async move { load_details(&path) });
+        cx.spawn(async move |this, cx| {
+            let details = task.await;
+            this.update(cx, |overlay, cx| {
+                if let Some(entry) = overlay.entry_mut(id) {
+                    entry.details = Some(details);
+                    overlay.share(id, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     });
 }
 
