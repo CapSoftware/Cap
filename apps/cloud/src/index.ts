@@ -7,6 +7,12 @@ import {
 	recipientAnswers,
 } from "./answers";
 import { CARD_HEIGHT, CARD_WIDTH, renderCard } from "./card";
+import {
+	type CommentBinding,
+	ownerComments,
+	parseCommentBinding,
+	recipientComments,
+} from "./comments";
 import { ID as FEEDBACK_ID, feedback } from "./feedback";
 import { recovery } from "./recovery";
 import {
@@ -38,6 +44,7 @@ interface Share {
 	ready: boolean;
 	pageCsp?: string;
 	questions?: Question[];
+	comments?: CommentBinding;
 	answerHash?: string;
 }
 
@@ -232,6 +239,12 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		throw new HttpError(400, "Only an HTML page share can carry questions.");
 	const questions =
 		body.questions === undefined ? undefined : parseQuestions(body.questions);
+	if (body.comments !== undefined && contentType !== PAGE_TYPE)
+		throw new HttpError(400, "Only an HTML page share can take comments.");
+	const comments =
+		body.comments === undefined
+			? undefined
+			: parseCommentBinding(body.comments);
 	const description = parseDescription(body.description, contentType);
 	const origin = shareOrigin(request, env);
 	const id = crypto.randomUUID();
@@ -252,8 +265,10 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		uploadId: upload.uploadId,
 		expiresAt: Date.now() + days * 86400000,
 		ready: false,
-		...(questions
-			? { questions, answerHash: await hash(await answerToken(token)) }
+		...(questions ? { questions } : {}),
+		...(comments ? { comments } : {}),
+		...(questions || comments
+			? { answerHash: await hash(await answerToken(token)) }
 			: {}),
 	};
 	const sharePath = `/s/${id}#${token}`;
@@ -692,12 +707,19 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		await owner(request, env);
 		return ownerAnswers(request, env, url);
 	}
+	if (
+		url.pathname === "/api/v1/comments" ||
+		url.pathname.startsWith("/api/v1/comments/")
+	) {
+		await owner(request, env);
+		return ownerComments(request, env, url);
+	}
 	if (url.pathname === "/healthz")
 		return response({ product: "capux", protocol: 1 });
 	if (url.pathname === "/api/v1/shares" && request.method === "POST")
 		return create(request, env);
 	const match =
-		/^\/api\/v1\/shares\/([a-f0-9-]{36})(?:\/(access|answers|media|page|metadata|captions|card|complete|parts\/(\d+)))?$/.exec(
+		/^\/api\/v1\/shares\/([a-f0-9-]{36})(?:\/(access|answers|comments|media|page|metadata|captions|card|complete|parts\/(\d+)))?$/.exec(
 			url.pathname,
 		);
 	if (match) {
@@ -713,6 +735,8 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			});
 		if (action === "answers")
 			return recipientAnswers(request, env, id, () => load(env, id));
+		if (action === "comments")
+			return recipientComments(request, env, id, () => load(env, id));
 		const writing =
 			request.method === "DELETE" ||
 			(request.method === "PUT" &&
@@ -829,6 +853,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 				captions: !!(await env.MEDIA.head(`captions/${id}`)),
 				card: !!(await env.MEDIA.head(`cards/${id}`)),
 				questions: !!share.questions?.length,
+				comments: !!share.comments,
 			});
 		}
 		throw new HttpError(405, "Method not allowed.");

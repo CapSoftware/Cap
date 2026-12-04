@@ -53,6 +53,14 @@
 				"limit": 30,
 				"period": 60
 			}
+		},
+		{
+			"name": "COMMENT_LIMIT",
+			"namespace_id": "4804",
+			"simple": {
+				"limit": 10,
+				"period": 60
+			}
 		}
 	],
 	"observability": {

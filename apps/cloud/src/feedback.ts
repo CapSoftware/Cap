@@ -67,7 +67,7 @@ const SCREENSHOT_TYPES: Record<string, (bytes: Uint8Array) => boolean> = {
 		),
 	"image/webp": (b) => ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 12) === "WEBP",
 };
-const VOICE_TYPES: Record<string, (bytes: Uint8Array) => boolean> = {
+export const VOICE_TYPES: Record<string, (bytes: Uint8Array) => boolean> = {
 	"audio/webm": (b) => [0x1a, 0x45, 0xdf, 0xa3].every((v, i) => b[i] === v),
 	"audio/mp4": (b) => ascii(b, 4, 8) === "ftyp",
 	"audio/ogg": (b) => ascii(b, 0, 4) === "OggS",
@@ -81,7 +81,7 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
 	return String.fromCharCode(...bytes.subarray(start, end));
 }
 
-async function digest(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+export async function digest(bytes: ArrayBuffer | Uint8Array): Promise<string> {
 	return Array.from(
 		new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
 		(byte) => byte.toString(16).padStart(2, "0"),

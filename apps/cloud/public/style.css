@@ -200,3 +200,60 @@ iframe.page {
 		margin-top: 32px;
 	}
 }
+
+.voice-panel {
+	position: fixed;
+	left: 50%;
+	bottom: 16px;
+	transform: translateX(-50%);
+	width: min(420px, calc(100% - 24px));
+	box-sizing: border-box;
+	padding: 16px;
+	border: 1px solid #c9ced6;
+	border-radius: 12px;
+	background: #fff;
+	color: #1d232b;
+	box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+	font:
+		16px / 1.4 system-ui,
+		-apple-system,
+		sans-serif;
+	z-index: 10;
+}
+.voice-panel p {
+	margin: 0 0 8px;
+}
+.voice-panel .voice-note {
+	color: #4a5361;
+	font-size: 14px;
+	font-variant-numeric: tabular-nums;
+}
+.voice-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 12px;
+}
+.voice-actions button {
+	min-height: 44px;
+	padding: 0 16px;
+	border-radius: 8px;
+	font: inherit;
+	cursor: pointer;
+}
+.voice-primary {
+	border: 0;
+	background: #1d4ed8;
+	color: #fff;
+}
+.voice-primary:disabled {
+	opacity: 0.6;
+}
+.voice-secondary {
+	border: 1px solid #c9ced6;
+	background: #fff;
+	color: #1d232b;
+}
+.voice-panel p:first-child {
+	color: #1d232b;
+	font-weight: 600;
+}

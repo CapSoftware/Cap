@@ -59,6 +59,10 @@ All JSON is bounded. Writes require `Authorization: Bearer <owner-upload-credent
 | GET or HEAD /api/v1/shares/ID/page | An HTML page share, rendered, with the same bearer or cookie read access as the viewer (no `?token=`). The viewer shows it in a sandboxed frame. Opened directly as a top-level page (a reload, a copied address) it redirects to `/s/ID`; any failure is a plain HTML page asking for the original link, never JSON |
 | POST /api/v1/shares/ID/access | Exchange the read capability for a scoped HttpOnly playback cookie bounded by link expiry |
 | POST or GET /api/v1/shares/ID/answers | The recipient's page saves one answer, or reads back its saved answers, with the answer token (see [Questions pages](#questions-pages)) |
+| POST or GET /api/v1/shares/ID/comments | The recipient's page sends one comment (multipart: `anchor`, optional `text`, optional `voice`), or reads back the comments it sent, with the answer token (see [Comments on pages](#comments-on-pages)) |
+| GET /api/v1/comments | Owner: comments across shares, `?share=ID`, `?state=pending` (default), `recorded` or `all`; at most 40 per call; with `more: true`, pass the returned `next` as `after=` |
+| GET /api/v1/comments/ID/COMMENT_ID | Owner: one comment. `/voice` returns its voice memo with its SHA-256 in `X-Content-SHA256` |
+| POST /api/v1/comments/ID/COMMENT_ID/recorded | Owner: mark the comment recorded (again is a no-op) |
 | GET /api/v1/answers | Owner: answers across shares, `?share=ID` for one share, `?state=pending` (default), `recorded` or `all`; at most 40 per call; with `more: true`, pass the returned `next` as `after=` for the following page |
 | POST /api/v1/answers/ID/ASK_ID/recorded | Owner: mark the answer recorded, naming the `revision` you recorded (409 if it changed since); the recipient can no longer change it |
 | GET /s/ID#READ_CAPABILITY | Viewer; the fragment is exchanged for playback access and never sent in the HTTP URL. A video or image share's link preview is generic without a card and shows its title and card with one. A page share's preview always shows its title, description and card |
@@ -117,6 +121,33 @@ How it is protected:
 - The sandboxed page's requests have the origin `null`. The answer route accepts only `null` or this server's own origin, answers CORS preflight only for those, never sends credentials, and refuses all others with 403. Other sandboxed pages also send `null`, so the token is the real check. Each share and IP address can save about 30 answers a minute (`ANSWER_LIMIT`).
 - Written answers drop invisible characters (zero-width spaces, soft hyphens and other default-ignorable characters) the same way zm does, and refuse direction overrides and control characters. A later save replaces the earlier one (its `revision` goes up) until the owner marks it recorded; then the page shows it as received and saves are refused with 409.
 - Revoking or expiry ends answering (404). Answers already given stay readable to the owner until the bucket's 31-day rule removes them, so the owner can record them after revoking. They are stored under `answers/` in the private bucket and never logged.
+
+## Comments on pages
+
+A page share can also take comments from its one recipient: free text (at most 4,000 bytes) and an optional voice memo, each tagged with an anchor the page names, such as `rule:Rotations#7` or `general` (a letter or digit, then up to 79 letters, digits, spaces or `:#._/()-`). The page builds the controls; the server only stores what they send.
+
+Create the share with `comments: {workItem, project, contact}`: the zm work item the comments belong on (`zm-abc1` or `bd:zm-abc1`), an optional zm project slug, and the contact's name as it should appear in zm (one plain line, at most 80 characters). The binding is kept in the private share record and copied onto each comment; it is never in the link preview.
+
+Comments use the answer model exactly: the same answer token (`#answer=TOKEN`, sent as `Authorization: Bearer`; the viewer passes it when a page takes questions or comments), only the `null` origin or this server's own, CORS without credentials, 401 for a wrong token, 404 once the share is revoked or expired, and a rate limit of about 10 comments a minute per share and address (`COMMENT_LIMIT`; reading back has its own 10). A share takes at most 200 comments. A voice memo is WebM, MP4/AAC, Ogg, AAC or MP3 checked against its file signature, at most 3 MiB; the page stops recording at 2 minutes and the relay transcribes only the first 2 minutes. Comments are stored under `comments/` and `comment-voice/` in the private bucket, never logged, and removed by the same 31-day rule. They cannot be changed once sent.
+
+Browsers refuse the microphone to a sandboxed page, so the viewer records for it. The page posts `{type: "share:record", anchor, label}` to `parent`; the viewer shows its own panel, which the page cannot draw over or press: Start recording, then a timer with Stop (it stops itself at 2 minutes), then Use this recording or Discard. Only after Use does it post `{type: "share:recorded", anchor, blob, contentType, durationMs}` back; otherwise `share:record-cancelled` or `share:record-failed` with a `reason`. When the page loads, the viewer posts `{type: "share:voice", available}` so the page can hide its voice button where recording is not possible. Only the document the viewer first loaded may ask: if the frame navigates (a link in the page), the viewer refuses further requests. Requests are taken one at a time, with a short pause after each panel closes. The page then sends the blob as `voice` with its comment. Microphone permission is asked for this server's origin.
+
+```sh
+node scripts/questions.mjs share-page page.html --spec questions.json \
+  --work-item zm-abc1 --project zm --contact "Their name" --days 1 --title "Schedule" --description "..."
+node scripts/questions.mjs comments                # comments waiting (JSON), --share ID for one link
+node scripts/questions.mjs relay                   # answers, then comments; --dry-run first, --share ID
+```
+
+`share-page` shares a page you built yourself; `--spec` binds the questions in a questions spec (the page must post them to the answers route) and `--work-item` with `--contact` turns on comments. `relay` handles answers as above, then each pending comment: a voice memo is fetched, checked against its SHA-256, cut to 2 minutes and transcribed with the recorder's Workers AI Whisper transcriber (`vendor/ux-walk`, `CLOUDFLARE_API_TOKEN` or the `ux-walk-cloudflare` keychain item; without either it uses your Wrangler login's token). It then runs `zm work comment [--project P] -- ITEM BODY` with the body
+
+```
+FROM <contact> (page comment, anchor <anchor>): <text, or (voice memo only)>
+Voice memo, 0:42 (Whisper transcript): <transcript>
+[page comment SHARE_ID/COMMENT_ID]
+```
+
+and marks the comment recorded. It is safe to run again: recorded comments are not listed, and a comment whose marker already ends a comment on the work item (a run that stopped before marking) is only marked. A failed transcription or zm call leaves the comment pending. Run one relay at a time: two at once can both post the same comment. `--dry-run` prints each zm command in full, comment text included, so keep its output private. Transcription uses the recorder's Cloudflare account unless `CLOUDFLARE_ACCOUNT_ID` names yours; ffmpeg reads each memo only as its declared format, from the one file.
 
 ## Feedback from your web apps
 

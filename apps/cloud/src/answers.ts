@@ -88,7 +88,7 @@ export function parseQuestions(value: unknown): Question[] {
 const objectKey = (shareId: string, askId: string) =>
 	`answers/${shareId}/${askId}.json`;
 
-function allowedOrigin(request: Request): string | undefined {
+export function allowedOrigin(request: Request): string | undefined {
 	const origin = request.headers.get("Origin");
 	// A page share is served with CSP sandbox, so its own requests carry the
 	// opaque origin "null"; the bearer answer token is what authorizes them.
@@ -96,7 +96,7 @@ function allowedOrigin(request: Request): string | undefined {
 		return origin;
 }
 
-function withCors(result: Response, origin: string): Response {
+export function withCors(result: Response, origin: string): Response {
 	const cors = new Response(result.body, result);
 	cors.headers.set("Access-Control-Allow-Origin", origin);
 	cors.headers.set("Vary", "Origin");
@@ -112,17 +112,18 @@ function wellFormed(text: string): boolean {
 	}
 }
 
-function cleanText(value: unknown): string | undefined {
+export function cleanText(
+	value: unknown,
+	limit = TEXT_LIMIT,
+	label = "written answer",
+): string | undefined {
 	if (value === undefined || value === null) return;
 	if (typeof value !== "string")
-		throw new HttpError(400, "The written answer must be text.");
-	if (encoder.encode(value).length > TEXT_LIMIT)
-		throw new HttpError(
-			413,
-			`The written answer is limited to ${TEXT_LIMIT} bytes.`,
-		);
+		throw new HttpError(400, `The ${label} must be text.`);
+	if (encoder.encode(value).length > limit)
+		throw new HttpError(413, `The ${label} is limited to ${limit} bytes.`);
 	if (/[\u202a-\u202e\u2066-\u2069]/.test(value))
-		throw new HttpError(400, "The written answer has control characters.");
+		throw new HttpError(400, `The ${label} has control characters.`);
 	// zm cleans answer text this way before storing it; doing it here keeps the
 	// relay's comparison with what zm holds exact.
 	const text = value
@@ -141,7 +142,7 @@ function cleanText(value: unknown): string | undefined {
 			);
 		})
 	)
-		throw new HttpError(400, "The written answer has control characters.");
+		throw new HttpError(400, `The ${label} has control characters.`);
 	return text || undefined;
 }
 

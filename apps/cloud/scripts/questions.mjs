@@ -4,6 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { relayComments } from "./comments-relay.mjs";
 import { binding, render } from "./questions-page.mjs";
 import { relay, specFromAsks, zmCli } from "./relay.mjs";
 
@@ -11,7 +12,12 @@ const USAGE = `Usage: questions.mjs <command> [options]
   share <spec.json> [--days 1-30] [--title text]   build the page and share it; prints the link
   ask-page <ask id>... [--title text] [--intro text] [--html-file f] [--days 1-30] [--out spec.json]
       build the page from open zm asks held for a contact and share it (--out: write the spec only)
-  relay [--share ID] [--dry-run]   record each pending answer in zm as the contact's, then mark it recorded
+  share-page <page.html> [--spec questions.json] [--work-item ID --contact name [--project slug]]
+      [--days 1-30] [--title text] [--description text] [--card preview.png]
+      share a page you built; questions bind its zm asks, a work item takes its comments
+  relay [--share ID] [--dry-run]   record each pending answer in zm as the contact's, then each
+      pending comment on its work item (voice transcribed), marking each recorded
+  comments [--share ID] [--state pending|recorded|all]   comments waiting to be relayed (JSON)
   pending [--share ID] [--state pending|recorded|all]   answers waiting to be recorded (JSON)
   recorded <share id> <ask id> <revision>   mark one answer recorded
   revoke <share id>   end the link (answers already given stay readable to the owner)
@@ -86,6 +92,7 @@ export function client(origin) {
 				...init.headers,
 			},
 		});
+		if (init.raw && response.ok) return response.arrayBuffer();
 		const body = response.status === 204 ? {} : await response.json();
 		if (!response.ok) {
 			const error = new Error(
@@ -99,19 +106,39 @@ export function client(origin) {
 	};
 }
 
-export async function sharePage(api, origin, spec, { days = 1, title } = {}) {
-	const html = new TextEncoder().encode(render(spec));
+export function sharePage(api, origin, spec, { days = 1, title } = {}) {
+	return shareHtml(api, origin, new TextEncoder().encode(render(spec)), {
+		days,
+		title: title ?? "Questions",
+		questions: binding(spec),
+	});
+}
+
+export async function shareHtml(
+	api,
+	origin,
+	html,
+	{ days = 1, title = "Page", description, questions, comments, card } = {},
+) {
 	const created = await api("/api/v1/shares", {
 		method: "POST",
 		body: JSON.stringify({
-			title: title ?? "Questions",
+			title,
 			contentType: "text/html",
 			size: html.length,
 			expiresInDays: Number(days),
-			questions: binding(spec),
+			...(description ? { description } : {}),
+			...(questions?.length ? { questions } : {}),
+			...(comments ? { comments } : {}),
 		}),
 	});
 	try {
+		if (card)
+			await api(`/api/v1/shares/${created.id}/card`, {
+				method: "PUT",
+				body: card,
+				headers: { "Content-Type": "image/png" },
+			});
 		const part = await api(`/api/v1/shares/${created.id}/parts/1`, {
 			method: "PUT",
 			body: html,
@@ -183,14 +210,46 @@ async function main() {
 			`id: ${shared.id}\nexpires: ${shared.expiresAt}\nlink: ${shared.link}`,
 		);
 	} else if (command === "relay" && positional.length === 0) {
-		const summary = await relay(api, zmCli(), {
-			share: named.share,
-			dryRun: !!named["dry-run"],
+		const zm = zmCli();
+		const scope = { share: named.share, dryRun: !!named["dry-run"] };
+		const answers = await relay(api, zm, scope);
+		const comments = await relayComments(api, zm, scope);
+		console.log(
+			`answers: recorded ${answers.recorded}, skipped ${answers.skipped}, failed ${answers.failed}${answers.more ? "; more are waiting, run it again" : ""}`,
+		);
+		console.log(
+			`comments: recorded ${comments.recorded}, failed ${comments.failed}${comments.more ? "; more are waiting, run it again" : ""}`,
+		);
+		if (answers.failed || comments.failed) process.exitCode = 1;
+	} else if (command === "share-page" && positional.length === 1) {
+		const spec = named.spec && JSON.parse(readFileSync(named.spec, "utf8"));
+		if (!!named["work-item"] !== !!named.contact)
+			throw new Error("--work-item and --contact go together.");
+		const shared = await shareHtml(api, origin, readFileSync(positional[0]), {
+			days: named.days ?? 1,
+			title: named.title,
+			description: named.description,
+			card: named.card && readFileSync(named.card),
+			...(spec ? { questions: binding(spec) } : {}),
+			...(named["work-item"]
+				? {
+						comments: {
+							workItem: named["work-item"],
+							contact: named.contact,
+							...(named.project ? { project: named.project } : {}),
+						},
+					}
+				: {}),
 		});
 		console.log(
-			`recorded ${summary.recorded}, skipped ${summary.skipped}, failed ${summary.failed}${summary.more ? "; more are waiting, run it again" : ""}`,
+			`id: ${shared.id}\nexpires: ${shared.expiresAt}\nlink: ${shared.link}`,
 		);
-		if (summary.failed) process.exitCode = 1;
+	} else if (command === "comments" && positional.length === 0) {
+		const query = new URLSearchParams({ state: named.state ?? "pending" });
+		if (named.share) query.set("share", named.share);
+		console.log(
+			JSON.stringify(await api(`/api/v1/comments?${query}`), null, 2),
+		);
 	} else if (command === "share" && positional.length === 1) {
 		const spec = JSON.parse(readFileSync(positional[0], "utf8"));
 		const shared = await sharePage(api, origin, spec, named);
