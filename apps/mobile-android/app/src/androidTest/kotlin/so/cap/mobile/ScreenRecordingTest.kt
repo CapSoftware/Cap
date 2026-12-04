@@ -99,19 +99,15 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun changingModesDuringTheScreenCountdownDoesNotStartScreenRecording() {
+    fun theScreenCountdownHidesCaptureModeChoices() {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitServiceCountdown()
-        compose.onNode(hasText("Camera")).performClick()
 
-        val started = runBlocking {
-            withTimeoutOrNull(4_000) {
-                ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
-            }
-        }
-
-        assertNull(started)
+        compose.onNode(hasText("Camera")).assertDoesNotExist()
+        compose.onNode(hasText("Screen")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+        awaitCountdownCancel()
     }
 
     @Test
