@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +39,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -428,10 +426,7 @@ internal fun <T> PanelTextChoices(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .heightIn(min = 48.dp),
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -519,7 +514,11 @@ internal fun PanelTickSlider(
                         ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
                     stateDescription = format(value)
                     setProgress { target ->
-                        currentOnAdjust(target.toDouble().coerceIn(range.start.toDouble(), range.endInclusive.toDouble()))
+                        currentOnAdjust(
+                            target
+                                .toDouble()
+                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                        )
                         currentOnFinished()
                         true
                     }
@@ -584,7 +583,6 @@ private fun PanelTickStrip(fraction: Float, modifier: Modifier = Modifier) {
         )
     }
 }
-
 
 private enum class FrameOption(@StringRes val label: Int) {
     None(R.string.frame_none),
@@ -733,7 +731,8 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
     val analysis = model.analysis
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ZoomSummary(project.zoomSegments.size)
-        if (analysis is StudioEditorModel.ZoomAnalysis.Running) ZoomAnalysisRow(analysis.progress, model::stopSuggesting)
+        if (analysis is StudioEditorModel.ZoomAnalysis.Running)
+            ZoomAnalysisRow(analysis.progress, model::stopSuggesting)
         if (project.zoomSegments.isEmpty()) {
             Text(
                 text =
@@ -781,9 +780,7 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
             )
         }
         Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .heightIn(min = 52.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 52.dp),
             horizontalArrangement = Arrangement.spacedBy(26.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -800,7 +797,11 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                 tag = "studio-zoom-undo",
             )
             PanelTextButton(
-                text = stringResource(R.string.zoom_add_at, so.cap.kit.CapFormat.timestamp(model.outputTime)),
+                text =
+                    stringResource(
+                        R.string.zoom_add_at,
+                        so.cap.kit.CapFormat.timestamp(model.outputTime),
+                    ),
                 onClick = model::addZoom,
                 tag = "studio-zoom-add",
             )
@@ -837,9 +838,7 @@ private fun ZoomAnalysisRow(progress: Float, onStop: () -> Unit) {
             )
             PanelTextButton(stringResource(R.string.zoom_stop), onStop, tag = "studio-zoom-stop")
         }
-        Box(
-            Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp).background(hairline)
-        ) {
+        Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp).background(hairline)) {
             Box(
                 Modifier.fillMaxWidth(progress.coerceIn(0f, 1f))
                     .height(2.dp)
