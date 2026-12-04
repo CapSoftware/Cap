@@ -7,18 +7,21 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.AspectRatio
 import so.cap.kit.CameraPosition
 import so.cap.kit.CameraXPosition
 import so.cap.kit.CameraYPosition
+import so.cap.kit.EditRange
 import so.cap.kit.LumaFrame
 import so.cap.kit.ReframeOverride
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.kit.TrimEdge
 import so.cap.kit.ZoomSegment
 import so.cap.kit.reframed
 import so.cap.mobile.app.ModelClock
@@ -276,6 +279,74 @@ class StudioEditorModelTest {
 
         assertEquals(topLeft, reframing.project.camera.position)
         assertTrue(reframing.project.reframes.isEmpty())
+    }
+
+    @Test
+    fun clipsAreNotTrimmableUntilOneIsSelected() {
+        val model = model()
+
+        assertNull(model.tool)
+        assertNull(model.selectedClip)
+        assertNull(model.activeClip)
+
+        model.select(0)
+
+        assertEquals(0, model.selectedClip)
+        assertEquals(0, model.activeClip)
+    }
+
+    @Test
+    fun aTrimGestureBecomesOneUndoStep() {
+        val model = model()
+        model.select(0)
+
+        model.beginTrim()
+        model.trim(0, TrimEdge.START, 4.0)
+        model.trim(0, TrimEdge.START, 5.0)
+        model.endTrim(0, TrimEdge.START)
+
+        assertEquals(listOf(EditRange(5.0, 20.0)), model.timeline.clips)
+        assertTrue(model.canUndo)
+        model.undo()
+        assertEquals(listOf(EditRange(0.0, 20.0)), model.timeline.clips)
+    }
+
+    @Test
+    fun splittingKeepsTheClipAtThePlayheadSelected() {
+        val model = model()
+        model.seek(10.0)
+        model.select(0)
+
+        model.split()
+
+        assertEquals(listOf(EditRange(0.0, 10.0), EditRange(10.0, 20.0)), model.timeline.clips)
+        assertEquals(1, model.selectedClip)
+        assertEquals(1, model.activeClip)
+    }
+
+    @Test
+    fun deletingTheSelectedClipReturnsToTheRoot() {
+        val model = model()
+        model.seek(10.0)
+        model.select(0)
+        model.split()
+
+        model.deleteSelected()
+
+        assertEquals(listOf(EditRange(0.0, 10.0)), model.timeline.clips)
+        assertNull(model.selectedClip)
+        assertNull(model.activeClip)
+    }
+
+    @Test
+    fun panelsCloseBackToTheRootToolRow() {
+        val model = model()
+
+        model.choose(StudioEditorModel.Tool.BACKGROUND)
+        assertEquals(StudioEditorModel.Tool.BACKGROUND, model.tool)
+        model.closePanel()
+
+        assertNull(model.tool)
     }
 
     private companion object {
