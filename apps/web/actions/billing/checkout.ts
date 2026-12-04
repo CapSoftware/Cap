@@ -32,6 +32,10 @@ import {
 	referralDiscountMetadata,
 	referralDiscountParams,
 } from "@/lib/checkout/referral";
+import {
+	CHECKOUT_SOURCE_METADATA_KEY,
+	parseCheckoutSource,
+} from "@/lib/checkout/source";
 import { checkoutStripe } from "@/lib/checkout/stripe";
 import { formatUsEin } from "@/lib/checkout/us-ein";
 import { MAX_CHECKOUT_QUANTITY } from "@/lib/checkout-quantity";
@@ -85,6 +89,7 @@ export async function createProCheckout(input: {
 	plan: string;
 	seats: number;
 	onboarding: boolean;
+	source?: string | null;
 }): Promise<CreateCheckoutResult> {
 	if (!customCheckoutEnabled()) return { ok: false, reason: "unavailable" };
 
@@ -93,6 +98,7 @@ export async function createProCheckout(input: {
 		: "monthly";
 	const seats = parseCheckoutSeats(input.seats);
 	const onboarding = input.onboarding === true;
+	const source = parseCheckoutSource(input.source);
 	const environment = checkoutEnvironment();
 	const requestHeaders = await headers();
 	const referralClickId = (await cookies()).get(DUB_CLICK_ID_COOKIE)?.value;
@@ -170,6 +176,7 @@ export async function createProCheckout(input: {
 						checkoutUi: "elements",
 						isOnBoarding: onboarding ? "true" : "false",
 						...(user ? { dubCustomerId: user.id } : { guestCheckout: "true" }),
+						...(source ? { [CHECKOUT_SOURCE_METADATA_KEY]: source } : {}),
 						...referralDiscountMetadata(discount),
 					},
 				}),
@@ -192,6 +199,7 @@ export async function createProCheckout(input: {
 				checkout_ui: "elements",
 				currency,
 				session_id: session.id,
+				...(source ? { checkout_source: source } : {}),
 			},
 		);
 

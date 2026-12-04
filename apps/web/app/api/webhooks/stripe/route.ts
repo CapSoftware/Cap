@@ -36,6 +36,7 @@ import {
 	syncCustomerUsEin,
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
+import { CHECKOUT_SOURCE_METADATA_KEY } from "@/lib/checkout/source";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -57,6 +58,7 @@ import {
 const relevantEvents = new Set([
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
+	"checkout.session.expired",
 	"customer.subscription.created",
 	"customer.subscription.updated",
 	"customer.subscription.deleted",
@@ -500,6 +502,19 @@ export const POST = async (req: Request) => {
 
 	if (relevantEvents.has(event.type)) {
 		try {
+			if (event.type === "checkout.session.expired") {
+				const session = event.data.object as Stripe.Checkout.Session;
+				const { recoverExpiredCheckout } = await import(
+					"@/lib/checkout/recovery"
+				);
+				const outcome = await recoverExpiredCheckout(session);
+				console.log("Checkout recovery:", {
+					sessionId: session.id,
+					sent: outcome.sent,
+					reason: outcome.sent ? undefined : outcome.reason,
+				});
+				return NextResponse.json({ received: true });
+			}
 			if (
 				event.type === "payment_intent.succeeded" ||
 				event.type === "payment_intent.payment_failed"
@@ -832,6 +847,8 @@ export const POST = async (req: Request) => {
 					// Joins guest funnels: guest_checkout_started fires on a throwaway
 					// guest-<session id> profile, so this is the only shared key.
 					session_id: session.id,
+					checkout_source:
+						session.metadata?.[CHECKOUT_SOURCE_METADATA_KEY] || undefined,
 				});
 			}
 

@@ -33,6 +33,7 @@ export type CheckoutViewProps = {
 	seats: number;
 	onboarding: boolean;
 	promo?: string | null;
+	source?: string | null;
 	priceIds: Record<CheckoutPlan, string>;
 };
 
@@ -47,7 +48,7 @@ export function CheckoutView({
 	session: initial,
 	...props
 }: CheckoutViewProps) {
-	const { plan, seats, onboarding } = props;
+	const { plan, seats, onboarding, source } = props;
 	// A retry replaces the session the page streamed in; a new page render
 	// (different plan or seats in the URL) brings a fresh one and wins.
 	const [retry, setRetry] = useState<{
@@ -61,7 +62,7 @@ export function CheckoutView({
 	const onRetry = () =>
 		setRetry({
 			replaces: initial,
-			session: createProCheckout({ plan, seats, onboarding }).catch(
+			session: createProCheckout({ plan, seats, onboarding, source }).catch(
 				unavailable,
 			),
 			attempt: (current?.attempt ?? 0) + 1,
