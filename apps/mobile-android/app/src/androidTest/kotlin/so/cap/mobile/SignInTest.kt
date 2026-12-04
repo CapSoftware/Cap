@@ -25,6 +25,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -160,6 +161,18 @@ class SignInTest {
         tab("Caps").assertIsSelected()
         assertEquals(richie, app.services.vault.credentials)
         assertEquals(richie, credentialStore(app, app.services.environment).load())
+    }
+
+    @Test
+    fun systemBackFromEmailReturnsToTheSignInChoices() {
+        launch()
+        compose.onNode(hasText("Continue with email")).scrollToAndClick()
+        compose.onNode(hasText("What's your email?")).assertIsDisplayed()
+
+        Espresso.pressBack()
+
+        compose.onNode(hasText("Stop recording. The link is already copied.")).assertIsDisplayed()
+        compose.onNode(hasText("Continue with email")).assertIsDisplayed()
     }
 
     @Test
