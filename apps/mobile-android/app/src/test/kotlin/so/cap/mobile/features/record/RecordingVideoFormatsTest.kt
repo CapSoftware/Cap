@@ -12,7 +12,7 @@ class RecordingVideoFormatsTest {
                 quality = 1440,
                 framesPerSecond = 60,
                 landscape = false,
-                supported = { _, _, _ -> true },
+                capFrameRate = { _, _, fps -> fps },
             )
 
         assertEquals(RecordingJob.Format(1440, 2560, 60), format)
@@ -25,7 +25,7 @@ class RecordingVideoFormatsTest {
                 quality = 1080,
                 framesPerSecond = 60,
                 landscape = true,
-                supported = { _, _, fps -> fps < 60 },
+                capFrameRate = { _, _, fps -> fps.takeIf { it < 60 } },
             )
 
         assertEquals(RecordingJob.Format(1920, 1080, 30), format)
@@ -38,10 +38,23 @@ class RecordingVideoFormatsTest {
                 quality = 1440,
                 framesPerSecond = 60,
                 landscape = false,
-                supported = { width, _, _ -> width <= 1080 },
+                capFrameRate = { width, _, fps -> fps.takeIf { width <= 1080 } },
             )
 
         assertEquals(RecordingJob.Format(1080, 1920, 60), format)
+    }
+
+    @Test
+    fun aLimitedEncoderCapsTheFrameRateHonestly() {
+        val format =
+            RecordingVideoFormats.camera(
+                quality = 1080,
+                framesPerSecond = 60,
+                landscape = false,
+                capFrameRate = { _, _, fps -> if (fps == 60) 45 else fps },
+            )
+
+        assertEquals(RecordingJob.Format(1080, 1920, 45), format)
     }
 
     @Test
@@ -52,7 +65,7 @@ class RecordingVideoFormatsTest {
                 displayHeight = 2400,
                 quality = 1440,
                 framesPerSecond = 60,
-                supported = { _, _, _ -> true },
+                capFrameRate = { _, _, fps -> fps },
             )
 
         assertEquals(RecordingJob.Format(1080, 2400, 60), format)
@@ -66,7 +79,7 @@ class RecordingVideoFormatsTest {
                 displayHeight = 3200,
                 quality = 720,
                 framesPerSecond = 30,
-                supported = { _, _, _ -> true },
+                capFrameRate = { _, _, fps -> fps },
             )
 
         assertEquals(RecordingJob.Format(576, 1280, 30), format)
