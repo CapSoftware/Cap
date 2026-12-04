@@ -592,8 +592,6 @@ pub fn migrate_settings() {
 mod tests {
     use super::*;
 
-    /// A frame rendered from a video is sRGB already: the sRGB option leaves
-    /// it alone, and capture details written before the flag read as not sRGB.
     #[test]
     fn srgb_pixels_are_not_converted_again() {
         let srgb = CaptureInfo {

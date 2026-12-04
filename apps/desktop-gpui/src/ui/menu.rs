@@ -33,7 +33,6 @@ pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App)
 pub struct MenuItem {
     pub label: SharedString,
     pub checked: bool,
-    /// A shortcut shown at the row's trailing edge.
     pub keys: Option<SharedString>,
 }
 

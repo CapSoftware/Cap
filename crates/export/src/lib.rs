@@ -92,8 +92,8 @@ impl ExporterBuilder {
         self
     }
 
-    /// Leaves the editor's playback audio loaded, for a render that never
-    /// reads audio, such as a single still frame.
+    /// Building an exporter otherwise drops the editor's playback audio, which
+    /// the next playback then decodes again.
     pub fn keep_playback_audio(mut self) -> Self {
         self.keep_playback_audio = true;
         self

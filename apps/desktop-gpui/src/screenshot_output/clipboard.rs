@@ -73,8 +73,6 @@ pub fn write_file_and_image(path: &Path, png: &[u8], cx: &gpui::App) -> Result<(
     }
 }
 
-/// An image alone, as PNG and TIFF, for pixels that have no file of their
-/// own, such as a frame rendered from a video.
 #[cfg(target_os = "macos")]
 pub fn write_png_and_tiff(png: &[u8]) -> Result<(), String> {
     mac::write_png_and_tiff(png)
