@@ -295,6 +295,9 @@ class CameraCapture(
                 .map { it.lower to it.upper }
         val stabilisation =
             characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+        val frameRate =
+            VideoEncoderCapabilities.bestFrameRate(targetWidth, targetHeight, targetFrameRate)
+                ?: targetFrameRate
         return Camera(
             id,
             if (front) Facing.FRONT else Facing.BACK,
@@ -306,7 +309,7 @@ class CameraCapture(
                 characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
                     CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
             ),
-            CameraChoice.frameRate(rates, targetFrameRate),
+            CameraChoice.frameRate(rates, frameRate),
             stabilisation?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true,
         )
     }

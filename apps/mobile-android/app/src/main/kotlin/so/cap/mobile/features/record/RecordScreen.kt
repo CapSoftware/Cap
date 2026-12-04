@@ -92,7 +92,7 @@ import kotlinx.coroutines.withContext
 import so.cap.kit.OverlayPermissionFlow
 import so.cap.kit.OverlayStep
 import so.cap.media.CameraCapture.Facing
-import so.cap.media.VideoFormatProbe
+import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.RecordingCoordinator
@@ -224,7 +224,7 @@ fun RecordScreen(
                 folderId,
                 scope,
                 defaults = defaults,
-                supportsVideoFormat = VideoFormatProbe::supports,
+                capVideoFrameRate = VideoEncoderCapabilities::capFrameRate,
             )
         }
     val recorder = remember {
