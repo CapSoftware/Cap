@@ -18,6 +18,9 @@ class StudioExportModel(private val editor: StudioEditorModel) {
     var quality by mutableStateOf(ExportQuality.FULL_HD)
         private set
 
+    var motionBlur by mutableStateOf(true)
+        private set
+
     var stage by mutableStateOf(Stage.CHOOSING)
         private set
 
@@ -32,6 +35,9 @@ class StudioExportModel(private val editor: StudioEditorModel) {
     val outputOpen: Boolean
         get() = isOpen && stage != Stage.CHOOSING
 
+    val offersMotionBlur: Boolean
+        get() = editor.project.zoomSegments.isNotEmpty()
+
     fun open() {
         editor.pause()
         editor.closePanel()
@@ -44,6 +50,10 @@ class StudioExportModel(private val editor: StudioEditorModel) {
 
     fun choose(next: ExportQuality) {
         quality = next
+    }
+
+    fun blur(on: Boolean) {
+        motionBlur = on
     }
 
     fun start(begin: () -> StudioExportHandle) {
