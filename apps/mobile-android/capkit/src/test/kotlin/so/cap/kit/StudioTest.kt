@@ -160,4 +160,15 @@ class StudioTest {
         assertEquals(16, Studio.COLORS.size)
         assertEquals(0xFF4785FF.toInt(), Rgb(0x47, 0x85, 0xFF).argb)
     }
+
+    @Test
+    fun aNoneBackgroundRoundTrips() {
+        val transparent =
+            project.copy(background = project.background.copy(source = BackgroundSource.None))
+        val encoded = CapJson.json.encodeToJsonElement(StudioProject.serializer(), transparent)
+
+        val decoded = CapJson.json.decodeFromJsonElement(StudioProject.serializer(), encoded)
+
+        assertEquals(BackgroundSource.None, decoded.background.source)
+    }
 }
