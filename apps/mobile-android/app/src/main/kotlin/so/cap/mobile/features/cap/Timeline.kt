@@ -2,6 +2,7 @@ package so.cap.mobile.features.cap
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -28,6 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.kit.Chapter
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
@@ -125,44 +130,79 @@ fun PlayerTimeline(
             contentAlignment = Alignment.CenterStart,
         ) {
             val width = maxWidth
-            Box(
-                Modifier.fillMaxWidth()
-                    .height(trackHeight)
-                    .background(
-                        if (light) Color.White.copy(alpha = 0.3f)
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                        CircleShape,
-                    )
-            )
-            Box(
-                Modifier.width(maxOf(5.dp, width * progress))
-                    .height(trackHeight)
-                    .background(accent, CircleShape)
-            )
-            val gap =
-                if (light) Color.Black.copy(alpha = 0.5f) else MaterialTheme.colorScheme.background
-            for (position in chapterGaps(chapters, duration)) {
+            if (light) {
                 Box(
-                    Modifier.offset(x = width * position.toFloat() - 1.dp)
-                        .width(2.dp)
+                    Modifier.fillMaxWidth()
                         .height(trackHeight)
-                        .background(gap)
+                        .background(Color.White.copy(alpha = 0.3f), CircleShape)
                 )
-            }
-            Box(
-                Modifier.offset {
-                        val x =
-                            (width * progress - thumb / 2).coerceIn(
-                                0.dp,
-                                (width - thumb).coerceAtLeast(0.dp),
-                            )
-                        IntOffset(x.roundToPx(), 0)
+                Box(
+                    Modifier.width(maxOf(5.dp, width * progress))
+                        .height(trackHeight)
+                        .background(accent, CircleShape)
+                )
+                for (position in chapterGaps(chapters, duration)) {
+                    Box(
+                        Modifier.offset(x = width * position.toFloat() - 1.dp)
+                            .width(2.dp)
+                            .height(trackHeight)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                    )
+                }
+                Box(
+                    Modifier.offset {
+                            val x =
+                                (width * progress - thumb / 2).coerceIn(
+                                    0.dp,
+                                    (width - thumb).coerceAtLeast(0.dp),
+                                )
+                            IntOffset(x.roundToPx(), 0)
+                        }
+                        .size(thumb)
+                        .shadow(3.dp, CircleShape)
+                        .background(Color.White, CircleShape)
+                        .border(2.dp, accent, CircleShape)
+                )
+            } else {
+                val inactive = CapTheme.colors.dialKnurl
+                val active = MaterialTheme.colorScheme.onSurface
+                val chapterGap = MaterialTheme.colorScheme.background
+                Canvas(
+                    Modifier.fillMaxWidth().height(36.dp).semantics { hideFromAccessibility() }
+                ) {
+                    val spacing = 7.dp.toPx()
+                    val tickWidth = 1.dp.toPx()
+                    val tickHeight = 12.dp.toPx()
+                    val baseline = size.height
+                    val progressX = size.width * progress
+                    var x = 0f
+                    while (x <= size.width) {
+                        drawLine(
+                            color = if (x <= progressX) active else inactive,
+                            start = Offset(x, baseline - tickHeight),
+                            end = Offset(x, baseline),
+                            strokeWidth = tickWidth,
+                        )
+                        x += spacing
                     }
-                    .size(thumb)
-                    .shadow(3.dp, CircleShape)
-                    .background(Color.White, CircleShape)
-                    .border(2.dp, accent, CircleShape)
-            )
+                    for (position in chapterGaps(chapters, duration)) {
+                        val gapX = size.width * position.toFloat()
+                        drawRect(
+                            color = chapterGap,
+                            topLeft = Offset(gapX - 1.dp.toPx(), baseline - tickHeight),
+                            size = Size(2.dp.toPx(), tickHeight),
+                        )
+                    }
+                    val indexWidth = 2.dp.toPx()
+                    val centre = progressX.coerceIn(indexWidth / 2, size.width - indexWidth / 2)
+                    drawRoundRect(
+                        color = active,
+                        topLeft = Offset(centre - indexWidth / 2, baseline - 22.dp.toPx()),
+                        size = Size(indexWidth, 22.dp.toPx()),
+                        cornerRadius = CornerRadius(indexWidth / 2),
+                    )
+                }
+            }
             val scrub = player.scrubTime
             if (dragging && scrub != null) {
                 Column(
@@ -202,19 +242,20 @@ fun PlayerTimeline(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().semantics { hideFromAccessibility() }) {
-            val color =
-                if (light) Color.White.copy(alpha = 0.85f)
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            val labelStyle = CapType.caption2.copy(fontWeight = FontWeight.Medium).monospacedDigit()
-            Text(CapFormat.timestamp(time), color = color, style = labelStyle)
-            Spacer(Modifier.weight(1f))
-            player.duration?.let {
-                Text(
-                    "-" + CapFormat.timestamp((it - time).coerceAtLeast(0.0)),
-                    color = color,
-                    style = labelStyle,
-                )
+        if (light) {
+            Row(Modifier.fillMaxWidth().semantics { hideFromAccessibility() }) {
+                val color = Color.White.copy(alpha = 0.85f)
+                val labelStyle =
+                    CapType.caption2.copy(fontWeight = FontWeight.Medium).monospacedDigit()
+                Text(CapFormat.timestamp(time), color = color, style = labelStyle)
+                Spacer(Modifier.weight(1f))
+                player.duration?.let {
+                    Text(
+                        "-" + CapFormat.timestamp((it - time).coerceAtLeast(0.0)),
+                        color = color,
+                        style = labelStyle,
+                    )
+                }
             }
         }
     }
