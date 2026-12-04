@@ -32,6 +32,14 @@ sealed interface LibraryScope {
         get() = (this as? Space)?.id
 }
 
+enum class LibrarySort {
+    NEWEST,
+    OLDEST,
+    MOST_VIEWED,
+    LONGEST,
+    NAME,
+}
+
 data class LibraryKey(
     val organizationId: String,
     val scope: LibraryScope,
@@ -70,6 +78,9 @@ class LibraryModel(
     var folders: List<Folder> by mutableStateOf(emptyList())
         private set
 
+    var folderInsertionStamp: Int by mutableIntStateOf(0)
+        private set
+
     var status: Status by mutableStateOf(Status.Idle)
         private set
 
@@ -83,6 +94,12 @@ class LibraryModel(
         private set
 
     var loadMoreError: CapApiError? by mutableStateOf(null)
+        private set
+
+    var sort: LibrarySort by mutableStateOf(LibrarySort.NEWEST)
+        private set
+
+    var showingOfflineCache: Boolean by mutableStateOf(false)
         private set
 
     private val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
@@ -100,6 +117,36 @@ class LibraryModel(
 
     val isEmpty: Boolean
         get() = caps.isEmpty() && folders.isEmpty()
+
+    val availableSorts: List<LibrarySort>
+        get() = if (hasMore) listOf(LibrarySort.NEWEST) else LibrarySort.entries
+
+    fun selectSort(next: LibrarySort): Boolean {
+        if (next !in availableSorts) return false
+        sort = next
+        caps = sortedCaps(caps)
+        return true
+    }
+
+    private fun sortedCaps(list: List<CapSummary>): List<CapSummary> =
+        when (sort) {
+            LibrarySort.NEWEST -> list.sortedWith(compareByDescending<CapSummary> { it.createdAt })
+            LibrarySort.OLDEST -> list.sortedWith(compareBy<CapSummary> { it.createdAt })
+            LibrarySort.MOST_VIEWED ->
+                list.sortedWith(
+                    compareByDescending<CapSummary> { it.viewCount }
+                        .thenByDescending { it.createdAt }
+                )
+            LibrarySort.LONGEST ->
+                list.sortedWith(
+                    compareByDescending<CapSummary> { it.durationSeconds ?: -1.0 }
+                        .thenByDescending { it.createdAt }
+                )
+            LibrarySort.NAME ->
+                list.sortedWith(
+                    compareBy<CapSummary> { it.title.lowercase() }.thenByDescending { it.createdAt }
+                )
+        }
 
     fun loadIfNeeded(): Job {
         paused = false
@@ -136,6 +183,7 @@ class LibraryModel(
             if (current != generation) return true
             refreshOwed = false
             apply(first, asked)
+            showingOfflineCache = false
             status = Status.Loaded
             lastRefresh = timeSource.markNow()
             loadMoreError = null
@@ -146,6 +194,8 @@ class LibraryModel(
             return true
         } catch (failure: CapApiException) {
             if (current != generation) return true
+            showingOfflineCache =
+                failure.error == CapApiError.Offline && snapshot != null && caps.isNotEmpty()
             if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
             return false
         }
@@ -177,7 +227,7 @@ class LibraryModel(
                     if (current != generation) return@launch
                     val known = caps.mapTo(mutableSetOf()) { it.id }
                     val added = edits.shown(next.caps.filter { it.id !in known }, asked)
-                    caps = caps + added
+                    caps = sortedCaps(caps + added)
                     hasMore = next.hasMore && next.page > page
                     page = next.page
                     total = next.total
@@ -192,7 +242,7 @@ class LibraryModel(
     }
 
     private fun apply(first: CapsPage, asked: Int) {
-        caps = edits.shown(first.caps, asked)
+        caps = sortedCaps(edits.shown(first.caps, asked))
         if (key.folderId == null) {
             added = added.filter { it.first == generation }
             val listed = first.folders.mapTo(mutableSetOf()) { it.id }
@@ -218,10 +268,11 @@ class LibraryModel(
         if (folders.any { it.id == folder.id }) return
         added = listOf(generation to folder) + added
         folders = listOf(folder) + folders
+        folderInsertionStamp += 1
     }
 
     internal fun update(id: String, change: (CapSummary) -> CapSummary) {
-        caps = caps.map { if (it.id == id) change(it) else it }
+        caps = sortedCaps(caps.map { if (it.id == id) change(it) else it })
     }
 
     internal fun remove(id: String) {
@@ -252,13 +303,16 @@ class LibraryModel(
                 return failure.error == CapApiError.Unauthorized
             }
         var finished = false
-        caps = caps.map { cap ->
-            val status = statuses[cap.id] ?: return@map cap
-            if (status.upload == null || status.upload?.phase == UploadPhase.COMPLETE) {
-                finished = true
-            }
-            cap.copy(upload = status.upload)
-        }
+        caps =
+            sortedCaps(
+                caps.map { cap ->
+                    val status = statuses[cap.id] ?: return@map cap
+                    if (status.upload == null || status.upload?.phase == UploadPhase.COMPLETE) {
+                        finished = true
+                    }
+                    cap.copy(upload = status.upload)
+                }
+            )
         if (finished) refreshOwed = true
         return refreshOwed && load()
     }
