@@ -200,3 +200,45 @@ export const buildShareVideoMetadata = ({
 		},
 	};
 };
+
+export const buildShareScreenshotMetadata = ({
+	videoId,
+	name,
+	webUrl,
+	thumbnailVersion,
+}: Pick<
+	ShareVideoMetadataInput,
+	"videoId" | "name" | "webUrl" | "thumbnailVersion"
+>): Metadata => {
+	const shareUrl = new URL(`/s/${videoId}`, webUrl).toString();
+	const ogImageUrl = buildVideoOgImageUrl({
+		videoId,
+		webUrl,
+		thumbnailVersion,
+	});
+	const title = `${name} | Cap Screenshot`;
+	const description = "View this screenshot on Cap";
+
+	return {
+		title,
+		description,
+		alternates: { canonical: shareUrl },
+		openGraph: {
+			type: "website",
+			url: shareUrl,
+			siteName: "Cap",
+			title,
+			description,
+			ttl: 300,
+			images: [
+				{ url: ogImageUrl, width: 1200, height: 630, type: "image/png" },
+			],
+		},
+		twitter: {
+			card: "summary_large_image",
+			title,
+			description,
+			images: [ogImageUrl],
+		},
+	};
+};
