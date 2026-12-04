@@ -546,47 +546,64 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
         tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
         return;
     };
-    let source = share_source(&bundle, &png);
+    cx.spawn(async move |cx| {
+        let source = cx
+            .background_executor()
+            .spawn({
+                let bundle = bundle.clone();
+                async move { share_source(&bundle, &png) }
+            })
+            .await;
+        match share_link(source, bundle, cx).await {
+            Ok(link) => {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
+            }
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        }
+    })
+    .detach();
+}
+
+/// The link for `source`: the saved one when it still shows the image,
+/// otherwise sign-in or the upgrade page when needed, then the upload.
+async fn share_link(
+    source: ShareSource,
+    bundle: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<String, String> {
     if let Some(link) = source.link {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-        return;
+        return Ok(link);
     }
     let auth = crate::store::auth_snapshot();
-    if !auth.signed_in() {
-        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-        });
-        return;
-    }
-    if !auth.is_upgraded() {
-        cx.open_url(crate::auth::PRICING_URL);
-        return;
-    }
-    cx.spawn(async move |cx| {
-        let shared = crate::recordings_overlay::share_screenshot(
+    let outcome = if !auth.signed_in() {
+        crate::recordings_overlay::ShareOutcome::SignIn
+    } else if !auth.is_upgraded() {
+        crate::recordings_overlay::ShareOutcome::Upgrade
+    } else {
+        crate::recordings_overlay::share_screenshot(
             source.image,
             bundle,
             source.video_id,
             source.content_hash,
             cx,
         )
-        .await;
-        match shared {
-            Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
-                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
-            }
-            Ok(crate::recordings_overlay::ShareOutcome::SignIn) => cx.update(|cx| {
+        .await?
+    };
+    match outcome {
+        crate::recordings_overlay::ShareOutcome::Link(link) => Ok(link),
+        crate::recordings_overlay::ShareOutcome::SignIn => {
+            cx.update(|cx| {
                 crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
                     sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
                 });
-            }),
-            Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
-                cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
-            }
-            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+            });
+            Err(tr::editor::export::sign_in_required().to_string())
         }
-    })
-    .detach();
+        crate::recordings_overlay::ShareOutcome::Upgrade => {
+            cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            Err(tr::editor::export::upgrade_message().to_string())
+        }
+    }
 }
 
 /// The three Quick Access Overlay shortcut slots, for the shortcut list to
@@ -2869,8 +2886,6 @@ impl Stack {
     /// after-capture upload that runs next to an after-capture Copy may
     /// leave the clipboard alone (the Clipboard setting).
     fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
-        // Before any sign-in or upgrade message, which would replace the
-        // card's pending timers.
         if !self.can_start(id) {
             return;
         }
@@ -2881,79 +2896,35 @@ impl Stack {
             return;
         };
         let bundle = card.bundle.clone();
-        let source = share_source(&bundle, card.content());
+        let shown = card.content().to_path_buf();
         let then = if self.prefs.close_after_upload {
             Then::Close
         } else {
             Then::Stay
         };
-        if let Some(link) = source.link.clone() {
-            if !self.begin(id, Job::Upload, cx) {
-                return;
-            }
-            if copy_link {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-            }
-            self.finish(id, Job::Upload, Ok(()), then, cx);
-            return;
-        }
-        let auth = crate::store::auth_snapshot();
-        if !auth.signed_in() {
-            self.set_state(
-                id,
-                CardState::Failed(Job::Upload, tr::screenshot_card::sign_in_to_upload().to_string()),
-                Then::Stay,
-                cx,
-            );
-            crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-            });
-            return;
-        }
-        if !auth.is_upgraded() {
-            cx.open_url(crate::auth::PRICING_URL);
-            self.set_state(
-                id,
-                CardState::Failed(Job::Upload, tr::editor::export::upgrade_message().to_string()),
-                Then::Stay,
-                cx,
-            );
-            return;
-        }
         if !self.begin(id, Job::Upload, cx) {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let result = crate::recordings_overlay::share_screenshot(
-                source.image,
-                bundle,
-                source.video_id,
-                source.content_hash,
-                cx,
-            )
-            .await;
-            let result = match result {
-                Ok(crate::recordings_overlay::ShareOutcome::Link(link)) => {
+            // Which image goes up and whether a saved link still shows it
+            // reads and hashes the edit, so it runs off the main thread.
+            let source = cx
+                .background_executor()
+                .spawn({
+                    let bundle = bundle.clone();
+                    async move { share_source(&bundle, &shown) }
+                })
+                .await;
+            let (result, then) = match share_link(source, bundle, cx).await {
+                Ok(link) => {
                     if copy_link {
                         cx.update(|cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link))
                         });
                     }
-                    Ok(())
+                    (Ok(()), then)
                 }
-                Ok(crate::recordings_overlay::ShareOutcome::SignIn) => {
-                    cx.update(|cx| {
-                        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                            sign_in.start(crate::sign_in::SignInOrigin::Settings, cx)
-                        });
-                    });
-                    Err(tr::editor::export::sign_in_required().to_string())
-                }
-                Ok(crate::recordings_overlay::ShareOutcome::Upgrade) => {
-                    cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
-                    Err(tr::editor::export::upgrade_message().to_string())
-                }
-                Err(error) => Err(error),
+                Err(error) => (Err(error), Then::Stay),
             };
             this.update(cx, |stack, cx| stack.finish(id, Job::Upload, result, then, cx))
                 .ok();
