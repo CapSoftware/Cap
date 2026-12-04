@@ -2053,19 +2053,6 @@ impl PinView {
             self.sync_transitions(cx);
             cx.notify();
         }
-        // AppKit can skip the bar's enter event when the pointer comes from
-        // the click-through pin (a jump across the gap while the bar fades),
-        // so this poll also decides whether the pointer is on the bar.
-        if self.bar_visible {
-            let (x, y, width, height) = self.bar_frame(window, cx);
-            let on_bar = pointer.0 >= x
-                && pointer.1 >= y
-                && pointer.0 < x + width
-                && pointer.1 < y + height;
-            if on_bar != self.bar_hovered {
-                self.bar_crossed(on_bar, window, cx);
-            }
-        }
         // The pin itself has no buttons: its bar, outside it, turns
         // Click-through off again.
         self.apply_click_through(true, window, cx);
