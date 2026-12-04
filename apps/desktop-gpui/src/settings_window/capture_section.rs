@@ -138,11 +138,10 @@ impl SettingsWindow {
             crosshair.into_any_element(),
         )];
         if capture::MAGNIFIER_SUPPORTED {
-            // The stored choice, live whatever the crosshair: the magnifier
-            // only shows with the crosshair on, which the help line says.
+            // The magnifier shows on its own setting, crosshair lines or not.
             crosshair_rows.push(self.setting_row(
                 tr::capture_overlay::settings::magnifier_label(),
-                Some(tr::capture_overlay::settings::magnifier_description()),
+                None,
                 self.toggle(
                     "screenshot-show-magnifier",
                     tr::capture_overlay::settings::magnifier_label(),

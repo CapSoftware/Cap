@@ -21,7 +21,7 @@ fn nothing_saved_means_freeze_on_everything_else_off_and_a_five_second_timer() {
     assert!(!settings.show_cursor);
     assert!(!settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 5);
-    assert!(!settings.magnifier_enabled());
+    assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
     assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
     assert!(!settings.cursor_enabled());
 }
@@ -97,20 +97,47 @@ fn a_drag_onto_another_display_keeps_following_the_pointer_on_the_free_axis() {
 }
 
 #[test]
-fn the_magnifier_needs_the_crosshair() {
-    let settings = CaptureSettings {
-        magnifier: true,
-        crosshair: CrosshairMode::Disabled,
-        ..CaptureSettings::default()
-    };
-    assert!(!settings.magnifier_enabled());
-    for crosshair in [CrosshairMode::Always, CrosshairMode::HoldPlatformKey] {
-        let settings = CaptureSettings {
+fn the_magnifier_shows_with_or_without_crosshair_lines() {
+    for crosshair in [
+        CrosshairMode::Disabled,
+        CrosshairMode::Always,
+        CrosshairMode::HoldPlatformKey,
+    ] {
+        let on = CaptureSettings {
+            magnifier: true,
             crosshair,
-            ..settings
+            ..CaptureSettings::default()
         };
-        assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+        assert_eq!(on.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+        let off = CaptureSettings {
+            magnifier: false,
+            ..on
+        };
+        assert!(!off.magnifier_enabled());
     }
+}
+
+#[test]
+fn c_copies_the_colour_under_the_magnifier_as_hex() {
+    let plain = gpui::Modifiers::default();
+    assert_eq!(picker_key("c", &plain, false, false, false), PickerKey::CopyColor);
+    assert_eq!(picker_key("c", &plain, true, true, true), PickerKey::CopyColor);
+    let command = gpui::Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    assert_eq!(picker_key("c", &command, false, false, false), PickerKey::Pass);
+    // A 2 x 1 BGRA frame on a 2 x 1 pt display: #2C3561 then white.
+    let frame = image::RgbaImage::from_raw(2, 1, vec![0x61, 0x35, 0x2C, 255, 255, 255, 255, 255])
+        .unwrap();
+    let image = RenderImage::new(smallvec::smallvec![image::Frame::new(frame)]);
+    assert_eq!(pixel_hex(&image, (0.5, 0.5), (2., 1.)).as_deref(), Some("#2C3561"));
+    assert_eq!(pixel_hex(&image, (1.5, 0.5), (2., 1.)).as_deref(), Some("#FFFFFF"));
+    assert_eq!(pixel_hex(&image, (2.5, 0.5), (2., 1.)), None);
+    assert_eq!(
+        tr::capture_overlay::magnifier::hex_hint("#2C3561"),
+        "#2C3561 · C copies"
+    );
 }
 
 #[test]
@@ -759,10 +786,6 @@ fn capture_strings_read_as_written_in_english() {
     assert_eq!(tr::capture_overlay::crosshair::always(), "Always");
     assert_eq!(tr::capture_overlay::crosshair::disabled(), "Off");
     assert_eq!(tr::capture_overlay::settings::crosshair_label(), "Crosshair lines");
-    assert_eq!(
-        tr::capture_overlay::settings::magnifier_description(),
-        "To enable magnifier, you must enable crosshair mode first."
-    );
     assert_eq!(tr::capture_overlay::settings::timer_label(), "Timer length");
     assert_eq!(tr::capture_overlay::settings::timer_value(5), "5 seconds");
     assert_eq!(

@@ -4695,6 +4695,10 @@ idle = "Drag for an area · click a window"
 keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
 keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
 
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
+
 [capture_overlay.settings]
 capture_title = "Picker"
 crosshair_title = "Crosshair"
@@ -4707,4 +4711,3 @@ freeze_description = "Keeps menus and hover states still while you pick an area.
 coordinates_label = "Show position and size"
 crosshair_label = "Crosshair lines"
 magnifier_label = "Magnifier"
-magnifier_description = "To enable magnifier, you must enable crosshair mode first."

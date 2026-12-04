@@ -4693,6 +4693,10 @@ idle = "क्षेत्र के लिए खींचें · विं�
 keys_mac = "कॉपी के लिए ⌃ दबाए रखें · ⇧ बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
 keys = "कॉपी के लिए Ctrl दबाए रखें · Shift बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
 
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C से कॉपी करें"
+hex_copied = "{hex} कॉपी हुआ"
+
 [capture_overlay.settings]
 capture_title = "पिकर"
 crosshair_title = "क्रॉसहेयर"
@@ -4705,4 +4709,3 @@ freeze_description = "क्षेत्र चुनते समय मेन�
 coordinates_label = "स्थिति और आकार दिखाएँ"
 crosshair_label = "क्रॉसहेयर रेखाएँ"
 magnifier_label = "मैग्निफ़ायर"
-magnifier_description = "मैग्निफ़ायर चालू करने के लिए, आपको पहले क्रॉसहेयर मोड चालू करना होगा।"

@@ -4693,6 +4693,10 @@ idle = "Arrastra para un área · haz clic en una ventana"
 keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
 keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
 
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copia"
+hex_copied = "{hex} copiado"
+
 [capture_overlay.settings]
 capture_title = "Selector"
 crosshair_title = "Cruz"
@@ -4705,4 +4709,3 @@ freeze_description = "Mantiene quietos los menús y los estados al pasar el rat�
 coordinates_label = "Mostrar posición y tamaño"
 crosshair_label = "Líneas de cruz"
 magnifier_label = "Lupa"
-magnifier_description = "Para activar la lupa, primero debes activar el modo de cruz."

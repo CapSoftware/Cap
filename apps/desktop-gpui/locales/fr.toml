@@ -4693,6 +4693,10 @@ idle = "Faites glisser pour une zone · cliquez sur une fenêtre"
 keys_mac = "Maintenez ⌃ pour copier · ⇧ sans arrière-plan · les flèches décalent de 1 pt"
 keys = "Maintenez Ctrl pour copier · Maj sans arrière-plan · les flèches décalent de 1 pt"
 
+[capture_overlay.magnifier]
+hex_hint = "{hex} · C copie"
+hex_copied = "{hex} copié"
+
 [capture_overlay.settings]
 capture_title = "Sélecteur"
 crosshair_title = "Réticule"
@@ -4705,4 +4709,3 @@ freeze_description = "Garde les menus et les survols immobiles pendant que vous 
 coordinates_label = "Afficher la position et la taille"
 crosshair_label = "Lignes du réticule"
 magnifier_label = "Loupe"
-magnifier_description = "Pour activer la loupe, vous devez d’abord activer le mode réticule."

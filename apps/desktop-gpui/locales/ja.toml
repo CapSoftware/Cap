@@ -4693,6 +4693,10 @@ idle = "ドラッグで範囲 · クリックでウインドウ"
 keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
 keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"
 
+[capture_overlay.magnifier]
+hex_hint = "{hex} · Cでコピー"
+hex_copied = "{hex}をコピーしました"
+
 [capture_overlay.settings]
 capture_title = "ピッカー"
 crosshair_title = "十字線"
@@ -4705,4 +4709,3 @@ freeze_description = "範囲を選ぶ間、メニューやホバー状態をそ�
 coordinates_label = "位置とサイズを表示"
 crosshair_label = "十字線"
 magnifier_label = "拡大鏡"
-magnifier_description = "拡大鏡を有効にするには、先に十字線モードを有効にする必要があります。"

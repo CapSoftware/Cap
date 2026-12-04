@@ -1530,6 +1530,9 @@ enum AreaDrag {
 }
 
 /// One display's overlay.
+/// How long the magnifier's colour readout says it was copied.
+const COLOR_COPIED_SHOWN: Duration = Duration::from_millis(1200);
+
 pub struct OverlayWindow {
     theme: Theme,
     select: Entity<TargetSelect>,
@@ -1560,6 +1563,8 @@ pub struct OverlayWindow {
     area_windows_requested: bool,
     /// The key hint strip, for the first few Area captures.
     key_hints: bool,
+    /// The colour C last copied from the magnifier, and when.
+    color_copied: Option<(String, Instant)>,
     area_hover: Option<AreaZone>,
     /// The camera still has to follow the area: after a drag step (so it
     /// moves once a frame) or a restored area.
@@ -1788,6 +1793,7 @@ impl OverlayWindow {
             area_snap: area_snap_rects(controls_work_area, &[], logical),
             area_windows_requested: false,
             key_hints: crate::capture_overlay::key_hints_due(),
+            color_copied: None,
             area_hover: None,
             area_camera_pending: locked_area.is_some(),
             recording_area: false,
@@ -5122,6 +5128,19 @@ impl OverlayWindow {
                     });
                     return true;
                 }
+                crate::capture_overlay::PickerKey::CopyColor => {
+                    if let Some(hex) = self.color_under_magnifier(cx) {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(hex.clone()));
+                        self.color_copied = Some((hex, Instant::now()));
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(COLOR_COPIED_SHOWN).await;
+                            this.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                        .detach();
+                        repaint(window, cx);
+                        return true;
+                    }
+                }
                 crate::capture_overlay::PickerKey::MovePointer(dx, dy)
                     if crate::capture_overlay::move_pointer_by((dx, dy)) =>
                 {
@@ -6202,6 +6221,16 @@ impl OverlayWindow {
         cx.notify();
     }
 
+    /// The colour under the pointer while the magnifier shows it.
+    fn color_under_magnifier(&self, cx: &App) -> Option<String> {
+        if !self.capture_settings.magnifier_enabled() {
+            return None;
+        }
+        let pointer = self.pointer?;
+        let image = self.frozen_frame(cx).or_else(|| self.backdrop.image())?;
+        crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
+    }
+
     /// The frontmost window under `point` on this display, from the list
     /// taken as the picker opened, or taken now if that has not landed.
     fn window_under(
@@ -6327,14 +6356,34 @@ impl OverlayWindow {
             ),
             _ => pointer,
         };
-        let loupe = (crosshair && settings.magnifier_enabled())
+        let source = settings
+            .magnifier_enabled()
             .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
-            .flatten()
-            .and_then(|image| {
-                crate::capture_overlay::loupe(pointer, display, &image, label.clone())
-            });
+            .flatten();
+        let loupe = source.as_ref().and_then(|image| {
+            crate::capture_overlay::loupe(pointer, display, image, label.clone())
+        });
         match loupe {
-            Some(loupe) => aids.push(loupe.into_any_element()),
+            Some(loupe) => {
+                aids.push(loupe.into_any_element());
+                if let Some(hex) = source
+                    .as_ref()
+                    .and_then(|image| crate::capture_overlay::pixel_hex(image, pointer, display))
+                {
+                    let copied = self.color_copied.as_ref().is_some_and(|(copied, at)| {
+                        *copied == hex && at.elapsed() < COLOR_COPIED_SHOWN
+                    });
+                    let text = if copied {
+                        tr::capture_overlay::magnifier::hex_copied(&hex)
+                    } else {
+                        tr::capture_overlay::magnifier::hex_hint(&hex)
+                    };
+                    aids.push(
+                        crate::capture_overlay::loupe_hex(pointer, display, text.to_string())
+                            .into_any_element(),
+                    );
+                }
+            }
             None => {
                 if let Some(label) = label {
                     aids.push(

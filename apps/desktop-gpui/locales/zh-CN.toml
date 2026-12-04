@@ -4693,6 +4693,10 @@ idle = "拖动选择区域 · 点击选择窗口"
 keys_mac = "按住 ⌃ 复制 · ⇧ 不加背景 · 方向键微移 1 pt"
 keys = "按住 Ctrl 复制 · Shift 不加背景 · 方向键微移 1 pt"
 
+[capture_overlay.magnifier]
+hex_hint = "{hex} · 按 C 复制"
+hex_copied = "已复制 {hex}"
+
 [capture_overlay.settings]
 capture_title = "选择器"
 crosshair_title = "十字线"
@@ -4705,4 +4709,3 @@ freeze_description = "在你选择区域时，让菜单和悬停状态保持不�
 coordinates_label = "显示位置和大小"
 crosshair_label = "十字线"
 magnifier_label = "放大镜"
-magnifier_description = "要启用放大镜，必须先启用十字线模式。"
