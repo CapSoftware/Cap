@@ -468,6 +468,19 @@ describe("share MP4 player caption toggle", () => {
 		}
 	});
 
+	it("does not report captions shown when captions are disabled", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		const onCaptionsShown = vi.fn();
+		const { props } = playerProps({ disableCaptions: true, onCaptionsShown });
+		const player = await hydratePlayer(props);
+		try {
+			expect(onCaptionsShown).not.toHaveBeenCalled();
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
+
 	it("reports captions shown immediately when they start on", async () => {
 		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
 		const onCaptionsShown = vi.fn();

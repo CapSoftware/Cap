@@ -190,8 +190,8 @@ export function HLSVideoPlayer({
 	const [controlsVisible, setControlsVisible] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	useEffect(() => {
-		if (toggleCaptions) onCaptionsShown?.();
-	}, [toggleCaptions, onCaptionsShown]);
+		if (toggleCaptions && !disableCaptions) onCaptionsShown?.();
+	}, [toggleCaptions, disableCaptions, onCaptionsShown]);
 	const [showPlayButton, setShowPlayButton] = useState(false);
 	const [videoLoaded, setVideoLoaded] = useState(false);
 	const [hlsInitFailed, setHlsInitFailed] = useState(false);

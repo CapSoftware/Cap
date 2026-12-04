@@ -231,8 +231,8 @@ export function CapVideoPlayer({
 	const [mainControlsVisible, setMainControlsVisible] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	useEffect(() => {
-		if (toggleCaptions) onCaptionsShown?.();
-	}, [toggleCaptions, onCaptionsShown]);
+		if (toggleCaptions && !disableCaptions) onCaptionsShown?.();
+	}, [toggleCaptions, disableCaptions, onCaptionsShown]);
 	const [showPlayButton, setShowPlayButton] = useState(false);
 	const [videoLoaded, setVideoLoaded] = useState(false);
 	const [hasPlayedOnce, setHasPlayedOnce] = useState(false);
