@@ -710,6 +710,33 @@ mod tests {
         assert_eq!(bundle_pixels(bundle).await.unwrap(), edited);
     }
 
+    /// A capture turned on the canvas and then pixelated: the Done image,
+    /// which carries both, wins over re-applying the turn to the original.
+    #[tokio::test]
+    async fn a_rotated_redacted_capture_exports_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(&bundle)
+        .unwrap();
+        let edited = RgbaImage::from_pixel(20, 40, image::Rgba([90, 90, 90, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle.clone()).await.unwrap(), edited);
+
+        std::fs::remove_file(crate::screenshot_canvas::output::edited_path(&bundle)).unwrap();
+        let turned = bundle_pixels(bundle).await.unwrap();
+        assert_eq!(turned.dimensions(), (20, 40));
+        assert_ne!(turned, edited);
+    }
+
     #[test]
     fn srgb_pixels_are_not_converted_again() {
         let srgb = CaptureInfo {
