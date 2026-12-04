@@ -5,7 +5,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,19 +12,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
+import java.io.File
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
@@ -59,9 +56,6 @@ import so.cap.mobile.features.screenshot.textSize
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioBatch
-import so.cap.mobile.features.studio.StudioEditorModel
-import so.cap.mobile.features.studio.StudioExportContent
-import so.cap.mobile.features.studio.StudioExportModel
 
 @Composable
 fun RecordModeSample(initial: CaptureMode) {
@@ -297,38 +291,30 @@ fun StudioExportSample(
     format: ExportFormat = ExportFormat.ORIGINAL,
     progress: ExportProgress? = null,
 ) {
-    val scope = rememberCoroutineScope()
-    val exports =
-        remember(format, progress) {
-            StudioExportModel(StudioEditorModel(sampleStudioProject(), scope) {}) { true }
-                .apply {
-                    choose(format)
-                    if (progress != null) {
-                        start { StudioBatch(emptyList()) }
-                        progressed(progress.index, progress.fraction)
-                    }
-                }
-        }
-    CapTheme(darkTheme = true) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            StudioEditorSample(StudioEditorModel.Tool.BACKGROUND) {
-                if (format != ExportFormat.ALL) it.showReframe(format.aspects.single())
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            exports.choose(format)
+            if (progress != null) {
+                exports.start { StudioBatch(emptyList()) }
+                exports.progressed(progress.index, progress.fraction)
             }
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
-                StudioExportContent(
-                    exports = exports,
-                    duration = "0:42",
-                    onUpload = {},
-                    onShare = {},
-                    onSave = {},
-                    modifier =
-                        Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                            .background(Color(0xFF1C1C1E))
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(top = 16.dp, bottom = 16.dp),
-                )
-            }
-        }
-    }
+        },
+        prepare = { model ->
+            if (format != ExportFormat.ALL) model.showReframe(format.aspects.single())
+        },
+    )
+}
+
+@Composable
+fun StudioDoneSample() {
+    StudioEditorSample(
+        null,
+        prepareExport = { exports ->
+            exports.open()
+            exports.start { StudioBatch(emptyList()) }
+            exports.finished(listOf(File("walkthrough.mp4")))
+        },
+    )
 }
