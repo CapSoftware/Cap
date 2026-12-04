@@ -260,6 +260,18 @@ class SettingsTest {
     }
 
     @Test
+    fun theCameraDefaultIsScopedToScreenAndStudioRecordings() {
+        launch()
+        tab("Settings").performClick()
+        row("Quality").scrollToAndClick()
+
+        compose
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun recordingDefaultsCanBeChangedAndStayAfterARelaunch() {
         launch()
         tab("Settings").performClick()
@@ -268,7 +280,9 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).performClick()
         compose.onNode(hasText("30") and isSelectable()).performClick()
         compose.onNode(hasText("10") and isSelectable()).performClick()
-        compose.onNode(hasContentDescription("Start with the camera on")).performClick()
+        compose
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
+            .performClick()
         compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
         await {
             kotlinx.coroutines.runBlocking {
@@ -291,7 +305,9 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
-        compose.onNode(hasContentDescription("Start with the camera on")).assertIsOff()
+        compose
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
+            .assertIsOff()
         compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
     }
 

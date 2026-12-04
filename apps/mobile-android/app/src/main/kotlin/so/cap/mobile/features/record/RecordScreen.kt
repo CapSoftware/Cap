@@ -93,10 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,12 +142,7 @@ fun RecordScreen(
             value = settings.recordingDefaults()
         }
     val defaults = loadedDefaults ?: return
-    val countdownJob = remember { SupervisorJob() }
-    val countdown =
-        remember(countdownJob) {
-            RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
-        }
-    DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
+    val countdown = remember(scope) { RecordingCountdown(scope) }
     var captureMode by rememberSaveable { mutableStateOf(CaptureMode.INSTANT) }
     var modeRestored by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(capture) {
@@ -164,6 +156,7 @@ fun RecordScreen(
             }
     }
     val chooseMode: (CaptureMode) -> Unit = { mode ->
+        countdown.cancel()
         captureMode = mode
         capture.setMode(mode.name)
     }
@@ -174,14 +167,16 @@ fun RecordScreen(
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
                 countdown.start(defaults.countdownSeconds) {
-                    StudioRecordingService.start(
-                        context,
-                        granted,
-                        studioCamera,
-                        studioMicrophone,
-                        quality = defaults.quality,
-                        framesPerSecond = defaults.framesPerSecond,
-                    )
+                    if (captureMode == CaptureMode.STUDIO && studio == StudioRecordingState.Idle) {
+                        StudioRecordingService.start(
+                            context,
+                            granted,
+                            studioCamera,
+                            studioMicrophone,
+                            quality = defaults.quality,
+                            framesPerSecond = defaults.framesPerSecond,
+                        )
+                    }
                 }
             }
         }
@@ -210,13 +205,19 @@ fun RecordScreen(
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
                 countdown.start(defaults.countdownSeconds) {
-                    ScreenRecordingService.start(
-                        context,
-                        granted,
-                        model.screenMicrophone,
-                        quality = defaults.quality,
-                        framesPerSecond = defaults.framesPerSecond,
-                    )
+                    if (
+                        captureMode == CaptureMode.INSTANT &&
+                            model.mode == RecordMode.SCREEN &&
+                            model.screen == ScreenRecordingState.Idle
+                    ) {
+                        ScreenRecordingService.start(
+                            context,
+                            granted,
+                            model.screenMicrophone,
+                            quality = defaults.quality,
+                            framesPerSecond = defaults.framesPerSecond,
+                        )
+                    }
                 }
             }
         }
@@ -263,7 +264,10 @@ fun RecordScreen(
             )
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        countdown.cancel()
+        model.pause()
+    }
     LaunchedEffect(model) {
         snapshotFlow { captureMode }
             .drop(1)
@@ -599,7 +603,14 @@ private fun Controls(
         }
         val screenIdle = model.screen == ScreenRecordingState.Idle
         if (instant && !model.isRecording && !finishing && screenIdle) {
-            ModePicker(model.mode, model::choose, Modifier.padding(bottom = 20.dp))
+            ModePicker(
+                model.mode,
+                { mode ->
+                    countdown.cancel()
+                    model.choose(mode)
+                },
+                Modifier.padding(bottom = 20.dp),
+            )
         }
         if (instant && model.mode == RecordMode.SCREEN && screenIdle) {
             MicrophoneChip(
