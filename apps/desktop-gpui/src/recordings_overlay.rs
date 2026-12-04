@@ -308,30 +308,19 @@ fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
         else {
             return;
         };
-        if kind == MediaKind::Screenshot
-            || overlay
-                .entry(id)
-                .is_some_and(|entry| entry.details.is_some())
+        // A recording's length decides the plan check, so it is read here
+        // (one media header) and the share starts at once, with no idle
+        // moment in which the card limit could drop the card.
+        if kind == MediaKind::Recording
+            && let Some(entry) = overlay.entry_mut(id)
+            && entry.details.is_none()
         {
-            overlay.share(id, cx);
-            return;
+            entry.details = Some(Details {
+                duration_secs: recording_duration_secs(&path),
+                size_bytes: 0,
+            });
         }
-        // A recording's length decides the plan check, so share once it is
-        // read rather than exporting first.
-        let task = cx
-            .background_executor()
-            .spawn(async move { load_details(&path) });
-        cx.spawn(async move |this, cx| {
-            let details = task.await;
-            this.update(cx, |overlay, cx| {
-                if let Some(entry) = overlay.entry_mut(id) {
-                    entry.details = Some(details);
-                    overlay.share(id, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        overlay.share(id, cx);
     });
 }
 
@@ -1387,7 +1376,14 @@ async fn share_screenshot(
 }
 
 fn load_details(project: &Path) -> Details {
-    let duration_secs = RecordingMeta::load_for_project(project)
+    Details {
+        duration_secs: recording_duration_secs(project),
+        size_bytes: directory_size(project),
+    }
+}
+
+fn recording_duration_secs(project: &Path) -> Option<f64> {
+    RecordingMeta::load_for_project(project)
         .ok()
         .and_then(|meta| {
             let displays: Vec<PathBuf> = match meta.studio_meta()? {
@@ -1409,11 +1405,7 @@ fn load_details(project: &Path) -> Details {
                 }
             }
             (total > 0.).then_some(total)
-        });
-    Details {
-        duration_secs,
-        size_bytes: directory_size(project),
-    }
+        })
 }
 
 fn directory_size(path: &Path) -> u64 {
