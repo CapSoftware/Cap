@@ -562,7 +562,10 @@ pub fn entry_mark(step: &'static str, cx: &mut App) {
 /// List the window picker's windows as soon as it is asked for, alongside
 /// the freeze, so its first frame can carry the tint.
 pub fn prefetch_window_stacks(mode: TargetType, recording_mode: Mode, cx: &mut App) {
-    if !cfg!(target_os = "macos") || mode != TargetType::Window || recording_mode != Mode::Screenshot
+    // The Area picker takes the window under a click too.
+    if !cfg!(target_os = "macos")
+        || !matches!(mode, TargetType::Window | TargetType::Area)
+        || recording_mode != Mode::Screenshot
     {
         return;
     }
@@ -1405,6 +1408,17 @@ pub fn window_tint() -> Hsla {
         b: 252. / 255.,
         a: 0.46,
     })
+}
+
+/// How far the pointer may move between press and release, in points on
+/// either axis, and still be a click: the same rule as Quick Capture's
+/// (`all_in_one::CLICK_SLOP`), so both pickers tell a click from a drag
+/// alike.
+pub const CLICK_SLOP: f32 = 4.;
+
+/// Whether a press at `anchor` released at `point` is a click, not a drag.
+pub fn is_click(anchor: (f32, f32), point: (f32, f32)) -> bool {
+    (point.0 - anchor.0).abs() <= CLICK_SLOP && (point.1 - anchor.1).abs() <= CLICK_SLOP
 }
 
 /// The frontmost window in `stack` under `point` (overlay points), with

@@ -4686,6 +4686,9 @@ hold_super = "Bei gedrückter Super-Taste"
 hint_title = "Timer"
 hint_body = "Nach der Auswahl wartet Cap einige Sekunden, bevor es aufnimmt."
 
+[capture_overlay.picker]
+idle = "Ziehen für einen Bereich · Fenster anklicken"
+
 [capture_overlay.hints]
 keys_mac = "⌃ halten zum Kopieren · ⇧ ohne Hintergrund · Pfeiltasten verschieben um 1 pt"
 keys = "Strg halten zum Kopieren · Umschalt ohne Hintergrund · Pfeiltasten verschieben um 1 pt"

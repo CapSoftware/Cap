@@ -4688,6 +4688,9 @@ hold_super = "While holding Super"
 hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
 
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
 [capture_overlay.hints]
 keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
 keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"

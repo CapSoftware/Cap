@@ -723,6 +723,19 @@ fn the_cursor_is_drawn_at_its_hotspot_at_capture_scale() {
 }
 
 #[test]
+fn a_few_points_of_jitter_is_a_click_and_more_is_a_drag() {
+    assert!(is_click((100., 100.), (100., 100.)));
+    assert!(is_click((100., 100.), (104., 96.)));
+    assert!(!is_click((100., 100.), (104.5, 100.)));
+    assert!(!is_click((100., 100.), (100., 90.)));
+    assert_eq!(CLICK_SLOP, 4.);
+    assert_eq!(
+        tr::capture_overlay::picker::idle(),
+        "Drag for an area · click a window"
+    );
+}
+
+#[test]
 fn the_key_hints_show_for_the_first_three_area_captures() {
     assert!(key_hints_due_after(0));
     assert!(key_hints_due_after(2));

@@ -4686,6 +4686,9 @@ hold_super = "Mientras mantienes Super"
 hint_title = "Temporizador"
 hint_body = "Selecciona y Cap espera unos segundos antes de capturar."
 
+[capture_overlay.picker]
+idle = "Arrastra para un área · haz clic en una ventana"
+
 [capture_overlay.hints]
 keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
 keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"

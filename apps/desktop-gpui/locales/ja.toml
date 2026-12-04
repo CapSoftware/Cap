@@ -4686,6 +4686,9 @@ hold_super = "Superを押している間"
 hint_title = "タイマー"
 hint_body = "選択すると、Capは数秒待ってからキャプチャします。"
 
+[capture_overlay.picker]
+idle = "ドラッグで範囲 · クリックでウインドウ"
+
 [capture_overlay.hints]
 keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
 keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"

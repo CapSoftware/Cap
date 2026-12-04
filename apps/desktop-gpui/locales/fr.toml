@@ -4686,6 +4686,9 @@ hold_super = "En maintenant Super"
 hint_title = "Minuteur"
 hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
 
+[capture_overlay.picker]
+idle = "Faites glisser pour une zone · cliquez sur une fenêtre"
+
 [capture_overlay.hints]
 keys_mac = "Maintenez ⌃ pour copier · ⇧ sans arrière-plan · les flèches décalent de 1 pt"
 keys = "Maintenez Ctrl pour copier · Maj sans arrière-plan · les flèches décalent de 1 pt"

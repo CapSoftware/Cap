@@ -4680,10 +4680,17 @@ impl OverlayWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const WIDTH: f32 = 600.;
+        // As wide as the display, so a longer label never squeezes the bar.
+        let width = WIDTH.max(self.display_size.0);
         let theme = self.theme;
         let locked = self.area_locked;
         let label = match crop.filter(|_| valid) {
             Some(crop) => format!("{} × {}", crop.width.round(), crop.height.round()),
+            // The screenshot picker takes a clicked window too (macOS, where
+            // the window list is).
+            None if cfg!(target_os = "macos") && self.screenshot_aids(cx) => {
+                tr::capture_overlay::picker::idle().to_string()
+            }
             None => tr::overlay::area::draw().to_string(),
         };
         let divider = || div().h(px(24.)).w(px(1.)).flex_shrink_0().bg(theme.gray_5);
@@ -4745,8 +4752,8 @@ impl OverlayWindow {
             .absolute()
             // `top-12` on macOS, centred by hand: gpui has no translate.
             .top(px(48.))
-            .left(px((self.display_size.0 - WIDTH) / 2.))
-            .w(px(WIDTH))
+            .left(px((self.display_size.0 - width) / 2.))
+            .w(px(width))
             .flex()
             .justify_center()
             .child(
@@ -4769,6 +4776,7 @@ impl OverlayWindow {
                             // Medium default, so it must be stated here now
                             // that the window root carries Medium.
                             .font_weight(FontWeight::NORMAL)
+                            .whitespace_nowrap()
                             .child(label),
                     )
                     .child(divider())
@@ -6128,9 +6136,28 @@ impl OverlayWindow {
             }
             _ => false,
         };
-        // In the screenshot picker a click, or a selection too small to
-        // take, closes the picker with nothing taken. A click draws nothing,
-        // so the size alone tells them apart, ⌥'s doubling included.
+        // In the screenshot picker a click takes the window under it.
+        let released = (f32::from(position.x), f32::from(position.y));
+        if let AreaDrag::Draw { anchor, .. } = drag
+            && self.screenshot_aids(cx)
+            && self.area_ratio.is_none()
+            && crate::capture_overlay::is_click(anchor, released)
+            && let Some(picked) = self.window_under(released, cx)
+        {
+            self.crop = None;
+            self.area_snapped = None;
+            self.axis_lock = None;
+            let id = picked.id.clone();
+            self.select
+                .update(cx, |select, cx| select.set_pinned(picked, cx));
+            let modifiers = self.pointer_modifiers;
+            self.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+            cx.notify();
+            return;
+        }
+        // In the screenshot picker a click on no window, or a selection too
+        // small to take, closes the picker with nothing taken. A click draws
+        // nothing, so the size alone tells them apart, ⌥'s doubling included.
         if let AreaDrag::Draw { anchor, .. } = drag
             && self.screenshot_aids(cx)
             && (!self.pointer_drew_enough(anchor, position)
@@ -6173,6 +6200,18 @@ impl OverlayWindow {
             self.capture_screenshot(target, modifiers, cx);
         }
         cx.notify();
+    }
+
+    /// The frontmost window under `point` on this display, from the list
+    /// taken as the picker opened, or taken now if that has not landed.
+    fn window_under(
+        &self,
+        point: (f32, f32),
+        cx: &App,
+    ) -> Option<crate::target_overlay::HoveredWindow> {
+        let stack = crate::capture_overlay::prefetched_window_stack(&self.display_id, cx)
+            .unwrap_or_else(|| crate::capture_overlay::window_stack(&self.display_id));
+        crate::capture_overlay::window_at(&stack, point, self.capture_scale).cloned()
     }
 
     /// Whether the pointer itself drew a selection big enough to take: a
