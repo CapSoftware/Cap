@@ -53,7 +53,7 @@ class RecordingCoordinatorTest {
 
     private fun coordinator(
         refusesRecordings: Boolean = false,
-        completes: Boolean = false,
+        completion: () -> Reply = { json("{}", status = 403) },
     ): RecordingCoordinator {
         val started = ApiServer { request ->
             when {
@@ -63,8 +63,7 @@ class RecordingCoordinatorTest {
                 request.path.endsWith("/segments/targets") ->
                     json("""{"uploads":{${targets(request.body)}}}""")
                 request.method == "PUT" -> Reply(200)
-                request.path.endsWith("/complete") ->
-                    if (completes) json("""{"success":true}""") else json("{}", status = 403)
+                request.path.endsWith("/complete") -> completion()
                 request.method == "DELETE" -> {
                     deleted.complete(request.path)
                     json("{}")
@@ -176,11 +175,10 @@ class RecordingCoordinatorTest {
 
     @Test
     fun aStoppedRecordingsUploadIsFedToTheUploadNotification() {
-        val coordinator = coordinator()
+        val heldCompletion = HeldReply(json("{}", status = 403))
+        val coordinator = coordinator(completion = { heldCompletion.answer() })
         val job = job()
         coordinator.recordings.begin(job)
-        coordinator.cameraRecordingStopped(job.id)
-        runBlocking { copied.await() }
         for (segment in
             listOf(
                 RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
@@ -191,6 +189,9 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        heldCompletion.release.complete(Unit)
 
         val updates = runBlocking {
             coordinator
@@ -246,7 +247,7 @@ class RecordingCoordinatorTest {
 
     @Test
     fun aScreenRecordingWhoseUploadFinishesBeforeItIsListedShowsAsReady() {
-        val coordinator = coordinator(completes = true)
+        val coordinator = coordinator(completion = { json("""{"success":true}""") })
         val job = job()
         coordinator.recordings.begin(job)
         for (segment in
