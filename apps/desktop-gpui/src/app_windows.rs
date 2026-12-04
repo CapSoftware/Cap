@@ -86,6 +86,43 @@ pub(crate) fn display_work_area(
     Some(available)
 }
 
+/// An area target's selection in the coordinates [`display_work_area`] uses,
+/// for placing a window next to it.
+pub(crate) fn area_selection_bounds(
+    target: &ScreenCaptureTarget,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    let ScreenCaptureTarget::Area { screen, bounds } = target else {
+        return None;
+    };
+    let display = scap_targets::Display::from_id(screen)?;
+    let origin = display_origin(&display, cx)?;
+    Some(Bounds {
+        origin: point(
+            origin.x + px(bounds.position().x() as f32),
+            origin.y + px(bounds.position().y() as f32),
+        ),
+        size: size(
+            px(bounds.size().width() as f32),
+            px(bounds.size().height() as f32),
+        ),
+    })
+}
+
+fn display_origin(display: &scap_targets::Display, cx: &App) -> Option<gpui::Point<Pixels>> {
+    #[cfg(target_os = "linux")]
+    if uses_wayland() {
+        return capture_display_bounds(display).map(|bounds| bounds.origin);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        capture_display_bounds(display).map(|bounds| bounds.origin)
+    }
+    #[cfg(not(target_os = "macos"))]
+    platform_display_for_capture(display, cx).map(|display| display.bounds().origin)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn uses_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()

@@ -4697,5 +4697,7 @@ without_line_breaks_effect = "किसी क्षेत्र का टे�
 without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
 
 [text_capture.toast]
+copied_link = "लिंक कॉपी किया गया"
+copied_words = { one = "{count} शब्द कॉपी किया गया", other = "{count} शब्द कॉपी किए गए" }
 failed = "वहाँ कोई टेक्स्ट नहीं मिला"
 initializing = "टेक्स्ट पहचान तैयार हो रही है। यह इंस्टॉल या macOS अपडेट के बाद होता है।"

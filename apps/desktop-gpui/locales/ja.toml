@@ -4697,5 +4697,7 @@ without_line_breaks_effect = "範囲内のテキストを段落ごとにつな�
 without_line_breaks_sentence = "範囲内のテキストを段落ごとにつなげてコピーします。"
 
 [text_capture.toast]
+copied_link = "リンクをコピーしました"
+copied_words = { other = "{count}語をコピーしました" }
 failed = "そこにテキストは見つかりませんでした"
 initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"

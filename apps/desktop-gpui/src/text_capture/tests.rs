@@ -554,6 +554,44 @@ fn vision_reads_rendered_text_from_an_image_file() {
 }
 
 #[test]
+fn words_are_counted_the_way_a_reader_counts_them() {
+    use super::format::word_count;
+    assert_eq!(word_count(""), 0);
+    assert_eq!(word_count("The quick brown fox."), 4);
+    assert_eq!(word_count("well-known  don't\n\n42 — https://cap.so"), 4);
+    assert_eq!(word_count("日本語のテキスト"), 8);
+    assert_eq!(word_count("中文 text"), 3);
+    assert_eq!(word_count("한국어 문장"), 2);
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(width), gpui::px(height)),
+    }
+}
+
+#[test]
+fn the_toast_sits_by_the_selection_and_stays_on_screen() {
+    use super::toast::place;
+    let screen = rect(0., 25., 1920., 1055.);
+    let pill = gpui::size(gpui::px(200.), gpui::px(40.));
+    let at = |selection| {
+        let point = place(selection, screen, pill);
+        (f32::from(point.x), f32::from(point.y))
+    };
+    // Centred under the selection.
+    assert_eq!(at(rect(500., 300., 400., 100.)), (600., 410.));
+    // No room below: above it.
+    assert_eq!(at(rect(500., 980., 400., 90.)), (600., 930.));
+    // Fills the screen: inside its bottom edge.
+    assert_eq!(at(rect(0., 25., 1920., 1055.)), (860., 1030.));
+    // Never past either side.
+    assert_eq!(at(rect(0., 300., 60., 40.)), (0., 350.));
+    assert_eq!(at(rect(1880., 300., 40., 40.)), (1720., 350.));
+}
+
+#[test]
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
@@ -564,6 +602,7 @@ fn english_strings_read_as_written() {
         (t::link::copy(), "Copy"),
         (t::link::never(), "Never open links"),
         (t::toast::failed(), "No text found there"),
+        (t::toast::copied_link(), "Copied a link"),
         (
             t::toast::initializing(),
             "Getting text recognition ready. This happens after an install or macOS update.",
@@ -618,6 +657,8 @@ fn english_strings_read_as_written() {
     ] {
         assert_eq!(actual, expected);
     }
+    assert_eq!(t::toast::copied_words(1), "Copied 1 word");
+    assert_eq!(t::toast::copied_words(42), "Copied 42 words");
 }
 
 #[cfg(target_os = "macos")]

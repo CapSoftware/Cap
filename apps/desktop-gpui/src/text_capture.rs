@@ -294,12 +294,28 @@ pub fn is_pending() -> bool {
     }
 }
 
+/// What a capture read, with the settings it was read under, so the result
+/// can be laid out again from the toast.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub recognized: Recognized,
+    pub keep_line_breaks: bool,
+    pub detect_links: bool,
+}
+
+impl Found {
+    pub fn clip(&self) -> Option<Clip> {
+        clip_for(&self.recognized, self.keep_line_breaks, self.detect_links)
+    }
+}
+
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    let anchor = toast::Anchor::for_target(&target, cx);
     // Before the one-time model compile for this macOS build has finished, the
     // first recognition waits for it (up to ~25 s), so say so.
     #[cfg(target_os = "macos")]
     if !is_warm() {
-        toast::show(toast::Kind::Initializing, cx);
+        toast::show(toast::Kind::Initializing, anchor, cx);
     }
     let settle = app_windows::prepare_for_screenshot_capture(cx);
     let settings = Settings::load();
@@ -321,57 +337,32 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
             let found = found?;
             #[cfg(target_os = "macos")]
             mark_warm();
-            Ok::<_, String>(clip_for(&found, keep_line_breaks, settings.detect_links))
+            Ok::<_, String>(Found {
+                recognized: found,
+                keep_line_breaks,
+                detect_links: settings.detect_links,
+            })
         })
         .await
         .map_err(|error| anyhow::anyhow!("text recognition stopped: {error}"))?
         .map_err(|error| anyhow::anyhow!(error))?;
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
-            found = found.is_some(),
+            found = found.clip().is_some(),
             "text recognised"
         );
         Ok(found)
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| finished(result, cx));
+        cx.update(|cx| finished(result, anchor, cx));
     })
     .detach();
 }
 
-fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
+fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
-    let mut offer_link = None;
-    // Nothing shows on screen for a success (the sound plays, the result lands
-    // on the clipboard) or for an area with no text (the clipboard is left as
-    // it was). Only a real failure gets the bubble.
-    let failed = match result {
-        Ok(Some(clip)) => match write_clip(&clip, cx) {
-            Ok(()) => {
-                sound::play();
-                if let Clip::CodeLink(link) = &clip {
-                    offer_link = Some(link.clone());
-                }
-                false
-            }
-            Err(error) => {
-                tracing::error!("copying the recognised text failed: {error}");
-                true
-            }
-        },
-        Ok(None) => {
-            tracing::info!("capture text found no text");
-            false
-        }
-        Err(error) => {
-            tracing::error!("capture text failed: {error:#}");
-            true
-        }
-    };
-    if failed {
-        toast::show(toast::Kind::Failed, cx);
-    }
+    let offer_link = deliver(result, anchor, cx);
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
@@ -385,6 +376,47 @@ fn finished(result: anyhow::Result<Option<Clip>>, cx: &mut App) {
     if let Some(link) = offer_link {
         offer_to_open(link, cx);
     }
+}
+
+/// What every recognition ends in: the result on the clipboard with the sound,
+/// and a bubble at the selection saying what was copied, or that nothing was
+/// found there. Returns a link from a code to offer to open.
+fn deliver(
+    result: anyhow::Result<Found>,
+    anchor: Option<toast::Anchor>,
+    cx: &mut App,
+) -> Option<String> {
+    let found = match result {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::error!("capture text failed: {error:#}");
+            toast::show(toast::Kind::NothingFound, anchor, cx);
+            return None;
+        }
+    };
+    let Some(clip) = found.clip() else {
+        tracing::info!("capture text found no text");
+        toast::show(toast::Kind::NothingFound, anchor, cx);
+        return None;
+    };
+    if let Err(error) = write_clip(&clip, cx) {
+        tracing::error!("copying the recognised text failed: {error}");
+        toast::show(toast::Kind::ClipboardFailed, anchor, cx);
+        return None;
+    }
+    sound::play();
+    match clip {
+        Clip::CodeLink(link) => return Some(link),
+        Clip::Link(_) => toast::show(toast::Kind::CopiedLink, anchor, cx),
+        Clip::Text(text) => toast::show(
+            toast::Kind::Copied {
+                words: format::word_count(&text),
+            },
+            anchor,
+            cx,
+        ),
+    }
+    None
 }
 
 pub fn never_open_links() -> bool {

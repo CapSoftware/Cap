@@ -4697,5 +4697,7 @@ without_line_breaks_effect = "copier le texte d'une zone en paragraphes continus
 without_line_breaks_sentence = "Copier le texte d'une zone en paragraphes continus."
 
 [text_capture.toast]
+copied_link = "Lien copié"
+copied_words = { one = "{count} mot copié", many = "{count} de mots copiés", other = "{count} mots copiés" }
 failed = "Aucun texte trouvé ici"
 initializing = "Préparation de la reconnaissance de texte. Cela arrive après une installation ou une mise à jour de macOS."

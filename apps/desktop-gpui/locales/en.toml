@@ -4699,5 +4699,7 @@ without_line_breaks_effect = "copy the text in an area as joined paragraphs"
 without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
 
 [text_capture.toast]
+copied_link = "Copied a link"
+copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
 failed = "No text found there"
 initializing = "Getting text recognition ready. This happens after an install or macOS update."
