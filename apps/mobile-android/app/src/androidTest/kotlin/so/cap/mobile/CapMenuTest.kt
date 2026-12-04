@@ -124,9 +124,24 @@ class CapMenuTest {
         seenToasts = (seenToasts until shownToasts.size).first { shownToasts[it] == message } + 1
     }
 
+    private fun shareSheetIsOpen(): Boolean =
+        compose.onAllNodes(hasText("Done")).fetchSemanticsNodes().isNotEmpty()
+
+    private fun labelled(text: String) = hasText(text)
+
+    private fun openShareSheet() {
+        compose.onNode(labelled("Share") and hasClickAction()).performClick()
+        compose.onNode(hasText("Done")).assertIsDisplayed()
+    }
+
     private fun choose(item: String) {
-        compose.onNode(hasContentDescription("More") and hasClickAction()).performClick()
-        compose.onNode(hasText(item) and hasClickAction()).performClick()
+        if (!shareSheetIsOpen()) openShareSheet()
+        compose.onNode(labelled(item) and hasClickAction()).performClick()
+    }
+
+    private fun togglePassword() {
+        if (!shareSheetIsOpen()) openShareSheet()
+        compose.onNode(hasContentDescription("Password") and hasClickAction()).performClick()
     }
 
     private fun body(request: String) = relay.bodies[request]
@@ -142,13 +157,13 @@ class CapMenuTest {
     fun changingWhoCanViewSaysWhoCanView() {
         val model = open("cap_link")
 
-        choose("Open to anyone with the link")
+        choose("Anyone with the link")
         awaitToast("Anyone with the link can view")
-        choose("Limit to your organization")
+        choose("Only people in your organization")
         awaitToast("Only your organization's emails can view")
-        choose("Make private")
+        choose("Only you and your team")
         awaitToast("Only you and your team can view")
-        choose("Make public")
+        choose("Only people in your organization")
         awaitToast("Only your organization's emails can view")
 
         assertTrue(model.cap.isPublic)
@@ -188,7 +203,7 @@ class CapMenuTest {
     fun aPasswordIsSetAndThenRemoved() {
         val model = open("cap_london")
 
-        choose("Add password")
+        togglePassword()
         compose.onNode(hasText("Add password")).assertIsDisplayed()
         compose.onNode(hasText(passwordFooter)).assertIsDisplayed()
         compose
@@ -201,9 +216,9 @@ class CapMenuTest {
             body("PATCH /api/mobile/caps/cap_london/password"),
         )
         assertTrue(model.cap.isProtected)
+        compose.onNode(labelled("Change password")).assertIsDisplayed()
 
-        choose("Change password")
-        compose.onNode(hasText("Remove password")).performClick()
+        togglePassword()
         awaitToast("Password removed")
         assertEquals(
             """{"password":null}""",
@@ -217,7 +232,7 @@ class CapMenuTest {
         relay.passwordHold = hold
         val model = open("cap_london")
 
-        choose("Add password")
+        togglePassword()
         compose
             .onNode(hasContentDescription("Password") and hasSetTextAction())
             .performTextInput("hunter2")
@@ -244,12 +259,12 @@ class CapMenuTest {
 
         compose.onNode(hasText(title) and hasClickAction()).performClick()
         loaded(Route.Cap(id))
-        choose("Delete")
+        choose("Delete this Cap")
         compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Delete Cap")).performClick()
         awaitToast("Cap deleted")
 
-        compose.onNode(hasContentDescription("More")).assertDoesNotExist()
+        compose.onNode(hasText("Share")).assertDoesNotExist()
         compose.onNode(hasText(title) and hasClickAction()).assertDoesNotExist()
         assertEquals(1, relay.requests.count { it == "DELETE /api/mobile/caps/$id" })
     }
@@ -270,7 +285,7 @@ class CapMenuTest {
                 .orEmpty()
         saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
 
-        choose("Save to device")
+        choose("Download to this phone")
         awaitToast("Saved to your device")
 
         val added = saved()
@@ -282,10 +297,10 @@ class CapMenuTest {
     fun reportingSomeoneElsesCapSendsTheReason() {
         open("cap_stress")
 
-        compose.onNode(hasContentDescription("More") and hasClickAction()).performClick()
+        openShareSheet()
         compose.onNode(hasText("Rename")).assertDoesNotExist()
-        compose.onNode(hasText("Delete")).assertDoesNotExist()
-        compose.onNode(hasText("Report Cap") and hasClickAction()).performClick()
+        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
         compose.onNode(hasText("Why are you reporting this Cap?")).assertIsDisplayed()
         compose.onNode(hasText("Copyright infringement") and hasClickAction()).performClick()
         awaitToast("Thanks. Cap Support will review this.")
@@ -306,6 +321,6 @@ class CapMenuTest {
         awaitToast("User blocked")
 
         assertEquals("""{"userId":"user_sam"}""", body("POST /api/mobile/user/blocks"))
-        compose.onNode(hasContentDescription("More")).assertDoesNotExist()
+        compose.onNode(hasText("Share")).assertDoesNotExist()
     }
 }

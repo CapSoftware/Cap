@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -61,7 +61,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -78,7 +77,6 @@ import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
 import so.cap.kit.CommentThread
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
@@ -122,28 +120,25 @@ internal fun LazyListScope.commentsSection(
 
 @Composable
 private fun CommentsHeader(model: CapDetailModel, modifier: Modifier) {
-    val total = model.threadedCommentCount
     var sorting by remember { mutableStateOf(false) }
     val order = stringResource(model.commentOrder.title)
     val sortLabel = stringResource(R.string.comments_sort_label, order)
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            pluralStringResource(R.plurals.comments_count, total, CapFormat.count(total)),
-            modifier = Modifier.weight(1f).semantics { heading() },
-            style = CapType.headline,
-        )
+    Row(
+        modifier.fillMaxWidth().height(32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.weight(1f))
         Box {
             TextButton(
                 onClick = { sorting = true },
                 modifier = Modifier.semantics { contentDescription = sortLabel },
             ) {
+                Text(order, style = CapType.footnote.copy(fontWeight = FontWeight.Medium))
                 Icon(
-                    painterResource(R.drawable.ic_swap_vert),
+                    painterResource(R.drawable.ic_cap_chevron_down),
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(14.dp),
                 )
-                Spacer(Modifier.width(6.dp))
-                Text(order, style = CapType.subheadline.copy(fontWeight = FontWeight.Medium))
             }
             DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
                 for (option in CapDetailModel.CommentOrder.entries) {
@@ -155,7 +150,7 @@ private fun CommentsHeader(model: CapDetailModel, modifier: Modifier) {
                         },
                         trailingIcon =
                             if (option == model.commentOrder) {
-                                { Icon(painterResource(R.drawable.ic_check), null) }
+                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
                             } else {
                                 null
                             },
@@ -314,12 +309,12 @@ private fun CommentRow(
                 .padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Avatar(
-                name = authorName,
-                imageUrl = comment.author.imageUrl,
-                size = if (isReply) 26.dp else 34.dp,
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (timestamp != null && !isReply) {
+                TimestampChip(timestamp, nowPlaying, onClick = play)
+            } else {
+                Spacer(Modifier.width(40.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(
                         Modifier.weight(1f),
@@ -341,11 +336,8 @@ private fun CommentRow(
                             maxLines = 1,
                         )
                     }
-                    if (timestamp != null && !isReply) {
-                        TimestampChip(timestamp, nowPlaying, onClick = play)
-                    }
                 }
-                LinkifiedText(comment.content, style = CapType.body)
+                LinkifiedText(comment.content, style = CapType.body.copy(color = secondary))
                 if (canReply) {
                     Text(
                         replyLabel,
@@ -436,33 +428,21 @@ private fun CommentRow(
 
 @Composable
 private fun TimestampChip(time: Double, isActive: Boolean, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
     val label = stringResource(R.string.comment_play_from, CapFormat.timestamp(time))
-    val content = if (isActive) Color.White else accent
-    Row(
-        Modifier.clip(CircleShape)
-            .background(if (isActive) accent else accent.copy(alpha = 0.12f))
-            .clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics {
-                contentDescription = label
-                role = Role.Button
-            }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            painterResource(if (isActive) R.drawable.ic_volume_up else R.drawable.ic_play_arrow),
-            contentDescription = null,
-            tint = content,
-            modifier = Modifier.size(12.dp),
-        )
-        Text(
-            CapFormat.timestamp(time),
-            color = content,
-            style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
-        )
-    }
+    Text(
+        CapFormat.timestamp(time),
+        modifier =
+            Modifier.width(40.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .clearAndSetSemantics {
+                    contentDescription = label
+                    role = Role.Button
+                }
+                .padding(vertical = 3.dp),
+        color = if (isActive) MaterialTheme.colorScheme.primary else CapTheme.colors.textSecondary,
+        style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+    )
 }
 
 @Composable

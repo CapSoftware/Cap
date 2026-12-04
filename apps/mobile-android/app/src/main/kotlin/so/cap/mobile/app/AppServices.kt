@@ -44,6 +44,7 @@ class AppServices(
     val imageCache: DiskCache,
     val playback: PlaybackPreferences,
     val capture: CapturePreferences,
+    val settings: SettingsPreferences,
 ) {
     val version: AppVersion =
         context.packageManager.getPackageInfo(context.packageName, 0).let {
