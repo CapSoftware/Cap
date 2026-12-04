@@ -495,25 +495,6 @@ fun RecordScreen(
         ) {
             val phase = model.phase
             val camera = captureMode == CaptureMode.INSTANT && model.mode == RecordMode.CAMERA
-            if (camera)
-                when (phase) {
-                    RecordPhase.CameraDenied ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam,
-                            title = stringResource(R.string.recorder_camera_denied_title),
-                            message = stringResource(R.string.recorder_camera_denied_message),
-                            action = R.string.recorder_open_settings to { openSettings(context) },
-                        )
-                    is RecordPhase.Unavailable ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam_off,
-                            title = stringResource(R.string.recorder_camera_unavailable),
-                            message = phase.message,
-                            action = null,
-                        )
-                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                    else -> Unit
-                }
             Controls(
                 model,
                 coordinator,
@@ -567,6 +548,25 @@ fun RecordScreen(
                 cancelCountdown,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
+            if (camera)
+                when (phase) {
+                    RecordPhase.CameraDenied ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam,
+                            title = stringResource(R.string.recorder_camera_denied_title),
+                            message = stringResource(R.string.recorder_camera_denied_message),
+                            action = R.string.recorder_open_settings to { openSettings(context) },
+                        )
+                    is RecordPhase.Unavailable ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam_off,
+                            title = stringResource(R.string.recorder_camera_unavailable),
+                            message = phase.message,
+                            action = null,
+                        )
+                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                    else -> Unit
+                }
         }
     }
 }
@@ -626,6 +626,10 @@ private fun Controls(
         countdown.remaining != null ||
             model.screen is ScreenRecordingState.Counting ||
             studio.state is StudioRecordingState.Counting
+    val serviceCountdown =
+        (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+            ?: (studio.state as? StudioRecordingState.Counting)?.recordingAt
+    val serviceCountdownRemaining = serviceCountdownSeconds(serviceCountdown)
     var savedCapture by remember { mutableStateOf<SavedCapture?>(null) }
     LaunchedEffect(savedCapture) {
         val shown = savedCapture ?: return@LaunchedEffect
@@ -678,15 +682,7 @@ private fun Controls(
     val readout =
         when (visualPhase) {
             RecorderVisualPhase.Countdown ->
-                (countdown.remaining
-                        ?: (model.screen as? ScreenRecordingState.Counting)
-                            ?.recordingAt
-                            ?.let(::secondsUntil)
-                        ?: (studio.state as? StudioRecordingState.Counting)
-                            ?.recordingAt
-                            ?.let(::secondsUntil)
-                        ?: countdownSeconds)
-                    .toString()
+                (countdown.remaining ?: serviceCountdownRemaining ?: countdownSeconds).toString()
             RecorderVisualPhase.Saved ->
                 if (saved?.kind == CaptureMode.SCREENSHOT) frame
                 else recordingClock(saved?.seconds ?: liveSeconds)
