@@ -289,9 +289,7 @@ class LibraryTest {
 
     @Test
     fun aFailedFirstUploadStillShowsItsBanner() {
-        relay.emptyFirstPage = true
-        relay.listsFolders = false
-        launch()
+        launch(nobody)
         val empty = File(app.cacheDir, "empty-upload.mp4").apply { writeBytes(ByteArray(0)) }
         val uploads = app.services.uploadCenter
 
