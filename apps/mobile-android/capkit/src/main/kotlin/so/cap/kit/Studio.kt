@@ -11,6 +11,8 @@ data class Rgb(val red: Int, val green: Int, val blue: Int) {
 
 @Serializable
 sealed interface BackgroundSource {
+    @Serializable @SerialName("none") data object None : BackgroundSource
+
     @Serializable @SerialName("wallpaper") data class Wallpaper(val id: String) : BackgroundSource
 
     @Serializable @SerialName("color") data class Color(val value: Rgb) : BackgroundSource
