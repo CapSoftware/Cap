@@ -323,8 +323,9 @@ class RecordModelTest {
         world.model.toggleScreenMicrophone()
         runBlocking { world.model.record() }
 
-        val job = (commands.last() as RecorderCommand.Start).job
-        assertFalse(job.hasAudio)
+        val start = commands.last() as RecorderCommand.Start
+        assertTrue(start.job.hasAudio)
+        assertFalse(start.microphoneOn)
     }
 
     @Test
