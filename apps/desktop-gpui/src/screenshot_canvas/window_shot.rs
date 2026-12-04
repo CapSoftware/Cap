@@ -2,7 +2,10 @@
 //! (`window.png` + `window-shot.json`): the editor starts from the bare window
 //! and rebuilds the background as settings, so it stays editable.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use cap_project::{BackgroundSource, PaddingMode, ProjectConfiguration};
 
@@ -20,6 +23,10 @@ struct Meta {
     padding_px: u32,
     shadow: bool,
     system_shadow: bool,
+    #[serde(default)]
+    wallpaper_color: Option<[u8; 3]>,
+    #[serde(default)]
+    wallpaper_image: Option<String>,
 }
 
 /// On first open of an untouched window capture, switch the canvas to the
@@ -27,18 +34,35 @@ struct Meta {
 /// (both saved). Anything else, or a missing bare window, keeps the composed
 /// image. True when it changed the bundle.
 pub fn adopt_bare_window(bundle: &Path, config: &mut ProjectConfiguration) -> bool {
-    adopt_with(bundle, config, |bundle| {
+    adopt_with(bundle, config, SIDECAR_WAIT, |bundle| {
         crate::editor_sidebar::import_desktop_background(bundle).ok()
     })
+}
+
+/// The capture moves the metadata into place last, after the files it names,
+/// and opens the bundle only once all are on disk; a reader that still finds
+/// a named file missing waits this long for it.
+const SIDECAR_WAIT: Duration = Duration::from_secs(2);
+
+fn wait_for(path: &Path, deadline: Instant) -> bool {
+    loop {
+        if path.is_file() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn adopt_with(
     bundle: &Path,
     config: &mut ProjectConfiguration,
+    wait: Duration,
     wallpaper: impl FnOnce(&Path) -> Option<std::path::PathBuf>,
 ) -> bool {
-    let window = bundle.join(BARE_WINDOW);
-    if !window.is_file() || !CanvasEdit::load(bundle).is_identity() {
+    if !CanvasEdit::load(bundle).is_identity() {
         return false;
     }
     let Some(meta) = std::fs::read(bundle.join(META))
@@ -47,6 +71,16 @@ fn adopt_with(
     else {
         return false;
     };
+    let deadline = Instant::now() + wait;
+    let window = bundle.join(BARE_WINDOW);
+    if !wait_for(&window, deadline) {
+        return false;
+    }
+    let saved_wallpaper = meta
+        .wallpaper_image
+        .as_ref()
+        .map(|name| bundle.join(name))
+        .filter(|path| wait_for(path, deadline));
     let background = &config.background;
     let untouched = config.annotations.is_empty()
         && config.aspect_ratio.is_none()
@@ -70,15 +104,22 @@ fn adopt_with(
         0.
     };
     next.background.rounding = 0.;
-    let wallpaper = (meta.background == "wallpaper").then(|| wallpaper(bundle)).flatten();
-    next.background.source = match wallpaper {
-        Some(path) => BackgroundSource::Image {
-            path: Some(path.to_string_lossy().into_owned()),
-        },
-        None => BackgroundSource::Color {
-            value: [255, 255, 255],
-            alpha: 0,
-        },
+    next.background.source = if meta.background != "wallpaper" {
+        transparent()
+    } else if let Some(color) = meta.wallpaper_color {
+        BackgroundSource::Color {
+            value: color.map(u16::from),
+            alpha: 255,
+        }
+    } else {
+        // The picture saved at capture; shots from before it was saved fall
+        // back to the current desktop picture.
+        match saved_wallpaper.or_else(|| wallpaper(bundle)) {
+            Some(path) => BackgroundSource::Image {
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+            None => transparent(),
+        }
     };
     let edit = CanvasEdit {
         base: Some(BARE_WINDOW.into()),
@@ -90,6 +131,13 @@ fn adopt_with(
     }
     *config = next;
     true
+}
+
+fn transparent() -> BackgroundSource {
+    BackgroundSource::Color {
+        value: [255, 255, 255],
+        alpha: 0,
+    }
 }
 
 #[cfg(test)]
@@ -118,42 +166,150 @@ mod tests {
     fn a_window_shot_opens_on_the_bare_window_with_an_editable_background() {
         let dir = bundle(Some(WALLPAPER), true);
         let mut config = ProjectConfiguration::default();
-        config.background.source = BackgroundSource::Color { value: [255, 255, 255], alpha: 0 };
+        config.background.source = BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
         let wallpaper = dir.path().join("wallpaper.jpg");
-        assert!(adopt_with(dir.path(), &mut config, |_| Some(wallpaper.clone())));
-        assert_eq!(CanvasEdit::load(dir.path()).base.as_deref(), Some(BARE_WINDOW));
+        assert!(adopt_with(dir.path(), &mut config, Duration::ZERO, |_| {
+            Some(wallpaper.clone())
+        }));
+        assert_eq!(
+            CanvasEdit::load(dir.path()).base.as_deref(),
+            Some(BARE_WINDOW)
+        );
         assert_eq!(config.background.padding_mode, PaddingMode::Even);
-        assert!((config.background.padding - 20.).abs() < 1e-9, "16 px of an 80 px side");
+        assert!(
+            (config.background.padding - 20.).abs() < 1e-9,
+            "16 px of an 80 px side"
+        );
         assert_eq!(config.background.shadow, WINDOW_SHADOW);
-        assert!(matches!(config.background.source, BackgroundSource::Image { .. }));
+        assert!(matches!(
+            config.background.source,
+            BackgroundSource::Image { .. }
+        ));
         let saved = ProjectConfiguration::load(dir.path()).unwrap();
         assert_eq!(saved.background.padding_mode, PaddingMode::Even);
         // Second open: already adopted, nothing changes.
-        assert!(!adopt_with(dir.path(), &mut config, |_| None));
+        assert!(!adopt_with(dir.path(), &mut config, Duration::ZERO, |_| {
+            None
+        }));
     }
 
     #[test]
     fn without_the_bare_window_or_after_edits_the_composed_shot_stays() {
         let dir = bundle(Some(WALLPAPER), false);
         let mut config = ProjectConfiguration::default();
-        assert!(!adopt_with(dir.path(), &mut config, |_| None));
+        assert!(!adopt_with(dir.path(), &mut config, Duration::ZERO, |_| {
+            None
+        }));
         assert!(CanvasEdit::load(dir.path()).base.is_none());
 
         let edited = bundle(Some(WALLPAPER), true);
         let mut padded = ProjectConfiguration::default();
         padded.background.padding = 12.;
-        assert!(!adopt_with(edited.path(), &mut padded, |_| None));
+        assert!(!adopt_with(
+            edited.path(),
+            &mut padded,
+            Duration::ZERO,
+            |_| None
+        ));
+    }
+
+    #[test]
+    fn reopening_keeps_the_background_the_shot_was_taken_with() {
+        let colored = bundle(
+            Some(
+                r#"{"background":"wallpaper","paddingPx":16,"shadow":true,"systemShadow":false,"windowX":20,"windowY":20,"wallpaperColor":[229,72,77]}"#,
+            ),
+            true,
+        );
+        let mut config = ProjectConfiguration::default();
+        assert!(adopt_with(
+            colored.path(),
+            &mut config,
+            Duration::ZERO,
+            |_| panic!("the desktop picture is not used")
+        ));
+        assert!(matches!(
+            config.background.source,
+            BackgroundSource::Color {
+                value: [229, 72, 77],
+                alpha: 255
+            }
+        ));
+
+        let pictured = bundle(
+            Some(
+                r#"{"background":"wallpaper","paddingPx":16,"shadow":true,"systemShadow":false,"windowX":20,"windowY":20,"wallpaperImage":"window-wallpaper.jpg"}"#,
+            ),
+            true,
+        );
+        image::RgbImage::from_pixel(40, 30, image::Rgb([0, 128, 255]))
+            .save(pictured.path().join("window-wallpaper.jpg"))
+            .unwrap();
+        let mut config = ProjectConfiguration::default();
+        assert!(adopt_with(
+            pictured.path(),
+            &mut config,
+            Duration::ZERO,
+            |_| panic!("the desktop picture is not used")
+        ));
+        let BackgroundSource::Image { path: Some(path) } = &config.background.source else {
+            panic!(
+                "expected the saved picture, got {:?}",
+                config.background.source
+            );
+        };
+        assert_eq!(
+            std::path::Path::new(path),
+            pictured.path().join("window-wallpaper.jpg")
+        );
+    }
+
+    #[test]
+    fn an_editor_opened_right_after_the_capture_waits_for_the_bare_window() {
+        let dir = bundle(Some(WALLPAPER), false);
+        let late = dir.path().join(BARE_WINDOW);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            image::RgbaImage::from_pixel(200, 80, image::Rgba([200, 200, 200, 255]))
+                .save(late)
+                .unwrap();
+        });
+        let mut config = ProjectConfiguration::default();
+        assert!(adopt_with(
+            dir.path(),
+            &mut config,
+            Duration::from_secs(5),
+            |_| None
+        ));
+        writer.join().unwrap();
+        assert_eq!(
+            CanvasEdit::load(dir.path()).base.as_deref(),
+            Some(BARE_WINDOW)
+        );
     }
 
     #[test]
     fn a_transparent_window_shot_keeps_no_background() {
         let dir = bundle(
-            Some(r#"{"background":"transparent","paddingPx":0,"shadow":true,"systemShadow":true,"windowX":0,"windowY":0}"#),
+            Some(
+                r#"{"background":"transparent","paddingPx":0,"shadow":true,"systemShadow":true,"windowX":0,"windowY":0}"#,
+            ),
             true,
         );
         let mut config = ProjectConfiguration::default();
-        assert!(adopt_with(dir.path(), &mut config, |_| panic!("no wallpaper needed")));
-        assert!(matches!(config.background.source, BackgroundSource::Color { alpha: 0, .. }));
+        assert!(adopt_with(
+            dir.path(),
+            &mut config,
+            Duration::ZERO,
+            |_| panic!("no wallpaper needed")
+        ));
+        assert!(matches!(
+            config.background.source,
+            BackgroundSource::Color { alpha: 0, .. }
+        ));
         assert_eq!(config.background.shadow, 0.);
     }
 }
