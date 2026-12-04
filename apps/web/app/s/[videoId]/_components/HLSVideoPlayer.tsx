@@ -34,7 +34,10 @@ import {
 	trackPlaybackIntent,
 	whenSourceRefreshDue,
 } from "./media-source-refresh";
-import { waitForSegmentPlayback } from "./segment-playback-probe";
+import {
+	needsSegmentPlaybackProbe,
+	waitForSegmentPlayback,
+} from "./segment-playback-probe";
 import {
 	canRetryFailedProcessing,
 	getUploadFailureMessage,
@@ -201,8 +204,13 @@ export function HLSVideoPlayer({
 	const reportedReadyRef = useRef(false);
 	const [isRetryingProcessing, setIsRetryingProcessing] = useState(false);
 	const [sourceVersion, setSourceVersion] = useState(0);
+	const needsProbe = needsSegmentPlaybackProbe({
+		isLiveSegments,
+		hasActiveUpload: hasActiveUpload ?? false,
+		earlyPlayback,
+	});
 	const [isPlaybackSourceReady, setIsPlaybackSourceReady] = useState(
-		!isLiveSegments,
+		!needsProbe,
 	);
 	const [playerDuration, setPlayerDuration] = useState(fallbackDuration ?? 0);
 	const queryClient = useQueryClient();
@@ -286,7 +294,7 @@ export function HLSVideoPlayer({
 		isEarlyPlayback && !earlyPlaylistEnded ? early.recorded : null;
 
 	useEffect(() => {
-		if (!isLiveSegments) {
+		if (!needsProbe) {
 			setIsPlaybackSourceReady(true);
 			return;
 		}
@@ -312,12 +320,7 @@ export function HLSVideoPlayer({
 		});
 
 		return () => controller.abort();
-	}, [
-		isLiveSegments,
-		liveProbeSrc,
-		shouldDelayPlaybackSource,
-		onSourceComplete,
-	]);
+	}, [needsProbe, liveProbeSrc, shouldDelayPlaybackSource, onSourceComplete]);
 
 	useEffect(() => {
 		const video = videoElement;

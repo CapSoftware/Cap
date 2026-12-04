@@ -1,5 +1,22 @@
 export type SegmentPlaybackProbeResult = "ready" | "incomplete" | "unavailable";
 
+/**
+ * Only a recording still being uploaded (or watched early) needs the status
+ * probe before hls.js starts. A finished one goes straight to its playlist,
+ * which answers 409 itself while finalization is still pending.
+ */
+export function needsSegmentPlaybackProbe({
+	isLiveSegments,
+	hasActiveUpload,
+	earlyPlayback,
+}: {
+	isLiveSegments: boolean;
+	hasActiveUpload: boolean;
+	earlyPlayback: boolean;
+}): boolean {
+	return isLiveSegments && (hasActiveUpload || earlyPlayback);
+}
+
 export async function waitForSegmentPlayback({
 	url,
 	signal,
