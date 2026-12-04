@@ -45,6 +45,14 @@ cap_window_dump() {
     shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '')).map(w => { const f = w.get_frame_rect(), b = w.get_buffer_rect(); return [w.get_title(), w.get_monitor(), w.is_fullscreen(), f.x, f.y, f.width, f.height, b.x, b.y, b.width, b.height]; })"
   fi
 }
+after_capture() { # after_capture <screenshot_after_capture json>
+  python3 - "$profile/store" "$1" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = json.loads(sys.argv[2])
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+}
 store_defaults() { # the screenshot defaults a profile's store holds now
   python3 - "$profile/store" <<'PY'
 import json, sys
@@ -89,6 +97,7 @@ capture_settings '{"freezeScreen": false, "showMagnifier": true}'
 # Cap's other windows.
 if scenario 2; then
 pointer_before_launch
+after_capture '{"showCard": true, "copy": false, "save": false, "upload": false, "openEditor": false, "pin": false}'
 python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
 launch s2 CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
   CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
