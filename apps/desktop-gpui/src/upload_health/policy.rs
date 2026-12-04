@@ -54,6 +54,10 @@ impl ProbeLifecycle {
     }
 
     pub fn finish_probe(&self, lease: &ProbeLease) -> bool {
+        self.finish_probe_with(lease, || {})
+    }
+
+    pub fn finish_probe_with(&self, lease: &ProbeLease, publish: impl FnOnce()) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.recording
             || lease.is_cancelled()
@@ -64,6 +68,7 @@ impl ProbeLifecycle {
         {
             return false;
         }
+        publish();
         state.active = None;
         true
     }
@@ -80,6 +85,30 @@ pub fn upload_mbps(sent_bytes: usize, received_bytes: usize, elapsed: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_probe_cannot_publish_a_cached_result() {
+        let lifecycle = ProbeLifecycle::default();
+        let lease = lifecycle.begin_probe().unwrap();
+        lifecycle.begin_recording();
+        let published = AtomicBool::new(false);
+        assert!(!lifecycle.finish_probe_with(&lease, || published.store(true, Ordering::Release)));
+        assert!(!published.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn successful_probe_publishes_once() {
+        let lifecycle = ProbeLifecycle::default();
+        let lease = lifecycle.begin_probe().unwrap();
+        let published = std::sync::atomic::AtomicUsize::new(0);
+        assert!(lifecycle.finish_probe_with(&lease, || {
+            published.fetch_add(1, Ordering::AcqRel);
+        }));
+        assert!(!lifecycle.finish_probe_with(&lease, || {
+            published.fetch_add(1, Ordering::AcqRel);
+        }));
+        assert_eq!(published.load(Ordering::Acquire), 1);
+    }
 
     #[test]
     fn overlapping_probes_are_rejected() {
