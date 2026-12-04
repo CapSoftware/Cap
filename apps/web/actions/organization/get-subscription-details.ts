@@ -3,7 +3,8 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { organizations, users } from "@cap/database/schema";
-import { isProSubscription, stripe } from "@cap/utils";
+import { serverEnv } from "@cap/env";
+import { isProSubscription, STRIPE_PLAN_IDS, stripe } from "@cap/utils";
 import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
@@ -17,6 +18,7 @@ export type SubscriptionDetails = {
 	currentPeriodEnd: number;
 	currency: string;
 	cancelAtPeriodEnd: boolean;
+	canSwitchToYearly: boolean;
 };
 
 // Tiered prices have no unit_amount; the per-seat cost depends on the tier
@@ -113,5 +115,13 @@ export async function getSubscriptionDetails(
 		currentPeriodEnd: subscription.current_period_end,
 		currency: subscription.currency,
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
+		canSwitchToYearly:
+			subscription.status === "active" &&
+			!subscription.cancel_at_period_end &&
+			subscription.items.data.length === 1 &&
+			price.id ===
+				STRIPE_PLAN_IDS[
+					serverEnv().VERCEL_ENV === "production" ? "production" : "development"
+				].monthly,
 	};
 }

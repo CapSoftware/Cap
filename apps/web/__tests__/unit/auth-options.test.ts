@@ -938,7 +938,7 @@ describe("proven email on sign-in", () => {
 				account: { ...WORKOS_ACCOUNT, provider: "google" },
 				profile: { email: "alex@company.example", email_verified: true },
 				isNewUser: false,
-			}),
+			} as never),
 		).resolves.toBeUndefined();
 		error.mockRestore();
 	});

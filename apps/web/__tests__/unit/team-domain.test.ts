@@ -12,7 +12,9 @@ vi.mock("@cap/database/auth/disposable-email", () => ({
 }));
 
 const { isTeamWorkDomain } = await import("@/lib/team-domain");
-const { isFreeEmailDomain } = await import("@cap/database/auth/free-email");
+const { isPublicEmailDomain } = await import(
+	"@cap/database/public-email-domains"
+);
 
 describe("isTeamWorkDomain", () => {
 	beforeEach(() => {
@@ -49,14 +51,14 @@ describe("isTeamWorkDomain", () => {
 
 	it("uses the vendored provider dataset, including country variants", async () => {
 		for (const domain of ["yahoo.co.id", "orange.fr", "comcast.net"]) {
-			expect(await isFreeEmailDomain(domain), domain).toBe(true);
+			expect(isPublicEmailDomain(domain), domain).toBe(true);
 			expect(await isTeamWorkDomain(domain), domain).toBe(false);
 		}
 	});
 
 	it("matches the exact domain only", async () => {
 		expect(await isTeamWorkDomain("mail.gmail-partner.example")).toBe(true);
-		expect(await isFreeEmailDomain("eu.gmail.com")).toBe(false);
+		expect(isPublicEmailDomain("eu.gmail.com")).toBe(false);
 	});
 
 	it("rejects schools, governments and configured exclusions", async () => {

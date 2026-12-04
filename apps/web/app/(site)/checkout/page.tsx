@@ -51,6 +51,7 @@ export default async function CheckoutPage(props: {
 
 	if (!publishableKey || !customCheckoutEnabled()) redirect("/pricing");
 	const seats = parseCheckoutSeats(first(searchParams.seats));
+	const requestedPlan = first(searchParams.plan);
 
 	if (user && userIsPro(user)) {
 		const promo = parsePromotionCode(first(searchParams.promo));
@@ -61,11 +62,15 @@ export default async function CheckoutPage(props: {
 				: Promise.resolve(null),
 		]);
 		return (
-			<ManagePlan plan={plan} requestedSeats={seats} capFriday={capFriday} />
+			<ManagePlan
+				plan={plan}
+				requestedSeats={seats}
+				requestedYearly={requestedPlan === "yearly"}
+				capFriday={capFriday}
+			/>
 		);
 	}
 
-	const requestedPlan = first(searchParams.plan);
 	const promo = parsePromotionCode(first(searchParams.promo));
 	const plan = isYearlyOnlyPromotion(promo)
 		? "yearly"

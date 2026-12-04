@@ -2,9 +2,8 @@ import "server-only";
 
 import { domainToASCII } from "node:url";
 import { isDisposableEmailDomain } from "@cap/database/auth/disposable-email";
-import { isFreeEmailDomain } from "@cap/database/auth/free-email";
+import { workEmailDomain } from "@cap/database/public-email-domains";
 import { serverEnv } from "@cap/env";
-import { workEmailDomain } from "@/lib/public-email-domains";
 
 function excludedDomains() {
 	return new Set(
@@ -26,8 +25,5 @@ export async function isTeamWorkDomain(domain: string | null | undefined) {
 	const excluded = excludedDomains();
 	if (forms.some((form) => !workEmailDomain(form) || excluded.has(form)))
 		return false;
-	for (const form of forms) {
-		if (await isFreeEmailDomain(form)) return false;
-	}
 	return !(await isDisposableEmailDomain(forms.at(-1) ?? domain));
 }

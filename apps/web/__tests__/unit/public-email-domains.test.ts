@@ -1,5 +1,8 @@
+import * as shared from "@cap/database/public-email-domains";
 import { describe, expect, it } from "vitest";
+import * as web from "@/lib/public-email-domains";
 import {
+	isWorkEmail,
 	sharesInviterCompanyDomain,
 	storedEmailDomain,
 	workEmailDomain,
@@ -88,5 +91,34 @@ describe("workEmailDomain", () => {
 		expect(workEmailDomain("")).toBeNull();
 		expect(workEmailDomain("localhost")).toBeNull();
 		expect(workEmailDomain("acme.dev ")).toBeNull();
+	});
+});
+
+describe("shared email domain rules", () => {
+	it("re-exports the package module so web and Loops agree", () => {
+		expect(web.isPublicEmailDomain).toBe(shared.isPublicEmailDomain);
+		expect(web.isWorkEmail).toBe(shared.isWorkEmail);
+		expect(web.workEmailDomain).toBe(shared.workEmailDomain);
+	});
+
+	it("treats relay and regional providers as personal everywhere", () => {
+		for (const domain of [
+			"passmail.net",
+			"passmail.com",
+			"passinbox.com",
+			"simplelogin.com",
+			"aleeas.com",
+			"mozmail.com",
+			"yopmail.com",
+			"mailshan.com",
+			"foxmail.com",
+		]) {
+			expect(isWorkEmail(`someone@${domain}`), domain).toBe(false);
+			expect(workEmailDomain(domain), domain).toBeNull();
+			expect(
+				sharesInviterCompanyDomain(`a@${domain}`, `b@${domain}`),
+				domain,
+			).toBe(false);
+		}
 	});
 });

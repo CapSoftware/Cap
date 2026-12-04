@@ -85,7 +85,7 @@ const createOrganization = async (
 const addMember = async (
 	organizationId: Organisation.OrganisationId,
 	userId: User.UserId,
-	role: "owner" | "member" = "member",
+	role: "owner" | "admin" | "member" = "member",
 	hasProSeat = false,
 ) => {
 	await database().insert(Db.organizationMembers).values({
