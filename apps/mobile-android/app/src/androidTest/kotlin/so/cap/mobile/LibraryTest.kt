@@ -249,6 +249,19 @@ class LibraryTest {
     }
 
     @Test
+    fun anEmptySpaceStillShowsTheScopeBar() {
+        relay.emptySpaceId = "space_design"
+        launch()
+
+        chip("Design").performClick()
+        chip("Design").assertIsDisplayed().assertIsSelected()
+        chip("My Caps").assertIsDisplayed()
+
+        chip("My Caps").performClick()
+        compose.onNode(card(relay.capTitles.first())).assertIsDisplayed()
+    }
+
+    @Test
     fun aFolderOpensWithItsCapsAndBackReturnsToTheList() {
         launch()
 

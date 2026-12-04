@@ -292,20 +292,20 @@ private fun LibraryHeader(
                     style = CapType.panelTitle,
                 )
             }
-            Box(Modifier.padding(horizontal = CapTheme.pageMargin)) {
-                ScopeBar(
-                    session = session,
-                    trailing = {
-                        val sorts = library.availableSorts
-                        if (sorts.size > 1) {
-                            SortControl(
-                                sort = library.sort,
-                                onClick = { sortOpen = true },
-                            )
-                        }
-                    },
-                )
-            }
+        }
+        Box(Modifier.padding(horizontal = CapTheme.pageMargin)) {
+            ScopeBar(
+                session = session,
+                trailing = {
+                    val sorts = library.availableSorts
+                    if (sorts.size > 1 && library.caps.isNotEmpty()) {
+                        SortControl(
+                            sort = library.sort,
+                            onClick = { sortOpen = true },
+                        )
+                    }
+                },
+            )
         }
     }
     if (sortOpen) {
