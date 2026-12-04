@@ -501,6 +501,10 @@ struct Canvas {
     /// frame the capture started from.
     below_changed: Vec<u32>,
     above_changed: Vec<u32>,
+    /// Stored as one flat colour: a tile a browser had not drawn yet stays
+    /// open to its drawn version for as long as it is in view.
+    below_blank: Vec<bool>,
+    above_blank: Vec<bool>,
     anchor: i64,
 }
 
@@ -514,6 +518,8 @@ impl Canvas {
             above_stamps: Vec::new(),
             below_changed: Vec::new(),
             above_changed: Vec::new(),
+            below_blank: Vec::new(),
+            above_blank: Vec::new(),
             anchor,
         }
     }
@@ -538,31 +544,36 @@ impl Canvas {
         self.below.truncate(below * self.line_bytes);
         self.below_stamps.truncate(below);
         self.below_changed.truncate(below);
+        self.below_blank.truncate(below);
         self.above.truncate(above * self.line_bytes);
         self.above_stamps.truncate(above);
         self.above_changed.truncate(above);
+        self.above_blank.truncate(above);
     }
 
     fn push_below(&mut self, line: &[u8], stamp: u32, changed: u32) {
         push_rgb(&mut self.below, line);
         self.below_stamps.push(stamp);
         self.below_changed.push(changed);
+        self.below_blank.push(!line_has_detail(line));
     }
 
     fn push_above(&mut self, line: &[u8], stamp: u32, changed: u32) {
         push_rgb(&mut self.above, line);
         self.above_stamps.push(stamp);
         self.above_changed.push(changed);
+        self.above_blank.push(!line_has_detail(line));
     }
 
     /// Rewrites the line at content position `at` if it was stitched at or
-    /// after frame `since`.
+    /// after frame `since`, or is still blank.
     fn refresh(&mut self, at: i64, line: &[u8], since: u32, followed: u32) -> bool {
-        let (pixels, stamps, changes, index) = if at >= self.anchor {
+        let (pixels, stamps, changes, blanks, index) = if at >= self.anchor {
             (
                 &mut self.below,
                 &self.below_stamps,
                 &mut self.below_changed,
+                &mut self.below_blank,
                 (at - self.anchor) as usize,
             )
         } else {
@@ -570,10 +581,14 @@ impl Canvas {
                 &mut self.above,
                 &self.above_stamps,
                 &mut self.above_changed,
+                &mut self.above_blank,
                 (self.anchor - 1 - at) as usize,
             )
         };
-        if stamps.get(index).is_none_or(|stamp| *stamp < since) {
+        let Some(&stamp) = stamps.get(index) else {
+            return false;
+        };
+        if stamp < since && !blanks[index] {
             return false;
         }
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
@@ -586,6 +601,7 @@ impl Canvas {
         }
         if changed {
             changes[index] = followed;
+            blanks[index] = !line_has_detail(line);
         }
         changed
     }
@@ -1777,6 +1793,34 @@ mod tests {
         ));
         assert!(!stitcher.drew_blank());
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 500));
+    }
+
+    /// A tile a browser leaves blank for longer than the provisional window
+    /// still takes its drawn version while it is in view.
+    #[test]
+    fn rows_drawn_long_after_they_scroll_in_still_land() {
+        let width = 100;
+        let page = Page::new(width, 4000, 66);
+        let viewport = Viewport {
+            page: &page,
+            height: 400,
+            header: Vec::new(),
+            footer: Vec::new(),
+        };
+        let mut late = viewport.frame(250);
+        late.rgba[150 * width * 4..].fill(200);
+        let mut stitcher = Stitcher::new(Axis::Vertical, LIMIT);
+        stitcher.push(viewport.frame(0));
+        assert!(matches!(
+            stitcher.push(late.clone()),
+            Step::Moved { shift: 250, .. }
+        ));
+        for _ in 0..PROVISIONAL_FRAMES + 10 {
+            assert_eq!(stitcher.push(late.clone()), Step::Still);
+        }
+        assert_eq!(stitcher.push(viewport.frame(250)), Step::Still);
+        assert!(stitcher.repainted());
+        assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 250));
     }
 
     /// Lost right after blank rows scrolled in: they never settled, so the
