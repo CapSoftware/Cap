@@ -1,0 +1,100 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 037c772..a0dc4e1 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -882,6 +882,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
+     fn draw(&self, scene: &Scene);
+     fn completed_frame(&self) {}
++    /// Runs `callback`, on any thread, once the next frame drawn for this
++    /// window is on screen. Platforms that cannot tell run it right away.
++    fn on_next_present(&self, callback: Box<dyn FnOnce() + Send>) {
++        callback();
++    }
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+     fn is_subpixel_rendering_supported(&self) -> bool;
+ 
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 91821ee..9cee82a 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2427,6 +2427,14 @@ impl Window {
+     }
+ 
+     /// Schedule the given closure to be run directly after the current frame is rendered.
++    /// Calls `callback`, on any thread, once the next frame drawn for this
++    /// window has reached the screen (macOS: the drawable's presented
++    /// handler). Elsewhere it is called right away. Pair it with a redraw
++    /// so a next frame exists.
++    pub fn on_next_present(&self, callback: impl FnOnce() + Send + 'static) {
++        self.platform_window.on_next_present(Box::new(callback));
++    }
++
+     pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
+         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
+         let frame_pacer = self.invalidator.inner.borrow().frame_pacer.clone();
+diff --git a/crates/gpui_macos/src/metal_renderer.rs b/crates/gpui_macos/src/metal_renderer.rs
+index 0285c9e..0613520 100644
+--- a/crates/gpui_macos/src/metal_renderer.rs
++++ b/crates/gpui_macos/src/metal_renderer.rs
+@@ -144,6 +144,8 @@ pub(crate) struct MetalRenderer {
+     is_apple_gpu: bool,
+     is_unified_memory: bool,
+     presents_with_transaction: bool,
++    /// One-shot callbacks for the next drawable that reaches the screen.
++    present_callbacks: Vec<Box<dyn FnOnce() + Send>>,
+     /// For headless rendering, tracks whether output should be opaque
+     opaque: bool,
+     command_queue: CommandQueue,
+@@ -430,6 +432,7 @@ impl MetalRenderer {
+             device,
+             layer,
+             presents_with_transaction: false,
++            present_callbacks: Vec::new(),
+             is_apple_gpu,
+             is_unified_memory,
+             opaque,
+@@ -481,6 +484,10 @@ impl MetalRenderer {
+         &self.sprite_atlas
+     }
+ 
++    pub fn on_next_present(&mut self, callback: Box<dyn FnOnce() + Send>) {
++        self.present_callbacks.push(callback);
++    }
++
+     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
+         self.presents_with_transaction = presents_with_transaction;
+         if let Some(layer) = &self.layer {
+@@ -615,6 +622,17 @@ impl MetalRenderer {
+                     let block = block.copy();
+                     command_buffer.add_completed_handler(&block);
+ 
++                    if !self.present_callbacks.is_empty() {
++                        let callbacks = Cell::new(Some(std::mem::take(&mut self.present_callbacks)));
++                        let presented = ConcreteBlock::new(move |_: &metal::DrawableRef| {
++                            for callback in callbacks.take().into_iter().flatten() {
++                                callback();
++                            }
++                        });
++                        let presented = presented.copy();
++                        drawable.add_presented_handler(&presented);
++                    }
++
+                     if self.presents_with_transaction {
+                         command_buffer.commit();
+                         command_buffer.wait_until_scheduled();
+diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
+index 96f7826..d14b945 100644
+--- a/crates/gpui_macos/src/window.rs
++++ b/crates/gpui_macos/src/window.rs
+@@ -1820,6 +1820,10 @@ impl PlatformWindow for MacWindow {
+         this.renderer.draw(scene);
+     }
+ 
++    fn on_next_present(&self, callback: Box<dyn FnOnce() + Send>) {
++        self.0.lock().renderer.on_next_present(callback);
++    }
++
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+         self.0.lock().renderer.sprite_atlas().clone()
+     }
