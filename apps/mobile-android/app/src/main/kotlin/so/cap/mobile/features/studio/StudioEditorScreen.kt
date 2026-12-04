@@ -117,6 +117,7 @@ fun StudioEditorScreen(
                 model = model,
                 scale = previewScale,
                 opacity = previewOpacity,
+                cameraMovable = !export.outputOpen,
                 width = (194f * designScale).dp,
                 height = (344f * designScale).dp,
                 camera = camera,
@@ -275,6 +276,7 @@ private fun PreviewFrame(
     model: StudioEditorModel,
     scale: Float,
     opacity: Float,
+    cameraMovable: Boolean,
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
     camera: (@Composable (Modifier) -> Unit)?,
@@ -304,9 +306,12 @@ private fun PreviewFrame(
                 onDragScreen = if (zooming && selectedZoom != null) model::adjustZoom else null,
                 onDragFinished =
                     if (zooming && selectedZoom != null) model::finishAdjusting else null,
-                onMoveCamera = {
-                    model.change(project.copy(camera = project.camera.copy(position = it)))
-                },
+                onMoveCamera =
+                    if (cameraMovable) {
+                        { model.change(project.copy(camera = project.camera.copy(position = it))) }
+                    } else {
+                        null
+                    },
                 highlightCamera = model.tool == StudioEditorModel.Tool.CAMERA,
                 camera = camera,
                 insets = model.insets,
