@@ -581,6 +581,7 @@ describe("mobile API contract schemas", () => {
 			canManage: true,
 			iconUrl: null,
 			allowedEmailDomain: "cap.so",
+			allowPublicLinkOverride: true,
 			customDomain: "video.cap.so",
 			domainVerified: true,
 		});
