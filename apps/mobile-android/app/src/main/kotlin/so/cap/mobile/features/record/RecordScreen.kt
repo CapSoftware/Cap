@@ -89,10 +89,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoFormatProbe
@@ -122,12 +118,7 @@ fun RecordScreen(
             value = settings.recordingDefaults()
         }
     val defaults = loadedDefaults ?: return
-    val countdownJob = remember { SupervisorJob() }
-    val countdown =
-        remember(countdownJob) {
-            RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
-        }
-    DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
+    val countdown = remember(scope) { RecordingCountdown(scope) }
     val model =
         remember(defaults) {
             RecordModel(
@@ -165,7 +156,10 @@ fun RecordScreen(
             )
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        countdown.cancel()
+        model.pause()
+    }
     DisposableEffect(model) {
         coordinator.isRecorderVisible = true
         onDispose {

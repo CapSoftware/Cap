@@ -1,6 +1,9 @@
 package so.cap.mobile.features.record
 
 import java.time.LocalDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -140,7 +143,7 @@ class RecordModelTest {
 
     private fun World.record(): RecordingJob {
         ready()
-        model.record()
+        runBlocking { model.record() }
         return (commands.last() as RecorderCommand.Start).job
     }
 
@@ -176,7 +179,7 @@ class RecordModelTest {
             RecordPhase.Unavailable("This device's camera isn't available."),
             world.model.phase,
         )
-        world.model.record()
+        runBlocking { world.model.record() }
         assertEquals(listOf(RecorderCommand.Open(Facing.FRONT)), commands)
     }
 
@@ -193,6 +196,32 @@ class RecordModelTest {
         assertTrue(job.title.startsWith("Cap Recording "))
         assertEquals(RecordingJob.Phase.RECORDING, world.recordings.job(job.id)?.phase)
         runBlocking { created.await() }
+    }
+
+    @Test
+    fun pausingDuringTheFormatProbeDoesNotStartTheRecording() {
+        val probeStarted = CountDownLatch(1)
+        val finishProbe = CountDownLatch(1)
+        val world =
+            world(
+                supportsVideoFormat = { _, _, _ ->
+                    probeStarted.countDown()
+                    finishProbe.await(5, TimeUnit.SECONDS)
+                    true
+                }
+            )
+        world.ready()
+
+        val recording = thread { runBlocking { world.model.record() } }
+        assertTrue(probeStarted.await(5, TimeUnit.SECONDS))
+        world.model.pause()
+        finishProbe.countDown()
+        recording.join(5_000)
+
+        assertFalse(recording.isAlive)
+        assertEquals(RecordPhase.Preparing, world.model.phase)
+        assertFalse(commands.any { it is RecorderCommand.Start })
+        assertTrue(world.recordings.jobs.isEmpty())
     }
 
     @Test
@@ -379,7 +408,7 @@ class RecordModelTest {
         clock.advance(200.seconds)
         world.model.stop()
         world.model.recordingFinished(Result.success(200.0))
-        world.model.record()
+        runBlocking { world.model.record() }
         clock.advance(150.seconds)
 
         assertTrue(world.model.phase is RecordPhase.Recording)
@@ -486,7 +515,7 @@ class RecordModelTest {
         assertFalse(RecorderCommand.Flip in commands)
 
         world.model.cameraRunning(Facing.FRONT)
-        world.model.record()
+        runBlocking { world.model.record() }
         world.model.flip()
         world.model.cameraRunning(Facing.BACK)
         assertEquals(Facing.BACK, world.model.facing)
@@ -498,7 +527,7 @@ class RecordModelTest {
         val world = world()
         world.ready()
         world.model.setDisplayRotation(90)
-        world.model.record()
+        runBlocking { world.model.record() }
         val job = (commands.last() as RecorderCommand.Start).job
         assertEquals(RecordingJob.Format(1920, 1080, 60), job.format)
 
