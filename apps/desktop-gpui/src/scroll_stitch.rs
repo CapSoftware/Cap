@@ -25,10 +25,6 @@ const MIN_LINE_SHARE: f32 = 0.9;
 /// Fewest lines with detail (not one flat colour) a match must rest on.
 /// Blank lines match each other at any shift, so they prove nothing.
 const MIN_DETAILED_LINES: usize = 4;
-/// Lines stay open to later frames for this long after they are stitched:
-/// browsers show blank, unpainted tiles for content that just scrolled in
-/// and paint it a few frames later.
-const PROVISIONAL_FRAMES: u32 = 30;
 /// A line counts as drawn once this many frames have followed the content
 /// since it last changed. A capture that filled up or lost its place keeps
 /// none of the newer lines at its ends.
@@ -495,16 +491,10 @@ struct Canvas {
     line_bytes: usize,
     below: Vec<u8>,
     above: Vec<u8>,
-    below_stamps: Vec<u32>,
-    above_stamps: Vec<u32>,
     /// The followed frame each line last changed in; 0 for the lines of the
     /// frame the capture started from.
     below_changed: Vec<u32>,
     above_changed: Vec<u32>,
-    /// Stored as one flat colour: a tile a browser had not drawn yet stays
-    /// open to its drawn version for as long as it is in view.
-    below_blank: Vec<bool>,
-    above_blank: Vec<bool>,
     anchor: i64,
 }
 
@@ -514,12 +504,8 @@ impl Canvas {
             line_bytes: line_pixels * 3,
             below: Vec::new(),
             above: Vec::new(),
-            below_stamps: Vec::new(),
-            above_stamps: Vec::new(),
             below_changed: Vec::new(),
             above_changed: Vec::new(),
-            below_blank: Vec::new(),
-            above_blank: Vec::new(),
             anchor,
         }
     }
@@ -537,58 +523,45 @@ impl Canvas {
     }
 
     fn ends(&self) -> (usize, usize) {
-        (self.below_stamps.len(), self.above_stamps.len())
+        (self.below_changed.len(), self.above_changed.len())
     }
 
     fn truncate(&mut self, (below, above): (usize, usize)) {
         self.below.truncate(below * self.line_bytes);
-        self.below_stamps.truncate(below);
         self.below_changed.truncate(below);
-        self.below_blank.truncate(below);
         self.above.truncate(above * self.line_bytes);
-        self.above_stamps.truncate(above);
         self.above_changed.truncate(above);
-        self.above_blank.truncate(above);
     }
 
-    fn push_below(&mut self, line: &[u8], stamp: u32, changed: u32) {
+    fn push_below(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.below, line);
-        self.below_stamps.push(stamp);
         self.below_changed.push(changed);
-        self.below_blank.push(!line_has_detail(line));
     }
 
-    fn push_above(&mut self, line: &[u8], stamp: u32, changed: u32) {
+    fn push_above(&mut self, line: &[u8], changed: u32) {
         push_rgb(&mut self.above, line);
-        self.above_stamps.push(stamp);
         self.above_changed.push(changed);
-        self.above_blank.push(!line_has_detail(line));
     }
 
-    /// Rewrites the line at content position `at` if it was stitched at or
-    /// after frame `since`, or is still blank.
-    fn refresh(&mut self, at: i64, line: &[u8], since: u32, followed: u32) -> bool {
-        let (pixels, stamps, changes, blanks, index) = if at >= self.anchor {
+    /// Rewrites the line at content position `at` with a placed frame's
+    /// version: a browser can draw what scrolled in (a blank tile, a
+    /// placeholder) at any time while it is in view, and the drawn version
+    /// must win.
+    fn refresh(&mut self, at: i64, line: &[u8], followed: u32) -> bool {
+        let (pixels, changes, index) = if at >= self.anchor {
             (
                 &mut self.below,
-                &self.below_stamps,
                 &mut self.below_changed,
-                &mut self.below_blank,
                 (at - self.anchor) as usize,
             )
         } else {
             (
                 &mut self.above,
-                &self.above_stamps,
                 &mut self.above_changed,
-                &mut self.above_blank,
                 (self.anchor - 1 - at) as usize,
             )
         };
-        let Some(&stamp) = stamps.get(index) else {
-            return false;
-        };
-        if stamp < since && !blanks[index] {
+        if index >= changes.len() {
             return false;
         }
         let out = &mut pixels[index * self.line_bytes..(index + 1) * self.line_bytes];
@@ -601,7 +574,6 @@ impl Canvas {
         }
         if changed {
             changes[index] = followed;
-            blanks[index] = !line_has_detail(line);
         }
         changed
     }
@@ -654,7 +626,6 @@ pub struct Stitcher {
     deepest: Option<Placed>,
     last_shift: i32,
     full: bool,
-    frames: u32,
     /// Frames placed against the content (not lost), the clock lines settle by.
     followed: u32,
     /// The last frame was lost: lines it could not confirm stay out.
@@ -684,7 +655,6 @@ impl Stitcher {
             deepest: None,
             last_shift: 0,
             full: false,
-            frames: 0,
             followed: 0,
             lost: false,
             repaired: false,
@@ -769,7 +739,6 @@ impl Stitcher {
         };
         let signature = Signature::of(&frame);
         let frame = std::sync::Arc::new(frame);
-        self.frames = self.frames.saturating_add(1);
         self.too_fast = false;
 
         let Some((prev, prev_signature)) = &self.prev else {
@@ -838,7 +807,7 @@ impl Stitcher {
         if self.canvas.is_none() {
             let mut canvas = Canvas::new(prev.width as usize, header as i64);
             for i in header..lines - footer {
-                canvas.push_below(prev.line(i), self.frames, 0);
+                canvas.push_below(prev.line(i), 0);
             }
             self.canvas = Some(canvas);
             self.topmost = Some(Placed {
@@ -882,7 +851,6 @@ impl Stitcher {
     /// only looked fixed) give their lines to the canvas, from the frames
     /// that supply the header and footer, so nothing they showed is lost.
     fn release_bands(&mut self, start: usize, end: usize) {
-        let stamp = self.frames;
         let followed = self.followed + 1;
         let (Some(canvas), Some(top), Some(deep)) =
             (self.canvas.as_mut(), &self.topmost, &self.deepest)
@@ -891,16 +859,15 @@ impl Stitcher {
         };
         let header = (canvas.top() - top.position).clamp(0, top.frame.height as i64) as usize;
         for i in (start.min(header)..header).rev() {
-            canvas.push_above(top.frame.line(i), stamp, followed);
+            canvas.push_above(top.frame.line(i), followed);
         }
         let footer = (canvas.bottom() - deep.position).clamp(0, deep.frame.height as i64) as usize;
         for i in footer..end.max(footer).min(deep.frame.height as usize) {
-            canvas.push_below(deep.frame.line(i), stamp, followed);
+            canvas.push_below(deep.frame.line(i), followed);
         }
     }
 
     fn refresh(&mut self, frame: &Frame, start: usize, end: usize) {
-        let since = self.frames.saturating_sub(PROVISIONAL_FRAMES);
         let followed = self.followed + 1;
         let position = self.position;
         let Some(canvas) = self.canvas.as_mut() else {
@@ -909,7 +876,7 @@ impl Stitcher {
         let (top, bottom) = (canvas.top(), canvas.bottom());
         for i in start..end {
             let at = position + i as i64;
-            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), since, followed) {
+            if at >= top && at < bottom && canvas.refresh(at, frame.line(i), followed) {
                 self.repaired = true;
                 self.repainted = true;
             }
@@ -932,7 +899,6 @@ impl Stitcher {
         }
         let line_bytes = canvas.line_bytes;
         let reserve = frame.height as usize;
-        let stamp = self.frames;
         let followed = self.followed + 1;
         let before = canvas.ends();
         let (deepest, topmost) = (self.deepest.clone(), self.topmost.clone());
@@ -947,7 +913,7 @@ impl Stitcher {
                     self.full = true;
                     break;
                 }
-                canvas.push_below(frame.line(i), stamp, followed);
+                canvas.push_below(frame.line(i), followed);
                 added += 1;
             }
             self.deepest = Some(Placed {
@@ -962,7 +928,7 @@ impl Stitcher {
                     self.full = true;
                     break;
                 }
-                canvas.push_above(frame.line(i), stamp, followed);
+                canvas.push_above(frame.line(i), followed);
                 added += 1;
             }
             self.topmost = Some(Placed {
@@ -1795,8 +1761,8 @@ mod tests {
         assert_same(&stitcher.finish().unwrap(), &viewport.expected(0, 500));
     }
 
-    /// A tile a browser leaves blank for longer than the provisional window
-    /// still takes its drawn version while it is in view.
+    /// A tile a browser leaves blank for a long while still takes its drawn
+    /// version while it is in view.
     #[test]
     fn rows_drawn_long_after_they_scroll_in_still_land() {
         let width = 100;
@@ -1815,7 +1781,7 @@ mod tests {
             stitcher.push(late.clone()),
             Step::Moved { shift: 250, .. }
         ));
-        for _ in 0..PROVISIONAL_FRAMES + 10 {
+        for _ in 0..40 {
             assert_eq!(stitcher.push(late.clone()), Step::Still);
         }
         assert_eq!(stitcher.push(viewport.frame(250)), Step::Still);
