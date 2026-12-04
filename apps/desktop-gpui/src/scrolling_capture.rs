@@ -661,8 +661,9 @@ struct Shared {
     /// The backdrop's window number: frames are grabbed from beneath it so
     /// the panels inside the region stay out of the image.
     below_window: std::sync::atomic::AtomicU32,
-    /// Cap's panels inside the region: left out of the frames by number, as
-    /// AppKit can order them beneath the backdrop once Cap is active.
+    /// Cap's panels (the bar sits inside a region as tall as the display):
+    /// left out of the frames by number, as AppKit can order them beneath
+    /// the backdrop once Cap is active.
     panels: Mutex<Vec<u32>>,
     backdrop_shown: AtomicBool,
     /// Wakes the UI as soon as a preview is ready, between its ticks.
@@ -1622,6 +1623,7 @@ fn open(
 
     let mut windows = Vec::new();
     let mut clear_until_handoff = Vec::new();
+    let mut panels = Vec::new();
     let level = platform::target_overlay_level();
     if let Some(handle) = open_panel(display, false, true, level, cx, {
         let session = session.clone();
@@ -1652,6 +1654,7 @@ fn open(
         )
     {
         windows.push(handle.into());
+        panels.extend(window_number(handle.into(), cx));
     }
     match open_panel(controls.offset(display), true, true, level, cx, {
         let session = session.clone();
@@ -1660,6 +1663,10 @@ fn open(
         Some(handle) => {
             windows.push(handle.into());
             clear_until_handoff.push(handle.into());
+            panels.extend(window_number(handle.into(), cx));
+            if let Ok(mut shared_panels) = shared.panels.lock() {
+                *shared_panels = panels;
+            }
         }
         None => {
             tracing::error!("scrolling capture bar failed to open");
@@ -1688,6 +1695,14 @@ fn open(
     if phase == Phase::Capturing {
         session.update(cx, |session, cx| session.start_capture(cx));
     }
+}
+
+fn window_number(handle: gpui::AnyWindowHandle, cx: &mut App) -> Option<u32> {
+    handle
+        .update(cx, |_, window, _| platform::window_number(window))
+        .ok()
+        .flatten()
+        .and_then(|number| u32::try_from(number).ok())
 }
 
 /// The preview's panel, with a row under it for the height counter where
@@ -2277,6 +2292,9 @@ const HUD_INK: gpui::Hsla = gpui::Hsla {
 const DONE_FILL: u32 = 0x2f6fed;
 const DONE_HOVER: u32 = 0x4a82f0;
 const RETURN_KEY: &str = "\u{23ce}";
+/// Return finishes a capture through a global hotkey only macOS registers,
+/// so the key hint shows only there.
+const RETURN_FINISHES: bool = cfg!(target_os = "macos");
 
 fn text_width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
     let system = cx.text_system();
@@ -2310,11 +2328,15 @@ fn bar_width(cx: &App) -> f32 {
     } else {
         0.
     };
+    let key_hint = if RETURN_FINISHES {
+        text(RETURN_KEY, FontWeight::NORMAL) + 6.
+    } else {
+        0.
+    };
     let primary = text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
         tr::scrolling_capture::start_capture(),
         FontWeight::SEMIBOLD,
-    )) + text(RETURN_KEY, FontWeight::NORMAL)
-        + 6.
+    )) + key_hint
         + 24.;
     let gaps = 3. * BAR_GAP;
     hint + divider + cancel + auto + primary + gaps + 2. * BAR_PADDING + 2. + 8.
@@ -2353,12 +2375,14 @@ fn primary_button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(LIGHT_TEXT)
         .child(text)
-        .child(
-            div()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(gpui::hsla(0., 0., 1., 0.75))
-                .child(RETURN_KEY),
-        )
+        .when(RETURN_FINISHES, |this| {
+            this.child(
+                div()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(gpui::hsla(0., 0., 1., 0.75))
+                    .child(RETURN_KEY),
+            )
+        })
 }
 
 impl Render for Bar {
