@@ -14,7 +14,7 @@
     <string name="studio_time">%1$s of %2$s</string>
     <string name="background_wallpaper">Wallpaper</string>
     <string name="background_gradient">Gradient</string>
-    <string name="background_color">Color</string>
+    <string name="background_color">Colour</string>
     <string name="background_padding">Padding</string>
     <string name="background_rounding">Rounding</string>
     <string name="background_shadow">Shadow</string>
@@ -26,6 +26,12 @@
     <string name="aspect_classic">Classic</string>
     <string name="aspect_tall">Tall</string>
     <string name="background_swatch">%1$d of %2$d</string>
+    <string name="background_sky">Sky</string>
+    <string name="background_dusk">Dusk</string>
+    <string name="background_paper">Paper</string>
+    <string name="background_ink">Ink</string>
+    <string name="background_mint">Mint</string>
+    <string name="background_sand">Sand</string>
     <string name="camera_size">Size</string>
     <string name="camera_shape_circle">Circle</string>
     <string name="camera_shape_square">Square</string>

@@ -1,5 +1,6 @@
 package so.cap.kit
 
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -99,6 +100,35 @@ class StudioTest {
     fun hidesTheCameraWhenThereIsNoneOrItIsHidden() {
         assertTrue(!project.copy(camera = project.camera.copy(hide = true)).showsCamera)
         assertTrue(!project.copy(recording = project.recording.copy(camera = null)).showsCamera)
+    }
+
+    @Test
+    fun startsWithTheGeneratedSkyWallpaperAndOffersTheSixDesignChoices() {
+        assertEquals(BackgroundSource.Wallpaper("design/sky"), Studio.DEFAULT_BACKGROUND)
+        assertEquals(Studio.DEFAULT_BACKGROUND, project.background.source)
+        assertEquals(
+            listOf(
+                "design/sky",
+                "design/dusk",
+                "design/paper",
+                "design/ink",
+                "design/mint",
+                "design/sand",
+            ),
+            Studio.WALLPAPER_PRESETS.map { it.id },
+        )
+    }
+
+    @Test
+    fun aProjectWithoutAStoredBackgroundMigratesToSky() {
+        val encoded =
+            CapJson.json.encodeToJsonElement(StudioProject.serializer(), project).jsonObject
+        val withoutBackground = JsonObject(encoded - "background")
+
+        val decoded =
+            CapJson.json.decodeFromJsonElement(StudioProject.serializer(), withoutBackground)
+
+        assertEquals(BackgroundSource.Wallpaper("design/sky"), decoded.background.source)
     }
 
     @Test
