@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -163,7 +163,7 @@ private fun TranscriptSearch(
             placeholder = { Text(label) },
             leadingIcon = {
                 Icon(
-                    painterResource(R.drawable.ic_search),
+                    painterResource(R.drawable.ic_cap_search),
                     contentDescription = null,
                     tint = secondary,
                 )
@@ -183,16 +183,25 @@ private fun TranscriptSearch(
                     null
                 },
             singleLine = true,
-            shape = RoundedCornerShape(50),
+            textStyle = CapType.bodyStrong,
+            shape = RoundedCornerShape(0.dp),
             colors =
                 TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedIndicatorColor = CapTheme.colors.hairline,
                     disabledIndicatorColor = Color.Transparent,
                 ),
         )
+        val matches = filterCues(cues, query.trim()).size
+        if (query.isNotBlank()) {
+            Text(
+                "$matches/${cues.size}",
+                color = secondary,
+                style = CapType.metadata.monospacedDigit(),
+            )
+        }
         TranscriptOptions(model.detail?.cap?.title, cues, toasts)
     }
 }
@@ -276,7 +285,7 @@ private fun TranscriptRow(
         ) {
             Text(
                 stamp,
-                modifier = Modifier.widthIn(min = 44.dp).alignByBaseline(),
+                modifier = Modifier.width(40.dp).alignByBaseline(),
                 color = if (isActive) accent else secondary,
                 style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
             )
