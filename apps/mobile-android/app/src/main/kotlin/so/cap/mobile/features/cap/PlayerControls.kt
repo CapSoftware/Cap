@@ -147,6 +147,8 @@ fun CapPlayerSurface(
     title: String? = null,
     chapters: List<Chapter> = emptyList(),
     captions: List<TranscriptCue>? = null,
+    surfaceColor: Color = Color.Black,
+    compactInlineControls: Boolean = false,
     overlay: @Composable () -> Unit = {},
 ) {
     val pictureInPicture = LocalPictureInPicture.current
@@ -168,7 +170,7 @@ fun CapPlayerSurface(
     Box(
         modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(surfaceColor)
             .semantics { contentDescription = label }
             .onGloballyPositioned { coordinates ->
                 if (isFullscreen) return@onGloballyPositioned
@@ -195,7 +197,14 @@ fun CapPlayerSurface(
         }
         overlay()
         GestureLayer(player)
-        PlayerControls(player, isFullscreen, title, chapters, captionsAvailable = captions != null)
+        PlayerControls(
+            player,
+            isFullscreen,
+            title,
+            chapters,
+            captionsAvailable = captions != null,
+            compactInlineControls,
+        )
     }
 }
 
@@ -312,6 +321,7 @@ private fun PlayerControls(
     title: String?,
     chapters: List<Chapter>,
     captionsAvailable: Boolean,
+    compactInlineControls: Boolean = false,
 ) {
     val controls = player.controls
     val visible = controls.visible || !player.isPlaying || rememberTouchExploration()
@@ -335,7 +345,7 @@ private fun PlayerControls(
     ) {
         if (player.isBuffering && !controls.isScrubbing) {
             CircularProgressIndicator(color = Color.White)
-        } else {
+        } else if (!compactInlineControls || isFullscreen) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -416,7 +426,7 @@ private fun PlayerControls(
                     onClick = player::toggleCaptions,
                 )
             }
-            SpeedMenu(player, enabled = visible)
+            if (!compactInlineControls || isFullscreen) SpeedMenu(player, enabled = visible)
             val pictureInPicture = LocalPictureInPicture.current
             if (!isFullscreen && pictureInPicture?.isSupported == true) {
                 TopBarButton(
@@ -474,7 +484,13 @@ internal fun TopBarButton(
 }
 
 @Composable
-private fun SpeedMenu(player: CapPlayer, enabled: Boolean) {
+internal fun SpeedMenu(
+    player: CapPlayer,
+    enabled: Boolean,
+    contentColor: Color = Color.White,
+    textStyle: androidx.compose.ui.text.TextStyle =
+        CapType.subheadline.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+) {
     var open by remember { mutableStateOf(false) }
     val name = speedName(player.rate)
     val label = stringResource(R.string.player_speed_label, name)
@@ -486,15 +502,14 @@ private fun SpeedMenu(player: CapPlayer, enabled: Boolean) {
                 Modifier.defaultMinSize(40.dp, 40.dp).semantics { contentDescription = label },
             colors =
                 ButtonDefaults.textButtonColors(
-                    contentColor = Color.White,
-                    disabledContentColor = Color.White,
+                    contentColor = contentColor,
+                    disabledContentColor = contentColor,
                 ),
         ) {
             Text(
                 name,
                 modifier = Modifier.clearAndSetSemantics {},
-                style =
-                    CapType.subheadline.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+                style = textStyle,
             )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
