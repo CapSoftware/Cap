@@ -2110,8 +2110,15 @@ impl PinView {
 
     fn apply_click_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if !through {
-            self.wayland_lock_size = None;
+        {
+            // A hidden Wayland pin lets every click through until Show Pins,
+            // which gives it the input its lock state wants.
+            if self.wayland_hidden {
+                return;
+            }
+            if !through {
+                self.wayland_lock_size = None;
+            }
         }
         if self.click_through == through {
             return;
