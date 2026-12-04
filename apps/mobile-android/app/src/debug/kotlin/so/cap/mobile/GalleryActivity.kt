@@ -150,6 +150,9 @@ enum class GallerySection(
     val fullScreen: Boolean = false,
     val content: @Composable (ToastCenter) -> Unit,
 ) {
+    Foundations("Design tokens, type and icons", content = { FoundationSamples() }),
+    Controls("Buttons and controls", content = { ControlSamples() }),
+    Panels("Panels, tools and sheets", content = { PanelSamples() }),
     Buttons("Buttons", content = { ButtonSamples() }),
     Text("Error text, section header and stat label", content = { TextSamples() }),
     Badges("Badges", content = { BadgeSamples() }),
