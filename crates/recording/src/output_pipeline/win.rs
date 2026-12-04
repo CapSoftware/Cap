@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     time::Duration,
@@ -449,8 +449,12 @@ impl Muxer for WindowsMuxer {
                     }
                     either::Right(mut encoder) => {
                         trace!("Running FFmpeg encoder with frame pacing");
+                        let overlap_readback = scap_direct3d::codec_uses_overlapped_readback(
+                            &encoder.codec_name(),
+                        );
                         let mut pacer = FramePacer::new(config.frame_rate);
-                        let mut readback = super::win_readback::SoftwareFrameReadback::new();
+                        let mut readback =
+                            super::win_readback::SoftwareFrameReadback::new(overlap_readback, true);
                         let mut first_timestamp: Option<Duration> = None;
                         let mut submit = |delivered: super::win_readback::DeliveredFrame| {
                             let normalized_ts =
@@ -464,7 +468,10 @@ impl Muxer for WindowsMuxer {
                         };
 
                         loop {
-                            let batch = match pacer.next(&video_rx, &pause_flag) {
+                            let paced = pacer.next(&video_rx, &pause_flag);
+                            let release_after = matches!(paced, Paced::Frame(_, _))
+                                && pause_flag.load(Ordering::Acquire);
+                            let batch = match paced {
                                 Paced::Paused => readback.flush_for_pause(),
                                 Paced::Frame(frame, timestamp) => {
                                     readback.on_frame(frame, timestamp)
@@ -475,16 +482,15 @@ impl Muxer for WindowsMuxer {
                                     super::win_readback::submit_batch(
                                         &mut readback,
                                         batch,
-                                        true,
                                         &mut submit,
                                     )?;
                                     break;
                                 }
                             };
-                            super::win_readback::submit_batch(
+                            super::win_readback::submit_batch(&mut readback, batch, &mut submit)?;
+                            super::win_readback::release_while_paused(
                                 &mut readback,
-                                batch,
-                                true,
+                                release_after,
                                 &mut submit,
                             )?;
                         }

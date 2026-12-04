@@ -713,6 +713,10 @@ impl Default for SegmentedVideoEncoderConfig {
 }
 
 impl SegmentedVideoEncoder {
+    pub fn codec_name(&self) -> String {
+        self.encoder.codec_name()
+    }
+
     pub fn init(
         base_path: PathBuf,
         video_config: VideoInfo,

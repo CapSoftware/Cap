@@ -173,10 +173,15 @@ pub struct StagingTexturePool {
     state: Mutex<PoolState>,
     d3d_device: ID3D11Device,
     pixel_format: PixelFormat,
+    multithread_protected: bool,
 }
 
 impl StagingTexturePool {
-    fn new(d3d_device: ID3D11Device, pixel_format: PixelFormat) -> Self {
+    fn new(
+        d3d_device: ID3D11Device,
+        pixel_format: PixelFormat,
+        multithread_protected: bool,
+    ) -> Self {
         Self {
             state: Mutex::new(PoolState {
                 textures: Vec::with_capacity(super::readback_schedule::STAGING_POOL_SIZE),
@@ -184,6 +189,7 @@ impl StagingTexturePool {
             }),
             d3d_device,
             pixel_format,
+            multithread_protected,
         }
     }
 
@@ -587,6 +593,16 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
+fn immediate_context_protected(device: &ID3D11Device) -> bool {
+    let Ok(multithread) = device.cast::<ID3D11Multithread>() else {
+        return false;
+    };
+    unsafe {
+        let _ = multithread.SetMultithreadProtected(true);
+        multithread.GetMultithreadProtected().as_bool()
+    }
+}
+
 impl Capturer {
     pub fn new(
         item: GraphicsCaptureItem,
@@ -673,15 +689,11 @@ impl Capturer {
             .map_err(NewCapturerError::Context)?
             .unwrap();
 
-        if let Ok(multithread) = d3d_device.cast::<ID3D11Multithread>() {
-            unsafe {
-                let _ = multithread.SetMultithreadProtected(true);
-            }
-        }
-
+        let multithread_protected = immediate_context_protected(&d3d_device);
         let staging_pool = Arc::new(StagingTexturePool::new(
             d3d_device.clone(),
             settings.pixel_format,
+            multithread_protected,
         ));
 
         let item = item.clone();
@@ -1111,6 +1123,10 @@ impl Frame {
         &self.d3d_context
     }
 
+    pub fn allows_overlapped_readback(&self) -> bool {
+        self.staging_pool.multithread_protected
+    }
+
     pub fn as_buffer(&self) -> windows::core::Result<FrameBuffer> {
         let acquired = self.staging_pool.acquire(self.width, self.height)?;
         unsafe {
@@ -1126,19 +1142,22 @@ impl Frame {
         )
     }
 
-    /// Queue `CopyResource` for this frame and return it unmapped.
+    /// Queue `CopyResource` and return the unmapped ticket.
     ///
-    /// The capture texture is reused once this frame is dropped, so the frame
-    /// stays inside the ticket until `Map` has observed the copy. Callers map
-    /// the previous ticket after this returns, so that wait overlaps the
-    /// encode of the frame before. The mapped frame is one frame behind.
-    pub fn queue_staging_copy(self) -> windows::core::Result<StagingCopy> {
+    /// [`QueueCopy::Unsupported`] means multithread protection was not confirmed
+    /// on the immediate context, so the caller maps with [`Self::as_buffer`].
+    /// The capture texture stays inside the ticket until `Map`. The mapped
+    /// frame is one frame behind the copy just queued.
+    pub fn queue_staging_copy(self) -> windows::core::Result<QueueCopy> {
+        if !self.allows_overlapped_readback() {
+            return Ok(QueueCopy::Unsupported(self));
+        }
         let acquired = self.staging_pool.acquire(self.width, self.height)?;
         unsafe {
             self.d3d_context
                 .CopyResource(&acquired.texture, &self.texture);
         }
-        Ok(StagingCopy {
+        Ok(QueueCopy::Deferred(StagingCopy {
             width: self.width,
             height: self.height,
             pixel_format: self.pixel_format,
@@ -1146,8 +1165,13 @@ impl Frame {
             staging_pool: Arc::clone(&self.staging_pool),
             acquired: Some(acquired),
             source: Some(self),
-        })
+        }))
     }
+}
+
+pub enum QueueCopy {
+    Deferred(StagingCopy),
+    Unsupported(Frame),
 }
 
 pub struct StagingCopy {
@@ -1216,8 +1240,9 @@ pub struct FrameBuffer {
     slot: Option<usize>,
 }
 
-// The mapped pointer stays valid until `Unmap`. The capture device context is
-// multithread-protected, which is what previously made this buffer `Send`.
+// The pointer stays valid until `Unmap` on drop. Overlapped `CopyResource` runs
+// on the encoder thread only after `ID3D11Multithread` protection was confirmed
+// on this immediate context. Otherwise the caller maps synchronously.
 unsafe impl Send for FrameBuffer {}
 
 impl Drop for FrameBuffer {
@@ -1330,7 +1355,7 @@ mod staging_pool_tests {
         let format = PixelFormat::B8G8R8A8Unorm;
         let first = filled(&device, width, height, 0x11).expect("source");
         let second = filled(&device, width, height, 0x22).expect("source");
-        let pool = Arc::new(StagingTexturePool::new(device, format));
+        let pool = Arc::new(StagingTexturePool::new(device, format, false));
 
         let copied_first = pool.acquire(width, height).expect("slot");
         unsafe { context.CopyResource(&copied_first.texture, &first) };
@@ -1356,7 +1381,7 @@ mod staging_pool_tests {
             return;
         };
         let format = PixelFormat::B8G8R8A8Unorm;
-        let pool = Arc::new(StagingTexturePool::new(device, format));
+        let pool = Arc::new(StagingTexturePool::new(device, format, false));
         let mut held = Vec::new();
         for _ in 0..super::super::readback_schedule::STAGING_POOL_SIZE {
             let acquired = pool.acquire(4, 4).expect("slot");

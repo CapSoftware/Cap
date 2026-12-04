@@ -20,7 +20,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::JoinHandle,
@@ -371,8 +371,10 @@ impl WindowsOOPFragmentedM4SMuxer {
                     return Err(err);
                 }
 
+                let overlap_readback = scap_direct3d::codec_uses_overlapped_readback(&codec_name);
                 let mut pacer = FramePacer::new(video_config.fps());
-                let mut readback = super::win_readback::SoftwareFrameReadback::new();
+                let mut readback =
+                    super::win_readback::SoftwareFrameReadback::new(overlap_readback, true);
                 let mut last_timestamp: Option<Duration> = None;
                 let mut first_timestamp: Option<Duration> = None;
                 let mut total_frames = 0u64;
@@ -474,12 +476,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                         super::core::DiskSpacePollResult::Exhausted { .. }
                         | super::core::DiskSpacePollResult::Stopped => {
                             let batch = readback.finish();
-                            if let Err(e) = super::win_readback::submit_batch(
-                                &mut readback,
-                                batch,
-                                true,
-                                &mut submit,
-                            ) {
+                            if let Err(e) =
+                                super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                            {
                                 warn!("Failed to encode flushed frame: {e}");
                             }
                             tracker.flush_pending_segments();
@@ -495,18 +494,18 @@ impl WindowsOOPFragmentedM4SMuxer {
 
                     let convert_start = std::time::Instant::now();
 
-                    let batch = match pacer.next(&video_rx, &pause_flag) {
+                    let paced = pacer.next(&video_rx, &pause_flag);
+                    let release_after = matches!(paced, Paced::Frame(_, _))
+                        && pause_flag.load(Ordering::Acquire);
+                    let batch = match paced {
                         Paced::Paused => readback.flush_for_pause(),
                         Paced::Frame(frame, ts) => readback.on_frame(frame, ts),
                         Paced::Repeat(ts) => readback.on_repeat(ts),
                         Paced::End => {
                             let batch = readback.finish();
-                            if let Err(e) = super::win_readback::submit_batch(
-                                &mut readback,
-                                batch,
-                                true,
-                                &mut submit,
-                            ) {
+                            if let Err(e) =
+                                super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                            {
                                 warn!("Failed to encode flushed frame: {e}");
                             }
                             let drain_start = std::time::Instant::now();
@@ -518,7 +517,6 @@ impl WindowsOOPFragmentedM4SMuxer {
                                         if let Err(e) = super::win_readback::submit_batch(
                                             &mut readback,
                                             batch,
-                                            true,
                                             &mut submit,
                                         ) {
                                             warn!("Failed to encode drained frame: {e}");
@@ -535,12 +533,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 }
                             }
                             let batch = readback.finish();
-                            if let Err(e) = super::win_readback::submit_batch(
-                                &mut readback,
-                                batch,
-                                true,
-                                &mut submit,
-                            ) {
+                            if let Err(e) =
+                                super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                            {
                                 warn!("Failed to encode flushed frame: {e}");
                             }
                             break;
@@ -560,7 +555,12 @@ impl WindowsOOPFragmentedM4SMuxer {
                         }
                     }
 
-                    super::win_readback::submit_batch(&mut readback, batch, true, &mut submit)?;
+                    super::win_readback::submit_batch(&mut readback, batch, &mut submit)?;
+                    super::win_readback::release_while_paused(
+                        &mut readback,
+                        release_after,
+                        &mut submit,
+                    )?;
                 }
 
                 let final_ts = last_timestamp

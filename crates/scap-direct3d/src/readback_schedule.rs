@@ -6,7 +6,6 @@
 //! (h264_amf on AMD). The frame is delivered one frame later, on the next
 //! push or on flush, and its timestamp is unchanged.
 
-#[cfg(test)]
 use std::time::Duration;
 
 #[cfg(any(windows, test))]
@@ -128,12 +127,44 @@ impl<T> OverlapQueue<T> {
     }
 }
 
+/// Overlap only the CPU readback codecs this change targets. NVENC, QSV, and
+/// Media Foundation stay on the synchronous path.
+pub fn codec_uses_overlapped_readback(codec: &str) -> bool {
+    matches!(codec, "h264_amf" | "libx264")
+}
+
+/// Timestamps already handed to the encoder. A failed map may duplicate the
+/// last good frame only when that timestamp is still strictly later.
+#[derive(Debug, Default)]
+pub struct EmissionClock {
+    last: Option<Duration>,
+}
+
+impl EmissionClock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_after(&self, timestamp: Duration) -> bool {
+        self.last.is_none_or(|previous| timestamp > previous)
+    }
+
+    pub fn observe(&mut self, timestamp: Duration) -> bool {
+        if !self.is_after(timestamp) {
+            return false;
+        }
+        self.last = Some(timestamp);
+        true
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadbackEvent {
     Frame(u64),
     Repeat,
     Pause,
+    Timeout,
     End,
 }
 
@@ -160,7 +191,7 @@ pub(crate) fn plan(events: &[ReadbackEvent]) -> Vec<Planned> {
                 }
                 planned.push(Planned::Repeat);
             }
-            ReadbackEvent::Pause | ReadbackEvent::End => {
+            ReadbackEvent::Pause | ReadbackEvent::Timeout | ReadbackEvent::End => {
                 if let Some(previous) = queue.flush() {
                     planned.push(Planned::Encode(previous));
                 }
@@ -168,6 +199,25 @@ pub(crate) fn plan(events: &[ReadbackEvent]) -> Vec<Planned> {
         }
     }
     planned
+}
+
+#[cfg(test)]
+fn released(events: &[ReadbackEvent]) -> bool {
+    let mut queue = OverlapQueue::new();
+    for event in events {
+        match *event {
+            ReadbackEvent::Frame(frame) => match queue.push(frame) {
+                Push::Primed | Push::Ready(_) => {}
+            },
+            ReadbackEvent::Repeat
+            | ReadbackEvent::Pause
+            | ReadbackEvent::Timeout
+            | ReadbackEvent::End => {
+                let _ = queue.flush();
+            }
+        }
+    }
+    !queue.is_pending()
 }
 
 #[cfg(test)]
@@ -353,6 +403,69 @@ mod tests {
             ]),
             vec![Planned::Encode(4), Planned::Repeat, Planned::Encode(5),]
         );
+    }
+
+    #[test]
+    fn overlap_is_only_the_amd_and_software_readback_codecs() {
+        assert!(codec_uses_overlapped_readback("h264_amf"));
+        assert!(codec_uses_overlapped_readback("libx264"));
+        for codec in ["h264_nvenc", "h264_qsv", "h264_mf", "h264_videotoolbox"] {
+            assert!(!codec_uses_overlapped_readback(codec), "{codec}");
+        }
+    }
+
+    #[test]
+    fn a_failed_map_cannot_be_emitted_after_a_later_frame() {
+        let mut clock = EmissionClock::new();
+        assert!(clock.observe(Duration::from_millis(10)));
+        assert!(clock.is_after(Duration::from_millis(20)));
+        assert!(clock.observe(Duration::from_millis(20)));
+        assert!(clock.observe(Duration::from_millis(30)));
+        assert!(!clock.is_after(Duration::from_millis(20)));
+        assert!(!clock.observe(Duration::from_millis(20)));
+        assert!(!clock.observe(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_frame_during_pause_is_flushed_before_the_next_wait() {
+        assert_eq!(
+            plan(&[
+                ReadbackEvent::Frame(0),
+                ReadbackEvent::Pause,
+                ReadbackEvent::Frame(1),
+                ReadbackEvent::Pause,
+            ]),
+            vec![Planned::Encode(0), Planned::Encode(1)]
+        );
+        let events = [
+            ReadbackEvent::Frame(0),
+            ReadbackEvent::Pause,
+            ReadbackEvent::Frame(1),
+            ReadbackEvent::Pause,
+        ];
+        assert!(released(&events));
+    }
+
+    #[test]
+    fn idle_timeout_flushes_the_pending_frame() {
+        assert_eq!(
+            plan(&[ReadbackEvent::Frame(4), ReadbackEvent::Timeout]),
+            vec![Planned::Encode(4)]
+        );
+        assert_eq!(
+            plan(&[
+                ReadbackEvent::Frame(4),
+                ReadbackEvent::Frame(5),
+                ReadbackEvent::Timeout,
+            ]),
+            vec![Planned::Encode(4), Planned::Encode(5)]
+        );
+        assert!(released(&[ReadbackEvent::Frame(4), ReadbackEvent::Timeout]));
+        assert!(released(&[
+            ReadbackEvent::Frame(4),
+            ReadbackEvent::Frame(5),
+            ReadbackEvent::Timeout,
+        ]));
     }
 
     #[test]

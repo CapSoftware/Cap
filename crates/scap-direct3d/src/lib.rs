@@ -1,6 +1,6 @@
 mod readback_schedule;
 
-pub use readback_schedule::{OverlapQueue, Push};
+pub use readback_schedule::{EmissionClock, OverlapQueue, Push, codec_uses_overlapped_readback};
 
 #[cfg(windows)]
 #[path = "windows_lib.rs"]
