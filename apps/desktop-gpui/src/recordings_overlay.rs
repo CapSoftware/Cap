@@ -1100,7 +1100,7 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, cx).await,
+                MediaKind::Screenshot => share_screenshot(path, bundle, None, None, cx).await,
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {
@@ -1382,13 +1382,15 @@ async fn share_recording(
     }
 }
 
-/// The screenshot as captured, the Tauri overlay's `upload_screenshot` of the
-/// file itself. The link is saved on the bundle without a content hash, so a
-/// later share from the screenshot editor re-uploads its render under the
-/// same record and link.
+/// The screenshot file itself, the Tauri overlay's `upload_screenshot`. With
+/// `video_id` it goes into that saved record, whose link stays the same.
+/// `content_hash` (the edit's fingerprint, if any) is saved with the link, so
+/// a later share knows whether the link shows the current edit.
 pub(crate) async fn share_screenshot(
     png: PathBuf,
     bundle: PathBuf,
+    video_id: Option<String>,
+    content_hash: Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
     let bytes = cx
@@ -1397,7 +1399,7 @@ pub(crate) async fn share_screenshot(
         .await
         .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
-        crate::upload::upload_rendered_screenshot(bytes, "image/png", None, None).await
+        crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None).await
     });
     let item = match upload.await {
         Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => item,
@@ -1415,7 +1417,7 @@ pub(crate) async fn share_screenshot(
             meta.sharing = Some(SharingMeta {
                 id: item.id,
                 link: item.link.clone(),
-                content_hash: None,
+                content_hash,
             });
             if let Err(error) = meta.save_for_project() {
                 tracing::warn!(?error, "saving the screenshot share link failed");
