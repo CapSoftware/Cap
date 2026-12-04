@@ -23,6 +23,7 @@ import so.cap.media.CameraCapture.Facing
 import so.cap.media.SegmentWriterException
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 
@@ -64,6 +65,8 @@ class RecordModel(
     private val scope: CoroutineScope,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val now: () -> LocalDateTime = LocalDateTime::now,
+    private val defaults: RecordingDefaults = RecordingDefaults(),
+    private val supportsVideoFormat: (Int, Int, Int) -> Boolean = { _, _, _ -> true },
 ) {
     private val channel = Channel<RecorderCommand>(Channel.UNLIMITED)
 
@@ -88,6 +91,12 @@ class RecordModel(
     private var cameraRunning = false
     private var rotation = 0
     private var recordingRotation: Int? = null
+
+    val recordingQuality: Int
+        get() = defaults.quality
+
+    val recordingFramesPerSecond: Int
+        get() = defaults.framesPerSecond
 
     val isRecording: Boolean
         get() = phase is RecordPhase.Recording
@@ -157,14 +166,15 @@ class RecordModel(
                 userId = session.credentials.userId,
                 title = title(now()),
                 format =
-                    RecordingJob.Format(
-                        width = if (landscape) LONG_SIDE else SHORT_SIDE,
-                        height = if (landscape) SHORT_SIDE else LONG_SIDE,
-                        fps = FPS,
+                    RecordingVideoFormats.camera(
+                        defaults.quality,
+                        defaults.framesPerSecond,
+                        landscape,
+                        supportsVideoFormat,
                     ),
                 organizationId = session.organizationId,
                 folderId = folderId,
-                hasAudio = hasMicrophone,
+                hasAudio = hasMicrophone && defaults.microphoneOn,
             )
         jobId = job.id
         recordingRotation = rotation
@@ -311,9 +321,6 @@ class RecordModel(
     companion object {
         val FREE_LIMIT: Duration = 300.seconds
         const val MINIMUM_DURATION = 1.0
-        const val SHORT_SIDE = 1080
-        const val LONG_SIDE = 1920
-        const val FPS = 30
 
         fun title(date: LocalDateTime): String =
             "Cap Recording " +
