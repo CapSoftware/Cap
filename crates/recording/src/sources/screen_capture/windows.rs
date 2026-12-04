@@ -1,4 +1,4 @@
-use super::box_downscale::{ScalePath, scale_exact_box, scale_path};
+use super::box_downscale::{ScalePath, covers, scale_exact_box, scale_path};
 use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
@@ -212,31 +212,50 @@ impl WindowsFrameScaler {
     }
 
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
-        let src_width = frame.width();
-        let src_height = frame.height();
-        let dst_width = self.target_width;
-        let dst_height = self.target_height;
-        let path = scale_path(src_width, src_height, dst_width, dst_height);
-
         let buffer = frame.as_buffer().ok()?;
-        let boxed = if let ScalePath::Box(kind) = path {
-            scale_exact_box(
+        let pixel_data = self.scale_buffer(
+            buffer.data(),
+            buffer.stride() as usize,
+            frame.width(),
+            frame.height(),
+        )?;
+        drop(buffer);
+        self.finish_scaled(pixel_data)
+    }
+
+    fn scale_buffer(
+        &mut self,
+        src: &[u8],
+        src_stride: usize,
+        src_width: u32,
+        src_height: u32,
+    ) -> Option<Vec<u8>> {
+        let row_bytes = usize::try_from(src_width).ok()?.checked_mul(4)?;
+        let src_rows = usize::try_from(src_height).ok()?;
+        if !covers(src_stride, row_bytes, src_rows, src.len()) {
+            return None;
+        }
+        match scale_path(src_width, src_height, self.target_width, self.target_height) {
+            ScalePath::Box(kind) => scale_exact_box(
                 kind,
-                buffer.data(),
-                buffer.stride() as usize,
+                src,
+                src_stride,
                 src_width,
                 src_height,
-                (dst_width, dst_height),
+                (self.target_width, self.target_height),
                 &mut self.scratch,
-            )
-        } else {
-            None
-        };
-        if let Some(pixel_data) = boxed {
-            drop(buffer);
-            return self.finish_scaled(pixel_data);
+            ),
+            ScalePath::Bilinear => self.scale_bilinear(src, src_stride, src_width, src_height),
         }
+    }
 
+    fn scale_bilinear(
+        &mut self,
+        src_data: &[u8],
+        src_stride: usize,
+        src_width: u32,
+        src_height: u32,
+    ) -> Option<Vec<u8>> {
         let needs_reinit = self
             .state
             .as_ref()
@@ -266,8 +285,6 @@ impl WindowsFrameScaler {
             });
         }
 
-        let src_data = buffer.data();
-        let src_stride = buffer.stride() as usize;
         let row_length = (src_width * 4) as usize;
 
         let src_pixel = match self.pixel_format {
@@ -294,8 +311,6 @@ impl WindowsFrameScaler {
             }
         }
 
-        drop(buffer);
-
         let state = self.state.as_mut()?;
         let mut dst_frame =
             ffmpeg::frame::Video::new(src_pixel, self.target_width, self.target_height);
@@ -321,7 +336,7 @@ impl WindowsFrameScaler {
                     .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
             }
         }
-        self.finish_scaled(pixel_data)
+        Some(pixel_data)
     }
 
     fn finish_scaled(&self, pixel_data: Vec<u8>) -> Option<ScreenFrame> {
@@ -2541,8 +2556,7 @@ mod frame_scaler_tests {
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_WARP,
                 Direct3D11::{
-                    D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
-                    D3D11CreateDevice,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
                 },
             },
         },
@@ -2624,93 +2638,136 @@ mod frame_scaler_tests {
         );
     }
 
-    fn exact_2x_matches_box(
-        frame: &scap_direct3d::Frame,
-        device: &ID3D11Device,
-    ) -> Result<(), String> {
-        const SRC_W: u32 = 64;
-        const SRC_H: u32 = 32;
-        const DST_W: u32 = 32;
-        const DST_H: u32 = 16;
-
-        let src_w = frame.width();
-        let src_h = frame.height();
-        if src_w != SRC_W || src_h != SRC_H {
-            return Err(format!("cropped frame is {src_w}x{src_h}"));
+    fn pitched_checkerboard(width: usize, height: usize, stride: usize) -> Vec<u8> {
+        assert!(stride > width * 4);
+        let mut buf = vec![0xA5u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = if (x + y) % 2 == 0 {
+                    [0, 0, 0, 0]
+                } else {
+                    [255, 255, 255, 0]
+                };
+                let i = y * stride + x * 4;
+                buf[i..i + 4].copy_from_slice(&pixel);
+            }
         }
-        let buffer = frame.as_buffer().map_err(|err| err.to_string())?;
-        let src = buffer.data().to_vec();
-        let stride = buffer.stride() as usize;
-        drop(buffer);
-        let mut scaler =
-            WindowsFrameScaler::new(DST_W, DST_H, Direct3DCapture::PIXEL_FORMAT, device.clone());
+        buf
+    }
+
+    fn bilinear_bgra(
+        src: &[u8],
+        src_stride: usize,
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Vec<u8> {
+        let mut context = ffmpeg::software::scaling::Context::get(
+            ffmpeg::format::Pixel::BGRA,
+            src_w,
+            src_h,
+            ffmpeg::format::Pixel::BGRA,
+            dst_w,
+            dst_h,
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
+        .expect("bilinear context");
+        let row_length = (src_w * 4) as usize;
+        let mut src_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, src_w, src_h);
+        let ff_stride = src_frame.stride(0);
+        let ff_data = src_frame.data_mut(0);
+        for row in 0..src_h as usize {
+            let start = row * src_stride;
+            let copy_len = row_length.min(ff_data.len().saturating_sub(row * ff_stride));
+            ff_data[row * ff_stride..row * ff_stride + copy_len]
+                .copy_from_slice(&src[start..start + copy_len]);
+        }
+        let mut dst_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, dst_w, dst_h);
+        context
+            .run(&src_frame, &mut dst_frame)
+            .expect("bilinear scale");
+        let dst_stride = dst_frame.stride(0);
+        let dst_row = (dst_w * 4) as usize;
+        let mut packed = vec![0u8; dst_row * dst_h as usize];
+        let dst_data = dst_frame.data(0);
+        for row in 0..dst_h as usize {
+            packed[row * dst_row..row * dst_row + dst_row]
+                .copy_from_slice(&dst_data[row * dst_stride..row * dst_stride + dst_row]);
+        }
+        packed
+    }
+
+    #[test]
+    fn scale_buffer_box_matches_the_kernel_and_not_bilinear() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let (src_w, src_h, dst_w, dst_h) = (8u32, 4, 4, 2);
+        let stride = (src_w as usize) * 4 + 16;
+        let src = pitched_checkerboard(src_w as usize, src_h as usize, stride);
+        let mut scaler = WindowsFrameScaler::new(
+            dst_w,
+            dst_h,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
         let scaled = scaler
-            .scale_frame(frame)
-            .ok_or("scale_frame returned None")?;
-        let ScreenFrame::Scaled(scaled) = scaled else {
-            return Err("scale_frame returned a captured frame".to_string());
-        };
+            .scale_buffer(&src, stride, src_w, src_h)
+            .expect("exact 2x");
         let expected = scale_exact_box(
             ExactBox::Box2x,
             &src,
             stride,
             src_w,
             src_h,
-            (DST_W, DST_H),
+            (dst_w, dst_h),
             &mut Vec::new(),
         )
-        .ok_or("scale_exact_box returned None")?;
-        if (scaled.width, scaled.height) != (DST_W, DST_H) {
-            return Err(format!("scaled size {}x{}", scaled.width, scaled.height));
-        }
-        if scaled.pixel_data != expected {
-            return Err(format!(
-                "scaled bytes {} != box {}",
-                scaled.pixel_data.len(),
-                expected.len()
-            ));
-        }
-        Ok(())
+        .expect("box kernel");
+        assert_eq!(scaled, expected);
+        assert!(
+            scaled
+                .chunks_exact(4)
+                .all(|pixel| pixel == [128, 128, 128, 0]),
+            "checkerboard 2x is the rounded average"
+        );
+        let bilinear = bilinear_bgra(&src, stride, src_w, src_h, dst_w, dst_h);
+        assert_ne!(scaled, bilinear, "box path matched bilinear");
+
+        let mut other = WindowsFrameScaler::new(
+            6,
+            2,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
+        let bilinear_scaled = other
+            .scale_buffer(&src, stride, src_w, src_h)
+            .expect("non-exact ratio stays on bilinear");
+        assert_eq!(
+            bilinear_scaled,
+            bilinear_bgra(&src, stride, src_w, src_h, 6, 2)
+        );
     }
 
     #[test]
-    fn scale_frame_exact_2x_matches_the_box_kernel() {
-        let device = warp_device();
-        let callback_device = device.clone();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let item = Display::primary()
-            .raw_handle()
-            .try_as_capture_item()
-            .expect("display capture item");
-        let mut capturer = scap_direct3d::Capturer::new(
-            item,
-            scap_direct3d::Settings {
-                is_border_required: Some(false),
-                is_cursor_capture_enabled: Some(false),
-                pixel_format: Direct3DCapture::PIXEL_FORMAT,
-                crop: Some(D3D11_BOX {
-                    left: 0,
-                    top: 0,
-                    front: 0,
-                    right: 64,
-                    bottom: 32,
-                    back: 1,
-                }),
-                ..Default::default()
-            },
-            move |frame| {
-                let _ = tx.try_send(exact_2x_matches_box(&frame, &callback_device));
-                Ok(())
-            },
-            || Ok(()),
-            Some(device),
-        )
-        .expect("create capturer");
-        capturer.start().expect("start capture");
-        let verdict = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a cropped frame");
-        capturer.stop().expect("stop capture");
-        verdict.expect("exact 2x scale_frame matches scale_exact_box");
+    fn scale_buffer_drops_a_short_exact_2x_frame() {
+        let (src_w, src_h) = (8u32, 4);
+        let mut scaler = WindowsFrameScaler::new(
+            4,
+            2,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
+        let short_pitch = vec![0u8; src_h as usize * 16];
+        assert!(
+            scaler
+                .scale_buffer(&short_pitch, 16, src_w, src_h)
+                .is_none()
+        );
+        let short_len = vec![0u8; 8];
+        assert!(
+            scaler
+                .scale_buffer(&short_len, (src_w as usize) * 4, src_w, src_h)
+                .is_none()
+        );
     }
 }
