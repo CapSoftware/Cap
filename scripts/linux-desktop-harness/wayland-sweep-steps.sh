@@ -31,6 +31,20 @@ restore_profile() { # restore_profile <name>
   mv "$profile" "$out/profile-$1"
   mv "$out/profile-harness" "$profile"
 }
+# SWEEP_ONLY="2 4": only those scenarios (a re-check of the rows that failed).
+scenario() { [[ -z ${SWEEP_ONLY:-} || " $SWEEP_ONLY " == *" $1 "* ]]; }
+# The pointer has to exist before Cap starts (mutter-pointer.py), so it is
+# made, or made again, before a launch that will take clicks.
+pointer_before_launch() { [[ $input == yes ]] && pointer "move-to 100 600"; }
+# Cap's own windows as the compositor has them: where each is, which output,
+# and whether its buffer covers its frame.
+cap_window_dump() {
+  if [[ $kde == yes ]]; then
+    kwin_json "workspace.windowList().filter(w => /cap/i.test(w.resourceClass)).map(w => [w.caption, w.layer, w.output ? w.output.name : '', w.hidden, w.opacity, w.excludeFromCapture, w.frameGeometry.x, w.frameGeometry.y, w.frameGeometry.width, w.frameGeometry.height])"
+  else
+    shell_json "global.display.list_all_windows().filter(w => /^(Cap|so\\.cap\\.Cap)\$/.test(w.get_wm_class() || '')).map(w => { const f = w.get_frame_rect(), b = w.get_buffer_rect(); return [w.get_title(), w.get_monitor(), w.is_fullscreen(), f.x, f.y, f.width, f.height, b.x, b.y, b.width, b.height]; })"
+  fi
+}
 store_defaults() { # the screenshot defaults a profile's store holds now
   python3 - "$profile/store" <<'PY'
 import json, sys
@@ -49,6 +63,7 @@ PY
 }
 
 # 1. First run and onboarding: a fresh profile and an existing install.
+if scenario 1; then
 swap_profile fresh '{}'
 launch s1-fresh
 still s1-fresh-04s 4
@@ -63,18 +78,23 @@ still s1-updater-06s 6
 result s1_updater_defaults "$(store_defaults)"
 stop
 restore_profile updater
+fi
 
 desktop_picture "$coded"
 settle
 capture_settings '{"freezeScreen": false, "showMagnifier": true}'
 
 # 2. Layering and focus: the main window, a pin and a card up; then a
-# Display capture, which must show none of Cap's own windows.
+# Display capture, which shows the pin (the person's own content) and none of
+# Cap's other windows.
+if scenario 2; then
+pointer_before_launch
 python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
 launch s2 CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
   CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
 if wait_log "overlays opened" 30; then
   still s2-picker-over-main-and-pin 1
+  result s2_windows_with_picker "$(cap_window_dump)"
   if [[ $input == yes ]]; then
     pointer "drag 200 200 600 500"
     wait_log "screenshot captured" 20
@@ -90,12 +110,25 @@ launch s2-display CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000
   CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=display CAP_GPUI_AUTO_DISPLAY=0 \
   CAP_GPUI_AUTO_RECORD_DELAY=7 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000
 still s2-before-display 5
+result s2_windows_before_display "$(cap_window_dump)"
 if wait_log "screenshot captured" 30; then
   cp "$(captured_png)" "$sweep/s2-display-capture.png"
   result s2_display_has_pin "$(python3 "$here/find-pin.py" "$sweep/s2-display-capture.png" "$HOME/pin.png" | cut -d' ' -f1)"
   still s2-after-display 2
 fi
 stop
+# The same Display capture through the portal, where KWin's own path is the
+# default: which of the two leaves the pin out.
+if [[ $kde == yes ]]; then
+  launch s2-display-portal CAP_KWIN_SCREENSHOTS=off CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
+    CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=display CAP_GPUI_AUTO_DISPLAY=0 \
+    CAP_GPUI_AUTO_RECORD_DELAY=7 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000
+  if wait_log "screenshot captured" 40; then
+    cp "$(captured_png)" "$sweep/s2-display-capture-portal.png"
+    result s2_display_has_pin_portal "$(python3 "$here/find-pin.py" "$sweep/s2-display-capture-portal.png" "$HOME/pin.png" | cut -d' ' -f1)"
+  fi
+  stop
+fi
 # Focus after a capture: another app's window in front, an Area through it.
 if [[ $input == yes ]]; then
   GDK_BACKEND=wayland gjs -m "$here/target-window.js" >"$out/sweep-target.log" 2>&1 &
@@ -114,9 +147,12 @@ if [[ $input == yes ]]; then
   stop
   kill "$target" 2>/dev/null
 fi
+fi
 
 # 3. More than one display (as many as this desktop has).
-if [[ $count -gt 1 ]]; then
+if ! scenario 3; then
+  :
+elif [[ $count -gt 1 ]]; then
   read -r second_x second_y second_w second_h < <(python3 -c 'import json, sys; m = json.loads(sys.argv[1])[1]; print(*m[:4])' "$monitors")
   if [[ $input == yes ]]; then
     pointer "move-to $((second_x + second_w / 2)) $((second_y + second_h / 2))"
@@ -128,6 +164,8 @@ if [[ $count -gt 1 ]]; then
     launch s3-area CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
     if wait_log "overlays opened" 30; then
       still s3-area-picker-pointer-on-second 1
+      result s3_overlay_windows "$(cap_window_dump)"
+      still s3-area-picker-3s-later 3
       # A drag across the edge between the displays.
       pointer "drag $((second_x - 200)) $((second_y + 300)) $((second_x + 200)) $((second_y + 500))"
       wait_log "screenshot captured" 15
@@ -176,13 +214,14 @@ else
   result s3 "one display on this desktop"
 fi
 
-# 4. Keys: Quick Capture's mode keys, and Esc.
-if [[ $input == yes ]]; then
+# 4. Keys: Quick Capture's mode keys, and Esc. F takes the screenshot, so it
+# goes last.
+if scenario 4 && [[ $input == yes ]]; then
   pointer "move-to 700 500"
   launch s4-quick CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotAllInOne
-  sleep 4
-  still s4-quick-capture 1
-  for key in w a f s t o; do
+  wait_log "All-In-One opened" 30
+  still s4-quick-capture 1.5
+  for key in w a s o t f; do
     press_key "$key"
     still "s4-quick-after-$key" 0.8
   done
@@ -192,18 +231,23 @@ if [[ $input == yes ]]; then
 fi
 
 # 5. Interruptions: a second picker while one is open.
+if scenario 5; then
 launch s5-second-picker CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea,wait,screenshotWindow
 sleep 9
 still s5-second-picker 1
 result s5_second_picker_log "$(grep -ac 'overlays opened' "$log") pickers opened, $(grep -ac 'panicked at' "$log") panics"
 stop
+fi
 
 # 6. Settings: the Screenshots page.
+if scenario 6; then
 launch s6-settings CAP_GPUI_AUTO_SETTINGS=screenshots
 still s6-settings-screenshots 6
 stop
+fi
 
 # 7. Small UX: the longest languages and dark mode.
+if scenario 7; then
 for locale in de fr; do
   launch "s7-$locale" CAP_GPUI_LOCALE="$locale" CAP_GPUI_AUTO_SETTINGS=screenshots
   still "s7-$locale-settings" 6
@@ -221,7 +265,8 @@ launch s7-dark-settings CAP_GPUI_AUTO_SETTINGS=screenshots
 still s7-dark-settings 6
 stop
 launch s7-dark-quick CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotAllInOne
-still s7-dark-quick-capture 8
+wait_log "All-In-One opened" 30
+still s7-dark-quick-capture 2
 stop
 if [[ $kde == yes ]]; then
   plasma-apply-colorscheme BreezeLight >>"$out/actions.log" 2>&1 || true
@@ -231,4 +276,5 @@ fi
 launch s7-tray CAP_GPUI_TRAY_DUMP="$sweep/tray-menu.txt"
 sleep 6
 stop
+fi
 result sweep_panics "$(cat "$out"/s[0-9]*.log 2>/dev/null | grep -ac 'panicked at')"
