@@ -82,6 +82,22 @@ wait_log() {
   return 1
 }
 
+# Picker windows (display-sized, on screen) winwatch has seen appear so far; PTS_W/PTS_H = display size in points.
+picker_count() { grep -cE "win\+ id=[0-9]+ x=-?[0-9]+ y=-?[0-9]+ w=${PTS_W:-0} h=${PTS_H:-0} " "$WINLOG" 2>/dev/null; }
+# wait_picker <count before the shortcut> [seconds=5]: until winwatch reports a new picker window, as a user
+# waits to see the picker before dragging. Logs "picker <ms>" (or "nopicker") to $WORK/picker.log.
+wait_picker() {
+  local n0=$1 t=${2:-5} s; s=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+  local deadline=$(( $(date +%s) + t ))
+  while [ "$(date +%s)" -le $deadline ]; do
+    if [ "$(picker_count)" -gt "$n0" ]; then
+      echo "picker $(perl -MTime::HiRes=time -e "printf '%.0f', (time - $s) * 1000")" >> "$WORK/picker.log"; return 0
+    fi
+    sleep 0.01
+  done
+  echo "nopicker" >> "$WORK/picker.log"; return 1
+}
+
 # drag x0 y0 x1 y1: press, move in steps, release. The "up" event is what the analyser calls release.
 drag() { I down "$1" "$2" none drag_down >/dev/null; I dragto "$3" "$4" "${DRAG_STEPS:-12}" 12 >/dev/null; I wait 60 >/dev/null; I up "$3" "$4" none release >/dev/null; }
 

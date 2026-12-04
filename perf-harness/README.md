@@ -42,6 +42,16 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
   Base pickers need a confirm click: the harness finds Cap's blue button and clicks it, and the
   release-based numbers start from that click.
 
+## Harness rules that matter (12-04)
+
+- `inp` stays alive 50 ms after every mouse down/up and key/keydown/keyup; exiting straight after
+  posting dropped about one event in 3,000.
+- Loops never sleep for the picker: `p0=$(picker_count); hotkey N; wait_picker "$p0"` (lib.sh) waits
+  until `pw winwatch` reports a new display-sized window. PTS_W/PTS_H must be exported.
+- All-In-One runs start with `gpui_all_in_one.rememberLastSelection=false`, and its latency is timed
+  from the A key, not mouse-up.
+- Correctness rows (cards in Fullscreen, All-In-One rect, Area no-file) need 1,000-capture runs.
+
 ## Run on a Mac box (rmini2-4, rmac5-8; auditors and builders first)
 
 ```zsh

@@ -50,8 +50,8 @@ case "dclick":
   let p = pt(2); post(.mouseMoved, p); us(30000); log(label)
   post(.leftMouseDown, p); post(.leftMouseUp, p); us(80000)
   post(.leftMouseDown, p, .left, [], clicks: 2); post(.leftMouseUp, p, .left, [], clicks: 2)
-case "down": let p = pt(2); post(.mouseMoved, p); us(30000); log(label); post(.leftMouseDown, p, .left, flags(a.count > 4 ? a[4] : nil))
-case "up": log(label); post(.leftMouseUp, pt(2), .left, flags(a.count > 4 ? a[4] : nil))
+case "down": let p = pt(2); post(.mouseMoved, p); us(30000); log(label); post(.leftMouseDown, p, .left, flags(a.count > 4 ? a[4] : nil)); us(50000)
+case "up": log(label); post(.leftMouseUp, pt(2), .left, flags(a.count > 4 ? a[4] : nil)); us(50000)
 case "dragto":
   let cur = CGEvent(source: nil)!.location; let to = pt(2)
   let n = a.count > 4 ? Int(a[4])! : 30; let ms = a.count > 5 ? UInt32(a[5])! : 16
@@ -64,6 +64,8 @@ case "key", "keydown", "keyup":
   if a[1] != "keyup" { let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)!; d.flags = f; d.post(tap: .cghidEventTap) }
   if a[1] == "key" { us(40000) }
   if a[1] != "keydown" { let u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)!; u.flags = f; u.post(tap: .cghidEventTap) }
+  // Stay alive 50 ms after the last event, as the mouse down/up do: exiting straight after posting can drop it.
+  us(50000)
 case "gscroll":
   let dx = Int32(a[2])!, dy = Int32(a[3])!, n = Int(a[4])!
   log(label)

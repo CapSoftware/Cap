@@ -56,7 +56,8 @@ capture_one() { # capture_one <mode> <i>
 run_block() { # run_block <variant> <mode> <round>
   V=$1; local m=$2 r=$3 tag="$1-$2-r$3" scen=copysave
   [ "$m" = editor ] && scen=editor
-  app_start "$V" "$tag" "$scen" "screenshotCapture.selfTimerSeconds=3"
+  AIO_STORE=; [ "$m" = aio ] && AIO_STORE="gpui_all_in_one.rememberLastSelection=false"
+  app_start "$V" "$tag" "$scen" "screenshotCapture.selfTimerSeconds=3" ${AIO_STORE:+"$AIO_STORE"}
   cal
   if [ "$m" = prev ]; then mark setup prev; capture_one area 0; fi
   for i in $(seq 1 "$PER"); do

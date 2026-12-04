@@ -10,7 +10,7 @@ V=$1; N=$2; shift 2
 MODES=${*:-area full prev window aio text}
 SEED=${SEED:-1}; EVERY=${SAMPLE_EVERY:-25}; SCEN=${SCEN:-copysave}
 export EVLOG=$WORK/ev-reliab.log; : > "$EVLOG"
-read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW
+read -r _ DX DY DW DH SCALE <<< "$(main_display)"; export PTS_W=$DW PTS_H=$DH
 "$TOOLS/pw" fixture > "$WORK/fixture.log" 2>&1 & echo $! > "$WORK/fixture.pid"; sleep 2
 [ -f "$WORK/results.tsv" ] || printf 'variant\tmode\tn\tx\ty\tw\th\tverdict\tow\toh\tox\toy\tmatch\tclip\tfaillog\tms\n' > "$WORK/results.tsv"
 [ -f "$WORK/samples.tsv" ] || printf 'variant\tmode\tn\trss_kb\tcpu\tfds\twins\tthreads\tfixture\tscreen\n' > "$WORK/samples.tsv"
@@ -41,15 +41,16 @@ newest_png() { ls -td "$PROFILE/appdata/screenshots/"*.cap 2>/dev/null | head -1
 
 for m in $MODES; do
   case "$V:$m" in base:prev|base:aio|base:text|base:timer) continue;; esac
-  app_start "$V" "reliab-$V-$m" "$SCEN" "screenshotCapture.selfTimerSeconds=3"
-  PX=$(( DW / 2 )); PY0=$(( DH / 2 )); [ "$m" = prev ] && { hotkey 1; sleep 0.8; drag $PX $PY0 $((PX + 300)) $((PY0 + 200)); sleep 2; }
+  AIO_STORE=; [ "$m" = aio ] && AIO_STORE="gpui_all_in_one.rememberLastSelection=false"
+  app_start "$V" "reliab-$V-$m" "$SCEN" "screenshotCapture.selfTimerSeconds=3" ${AIO_STORE:+"$AIO_STORE"}
+  PX=$(( DW / 2 )); PY0=$(( DH / 2 )); [ "$m" = prev ] && { p0=$(picker_count); hotkey 1; wait_picker "$p0"; drag $PX $PY0 $((PX + 300)) $((PY0 + 200)); sleep 2; }
   sample "$m" 0
   for n in $(seq 1 "$N"); do
     read -r x y w h <<< "$(rnd_rect)"
     c0=$(logcount "screenshot captured"); f0=$(logcount "capture failed"); k0=$(grep -c '^.* clip ' "$CLIPLOG")
     t0=$(date +%s)
     case $m in
-      area)   hotkey 1; sleep 0.5; drag "$x" "$y" $((x + w)) $((y + h))
+      area)   p0=$(picker_count); hotkey 1; wait_picker "$p0"; drag "$x" "$y" $((x + w)) $((y + h))
               [ "$V" = base ] && { wait_log "taking a screenshot" $((c0 + 1)) 1 || click_blue_button >/dev/null; } ;;
       full)   hotkey 3; wait_log "taking a screenshot" $((c0 + 1)) 1 || { I click $((DW / 2)) $((DH / 2)) release >/dev/null
               [ "$V" = base ] && { wait_log "taking a screenshot" $((c0 + 1)) 1 || click_blue_button >/dev/null; }; }
@@ -57,7 +58,7 @@ for m in $MODES; do
       prev)   hotkey 5; x=$PX; y=$PY0; w=300; h=200 ;;
       window) hotkey 2; sleep 0.5; I click $((x + w / 2)) $((y + h / 2)) release >/dev/null
               [ "$V" = base ] && { wait_log "taking a screenshot" $((c0 + 1)) 1 || click_blue_button >/dev/null; } ;;
-      aio)    hotkey 4; sleep 0.6; drag "$x" "$y" $((x + w)) $((y + h)); sleep 0.2; I key 0 "" release >/dev/null ;;
+      aio)    p0=$(picker_count); hotkey 4; wait_picker "$p0"; drag "$x" "$y" $((x + w)) $((y + h)); sleep 0.2; I key 0 "" release >/dev/null ;;
       text)   echo none | pbcopy; hotkey 8; sleep 0.5; drag 40 80 840 380 ;;
     esac
     if [ "$m" = text ]; then
