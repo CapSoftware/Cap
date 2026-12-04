@@ -16,7 +16,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -27,7 +26,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import so.cap.kit.RecordingUploadEvent
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -95,7 +93,10 @@ class RecorderTest {
         scenario.moveToState(Lifecycle.State.CREATED)
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                app.services.recordingUploads.events.first { it is RecordingUploadEvent.Created }
+                while (app.services.recordingUploads.jobs.isEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+                app.services.recordingUploads.jobs.firstOrNull()
             }
         }
         scenario.moveToState(Lifecycle.State.RESUMED)
@@ -110,7 +111,10 @@ class RecorderTest {
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                app.services.recordingUploads.events.first { it is RecordingUploadEvent.Created }
+                while (app.services.recordingUploads.jobs.isEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+                app.services.recordingUploads.jobs.firstOrNull()
             }
         }
 
