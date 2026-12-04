@@ -69,7 +69,7 @@ const START_MAX_BANDWIDTH = 2_600_000;
 const START_MAX_SHORT_SIDE = 1080;
 const HLS_PLAYLIST_FILE_PATTERN = /^[A-Za-z0-9_-]+\.m3u8$/;
 const HLS_MEDIA_FILE_PATTERN = /^[A-Za-z0-9_-]+\.m4s$/;
-const SEGMENTS_FILE_PATTERN = /^(video|audio)\/segment_(\d{3})\.m4s$/;
+const SEGMENTS_FILE_PATTERN = /^(video|audio)\/segment_(\d{3,})\.m4s$/;
 const SAFE_OBJECT_KEY_PATTERN = /^[A-Za-z0-9_./-]+$/;
 const RELATIVE_PLAYLIST_URI_PATTERN = /^[A-Za-z0-9_./-]+$/;
 
@@ -237,10 +237,18 @@ const getHlsMasterKey = (video: Video.Video) => {
 	return key;
 };
 
-const segmentsFileKey = (video: Video.Video, file: string) => {
+const segmentsFileName = (track: "video" | "audio", index: number) =>
+	`${track}/segment_${String(index).padStart(3, "0")}.m4s`;
+
+const parseSegmentsFile = (file: string) => {
 	const match = SEGMENTS_FILE_PATTERN.exec(file);
 	if (!match) return null;
-	return `${video.ownerId}/${video.id}/segments/${match[1]}/segment_${match[2]}.m4s`;
+	const track = match[1] as "video" | "audio";
+	const index = Number(match[2]);
+	if (!Number.isSafeInteger(index) || segmentsFileName(track, index) !== file) {
+		return null;
+	}
+	return { track, index };
 };
 
 const estimatedSegmentsBandwidth = (video: Video.Video, hasAudio: boolean) => {
@@ -764,14 +772,14 @@ const getPlaylistResponse = (
 			);
 			if (urlParams.videoType === "segments-file") {
 				const file = Option.getOrNull(urlParams.file);
-				const key = file ? segmentsFileKey(video, file) : null;
-				const match = file ? SEGMENTS_FILE_PATTERN.exec(file) : null;
-				if (!file || !key || !match) {
+				const segment = file ? parseSegmentsFile(file) : null;
+				if (!file || !segment) {
 					return yield* Effect.fail(new HttpApiError.NotFound());
 				}
-				const segmentIndex = Number(match[2]);
+				const key = `${video.ownerId}/${video.id}/segments/${file}`;
+				const segmentIndex = segment.index;
 				const entries = (
-					match[1] === "video"
+					segment.track === "video"
 						? manifest.video_segments
 						: manifest.audio_segments
 				).map(Video.normalizeSegmentEntry);
@@ -976,7 +984,7 @@ const getPlaylistResponse = (
 				if (!shortSegments || index === 0)
 					return signedSegmentUrls[index] ?? "";
 				const track = isVideo ? "video" : "audio";
-				const file = `${track}/segment_${String(seg.index).padStart(3, "0")}.m4s`;
+				const file = segmentsFileName(track, seg.index);
 				return `/api/playlist?videoId=${encodeURIComponent(video.id)}&videoType=segments-file&file=${encodeURIComponent(file)}`;
 			});
 

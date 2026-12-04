@@ -486,4 +486,41 @@ describe("Instant playlist readiness API", () => {
 			}
 		},
 	);
+
+	describe("short segment files", () => {
+		beforeEach(() => {
+			const segments = Array.from({ length: 1000 }, (_, index) => index + 1);
+			mocks.manifest.video_segments = segments;
+			mocks.manifest.audio_segments = segments;
+		});
+
+		it("lists and redirects segments past index 999", async () => {
+			const video = await (
+				await request("segments-video", "&segments=short")
+			).text();
+			expect(video).toContain(
+				`file=${encodeURIComponent("video/segment_1000.m4s")}`,
+			);
+			const response = await request(
+				"segments-file",
+				`&file=${encodeURIComponent("video/segment_1000.m4s")}`,
+			);
+			expect(response.status).toBe(302);
+			expect(response.headers.get("location")).toBe(
+				"https://media.example.com/owner/recording/segments/video/segment_1000.m4s",
+			);
+		});
+
+		it.each([
+			"video/segment_0001.m4s",
+			"video/segment_01.m4s",
+			"audio/segment_1001.m4s",
+		])("rejects %s", async (file) => {
+			const response = await request(
+				"segments-file",
+				`&file=${encodeURIComponent(file)}`,
+			);
+			expect(response.status).toBe(404);
+		});
+	});
 });
