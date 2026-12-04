@@ -34,7 +34,10 @@ class DebugCapApplication :
             onFailure,
             videoEndOfInput =
                 if (
-                    track == StudioWriterTrack.SCREEN && DebugRecordingControl.holdEndOfInputStream
+                    (track == StudioWriterTrack.SCREEN &&
+                        DebugRecordingControl.holdEndOfInputStream) ||
+                        (track == StudioWriterTrack.CAMERA &&
+                            DebugRecordingControl.holdCameraEndOfInputStream)
                 ) {
                     VideoEndOfInput.WITHHOLD
                 } else {
