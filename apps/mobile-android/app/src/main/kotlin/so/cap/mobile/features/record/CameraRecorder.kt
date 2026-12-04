@@ -83,7 +83,9 @@ class CameraRecorder(
                 targetWidth = long,
                 targetHeight = short,
                 targetFrameRate = model.recordingFramesPerSecond,
-            ) { event -> main.post { handle(event) } }
+            ) { event ->
+                main.post { handle(event) }
+            }
             .also { camera = it }
     }
 
