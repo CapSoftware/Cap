@@ -252,11 +252,11 @@ class RecordModelTest {
         val world = world()
         world.record()
 
-        world.model.toggleMicrophone()
+        world.model.toggleScreenMicrophone()
         assertFalse(world.model.microphoneOn)
         assertEquals(RecorderCommand.SetMicrophone(false), commands.last())
 
-        world.model.toggleMicrophone()
+        world.model.toggleScreenMicrophone()
         assertTrue(world.model.microphoneOn)
         assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
@@ -292,11 +292,15 @@ class RecordModelTest {
     }
 
     @Test
-    fun theSavedMicrophoneDefaultSilencesTheRecording() {
+    fun aRecordingStartedMutedKeepsAnAudioTrackThatCanBeUnmuted() {
         val world = world(defaults = RecordingDefaults(microphoneOn = false))
         val job = world.record()
+        val start = commands.last() as RecorderCommand.Start
 
-        assertFalse(job.hasAudio)
+        assertTrue(job.hasAudio)
+        assertFalse(start.microphoneOn)
+        world.model.toggleScreenMicrophone()
+        assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
 
     @Test
@@ -390,6 +394,28 @@ class RecordModelTest {
             "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
             world.session.toasts.current.value?.message,
         )
+    }
+
+    @Test
+    fun pausingDoesNotConsumeTheFreeRecordingAllowance() {
+        val world = world(pro = false)
+        world.record()
+
+        time += 1.minutes
+        clock.advance(1.minutes)
+        world.model.toggleRecordingPause()
+        time += 4.minutes
+        clock.advance(4.minutes)
+        assertTrue(world.model.phase is RecordPhase.Recording)
+
+        world.model.toggleRecordingPause()
+        time += 239.seconds
+        clock.advance(239.seconds)
+        assertTrue(world.model.phase is RecordPhase.Recording)
+        time += 1.seconds
+        clock.advance(1.seconds)
+
+        assertEquals(RecordPhase.Finishing, world.model.phase)
     }
 
     @Test
