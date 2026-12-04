@@ -42,7 +42,7 @@ import { getMediaServerCapacityDelay } from "@/lib/media-server-backpressure";
 import { transcribeVideo } from "@/lib/transcribe";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
-import { generateShareHlsLadder } from "./process-video";
+import { queueShareHlsLadder } from "./share-hls-ladder";
 
 interface FinalizeDesktopRecordingWorkflowPayload {
 	videoId: string;
@@ -233,10 +233,13 @@ export async function finalizeDesktopRecordingWorkflow(
 			await sleep(Math.min(15_000 * 2 ** Math.min(attempt, 5), 300_000));
 		}
 	}
-	await generateShareHlsLadder(payload.videoId, payload.userId);
-	return mediaServerUnavailable
-		? { success: false, reason: "media-server-unconfigured" }
-		: { success: true, ...(completedJobId ? { jobId: completedJobId } : {}) };
+	if (mediaServerUnavailable)
+		return { success: false, reason: "media-server-unconfigured" };
+	await queueShareHlsLadder(payload.videoId, payload.userId);
+	return {
+		success: true,
+		...(completedJobId ? { jobId: completedJobId } : {}),
+	};
 }
 
 async function ensureWorkflowJob(

@@ -13,10 +13,6 @@ import {
 	getFreePlanDurationLimit,
 	isFreePlanDurationError,
 } from "@/lib/free-plan-duration";
-import {
-	readMediaServerVideoJob,
-	startMediaServerVideoJob,
-} from "@/lib/media-client";
 import { getMediaProcessingRejection } from "@/lib/media-processing-policy";
 import {
 	createMediaServerCapacityError,
@@ -31,6 +27,7 @@ import {
 import { transcribeVideo } from "@/lib/transcribe";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
+import { queueShareHlsLadder } from "./share-hls-ladder";
 import {
 	type ProcessedVideoMetadata,
 	VideoProcessingFailedError,
@@ -117,7 +114,7 @@ export async function processVideoWorkflow(
 		}
 
 		await queueProcessedVideoTranscription(videoId);
-		await generateShareHlsLadder(videoId, userId);
+		await queueShareHlsLadder(videoId, userId);
 
 		if (prefetchToken) {
 			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
@@ -178,7 +175,6 @@ async function validateProcessingRequest(
 }
 
 const MEDIA_SERVER_START_MAX_ATTEMPTS = 2;
-const IMMUTABLE_MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const MEDIA_SERVER_START_RETRY_BASE_MS = 250;
 const MEDIA_SERVER_PRESIGNED_GET_EXPIRES_SECONDS = 3 * 60 * 60;
 const MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS = 3 * 60 * 60;
@@ -388,7 +384,7 @@ async function processVideoOnMediaServer(
 			previewGifKey,
 			{
 				ContentType: "image/gif",
-				CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
+				CacheControl: "public, max-age=31536000, immutable",
 			},
 			{ expiresIn: MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS },
 		)
@@ -476,199 +472,6 @@ async function saveMetadataAndComplete(
 	await db()
 		.delete(videoUploads)
 		.where(eq(videoUploads.videoId, videoId as Video.VideoId));
-}
-
-const SHARE_HLS_POLL_INTERVAL_MS = 15_000;
-const SHARE_HLS_TIMEOUT_MS = 3 * 60 * 60 * 1_000;
-const SHARE_HLS_START_ATTEMPTS = 20;
-const SHARE_HLS_UNREACHABLE_LIMIT = 40;
-const SHARE_HLS_VIDEO_TIERS = ["1080p", "720p", "360p"];
-const SHARE_HLS_PLAYLIST_CONTENT_TYPE = "application/vnd.apple.mpegurl";
-const SHARE_HLS_MEDIA_CONTENT_TYPE = "video/mp4";
-
-export function shareHlsMasterKeyForOutputKey(outputKey: string): string {
-	const base = outputKey.endsWith(".mp4") ? outputKey.slice(0, -4) : outputKey;
-	return `${base}.hls/master.m3u8`;
-}
-
-function shareHlsObjectKey(outputKey: string, name: string): string {
-	const base = outputKey.endsWith(".mp4") ? outputKey.slice(0, -4) : outputKey;
-	return `${base}.hls/${name}`;
-}
-
-function progressiveOutputKey(video: typeof videos.$inferSelect) {
-	if (video.source.type !== "desktopMP4" && video.source.type !== "webMP4")
-		return undefined;
-	return (
-		Video.getRetainedRecordingOutputKey(
-			video.ownerId,
-			video.id,
-			video.source.outputKey,
-		) ?? `${video.ownerId}/${video.id}/result.mp4`
-	);
-}
-
-export async function generateShareHlsLadder(
-	videoId: string,
-	userId: string,
-): Promise<void> {
-	try {
-		let started: Awaited<ReturnType<typeof startShareHlsLadder>> = null;
-		for (let attempt = 0; attempt < SHARE_HLS_START_ATTEMPTS; attempt++) {
-			started = await startShareHlsLadder(videoId, userId);
-			if (started?.status === "started" || started?.status !== "retry") break;
-			await sleep(SHARE_HLS_POLL_INTERVAL_MS);
-		}
-		if (started?.status !== "started") return;
-
-		const deadline = Date.now() + SHARE_HLS_TIMEOUT_MS;
-		let unreachable = 0;
-		while (Date.now() < deadline) {
-			await sleep(SHARE_HLS_POLL_INTERVAL_MS);
-			const status = await readShareHlsLadderJob(
-				videoId,
-				started.jobId,
-				started.outputKey,
-			);
-			if (status === "complete") return;
-			if (status === "failed") return;
-			if (status === "unreachable") {
-				unreachable++;
-				if (unreachable >= SHARE_HLS_UNREACHABLE_LIMIT) return;
-			} else {
-				unreachable = 0;
-			}
-		}
-	} catch (error) {
-		console.warn("[process-video] Share HLS ladder generation failed", {
-			videoId,
-			error,
-		});
-	}
-}
-
-type ShareHlsLadderStart =
-	| { status: "started"; jobId: string; outputKey: string }
-	| { status: "retry" }
-	| { status: "skipped" }
-	| null;
-
-async function startShareHlsLadder(
-	videoId: string,
-	userId: string,
-): Promise<ShareHlsLadderStart> {
-	"use step";
-
-	const [video] = await db()
-		.select()
-		.from(videos)
-		.where(eq(videos.id, Video.VideoId.make(videoId)));
-	if (!video || video.ownerId !== userId) return null;
-	const outputKey = progressiveOutputKey(video);
-	if (!outputKey) return { status: "skipped" };
-	const masterKey = shareHlsMasterKeyForOutputKey(outputKey);
-	const existingHlsMasterKey =
-		"hlsMasterKey" in video.source ? video.source.hlsMasterKey : undefined;
-	if (existingHlsMasterKey === masterKey) return { status: "skipped" };
-	const [bucket] = await Storage.getAccessForVideo(
-		decodeStorageVideo(video),
-	).pipe(runWorkflowPromise);
-	const videoUrl = await bucket
-		.getInternalSignedObjectUrl(outputKey, {
-			expiresIn: MEDIA_SERVER_PRESIGNED_GET_EXPIRES_SECONDS,
-		})
-		.pipe(runWorkflowPromise);
-
-	const names = [
-		["master.m3u8", SHARE_HLS_PLAYLIST_CONTENT_TYPE],
-		["audio.m3u8", SHARE_HLS_PLAYLIST_CONTENT_TYPE],
-		["audio.m4s", SHARE_HLS_MEDIA_CONTENT_TYPE],
-		...SHARE_HLS_VIDEO_TIERS.flatMap(
-			(tier) =>
-				[
-					[`${tier}.m3u8`, SHARE_HLS_PLAYLIST_CONTENT_TYPE],
-					[`${tier}.m4s`, SHARE_HLS_MEDIA_CONTENT_TYPE],
-				] as const,
-		),
-	] as const;
-	const uploadEntries = await Promise.all(
-		names.map(async ([name, contentType]) => {
-			const url = await bucket
-				.getInternalPresignedPutUrl(
-					shareHlsObjectKey(outputKey, name),
-					{
-						ContentType: contentType,
-						CacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
-					},
-					{ expiresIn: MEDIA_SERVER_PRESIGNED_PUT_EXPIRES_SECONDS },
-				)
-				.pipe(runWorkflowPromise);
-			return [name, url] as const;
-		}),
-	);
-	const start = await startMediaServerVideoJob("/video/ladder", {
-		videoId,
-		userId,
-		videoUrl,
-		inputExtension: ".mp4",
-		maxTier: "1080p",
-		priority: "bulk",
-		includeAudio: true,
-		uploads: Object.fromEntries(uploadEntries),
-		cacheControl: IMMUTABLE_MEDIA_CACHE_CONTROL,
-	});
-	if (start.status === "started")
-		return { status: "started", jobId: start.jobId, outputKey };
-	if (
-		start.status === "busy" ||
-		start.status === "unreachable" ||
-		start.status === "unconfirmed"
-	)
-		return { status: "retry" };
-	return { status: "skipped" };
-}
-
-async function readShareHlsLadderJob(
-	videoId: string,
-	jobId: string,
-	outputKey: string,
-): Promise<"running" | "complete" | "failed" | "unreachable"> {
-	"use step";
-
-	const status = await readMediaServerVideoJob(jobId, videoId);
-	if (status.status === "running") return "running";
-	if (status.status === "unreachable") return "unreachable";
-	if (status.status !== "finished" || status.progress.phase !== "complete")
-		return "failed";
-	return (await persistShareHlsLadder(videoId, outputKey))
-		? "complete"
-		: "failed";
-}
-
-async function persistShareHlsLadder(
-	videoId: string,
-	outputKey: string,
-): Promise<boolean> {
-	const masterKey = shareHlsMasterKeyForOutputKey(outputKey);
-	return await db().transaction(async (tx) => {
-		const [video] = await tx
-			.select()
-			.from(videos)
-			.where(eq(videos.id, Video.VideoId.make(videoId)))
-			.for("update");
-		if (!video || progressiveOutputKey(video) !== outputKey) return false;
-		if (video.source.type !== "desktopMP4" && video.source.type !== "webMP4")
-			return false;
-		const source = {
-			...video.source,
-			hlsMasterKey: masterKey,
-		};
-		await tx
-			.update(videos)
-			.set({ source })
-			.where(eq(videos.id, Video.VideoId.make(videoId)));
-		return true;
-	});
 }
 
 async function cleanupRawUpload(

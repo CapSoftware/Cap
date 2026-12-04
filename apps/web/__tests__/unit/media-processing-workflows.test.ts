@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	sleep: vi.fn(),
 	freePlanLimit: vi.fn(),
 	set: vi.fn(),
+	queueShareHlsLadder: vi.fn(),
 	env: {} as Record<string, string>,
 	loomSourceUrl: "https://cdn.loom.com/original.mp4",
 }));
@@ -39,33 +40,6 @@ vi.mock("@cap/database", () => ({
 			},
 		}),
 		delete: () => ({ where: mocks.write }),
-		transaction: async (
-			run: (tx: {
-				select: () => {
-					from: () => {
-						where: () => { for: () => Promise<unknown[]> };
-					};
-				};
-				update: () => {
-					set: (values: unknown) => { where: typeof mocks.write };
-				};
-			}) => Promise<unknown>,
-		) =>
-			run({
-				select: () => ({
-					from: () => ({
-						where: () => ({
-							for: async () => mocks.rows.shift() ?? [],
-						}),
-					}),
-				}),
-				update: () => ({
-					set: (values: unknown) => {
-						mocks.set(values);
-						return { where: mocks.write };
-					},
-				}),
-			}),
 	}),
 }));
 vi.mock("@cap/database/schema", () => ({
@@ -89,15 +63,6 @@ vi.mock("@cap/web-domain", () => ({
 		FREE_PLAN_DURATION_ERROR_PREFIX: "free-plan-duration-exceeded",
 		VideoId: { make: (id: string) => id },
 		Video: { decodeSync: (value: unknown) => value },
-		getRetainedRecordingOutputKey: (
-			ownerId: string,
-			videoId: string,
-			key: string | undefined,
-		) =>
-			key?.startsWith(`${ownerId}/${videoId}/.recording/`) &&
-			key.endsWith(".mp4")
-				? key
-				: undefined,
 	},
 }));
 vi.mock("@cap/web-backend/src/Storage/index", () => ({
@@ -130,6 +95,10 @@ vi.mock("@/lib/media-processing-policy", async (importOriginal) => ({
 vi.mock("@/lib/free-plan-duration", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/free-plan-duration")>()),
 	getFreePlanDurationLimit: mocks.freePlanLimit,
+}));
+
+vi.mock("@/workflows/share-hls-ladder", () => ({
+	queueShareHlsLadder: mocks.queueShareHlsLadder,
 }));
 
 vi.mock("@/lib/loom-media-dispatch", () => ({
@@ -186,6 +155,7 @@ describe("media processing workflows", () => {
 		mocks.mediaRejection.mockReset().mockResolvedValue(null);
 		mocks.freePlanLimit.mockReset().mockResolvedValue(null);
 		mocks.set.mockReset();
+		mocks.queueShareHlsLadder.mockReset().mockResolvedValue(undefined);
 		mocks.loomSourceUrl = "https://cdn.loom.com/original.mp4";
 		mocks.where
 			.mockReset()
@@ -260,15 +230,8 @@ describe("media processing workflows", () => {
 		expect(mocks.remove).toHaveBeenCalledWith(payload.rawFileKey);
 	});
 
-	describe("share HLS ladder generation", () => {
-		const processedVideo = {
-			...video,
-			duration: 30,
-			width: 1920,
-			height: 1080,
-			fps: 30,
-		};
-		const completedRows = () => [
+	it("queues the share ladder only after the progressive MP4 is complete", async () => {
+		mocks.rows = [
 			[video],
 			[{ ...pending, rawFileKey: payload.rawFileKey }],
 			[video],
@@ -277,86 +240,20 @@ describe("media processing workflows", () => {
 			[],
 			[metadata],
 			[video],
-			[processedVideo],
-			[processedVideo],
+			[],
 		];
-		const ladderFetch = (url: string) => {
-			if (url.endsWith("/video/ladder"))
-				return Response.json({ jobId: "ladder-job", status: "queued" });
-			if (url.includes("/video/process/ladder-job/status"))
-				return Response.json({
-					jobId: "ladder-job",
-					videoId: "video",
-					phase: "complete",
-				});
-			if (url.startsWith("https://worker.example.com/"))
-				return Response.json({ jobId: "job-1", status: "queued" });
-			throw new Error(`Unexpected fetch ${url}`);
-		};
-
-		it("dispatches a capped ladder and records its deterministic master key", async () => {
-			mocks.rows = completedRows();
-			mocks.fetch.mockImplementation(ladderFetch);
-
-			await expect(processVideoWorkflow(payload)).resolves.toMatchObject({
-				success: true,
-			});
-
-			const ladderCall = mocks.fetch.mock.calls.find(([url]) =>
-				String(url).endsWith("/video/ladder"),
-			);
-			expect(ladderCall).toBeDefined();
-			const body = JSON.parse(String(ladderCall?.[1]?.body));
-			expect(body).toMatchObject({
-				videoId: "video",
-				userId: "owner",
-				videoUrl: "https://storage.example.com/owner/video/result.mp4",
-				inputExtension: ".mp4",
-				maxTier: "1080p",
-				priority: "bulk",
-				includeAudio: true,
-				cacheControl: "public, max-age=31536000, immutable",
-			});
-			expect(Object.keys(body.uploads)).toHaveLength(9);
-			expect(body.uploads["master.m3u8"]).toContain(
-				"/owner/video/result.hls/master.m3u8",
-			);
-			expect(body.uploads["1080p.m4s"]).toContain(
-				"/owner/video/result.hls/1080p.m4s",
-			);
-			const masterPut = mocks.put.mock.calls.find(([key]) =>
-				String(key).endsWith("/result.hls/master.m3u8"),
-			);
-			expect(masterPut?.[1]).toMatchObject({
-				ContentType: "application/vnd.apple.mpegurl",
-				CacheControl: "public, max-age=31536000, immutable",
-			});
+		mocks.queueShareHlsLadder.mockImplementation(async () => {
 			expect(mocks.set).toHaveBeenCalledWith(
-				expect.objectContaining({
-					source: expect.objectContaining({
-						hlsMasterKey: "owner/video/result.hls/master.m3u8",
-					}),
-				}),
+				expect.objectContaining({ duration: metadata.duration }),
 			);
 		});
-
-		it("keeps the progressive result when the ladder endpoint is unavailable", async () => {
-			mocks.rows = completedRows();
-			mocks.fetch.mockImplementation((url: string) => {
-				if (url.endsWith("/video/ladder"))
-					return Response.json({ error: "Not found" }, { status: 404 });
-				return ladderFetch(url);
-			});
-
-			await expect(processVideoWorkflow(payload)).resolves.toMatchObject({
-				success: true,
-			});
-			expect(mocks.set).not.toHaveBeenCalledWith(
-				expect.objectContaining({
-					source: expect.objectContaining({ hlsMasterKey: expect.anything() }),
-				}),
-			);
+		await expect(processVideoWorkflow(payload)).resolves.toMatchObject({
+			success: true,
 		});
+		expect(mocks.queueShareHlsLadder).toHaveBeenCalledExactlyOnceWith(
+			payload.videoId,
+			payload.userId,
+		);
 	});
 
 	describe("transcription after processing", () => {
