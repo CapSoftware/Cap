@@ -46,11 +46,6 @@ function showPage(src, title) {
 }
 
 const VOICE_LIMIT_MS = 120_000;
-const VOICE_TYPES = [
-	"audio/webm;codecs=opus",
-	"audio/mp4",
-	"audio/ogg;codecs=opus",
-];
 
 const clock = (ms) => {
 	const seconds = Math.floor(ms / 1000);
@@ -90,30 +85,28 @@ function recordVoice(label) {
 		actions.append(start, cancel);
 		panel.append(text, note, actions);
 		document.body.append(panel);
-		let stream;
 		let recorder;
 		let timer;
+		let stopping = false;
 		let settled = false;
-		const release = () => {
-			clearInterval(timer);
-			for (const track of stream?.getTracks() ?? []) track.stop();
-		};
 		const finish = (error, result) => {
 			if (settled) return;
 			settled = true;
-			if (recorder?.state === "recording") {
-				recorder.onstop = null;
-				recorder.stop();
-			}
-			release();
+			clearInterval(timer);
+			recorder?.cancel();
 			panel.remove();
 			if (error) reject(error);
 			else resolve(result);
 		};
 		cancel.addEventListener("click", () => finish(new Error("cancelled")));
-		const review = (result) => {
-			release();
+		const review = (memo) => {
+			clearInterval(timer);
 			if (settled) return;
+			const result = {
+				blob: memo.blob,
+				contentType: memo.mimeType,
+				durationMs: memo.durationMs,
+			};
 			text.textContent = `Voice note recorded (${clock(result.durationMs)})`;
 			note.textContent = "Use it for your comment, or discard it.";
 			const use = button("Use this recording", "voice-primary");
@@ -122,60 +115,49 @@ function recordVoice(label) {
 			discard.addEventListener("click", () => finish(new Error("cancelled")));
 			actions.replaceChildren(use, discard);
 		};
+		const stopRecording = () => {
+			if (stopping || settled) return;
+			stopping = true;
+			recorder
+				.stop()
+				.then(review, (error) =>
+					finish(
+						new Error(
+							error?.message === "Nothing was recorded."
+								? "nothing was recorded"
+								: "recording failed",
+						),
+					),
+				);
+		};
 		start.addEventListener("click", async () => {
 			start.disabled = true;
+			recorder = new ShareVoice.VoiceRecorder(() => {
+				stopRecording();
+			}, VOICE_LIMIT_MS - 500);
 			try {
-				stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-			} catch {
-				finish(new Error("microphone unavailable"));
+				await recorder.start();
+			} catch (error) {
+				finish(
+					new Error(
+						error?.message === "Recording failed."
+							? "recording failed"
+							: "microphone unavailable",
+					),
+				);
 				return;
 			}
 			if (settled) {
-				release();
-				return;
-			}
-			const mimeType = VOICE_TYPES.find((type) =>
-				MediaRecorder.isTypeSupported(type),
-			);
-			const parts = [];
-			const began = Date.now();
-			try {
-				recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
-				recorder.ondataavailable = (event) => {
-					if (event.data.size) parts.push(event.data);
-				};
-				recorder.onstop = () => {
-					const contentType = (recorder.mimeType || mimeType || "audio/webm")
-						.split(";")[0]
-						.replace(/^video\//, "audio/");
-					const blob = new Blob(parts, { type: contentType });
-					if (!blob.size) {
-						finish(new Error("nothing was recorded"));
-						return;
-					}
-					review({
-						blob,
-						contentType,
-						durationMs: Math.min(Date.now() - began, VOICE_LIMIT_MS),
-					});
-				};
-				recorder.start(1000);
-			} catch {
-				finish(new Error("recording failed"));
+				recorder.cancel();
 				return;
 			}
 			text.textContent = "Recording…";
 			note.textContent = `0:00 of ${clock(VOICE_LIMIT_MS)}`;
 			const stop = button("Stop", "voice-primary");
 			actions.replaceChildren(stop, cancel);
-			stop.addEventListener("click", () => {
-				if (recorder.state === "recording") recorder.stop();
-			});
+			stop.addEventListener("click", stopRecording);
 			timer = setInterval(() => {
-				const elapsed = Date.now() - began;
-				note.textContent = `${clock(elapsed)} of ${clock(VOICE_LIMIT_MS)}`;
-				if (elapsed >= VOICE_LIMIT_MS - 500 && recorder.state === "recording")
-					recorder.stop();
+				note.textContent = `${clock(recorder.elapsedMs)} of ${clock(VOICE_LIMIT_MS)}`;
 			}, 250);
 		});
 	});
@@ -187,8 +169,7 @@ const VOICE_COOLDOWN_MS = 1500;
 // itself, and any later document in it is no longer the shared page.
 function offerVoice(frame) {
 	const supported =
-		!!navigator.mediaDevices?.getUserMedia &&
-		typeof MediaRecorder !== "undefined";
+		typeof ShareVoice !== "undefined" && ShareVoice.voiceSupported();
 	const send = (message) => frame.contentWindow?.postMessage(message, "*");
 	let loads = 0;
 	frame.addEventListener("load", () => {

@@ -141,7 +141,10 @@ test("page: the link's cookie opens the page as itself, with a page-specific CSP
 		response.headers.get("Content-Type"),
 		"text/html; charset=utf-8",
 	);
-	assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+	assert.equal(
+		response.headers.get("Cache-Control"),
+		"private, no-store, no-transform",
+	);
 	assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
 	assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
 	assert.equal(response.headers.get("X-Frame-Options"), "SAMEORIGIN");
@@ -661,4 +664,29 @@ test("page: a byte-order mark is kept, and at most 32 distinct inline scripts ar
 	assert.equal(new Set(allowed).size, 32);
 	assert.equal(allowed[0], sha256("window.n0=0"));
 	assert.equal(allowed[31], sha256("window.n31=31"));
+});
+
+test("page: the viewer and shared page are sent no-transform, with a favicon and the shared voice recorder", async () => {
+	const share = await upload(synthetic);
+	const id = share.path.split("/").at(-1);
+	const viewer = await request(`/s/${id}`);
+	assert.equal(viewer.status, 200);
+	assert.match(viewer.headers.get("Cache-Control"), /\bno-transform\b/);
+	const html = await viewer.text();
+	assert.match(html, /<link rel="icon" href="\/icon.png"/);
+	assert.ok(
+		html.indexOf("/vendor/voice-recorder.js") < html.indexOf("/viewer.js"),
+		"the recorder loads before the viewer",
+	);
+	const icon = await request("/favicon.ico");
+	assert.equal(icon.status, 200);
+	assert.equal(icon.headers.get("Content-Type"), "image/png");
+	assert.equal(icon.headers.get("Cache-Control"), "private, no-store");
+	const recorder = await request("/vendor/voice-recorder.js");
+	assert.equal(recorder.status, 200);
+	const context = { navigator: {} };
+	vm.runInNewContext(await recorder.text(), context);
+	assert.equal(typeof context.ShareVoice.VoiceRecorder, "function");
+	assert.equal(context.ShareVoice.MAX_VOICE_MS, 120_000);
+	assert.equal(context.ShareVoice.voiceSupported(), false);
 });

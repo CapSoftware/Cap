@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { relayComments } from "./comments-relay.mjs";
+import { relayComments, relayFeedback } from "./notes-relay.mjs";
 import { binding, render } from "./questions-page.mjs";
 import { relay, specFromAsks, zmCli } from "./relay.mjs";
 
@@ -16,7 +16,8 @@ const USAGE = `Usage: questions.mjs <command> [options]
       [--days 1-30] [--title text] [--description text] [--card preview.png]
       share a page you built; questions bind its zm asks, a work item takes its comments
   relay [--share ID] [--dry-run]   record each pending answer in zm as the contact's, then each
-      pending comment on its work item (voice transcribed), marking each recorded
+      pending comment on its work item and, without --share, each pending feedback report on
+      its site's work item or mailbox (voice transcribed), marking each recorded
   comments [--share ID] [--state pending|recorded|all]   comments waiting to be relayed (JSON)
   pending [--share ID] [--state pending|recorded|all]   answers waiting to be recorded (JSON)
   recorded <share id> <ask id> <revision>   mark one answer recorded
@@ -214,13 +215,21 @@ async function main() {
 		const scope = { share: named.share, dryRun: !!named["dry-run"] };
 		const answers = await relay(api, zm, scope);
 		const comments = await relayComments(api, zm, scope);
+		const reports = named.share
+			? undefined
+			: await relayFeedback(api, zm, { dryRun: scope.dryRun });
 		console.log(
 			`answers: recorded ${answers.recorded}, skipped ${answers.skipped}, failed ${answers.failed}${answers.more ? "; more are waiting, run it again" : ""}`,
 		);
 		console.log(
 			`comments: recorded ${comments.recorded}, failed ${comments.failed}${comments.more ? "; more are waiting, run it again" : ""}`,
 		);
-		if (answers.failed || comments.failed) process.exitCode = 1;
+		if (reports)
+			console.log(
+				`feedback reports: recorded ${reports.recorded}, failed ${reports.failed}${reports.more ? "; more are waiting, run it again" : ""}`,
+			);
+		if (answers.failed || comments.failed || reports?.failed)
+			process.exitCode = 1;
 	} else if (command === "share-page" && positional.length === 1) {
 		const spec = named.spec && JSON.parse(readFileSync(named.spec, "utf8"));
 		if (!!named["work-item"] !== !!named.contact)

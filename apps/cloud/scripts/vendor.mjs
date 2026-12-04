@@ -1,4 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const source = new URL("../node_modules/rrweb-player/dist/", import.meta.url);
 const target = new URL("../public/vendor/", import.meta.url);
@@ -30,3 +32,22 @@ if (/url\((['"]?)data:/.test(css))
 	);
 await Promise.all(images);
 await writeFile(new URL("rrweb-player.css", target), css);
+
+await build({
+	entryPoints: [
+		fileURLToPath(
+			new URL(
+				"../../../packages/feedback-widget/src/voice.ts",
+				import.meta.url,
+			),
+		),
+	],
+	bundle: true,
+	minify: true,
+	format: "iife",
+	globalName: "ShareVoice",
+	target: ["es2020", "safari15"],
+	legalComments: "none",
+	logLevel: "warning",
+	outfile: fileURLToPath(new URL("voice-recorder.js", target)),
+});

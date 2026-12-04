@@ -7,11 +7,18 @@ export interface FeedbackEnv {
 	FEEDBACK_SITE_LIMIT?: RateLimit;
 }
 
+export interface FeedbackRelay {
+	workItem?: string;
+	mailbox?: string;
+	project?: string;
+}
+
 interface Site {
 	key: string;
 	name: string;
 	origins: string[];
 	retentionDays: number;
+	relay?: FeedbackRelay;
 }
 
 interface Attachment {
@@ -39,6 +46,8 @@ export interface FeedbackReport {
 	screenshot: Attachment | null;
 	voice: Attachment | null;
 	rewind?: RewindAttachment | null;
+	relay?: FeedbackRelay;
+	recordedAt?: number;
 }
 
 export const LIMITS = {
@@ -55,8 +64,16 @@ export const LIMITS = {
 const REWIND_HEAD =
 	/^\{"schemaVersion":1,"kind":"rrweb","rrweb":"([0-9A-Za-z.+-]{1,32})","startedAt":(\d{1,15}),"endedAt":(\d{1,15}),"events":\[\{"type":4,/;
 const KEY = /^wf_pub_[A-Za-z0-9_-]{12,64}$/;
+const WORK_ITEM =
+	/^(?:[a-z][a-z0-9_-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAILBOX =
+	/^(?:machine:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|human:[A-Za-z0-9][A-Za-z0-9._-]{0,63}|[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[a-z0-9]{8})$/;
+const PROJECT = /^[a-z0-9][a-z0-9_-]{0,31}(?:\/[a-z0-9][a-z0-9_-]{0,31})?$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 export const ID = /^\d{13}-[a-f0-9]{16}$/;
 const LIST = "feedback-index/v1/";
+const PENDING = "feedback-pending/v1/";
 const prefix = (id: string) => `feedback/v1/${id}/`;
 const tombstone = (id: string) => `feedback-tombstones/v1/${id}`;
 const SCREENSHOT_TYPES: Record<string, (bytes: Uint8Array) => boolean> = {
@@ -118,7 +135,14 @@ export function parseSites(raw: string | undefined): Map<string, Site> {
 			? site.origins.map(normalizeOrigin)
 			: [];
 		const days = site?.retentionDays ?? 30;
+		const relay = parseRelay(site?.relay);
+		const name =
+			(typeof site?.name === "string"
+				? site.name.replace(new RegExp(CONTROL.source, "g"), "").trim()
+				: ""
+			).slice(0, 80) || key;
 		if (
+			relay === null ||
 			!KEY.test(key) ||
 			!origins.length ||
 			origins.includes(null) ||
@@ -129,12 +153,34 @@ export function parseSites(raw: string | undefined): Map<string, Site> {
 			throw new HttpError(503, "Feedback sites are misconfigured.");
 		sites.set(key, {
 			key,
-			name: typeof site?.name === "string" ? site.name.slice(0, 80) : key,
+			name,
 			origins: origins as string[],
 			retentionDays: Number(days),
+			...(relay ? { relay } : {}),
 		});
 	}
 	return sites;
+}
+
+function parseRelay(value: unknown): FeedbackRelay | undefined | null {
+	if (value === undefined) return undefined;
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		return null;
+	const { workItem, mailbox, project } = value as Record<string, unknown>;
+	const valid = (field: unknown, pattern: RegExp) =>
+		field === undefined || (typeof field === "string" && pattern.test(field));
+	if (
+		(workItem === undefined && mailbox === undefined) ||
+		!valid(workItem, WORK_ITEM) ||
+		!valid(mailbox, MAILBOX) ||
+		!valid(project, PROJECT)
+	)
+		return null;
+	return {
+		...(typeof workItem === "string" ? { workItem } : {}),
+		...(typeof mailbox === "string" ? { mailbox } : {}),
+		...(typeof project === "string" ? { project } : {}),
+	};
 }
 
 function corsHeaders(origin: string): Headers {
@@ -365,6 +411,7 @@ async function submit(
 		screenshot: screenshot?.meta ?? null,
 		voice: voice?.meta ?? null,
 		rewind: rewind?.meta ?? null,
+		...(site.relay ? { relay: site.relay } : {}),
 	};
 	for (const [name, part] of [
 		["screenshot", screenshot],
@@ -379,7 +426,7 @@ async function submit(
 	await env.MEDIA.put(`${prefix(id)}report.json`, JSON.stringify(report), {
 		httpMetadata: { contentType: "application/json" },
 	});
-	await env.MEDIA.put(`${LIST}${id}`, "", {
+	const entry = {
 		customMetadata: {
 			site: site.name,
 			createdAt: String(now),
@@ -389,8 +436,11 @@ async function submit(
 			screenshot: screenshot ? "1" : "0",
 			voice: voice ? "1" : "0",
 			rewind: rewind ? "1" : "0",
+			...(site.relay ? { relay: "1" } : {}),
 		},
-	});
+	};
+	await env.MEDIA.put(`${LIST}${id}`, "", entry);
+	if (site.relay) await env.MEDIA.put(`${PENDING}${id}`, "", entry);
 	return response({ id }, 201);
 }
 
@@ -405,43 +455,95 @@ async function live(bucket: R2Bucket, id: string): Promise<FeedbackReport> {
 	return report;
 }
 
+function summary(key: string, meta: Record<string, string>) {
+	return {
+		id: key.slice(key.lastIndexOf("/") + 1),
+		site: meta.site ?? "",
+		createdAt: Number(meta.createdAt),
+		expiresAt: Number(meta.expiresAt),
+		route: meta.route ?? "",
+		preview: meta.preview ?? "",
+		screenshot: meta.screenshot === "1",
+		voice: meta.voice === "1",
+		rewind: meta.rewind === "1",
+	};
+}
+
+// Pending reports have their own prefix, removed when a report is recorded, so
+// the relay pages through only what still waits rather than the whole history.
 async function list(
 	bucket: R2Bucket,
 	cursor: string | undefined,
+	state: string | null,
 ): Promise<Response> {
+	if (state !== null && !["pending", "recorded", "all"].includes(state))
+		throw new HttpError(400, "Use state=pending, recorded or all.");
 	const page = await bucket.list({
-		prefix: LIST,
+		prefix: state === "pending" ? PENDING : LIST,
 		cursor,
 		limit: 50,
 		include: ["customMetadata"],
 	});
 	const now = Date.now();
-	const reports = page.objects
-		.map((object) => {
-			const meta = object.customMetadata ?? {};
-			return {
-				id: object.key.slice(LIST.length),
-				site: meta.site ?? "",
-				createdAt: Number(meta.createdAt),
-				expiresAt: Number(meta.expiresAt),
-				route: meta.route ?? "",
-				preview: meta.preview ?? "",
-				screenshot: meta.screenshot === "1",
-				voice: meta.voice === "1",
-				rewind: meta.rewind === "1",
-			};
-		})
-		.filter((report) => report.expiresAt > now);
+	const live = page.objects.filter(
+		(object) =>
+			Number(object.customMetadata?.expiresAt) > now &&
+			(state !== "recorded" || object.customMetadata?.relay === "1"),
+	);
+	const kept =
+		state === "recorded"
+			? (
+					await Promise.all(
+						live.map(async (object) =>
+							(await bucket.head(`${PENDING}${object.key.slice(LIST.length)}`))
+								? undefined
+								: object,
+						),
+					)
+				).filter((object) => object !== undefined)
+			: live;
 	return response({
-		reports,
+		reports: kept.map((object) => ({
+			...summary(object.key, object.customMetadata ?? {}),
+			...(state === "pending" || state === "recorded" ? { state } : {}),
+		})),
 		...(page.truncated ? { cursor: page.cursor } : {}),
 	});
+}
+
+async function markRecorded(bucket: R2Bucket, id: string): Promise<Response> {
+	if (await bucket.head(tombstone(id)))
+		throw new HttpError(404, "Feedback unavailable.");
+	const object = await bucket.get(`${prefix(id)}report.json`);
+	if (!object) throw new HttpError(404, "Feedback unavailable.");
+	const report = await object.json<FeedbackReport>();
+	if (report.expiresAt <= Date.now())
+		throw new HttpError(404, "Feedback unavailable.");
+	if (!report.relay)
+		throw new HttpError(409, "This report's site does not relay reports.");
+	let recorded = report;
+	if (report.recordedAt === undefined) {
+		recorded = { ...report, recordedAt: Date.now() };
+		const written = await bucket.put(
+			`${prefix(id)}report.json`,
+			JSON.stringify(recorded),
+			{
+				httpMetadata: { contentType: "application/json" },
+				onlyIf: { etagMatches: object.etag },
+			},
+		);
+		if (!written)
+			throw new HttpError(409, "The report changed meanwhile. Try again.");
+	}
+	await bucket.delete(`${PENDING}${id}`);
+	return response(recorded);
 }
 
 async function remove(bucket: R2Bucket, id: string): Promise<Response> {
 	await bucket.put(tombstone(id), "deleted");
 	await bucket.delete([
 		`${LIST}${id}`,
+		`${PENDING}${id}`,
 		`${prefix(id)}report.json`,
 		`${prefix(id)}screenshot`,
 		`${prefix(id)}voice`,
@@ -493,11 +595,22 @@ export async function feedback(
 	if (!suffix || suffix === "/") {
 		if (request.method !== "GET")
 			throw new HttpError(405, "Method not allowed.");
-		return list(env.MEDIA, url.searchParams.get("cursor") ?? undefined);
+		return list(
+			env.MEDIA,
+			url.searchParams.get("cursor") ?? undefined,
+			url.searchParams.get("state"),
+		);
 	}
-	const match = /^\/([^/]+)(?:\/(screenshot|voice|rewind))?$/.exec(suffix);
+	const match = /^\/([^/]+)(?:\/(screenshot|voice|rewind|recorded))?$/.exec(
+		suffix,
+	);
 	const id = match?.[1] ?? "";
 	if (!match || !ID.test(id)) throw new HttpError(404, "Feedback unavailable.");
+	if (match[2] === "recorded") {
+		if (request.method !== "POST")
+			throw new HttpError(405, "Method not allowed.");
+		return markRecorded(env.MEDIA, id);
+	}
 	const part = match[2] as "screenshot" | "voice" | "rewind" | undefined;
 	if (request.method === "DELETE" && !part) return remove(env.MEDIA, id);
 	if (request.method !== "GET") throw new HttpError(405, "Method not allowed.");

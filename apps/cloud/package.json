@@ -11,6 +11,7 @@
 		"bundle": "wrangler deploy --dry-run --outdir dist"
 	},
 	"devDependencies": {
+		"esbuild": "0.28.2",
 		"miniflare": "5.20261019.2-beta",
 		"rrweb-player": "2.2.0",
 		"typescript": "5.8.3",

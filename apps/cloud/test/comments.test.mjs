@@ -8,7 +8,7 @@ import {
 	marker,
 	relayComments,
 	validComment,
-} from "../scripts/comments-relay.mjs";
+} from "../scripts/notes-relay.mjs";
 import { shareHtml } from "../scripts/questions.mjs";
 
 let runtime;

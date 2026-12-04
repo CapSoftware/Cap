@@ -16,7 +16,10 @@ export function pickAudioType(
 }
 
 export const baseType = (type: string) =>
-	type.split(";")[0]?.trim().toLowerCase() ?? "";
+	(type.split(";")[0]?.trim().toLowerCase() ?? "").replace(
+		/^video\//,
+		"audio/",
+	);
 
 export interface VoiceMemo {
 	blob: Blob;
@@ -42,7 +45,10 @@ export class VoiceRecorder {
 	private done?: Promise<VoiceMemo>;
 	private cancelled = false;
 
-	constructor(private readonly onLimit: () => void = () => {}) {}
+	constructor(
+		private readonly onLimit: () => void = () => {},
+		private readonly limitMs = MAX_VOICE_MS,
+	) {}
 
 	get elapsedMs(): number {
 		return this.startedAt ? Date.now() - this.startedAt : 0;
@@ -58,19 +64,33 @@ export class VoiceRecorder {
 			throw new Error("Recording was cancelled.");
 		}
 		this.stream = stream;
-		const recorder = new MediaRecorder(this.stream, {
-			mimeType,
-			audioBitsPerSecond: 48_000,
-		});
+		let recorder: MediaRecorder;
+		try {
+			recorder = new MediaRecorder(stream, {
+				mimeType,
+				audioBitsPerSecond: 48_000,
+			});
+		} catch {
+			this.release();
+			throw new Error("Recording failed.");
+		}
 		this.recorder = recorder;
 		this.chunks = [];
 		this.done = new Promise((resolve, reject) => {
 			recorder.ondataavailable = (event) => {
 				if (event.data.size) this.chunks.push(event.data);
 			};
-			recorder.onerror = () => reject(new Error("Recording failed."));
+			recorder.onerror = () => {
+				reject(new Error("Recording failed."));
+				clearTimeout(this.timer);
+				if (!this.cancelled) this.onLimit();
+			};
 			recorder.onstop = () => {
 				const type = baseType(recorder.mimeType || mimeType);
+				if (!this.chunks.some((chunk) => chunk.size)) {
+					reject(new Error("Nothing was recorded."));
+					return;
+				}
 				resolve({
 					blob: new Blob(this.chunks, { type }),
 					mimeType: type,
@@ -79,11 +99,17 @@ export class VoiceRecorder {
 				});
 			};
 		});
-		recorder.start(1000);
+		this.done.catch(() => {});
+		try {
+			recorder.start(1000);
+		} catch {
+			this.release();
+			throw new Error("Recording failed.");
+		}
 		this.startedAt = Date.now();
 		this.timer = setTimeout(() => {
 			this.onLimit();
-		}, MAX_VOICE_MS);
+		}, this.limitMs);
 	}
 
 	async stop(): Promise<VoiceMemo> {

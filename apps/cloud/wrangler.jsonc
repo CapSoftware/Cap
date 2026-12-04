@@ -15,7 +15,7 @@
 		"SHARE_ORIGIN": "https://review.jacks.med"
 	},
 	"build": {
-		"command": "node scripts/vendor-player.mjs"
+		"command": "node scripts/vendor.mjs"
 	},
 	"assets": {
 		"directory": "public",
