@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -16,27 +17,30 @@ class RecordingCountdown(
         private set
 
     private var job: Job? = null
+    private var generation = 0
 
-    fun start(seconds: Int, action: () -> Unit): Boolean {
-        if (remaining != null) return false
-        if (seconds <= 0) {
-            action()
-            return true
-        }
-        job = scope.launch {
-            var current = seconds
-            remaining = current
-            while (current > 0) {
-                delay(tickMillis)
-                current--
-                remaining = if (current == 0) null else current
+    fun start(seconds: Int, action: suspend () -> Unit): Boolean {
+        if (remaining != null || job?.isActive == true) return false
+        val version = ++generation
+        job =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (seconds > 0) {
+                    var current = seconds
+                    remaining = current
+                    while (current > 0) {
+                        delay(tickMillis)
+                        current--
+                        remaining = if (current == 0) null else current
+                    }
+                }
+                if (version != generation) return@launch
+                action()
             }
-            action()
-        }
         return true
     }
 
     fun cancel() {
+        generation++
         job?.cancel()
         job = null
         remaining = null
