@@ -44,8 +44,9 @@ class CapEdits {
         return state.pending.isEmpty() || state.pending.lastKey() < token
     }
 
-    fun visibilityFailed(id: String, token: Int): Boolean? {
+    fun visibilityFailed(id: String, token: Int, server: Boolean? = null): Boolean? {
         val state = finish(id, token) ?: return null
+        if (server != null) state.server = server
         if (state.pending.isEmpty()) return state.server
         val newest = state.pending.lastKey()
         return state.pending[newest].takeIf { newest < token }
