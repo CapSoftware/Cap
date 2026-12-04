@@ -37,6 +37,39 @@ public static class In {
 public static class Wn { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }
 "@
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Fg {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUI { public int cb, flags; public IntPtr active, focus, capture, menu, size, caret; public RECT caretRect; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUI g);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  // Cap's main window: the app's largest visible topmost top-level window.
+  public static IntPtr MainOf(int pid) { IntPtr best = IntPtr.Zero; long area = 0;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); RECT r;
+      if (p == pid && IsWindowVisible(h) && (GetWindowLong(h, -20) & 8) != 0 && GetWindowRect(h, out r)) {
+        long a = (long)(r.R - r.L) * (r.B - r.T); if (a > area) { area = a; best = h; } }
+      return true; }, IntPtr.Zero); return best; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static string Text(IntPtr h) { var b = new StringBuilder(512); GetWindowText(h, b, 512); return b.ToString(); }
+  public static int FocusId(IntPtr w) { uint pid; var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(GetWindowThreadProcessId(w, out pid), ref g); return GetDlgCtrlID(g.focus); }
+  public static bool OnTopAtCentre(IntPtr w) { RECT r; GetWindowRect(w, out r); var p = new POINT { X = (r.L + r.R) / 2, Y = (r.T + r.B) / 2 }; return GetAncestor(WindowFromPoint(p), 2) == w; }
+}
+"@
 [In]::SetProcessDPIAware() | Out-Null
 $B = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $SW = $B.Width; $SH = $B.Height
@@ -91,8 +124,27 @@ Store @(); Launch "fullscreen"
 $cmd = (Get-ItemProperty "HKCU:\Software\Classes\cap-desktop\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
 "handler: $cmd" | Tee-Object -FilePath (Join-Path $Out "run.log") -Append
 "handler`t$(if ($cmd -like "*CapUrlTest\Cap.exe*") { 'PASS' } else { 'FAIL' })`tcommand=$cmd`t" | Add-Content $Res
-Url "cap-desktop://screenshot/fullscreen"; WaitLog "screenshot captured" 25 | Out-Null; Start-Sleep 2; Shot "fullscreen"
-Check @("bundle", "file:png", "size:${SW}x${SH}", "log:screenshot entry action=Fullscreen", "log:screenshot captured"); Stop-App
+# "url ask": this existing install (onboarded, never asked) gets the prompt at its first link, with Cap's
+# main window focused. Allow runs the command; a second link in the same session runs with no prompt.
+$PromptTitle = "Let another app control Cap?"
+$main = [Fg]::MainOf($script:App.Id); [Fg]::SetForegroundWindow($main) | Out-Null; Start-Sleep 1
+Url "cap-desktop://screenshot/fullscreen"
+$prompt = [IntPtr]::Zero; for ($i = 0; $i -lt 60 -and $prompt -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $prompt = [Fg]::FindWindow("#32770", $PromptTitle) }
+Start-Sleep 1; Shot "url-ask-prompt"
+$fgTitle = [Fg]::Text([Fg]::GetForegroundWindow()); $allowText = [Fg]::Text([Fg]::GetDlgItem($prompt, 1)); $denyText = [Fg]::Text([Fg]::GetDlgItem($prompt, 2))
+$before = ((Logs) | Select-String -SimpleMatch "screenshot captured" -AllMatches).Matches.Count
+"url-ask-prompt`t$(if ($prompt -ne [IntPtr]::Zero -and $fgTitle -eq $PromptTitle -and $allowText -eq 'Allow' -and $denyText -eq "Don't Allow" -and [Fg]::FocusId($prompt) -eq 2 -and $before -eq 0) { 'PASS' } else { 'FAIL' })`tforeground='$fgTitle' buttons='$allowText'/'$denyText' focus-id=$([Fg]::FocusId($prompt)) captures-before-answer=$before`t" | Add-Content $Res
+# BM_CLICK on "Allow".
+[Fg]::PostMessage([Fg]::GetDlgItem($prompt, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+WaitLog "screenshot captured" 25 | Out-Null; Start-Sleep 2; Shot "fullscreen"
+Check @("bundle", "file:png", "size:${SW}x${SH}", "log:screenshot entry action=Fullscreen", "log:screenshot captured")
+$g = (Get-Content "$P\store" | ConvertFrom-Json).general_settings
+"url-ask-answer`t$(if ($g.allowUrlSchemeApi -eq $true -and $g.didAskAboutUrlSchemeApi -eq $true) { 'PASS' } else { 'FAIL' })`tallow=$($g.allowUrlSchemeApi) asked=$($g.didAskAboutUrlSchemeApi)`t" | Add-Content $Res
+$seen = $false; Url "cap-desktop://screenshot/fullscreen"
+for ($i = 0; $i -lt 40; $i++) { if ([Fg]::FindWindow("#32770", $PromptTitle) -ne [IntPtr]::Zero) { $seen = $true }; if (((Logs) | Select-String -SimpleMatch "screenshot captured" -AllMatches).Matches.Count -ge 2) { break }; Start-Sleep -Milliseconds 250 }
+$after = ((Logs) | Select-String -SimpleMatch "screenshot captured" -AllMatches).Matches.Count
+"url-ask-second-silent`t$(if (-not $seen -and $after -ge 2) { 'PASS' } else { 'FAIL' })`tprompt-seen=$seen captures=$after`t" | Add-Content $Res
+Stop-App
 
 Store @(); Launch "area"; Url "cap-desktop://screenshot/area"; Start-Sleep 3; Shot "area-picker"; Drag 600 300 1000 600
 WaitLog "screenshot captured" 10 | Out-Null; Start-Sleep 2; Check @("file:png", "size:400x300~6", "log:screenshot entry action=Area", "log:screenshot captured"); Stop-App
@@ -160,37 +212,6 @@ Check @("file:png", "log:screenshot entry action=Fullscreen", "log:screenshot ca
 Store @("general_settings.didAskAboutUrlSchemeApi=false", "general_settings.urlSchemeApiSeeded=true", "general_settings.allowUrlSchemeApi=true")
 # Cap's main window open and focused first (it is topmost); the prompt must still be the foreground
 # window, on top at its own centre, with the keyboard on its default "Don't Allow" button.
-Add-Type @"
-using System; using System.Text; using System.Runtime.InteropServices;
-public static class Fg {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-  [StructLayout(LayoutKind.Sequential)] public struct GUI { public int cb, flags; public IntPtr active, focus, capture, menu, size, caret; public RECT caretRect; }
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
-  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
-  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUI g);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
-  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
-  public delegate bool EnumProc(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  // Cap's main window: the app's largest visible topmost top-level window.
-  public static IntPtr MainOf(int pid) { IntPtr best = IntPtr.Zero; long area = 0;
-    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); RECT r;
-      if (p == pid && IsWindowVisible(h) && (GetWindowLong(h, -20) & 8) != 0 && GetWindowRect(h, out r)) {
-        long a = (long)(r.R - r.L) * (r.B - r.T); if (a > area) { area = a; best = h; } }
-      return true; }, IntPtr.Zero); return best; }
-  public static string Text(IntPtr h) { var b = new StringBuilder(512); GetWindowText(h, b, 512); return b.ToString(); }
-  public static int FocusId(IntPtr w) { uint pid; var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(GetWindowThreadProcessId(w, out pid), ref g); return GetDlgCtrlID(g.focus); }
-  public static bool OnTopAtCentre(IntPtr w) { RECT r; GetWindowRect(w, out r); var p = new POINT { X = (r.L + r.R) / 2, Y = (r.T + r.B) / 2 }; return GetAncestor(WindowFromPoint(p), 2) == w; }
-}
-"@
 Launch "gate-ask"
 $main = [Fg]::MainOf($script:App.Id)
 [Fg]::SetForegroundWindow($main) | Out-Null; Start-Sleep 1
@@ -199,7 +220,7 @@ $before = [Fg]::Text([Fg]::GetForegroundWindow())
 Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4; Shot "gate-ask"
 $fg = [Fg]::GetForegroundWindow(); $title = [Fg]::Text($fg)
 $allow = [Fg]::Text([Fg]::GetDlgItem($fg, 1)); $deny = [Fg]::Text([Fg]::GetDlgItem($fg, 2)); $focus = [Fg]::FocusId($fg)
-$ok = ($title -eq "An external application wants to control Cap") -and [Fg]::OnTopAtCentre($fg) -and ($focus -eq 2) -and ($allow -eq "Launch && Allow") -and ($deny -eq "Don't Allow")
+$ok = ($title -eq "Let another app control Cap?") -and [Fg]::OnTopAtCentre($fg) -and ($focus -eq 2) -and ($allow -eq "Allow") -and ($deny -eq "Don't Allow")
 "gate-ask-prompt`t$(if ($ok) { 'PASS' } else { 'FAIL' })`tforeground='$title' on-top=$([Fg]::OnTopAtCentre($fg)) topmost=$(([Fg]::GetWindowLong($fg, -20) -band 8) -ne 0) buttons='$allow'/'$deny' focus-id=$focus`t" | Add-Content $Res
 # Return goes to the keyboard focus: the default button, "Don't Allow".
 Key 0x0D; Start-Sleep 3; Shot "gate-ask-after"
@@ -209,6 +230,11 @@ $g = (Get-Content "$P\store" | ConvertFrom-Json).general_settings
 Store @("general_settings.didAskAboutUrlSchemeApi=true", "general_settings.allowUrlSchemeApi=false")
 Launch "gate-off"; Url "cap-desktop://screenshot/fullscreen"; Start-Sleep 4
 Check @("log:URL scheme API is off", "nolog:screenshot entry", "nolog:screenshot captured"); Stop-App
+
+# The menu as the tray builds it, with the captures above in Recent.
+$dump = Join-Path $Out "tray-dump.txt"; $env:CAP_GPUI_TRAY_DUMP = $dump
+Launch "tray"; Start-Sleep 8; Stop-App; Remove-Item env:CAP_GPUI_TRAY_DUMP -ErrorAction SilentlyContinue
+"tray-dump`t$(if ((Test-Path $dump) -and (Select-String -Path $dump -SimpleMatch "Quick Capture" -Quiet)) { 'PASS' } else { 'FAIL' })`t$(if (Test-Path $dump) { (Get-Content $dump) -join ' | ' })`t" | Add-Content $Res
 
 Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "HKCU:\Software\Classes\cap-desktop" -ErrorAction SilentlyContinue

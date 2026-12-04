@@ -39,9 +39,19 @@ check() { python3 $HERE/steps.py check $STEP $P $LOG "$@" | tee -a $RES; }
 waitlog() { for _ in {1..$(( ${2:-10} * 10 ))}; do grep -q "$1" $LOG && return 0; sleep 0.1; done; return 1; }
 
 # fullscreen: the display under the cursor.
-store; launch fullscreen; url cap-desktop://screenshot/fullscreen
-waitlog "screenshot captured" 20; sleep 2; shot fullscreen; stop
+# "url ask": this existing install (onboarded, never asked) gets the prompt at its first link, with Cap's
+# main window in front. Allow runs the command; a second link in the same session runs with no prompt.
+store; launch fullscreen; url cap-desktop://screenshot/fullscreen; sleep 3; shot url-ask-prompt
+$G $T/axfocus $APP > $OUT/url-ask.prompt 2>&1
+printf 'url-ask-prompt\t%s\t%s\t\n' "$(grep -q 'frontmost=true' $OUT/url-ask.prompt && grep -q 'Let another app control Cap?' $OUT/url-ask.prompt && ! grep -q 'screenshot captured' $LOG && echo PASS || echo FAIL)" "$(tr '\n' ' ' < $OUT/url-ask.prompt | cut -c1-220)" | tee -a $RES
+$G $T/axfocus $APP press Allow >> $OUT/url-ask.prompt 2>&1
+waitlog "screenshot captured" 20; sleep 2; shot fullscreen
 check bundle file:png "log:screenshot entry action=Fullscreen" "log:screenshot captured"
+python3 -c "import json; g=json.load(open('$P/store'))['general_settings']; print('url-ask-answer\t'+('PASS' if g.get('allowUrlSchemeApi') is True and g.get('didAskAboutUrlSchemeApi') is True else 'FAIL')+'\tallow='+str(g.get('allowUrlSchemeApi'))+' asked='+str(g.get('didAskAboutUrlSchemeApi'))+'\t')" | tee -a $RES
+url cap-desktop://screenshot/fullscreen; seen=no
+for _ in {1..40}; do $G $T/axfocus $APP 2>/dev/null | grep -q 'Let another app control Cap?' && seen=yes; [ $(grep -c "screenshot captured" $LOG) -ge 2 ] && break; sleep 0.25; done
+printf 'url-ask-second-silent\t%s\tprompt-seen=%s captures=%s\t\n' "$([ $seen = no ] && [ $(grep -c 'screenshot captured' $LOG) -ge 2 ] && echo PASS || echo FAIL)" $seen "$(grep -c 'screenshot captured' $LOG)" | tee -a $RES
+stop
 
 # area: the area picker, a 400x300 point drag (scale 1 on the box display).
 store; launch area; url cap-desktop://screenshot/area

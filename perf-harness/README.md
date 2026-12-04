@@ -67,6 +67,13 @@ when phase 3 is done: `git push origin --delete shots064-probe/perf-harness`.
   footprint plateaus (reliab's "last quarter vs third quarter" column near 0) and sits at or near
   base's plateau, or the gap is bounded and explained.
 
+## Measure once (12-04)
+
+Base is measured once on the reference box and stored in `BASELINE-STORED.md`. Each integration
+batch is then measured once against it (`VARIANTS=all speed.sh`, `reliab.sh all ...`,
+`idle.sh ... all`) on that same box. Re-baseline only when the box, its OS build or this harness changes.
+Builders don't run the harness.
+
 ## Run on a Mac box (rmini2-4, rmac5-8; auditors and builders first)
 
 ```zsh

@@ -1,6 +1,6 @@
 #!/bin/bash
 # speed.sh: interleaved base vs combined timing runs on one Mac.
-# usage: speed.sh [rounds=5] [per_block=4] [modes...]
+# usage: speed.sh [rounds=5] [per_block=4] [modes...]     env VARIANTS="base" or "all" runs one variant only
 # Modes: area window full prev timer aio text editor scroll   (base runs area window full editor only)
 # Each block = one fresh app launch + one profile + per_block captures of one mode (the first is
 # "cold"). Rounds alternate which variant goes first (ABBA), so drift and thermal state hit both.
@@ -74,6 +74,8 @@ run_block() { # run_block <variant> <mode> <round>
 
 for r in $(seq 1 "$ROUNDS"); do
   if [ $((r % 2)) = 1 ]; then ORDER="base all"; else ORDER="all base"; fi
+  # VARIANTS=base (stored baseline) or VARIANTS=all (a head against it): run only those, measured once.
+  [ -n "${VARIANTS:-}" ] && ORDER=$VARIANTS
   for m in $MODES; do
     for V in $ORDER; do
       case "$V:$m" in base:prev|base:timer|base:aio|base:text|base:scroll) continue;; esac
