@@ -45,8 +45,8 @@ import so.cap.media.Segment
 import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
+import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
-import so.cap.media.VideoFormatProbe
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.features.record.RecordingVideoFormats
@@ -212,7 +212,7 @@ class ScreenRecordingService : Service() {
                 display.height,
                 quality,
                 framesPerSecond,
-                VideoFormatProbe::supports,
+                VideoEncoderCapabilities::capFrameRate,
             )
         val size = ScreenSize(format.width, format.height)
         val job =
@@ -614,8 +614,15 @@ internal fun screenRecordingFormat(
     displayHeight: Int,
     quality: Int,
     framesPerSecond: Int,
-    supported: (Int, Int, Int) -> Boolean,
-) = RecordingVideoFormats.screen(displayWidth, displayHeight, quality, framesPerSecond, supported)
+    capFrameRate: (Int, Int, Int) -> Int?,
+) =
+    RecordingVideoFormats.screen(
+        displayWidth,
+        displayHeight,
+        quality,
+        framesPerSecond,
+        capFrameRate,
+    )
 
 private fun Segment.recorded() =
     RecordedSegment(
