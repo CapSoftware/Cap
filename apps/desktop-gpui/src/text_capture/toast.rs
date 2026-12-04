@@ -266,6 +266,7 @@ fn pill_size(kind: &Kind, cx: &App) -> Size<Pixels> {
             + text_width(link, CONTROL_FONT_SIZE, cx).min(MAX_LINK_WIDTH)
             + GAP
             + control_width(tr::text_capture::link::open(), cx)
+            + GAP
             + control_width(tr::text_capture::link::copy(), cx);
     }
     size(px(width), px(PILL_HEIGHT))
@@ -631,7 +632,7 @@ fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &Ap
         );
     }
     if let Kind::FoundLink { .. } = kind {
-        take(&mut right, "copy", tr::text_capture::link::copy(), 0.);
+        take(&mut right, "copy", tr::text_capture::link::copy(), GAP);
         take(&mut right, "open", tr::text_capture::link::open(), 0.);
     }
     tracing::info!(controls = %controls.join(" "), "text capture toast controls");
