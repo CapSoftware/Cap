@@ -45,9 +45,11 @@ import so.cap.media.ScreenSize
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoFormat
+import so.cap.media.VideoFormatProbe
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
     data object Idle : StudioRecordingState
@@ -69,6 +71,8 @@ class StudioRecordingService : Service() {
         val renderer: GlFrameRenderer,
         val capture: CameraCapture,
         val writer: SegmentWriter,
+        val width: Int,
+        val height: Int,
     )
 
     private class Recording(
@@ -165,7 +169,19 @@ class StudioRecordingService : Service() {
         started.registerCallback(projectionStopped, main)
         projection = started
         val id = projects.create()
-        val size = ScreenSize.of(this)
+        val quality = intent.getIntExtra(EXTRA_QUALITY, 1080)
+        val framesPerSecond = intent.getIntExtra(EXTRA_FPS, 60)
+        val display = ScreenSize.of(this)
+        val screenFormat =
+            screenRecordingFormat(
+                display.width,
+                display.height,
+                quality,
+                framesPerSecond,
+                VideoFormatProbe::supports,
+            )
+        val size = ScreenSize(screenFormat.width, screenFormat.height)
+        val cameraFormat = studioCameraFormat(quality, framesPerSecond, VideoFormatProbe::supports)
         val screenSegments = projects.screenSegments(id).apply { mkdirs() }
         val writer =
             try {
@@ -173,10 +189,10 @@ class StudioRecordingService : Service() {
                     StudioWriterTrack.SCREEN,
                     screenSegments,
                     VideoFormat(
-                        size.width,
-                        size.height,
-                        FPS,
-                        VideoFormat.screenBitrate(size.width, size.height),
+                        screenFormat.width,
+                        screenFormat.height,
+                        screenFormat.fps,
+                        VideoFormat.screenBitrate(screenFormat.width, screenFormat.height),
                     ),
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
                 )
@@ -190,7 +206,7 @@ class StudioRecordingService : Service() {
                     started,
                     size,
                     resources.configuration.densityDpi,
-                    FPS,
+                    screenFormat.fps,
                     writer.inputSurface,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -207,7 +223,8 @@ class StudioRecordingService : Service() {
         val audio =
             if (microphone) MicrophoneCapture(writer::appendAudio)
             else ScreenCapture.appAudio(started, writer::appendAudio)
-        val camera = if (withCamera) startCamera(projects.cameraSegments(id)) else null
+        val camera =
+            if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
         recording =
             Recording(
@@ -256,7 +273,10 @@ class StudioRecordingService : Service() {
         }
     }
 
-    private fun startCamera(directory: File): CameraTrack? {
+    private fun startCamera(
+        directory: File,
+        format: so.cap.kit.RecordingJob.Format,
+    ): CameraTrack? {
         directory.mkdirs()
         val renderer =
             try {
@@ -270,19 +290,32 @@ class StudioRecordingService : Service() {
                 writers.writer(
                     StudioWriterTrack.CAMERA,
                     directory,
-                    VideoFormat(CAMERA_WIDTH, CAMERA_HEIGHT, FPS, VideoFormat.CAMERA_BITRATE),
+                    VideoFormat(
+                        format.width,
+                        format.height,
+                        format.fps,
+                        VideoFormat.CAMERA_BITRATE,
+                    ),
                     onFailure = {},
                 )
             } catch (_: SegmentWriterException) {
                 renderer.release()
                 return null
             }
-        val capture = CameraCapture(this, renderer) {}
+        val capture =
+            CameraCapture(
+                this,
+                renderer,
+                {},
+                targetWidth = format.height,
+                targetHeight = format.width,
+                targetFrameRate = format.fps,
+            )
         capture.open(
             if (hasFrontCamera(this)) CameraCapture.Facing.FRONT else CameraCapture.Facing.BACK
         )
-        renderer.startEncoding(writer.inputSurface, CAMERA_WIDTH, CAMERA_HEIGHT) {}
-        return CameraTrack(renderer, capture, writer)
+        renderer.startEncoding(writer.inputSurface, format.width, format.height) {}
+        return CameraTrack(renderer, capture, writer, format.width, format.height)
     }
 
     private fun togglePause() {
@@ -478,7 +511,7 @@ class StudioRecordingService : Service() {
                 StudioRecording(
                     duration = duration,
                     screen = StudioTrack(current.size.width, current.size.height),
-                    camera = StudioTrack(CAMERA_WIDTH, CAMERA_HEIGHT).takeIf { hasCamera },
+                    camera = current.camera?.let { StudioTrack(it.width, it.height) }.takeIf { hasCamera },
                     microphone = current.microphone,
                     cameraOffset =
                         if (hasCamera && screenOrigin != null && cameraOrigin != null) {
@@ -529,11 +562,10 @@ class StudioRecordingService : Service() {
         private const val EXTRA_MICROPHONE = "microphone"
         private const val EXTRA_CAMERA = "camera"
         private const val EXTRA_OVERLAY = "overlay"
+        private const val EXTRA_QUALITY = "quality"
+        private const val EXTRA_FPS = "fps"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
-        private const val FPS = 30
-        private const val CAMERA_WIDTH = 720
-        private const val CAMERA_HEIGHT = 1280
         private const val MIN_DURATION = 0.5
         private const val MICROS = 1_000_000.0
 
@@ -546,6 +578,8 @@ class StudioRecordingService : Service() {
             camera: Boolean,
             microphone: Boolean,
             overlay: Boolean,
+            quality: Int,
+            framesPerSecond: Int,
         ) {
             context.startForegroundService(
                 Intent(context, StudioRecordingService::class.java)
@@ -554,6 +588,8 @@ class StudioRecordingService : Service() {
                     .putExtra(EXTRA_CAMERA, camera)
                     .putExtra(EXTRA_MICROPHONE, microphone)
                     .putExtra(EXTRA_OVERLAY, overlay)
+                    .putExtra(EXTRA_QUALITY, quality)
+                    .putExtra(EXTRA_FPS, framesPerSecond)
             )
         }
 
@@ -590,3 +626,9 @@ class StudioRecordingService : Service() {
             )
     }
 }
+
+internal fun studioCameraFormat(
+    quality: Int,
+    framesPerSecond: Int,
+    supported: (Int, Int, Int) -> Boolean,
+) = RecordingVideoFormats.camera(quality, framesPerSecond, landscape = false, supported)
