@@ -85,20 +85,22 @@ pub(crate) fn title_drag_layer() -> gpui::Div {
 /// How long a new editor stays hidden waiting for its first image.
 const REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_millis(1000);
 
-/// A new editor window stays transparent until its image has been drawn, so
+/// A new editor window stays out of sight until its image has been drawn, so
 /// chrome and image appear in the same frame; the main window goes away in
-/// that frame too. Returns false where the window cannot be hidden, and the
-/// caller puts the main window away itself.
+/// that frame too. On macOS the window draws off every display and moves into
+/// place (a transparent window's frames never reach the screen). Returns
+/// false where the window cannot be hidden, and the caller puts the main
+/// window away itself.
 pub(crate) fn hide_until_first_frame(
     view: &mut ScreenshotEditorWindow,
     window: &mut Window,
     cx: &mut Context<ScreenshotEditorWindow>,
 ) -> bool {
-    let Some(native) = fade_handle(window) else {
+    if fade_handle(window).is_none() {
         return false;
-    };
-    native.set(0.);
+    }
     view.canvas.revealed = false;
+    view.canvas.window_shown = false;
     cx.spawn_in(window, async move |this, cx| {
         cx.background_executor().timer(REVEAL_FALLBACK).await;
         this.update_in(cx, |this, window, cx| this.reveal_window(window, cx)).ok();
@@ -113,17 +115,37 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.canvas.revealed = true;
-        let Some(native) = fade_handle(window) else {
+        let Some(frame) = self.canvas.reveal_frame.take() else {
             return;
         };
-        // The main window hides and the editor shows in one run-loop turn, so
-        // they change on screen together.
-        crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
+        let Some(native) = crate::platform::native_window(window) else {
+            return;
+        };
+        tracing::info!("screenshot editor revealed");
+        let handle = window.window_handle();
+        // The main window hides and the editor moves into place in one
+        // run-loop turn. `setFrame:display:` redraws the editor in its layer's
+        // display pass, which presents with the move, so the first frame on a
+        // display is the one with the image.
+        crate::app_windows::hide_main_window_then(cx, move |cx| {
+            handle.update(cx, |_, window, _| window.refresh()).ok();
+            crate::platform::set_window_frame(&native, frame.0, frame.1, frame.2, frame.3);
+            crate::platform::set_native_alpha(&native, 1.);
+        });
     }
 
-    /// Reveal on the frame after the first image (or an error) was painted.
+    /// The new editor's window is now shown (off every display on macOS):
+    /// draw again, so the reveal follows a frame drawn to a shown window.
+    pub(crate) fn window_now_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.window_shown = true;
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Reveal on the frame after the first image (or an error) was painted
+    /// to the shown window.
     pub(crate) fn reveal_after_first_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.revealed || self.canvas.reveal_scheduled {
+        if self.canvas.revealed || self.canvas.reveal_scheduled || !self.canvas.window_shown {
             return;
         }
         if self.frame.is_none() && self.error.is_none() {
