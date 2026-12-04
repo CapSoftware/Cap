@@ -327,6 +327,12 @@ pub fn recent(count: usize) -> Vec<HistoryItem> {
     items
 }
 
+/// Whether `item` is still in history as saved now: not removed, cleared or
+/// past Keep History. The menu's Recent rows check before restoring.
+pub fn still_listed(item: &HistoryItem) -> bool {
+    !visible(vec![item.clone()], &Prefs::load(), now_millis()).is_empty()
+}
+
 /// What Restore Last says when history is off.
 #[allow(dead_code)]
 pub fn disabled_message() -> &'static str {
@@ -1524,13 +1530,16 @@ impl HistoryView {
     fn remove(&mut self, bundle: PathBuf, cx: &mut Context<Self>) {
         self.prefs.hidden = hide(&self.prefs.hidden, &bundle, &self.in_window);
         let in_window = self.in_window.clone();
-        cx.background_executor()
-            .spawn(async move {
-                if !save_hidden(&bundle, &in_window) {
-                    tracing::error!("capture history: saving a removed item failed");
-                }
-            })
-            .detach();
+        let save = cx.background_executor().spawn(async move {
+            if !save_hidden(&bundle, &in_window) {
+                tracing::error!("capture history: saving a removed item failed");
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            save.await;
+            cx.update(crate::tray::refresh_previous);
+        })
+        .detach();
         self.set_preview(false, cx);
         self.apply_prefs(cx);
     }
@@ -1541,13 +1550,16 @@ impl HistoryView {
         self.prefs.hidden.clear();
         self.popup = None;
         self.set_preview(false, cx);
-        cx.background_executor()
-            .spawn(async move {
-                if !save_cleared(now) {
-                    tracing::error!("capture history: saving Clear History failed");
-                }
-            })
-            .detach();
+        let save = cx.background_executor().spawn(async move {
+            if !save_cleared(now) {
+                tracing::error!("capture history: saving Clear History failed");
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            save.await;
+            cx.update(crate::tray::refresh_previous);
+        })
+        .detach();
         self.apply_prefs(cx);
     }
 

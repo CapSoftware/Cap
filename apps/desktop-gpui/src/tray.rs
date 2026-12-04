@@ -1454,11 +1454,11 @@ mod mac {
         cx.spawn(async move |cx| {
             let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { (scan_previous(true), screenshots::scan_recent()) })
+                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 cx.global_mut::<Tray>().previous = previous;
-                screenshots::set_recent(recent, cx);
+                super::screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })
@@ -2237,7 +2237,7 @@ mod mac {
         cx.spawn(async move |cx| {
             let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { (scan_previous(true), screenshots::scan_recent()) })
+                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation
@@ -2245,7 +2245,7 @@ mod mac {
                     return;
                 }
                 cx.global_mut::<Tray>().previous = previous;
-                screenshots::set_recent(recent, cx);
+                super::screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })
