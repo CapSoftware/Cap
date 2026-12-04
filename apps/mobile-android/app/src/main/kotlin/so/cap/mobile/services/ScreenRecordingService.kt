@@ -22,8 +22,11 @@ import androidx.core.content.IntentCompat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +62,8 @@ class ScreenCaptureConsent : ActivityResultContract<Unit, Intent?>() {
 sealed interface ScreenRecordingState {
     data object Idle : ScreenRecordingState
 
+    data class Counting(val recordingAt: Long) : ScreenRecordingState
+
     data class Recording(val startedAt: Long) : ScreenRecordingState
 
     data object Saving : ScreenRecordingState
@@ -86,6 +91,7 @@ class ScreenRecordingService : Service() {
     private var failedStarts = 0
     private var recording: Recording? = null
     private var uploadFailure: String? = null
+    private var countdown: Job? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -107,16 +113,54 @@ class ScreenRecordingService : Service() {
             ACTION_STOP_FROM_NOTIFICATION -> stop(ScreenRecordingStop.NOTIFICATION)
             ACTION_UPLOAD_FAILED -> uploadFailed(intent)
             ACTION_DISCARD -> discard()
+            ACTION_CANCEL_COUNTDOWN -> cancelCountdown()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        clearCountdownRequest()
+        if (state.value is ScreenRecordingState.Counting) state.value = ScreenRecordingState.Idle
         scope.cancel()
         super.onDestroy()
     }
 
     private fun start(intent: Intent) {
+        if (projection != null || state.value is ScreenRecordingState.Counting) return
+        val countdownSeconds = intent.getIntExtra(EXTRA_COUNTDOWN, 0)
+        if (countdownSeconds <= 0) {
+            begin(intent)
+            return
+        }
+        val microphone =
+            intent.getBooleanExtra(EXTRA_MICROPHONE, false) &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+        val types =
+            if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+        val countdownMillis = countdownSeconds * 1000L
+        val recordingAt = System.currentTimeMillis() + countdownMillis
+        startForeground(
+            NOTIFICATION_ID,
+            notifications.recordingCountdown(recordingAt),
+            types,
+        )
+        state.value = ScreenRecordingState.Counting(recordingAt)
+        countdown = scope.launch {
+            delay(countdownMillis)
+            if (state.value !is ScreenRecordingState.Counting) return@launch
+            countdown = null
+            clearCountdownRequest()
+            begin(intent)
+        }
+    }
+
+    private fun begin(intent: Intent) {
         if (projection != null) return
         val consent = IntentCompat.getParcelableExtra(intent, EXTRA_CONSENT, Intent::class.java)
         val microphone =
@@ -136,9 +180,13 @@ class ScreenRecordingService : Service() {
             },
         )
         val started =
-            consent?.let {
-                getSystemService(MediaProjectionManager::class.java)
-                    .getMediaProjection(Activity.RESULT_OK, it)
+            try {
+                consent?.let {
+                    getSystemService(MediaProjectionManager::class.java)
+                        .getMediaProjection(Activity.RESULT_OK, it)
+                }
+            } catch (_: SecurityException) {
+                null
             } ?: return fail(R.string.screen_recording_start_failed)
         started.registerCallback(projectionStopped, main)
         projection = started
@@ -261,12 +309,29 @@ class ScreenRecordingService : Service() {
     }
 
     private fun stop(reason: ScreenRecordingStop) {
+        if (state.value is ScreenRecordingState.Counting) {
+            cancelCountdown()
+            return
+        }
         val current = recording
         if (current != null) {
             current.stops.stop(reason)
         } else if (state.value == ScreenRecordingState.Idle) {
             stopWhenDone()
         }
+    }
+
+    private fun cancelCountdown() {
+        clearCountdownRequest()
+        countdown?.cancel()
+        countdown = null
+        if (state.value !is ScreenRecordingState.Counting) {
+            if (recording == null && projection == null) stopSelf()
+            return
+        }
+        state.value = ScreenRecordingState.Idle
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun discard() {
@@ -392,6 +457,9 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val ACTION_UPLOAD_FAILED = "so.cap.mobile.screen-recording.upload-failed"
         private const val ACTION_DISCARD = "so.cap.mobile.screen-recording.discard"
+        private const val ACTION_CANCEL_COUNTDOWN =
+            "so.cap.mobile.screen-recording.cancel-countdown"
+        private const val EXTRA_COUNTDOWN = "countdown"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = 3
@@ -399,6 +467,7 @@ class ScreenRecordingService : Service() {
 
         private val state = MutableStateFlow<ScreenRecordingState>(ScreenRecordingState.Idle)
         val current: StateFlow<ScreenRecordingState> = state.asStateFlow()
+        private val countdownRequested = AtomicBoolean(false)
 
         fun start(
             context: Context,
@@ -406,7 +475,9 @@ class ScreenRecordingService : Service() {
             microphone: Boolean,
             quality: Int,
             framesPerSecond: Int,
+            countdownSeconds: Int,
         ) {
+            if (countdownSeconds > 0) countdownRequested.set(true)
             context.startForegroundService(
                 Intent(context, ScreenRecordingService::class.java)
                     .setAction(ACTION_START)
@@ -414,7 +485,20 @@ class ScreenRecordingService : Service() {
                     .putExtra(EXTRA_MICROPHONE, microphone)
                     .putExtra(EXTRA_QUALITY, quality)
                     .putExtra(EXTRA_FPS, framesPerSecond)
+                    .putExtra(EXTRA_COUNTDOWN, countdownSeconds)
             )
+        }
+
+        fun cancelCountdown(context: Context) {
+            if (!countdownRequested.getAndSet(false)) return
+            context.startService(
+                Intent(context, ScreenRecordingService::class.java)
+                    .setAction(ACTION_CANCEL_COUNTDOWN)
+            )
+        }
+
+        private fun clearCountdownRequest() {
+            countdownRequested.set(false)
         }
 
         fun stop(context: Context) {
