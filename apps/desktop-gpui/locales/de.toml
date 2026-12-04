@@ -4728,9 +4728,9 @@ scrolling = "Scrollende Aufnahme"
 
 [shot_entry.shortcuts]
 no_results = "Keine passenden Kurzbefehle."
-not_disabled = "Anscheinend hast du die Kurzbefehle für Bildschirmfotos nicht deaktiviert."
+not_disabled = "macOS verwendet ⇧⌘3 und ⇧⌘4 noch. Schalte die Bildschirmfoto-Kurzbefehle von macOS aus, um sie in Cap zu nutzen."
 options_title = "Optionen"
-reserved = "Kurzbefehl ist für macOS reserviert"
+reserved = "macOS verwendet diesen Kurzbefehl"
 restore_cancel = "Abbrechen"
 restore_confirm = "Wiederherstellen"
 restore_defaults = "Standard wiederherstellen"
@@ -4738,34 +4738,33 @@ restore_message = "Alle Kurzbefehle auf dieser Seite werden auf Caps Standard zu
 restore_title = "Standard-Kurzbefehle wiederherstellen?"
 search = "Kurzbefehle suchen"
 show_how = "So geht’s"
-use_system_defaults = "Systemkurzbefehle verwenden …"
+use_system_defaults = "⇧⌘3 und ⇧⌘4 verwenden…"
 
 [shot_entry.defaults]
 all_in_one_accept = "⇧⌘5 verwenden"
 all_in_one_cancel = "Jetzt nicht"
-all_in_one_message = "Möchtest du All-in-One den Systemkurzbefehl zuweisen?"
-all_in_one_title = "Denselben Kurzbefehl wie macOS verwenden?"
+all_in_one_message = "⇧⌘5 öffnet die Schnellaufnahme statt der macOS-Bildschirmfotoleiste."
+all_in_one_title = "⇧⌘5 für die Schnellaufnahme verwenden?"
 done = "Fertig"
-intro_accept = "Ja!"
-intro_cancel = "Nein, danke"
-intro_message = "Möchtest du Cap Kurzbefehle zuweisen?"
-intro_title = "Als Standard-Tool für Bildschirmfotos festlegen?"
-later = "Später erledigen"
-not_disabled_title = "Kurzbefehle nicht deaktiviert"
+intro_accept = "Cap verwenden"
+intro_cancel = "Nicht jetzt"
+intro_message = "⇧⌘3 und ⇧⌘4 öffnen Cap statt der macOS-Werkzeuge."
+intro_title = "Cap für Screenshots verwenden?"
+later = "Später"
+not_disabled_title = "macOS-Kurzbefehle sind noch aktiv"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  Deaktiviere alle Kurzbefehle."
-one_after = "."
-one_before = "1.  Öffne die "
-one_link = "Systemeinstellungen"
-three = "3.  Wähle links **Bildschirmfotos**."
-two = "2.  Öffne **Tastatur** und klicke auf **Tastaturkurzbefehle …**."
+[shot_entry.card]
+allow = "Erlauben"
+allowed = "Erlaubt"
+open_settings = "Einstellungen öffnen"
+screen = "Zugriff auf Bildschirmaufnahme (Screenshots und Video)"
+shortcuts = "Bildschirmfoto-Kurzbefehle von macOS ausschalten"
 
 [shot_entry.onboarding]
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
 set_up = "Einrichten"
-title = "Cap als Bildschirmfoto-Tool festlegen?"
+title = "Cap für Screenshots verwenden?"
 
 [url_api.prompt]
 allow = "Erlauben"

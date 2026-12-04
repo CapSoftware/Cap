@@ -470,11 +470,11 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     .detach();
 }
 
-/// "Use System Default Shortcuts...": the window asks first (`ask`), walks
-/// the macOS steps if they are needed, and Cap takes the keys only once
-/// macOS has let go of them. "No, thanks" and "I'll do it later" change
-/// nothing. Onboarding has already asked, so it skips the question. The task
-/// ends when the flow is over.
+/// "Use ⇧⌘3 and ⇧⌘4…": the card asks first (`ask`), and Cap takes the keys
+/// only once macOS has let go of them. "Not Now" and "Later" change nothing.
+/// Onboarding has already asked, so it takes free keys at once, or opens the
+/// card on the keyboard shortcuts pane and finishes when they are free. The
+/// task ends when the flow is over.
 pub fn run(ask: bool, cx: &mut App) -> Task<()> {
     use crate::screenshot_tool_window::{Page, open};
 
@@ -490,7 +490,9 @@ pub fn run(ask: bool, cx: &mut App) -> Task<()> {
                 take_keys(Some(done), cx);
                 None
             } else {
-                Some(open(Page::Steps, true, cx))
+                let window = open(Page::Steps, true, cx);
+                crate::screenshot_tool_window::wait_for_keys(cx);
+                Some(window)
             }
         });
         match window {
@@ -502,10 +504,12 @@ pub fn run(ask: bool, cx: &mut App) -> Task<()> {
     })
 }
 
-/// The settings notice's "Show Me How": the steps only, bindings untouched.
+/// The settings notice's "Show me how": the card on the keyboard shortcuts
+/// pane, bindings untouched.
 pub fn show_steps_from(cx: &mut App) {
     crate::screenshot_tool_window::open(crate::screenshot_tool_window::Page::Steps, false, cx)
         .detach();
+    crate::screenshot_tool_window::wait_for_keys(cx);
 }
 
 /// `CAP_GPUI_DEMO_SHORTCUTS=1` (debug builds): the menu with its shortcuts,

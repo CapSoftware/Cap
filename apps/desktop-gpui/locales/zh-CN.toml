@@ -4728,9 +4728,9 @@ scrolling = "滚动截图"
 
 [shot_entry.shortcuts]
 no_results = "没有匹配的快捷键。"
-not_disabled = "看起来你还没有关闭“截屏”快捷键。"
+not_disabled = "macOS 仍在使用 ⇧⌘3 和 ⇧⌘4。要在 Cap 中使用它们，请关闭 macOS 的截图快捷键。"
 options_title = "选项"
-reserved = "该快捷键为 macOS 保留"
+reserved = "macOS 正在使用此快捷键"
 restore_cancel = "取消"
 restore_confirm = "恢复"
 restore_defaults = "恢复默认"
@@ -4738,34 +4738,33 @@ restore_message = "此页面上的所有快捷键都会恢复为 Cap 的默认�
 restore_title = "恢复默认快捷键？"
 search = "搜索快捷键"
 show_how = "查看步骤"
-use_system_defaults = "使用系统默认快捷键…"
+use_system_defaults = "使用 ⇧⌘3 和 ⇧⌘4…"
 
 [shot_entry.defaults]
 all_in_one_accept = "使用 ⇧⌘5"
 all_in_one_cancel = "暂不"
-all_in_one_message = "要将系统默认快捷键分配给多合一吗？"
-all_in_one_title = "使用与 macOS 相同的快捷键？"
+all_in_one_message = "⇧⌘5 将打开快速截取，而不是 macOS 截图工具栏。"
+all_in_one_title = "将 ⇧⌘5 用于快速截取吗？"
 done = "完成"
-intro_accept = "好！"
-intro_cancel = "不用了"
-intro_message = "要为 Cap 分配快捷键吗？"
-intro_title = "设为默认截图工具？"
-later = "稍后再说"
-not_disabled_title = "快捷键未关闭"
+intro_accept = "使用 Cap"
+intro_cancel = "以后再说"
+intro_message = "⇧⌘3 和 ⇧⌘4 将打开 Cap，而不是 macOS 工具。"
+intro_title = "使用 Cap 截图吗？"
+later = "稍后"
+not_disabled_title = "macOS 快捷键仍处于开启状态"
 ok = "好"
 
-[shot_entry.steps]
-four = "4.  关闭所有快捷键。"
-one_after = "。"
-one_before = "1. 打开 "
-one_link = "系统设置"
-three = "3.  在左侧列表中选择“**截屏**”。"
-two = "2.  打开“**键盘**”面板，点击“**键盘快捷键…**”按钮。"
+[shot_entry.card]
+allow = "允许"
+allowed = "已允许"
+open_settings = "打开设置"
+screen = "屏幕录制权限（截图和视频）"
+shortcuts = "关闭 macOS 截图快捷键"
 
 [shot_entry.onboarding]
 description = "用 ⇧⌘3 和 ⇧⌘4 进行 Cap 截图，代替 macOS 自带截图。"
 set_up = "设置"
-title = "将 Cap 设为你的截图工具？"
+title = "使用 Cap 截图吗？"
 
 [url_api.prompt]
 allow = "允许"

@@ -4728,9 +4728,9 @@ scrolling = "スクロールキャプチャ"
 
 [shot_entry.shortcuts]
 no_results = "一致するショートカットはありません。"
-not_disabled = "「スクリーンショット」のショートカットがオフになっていないようです。"
+not_disabled = "macOSがまだ⇧⌘3と⇧⌘4を使っています。Capで使うには、macOSのスクリーンショットのショートカットをオフにしてください。"
 options_title = "オプション"
-reserved = "このショートカットはmacOSで予約されています"
+reserved = "macOSがこのショートカットを使っています"
 restore_cancel = "キャンセル"
 restore_confirm = "戻す"
 restore_defaults = "デフォルトに戻す"
@@ -4738,34 +4738,33 @@ restore_message = "このページのショートカットはすべてCapの初�
 restore_title = "ショートカットをデフォルトに戻しますか？"
 search = "ショートカットを検索"
 show_how = "手順を見る"
-use_system_defaults = "システムのショートカットを使用…"
+use_system_defaults = "⇧⌘3と⇧⌘4を使う…"
 
 [shot_entry.defaults]
 all_in_one_accept = "⇧⌘5を使う"
 all_in_one_cancel = "今はしない"
-all_in_one_message = "システムのショートカットをオールインワンに割り当てますか？"
-all_in_one_title = "macOSと同じショートカットを使いますか？"
+all_in_one_message = "⇧⌘5でmacOSのスクリーンショットバーの代わりにクイックキャプチャを開きます。"
+all_in_one_title = "クイックキャプチャに⇧⌘5を使いますか？"
 done = "完了"
-intro_accept = "はい！"
-intro_cancel = "いいえ"
-intro_message = "Capにショートカットを割り当てますか？"
-intro_title = "デフォルトのスクリーンショットツールにしますか？"
-later = "後でやる"
-not_disabled_title = "ショートカットがオフになっていません"
+intro_accept = "Capを使う"
+intro_cancel = "今はしない"
+intro_message = "⇧⌘3と⇧⌘4でmacOSのツールの代わりにCapが開きます。"
+intro_title = "スクリーンショットにCapを使いますか？"
+later = "あとで"
+not_disabled_title = "macOSのショートカットがまだオンです"
 ok = "OK"
 
-[shot_entry.steps]
-four = "4.  すべてのショートカットをオフにします。"
-one_after = "を開きます。"
-one_before = "1. "
-one_link = "システム設定"
-three = "3.  左のリストから「**スクリーンショット**」を選びます。"
-two = "2.  「**キーボード**」パネルを開き、「**キーボードショートカット…**」をクリックします。"
+[shot_entry.card]
+allow = "許可"
+allowed = "許可済み"
+open_settings = "設定を開く"
+screen = "画面収録へのアクセス（スクリーンショットとビデオ）"
+shortcuts = "macOSのスクリーンショットのショートカットをオフにする"
 
 [shot_entry.onboarding]
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
 set_up = "設定する"
-title = "Capをスクリーンショットツールにしますか？"
+title = "スクリーンショットにCapを使いますか？"
 
 [url_api.prompt]
 allow = "許可"
