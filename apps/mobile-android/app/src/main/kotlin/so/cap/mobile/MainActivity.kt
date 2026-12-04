@@ -276,6 +276,7 @@ private fun Root(
                                 onShareLinkOpened = { model.pendingShareLink = null },
                                 version = version,
                                 settings = settings,
+                                firstRun = firstRun,
                                 signingOut = model.isSigningOut,
                                 onSignOut = { model.signOut() },
                             )
@@ -287,7 +288,6 @@ private fun Root(
                     }
                 }
             }
-
         }
     }
 }
