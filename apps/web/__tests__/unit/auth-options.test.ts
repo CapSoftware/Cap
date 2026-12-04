@@ -871,17 +871,22 @@ describe("proven email on sign-in", () => {
 		mocks.validate.mockReset();
 	});
 
-	it("hands the provider and its claims to the recorder", async () => {
-		const profile = { email: "alex@company.example", email_verified: true };
+	it("hands the provider, its profile and its ID token to the recorder", async () => {
+		const profile = { id: "google-sub", email: "alex@company.example" };
 		await signInEvent(authOptions())({
 			user: AUTHENTICATED_USER,
-			account: { ...WORKOS_ACCOUNT, provider: "google" },
+			account: {
+				...WORKOS_ACCOUNT,
+				provider: "google",
+				id_token: "header.claims.signature",
+			},
 			profile,
 			isNewUser: false,
-		});
+		} as never);
 		expect(mocks.recordProvenEmail).toHaveBeenCalledWith("authenticated-user", {
 			provider: "google",
 			profile,
+			idToken: "header.claims.signature",
 			oneTapEmail: undefined,
 			ssoEmail: null,
 		});

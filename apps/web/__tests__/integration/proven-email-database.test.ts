@@ -93,6 +93,46 @@ describe.runIf(Boolean(databaseUrl))(
 			}
 		});
 
+		it("reads email_verified from the ID token when the event gets the mapped profile", async () => {
+			const token = (claims: Record<string, unknown>) =>
+				[
+					Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url"),
+					Buffer.from(JSON.stringify(claims)).toString("base64url"),
+					"signature",
+				].join(".");
+
+			for (const provider of ["google", "oidc"]) {
+				const proven = await createUser();
+				expect(
+					await recordProvenEmail(proven.userId, {
+						provider,
+						profile: { id: "sub-1", name: "Test", email: proven.email },
+						idToken: token({ email: proven.email, email_verified: true }),
+					}),
+				).toBe(true);
+				expect(await verifiedAt(proven.userId)).not.toBeNull();
+
+				const unprovenTokens = (email: string) => [
+					token({ email, email_verified: false }),
+					token({ email, email_verified: "true" }),
+					token({ email: "someone-else@example.com", email_verified: true }),
+					"not-a-token",
+					undefined,
+				];
+				for (const index of unprovenTokens("").keys()) {
+					const unproven = await createUser();
+					expect(
+						await recordProvenEmail(unproven.userId, {
+							provider,
+							profile: { id: "sub-2", name: "Test", email: unproven.email },
+							idToken: unprovenTokens(unproven.email)[index],
+						}),
+					).toBe(false);
+					expect(await verifiedAt(unproven.userId)).toBeNull();
+				}
+			}
+		});
+
 		it("records One Tap with the token email and WorkOS with the validated SSO email", async () => {
 			const oneTap = await createUser();
 			await recordProvenEmail(oneTap.userId, {

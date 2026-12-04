@@ -630,6 +630,7 @@ export const authOptions = (
 					await recordProvenEmail(User.UserId.make(user.id), {
 						provider: account?.provider,
 						profile,
+						idToken: account?.id_token,
 						oneTapEmail: (user as { provenEmail?: unknown }).provenEmail,
 						ssoEmail:
 							account?.provider === "workos"
