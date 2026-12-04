@@ -286,6 +286,9 @@ pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
 #[derive(Debug, PartialEq)]
 enum QueuedAction {
     DeepLink(DeepLinkAction),
+    /// A file Cap was asked to open (Finder, Open Recent, the Dock icon,
+    /// `open -a`): the user's own choice, never a command from another app.
+    FileOpen(DeepLinkAction),
     Screenshot(ScreenshotUrlAction),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Reopen,
@@ -293,9 +296,10 @@ enum QueuedAction {
 
 impl QueuedAction {
     /// The command the URL scheme API prompt shows, for actions another app
-    /// can send. A reopen is the user's own click and is never gated.
+    /// can send. A reopen or a file open is the user's own and is never gated.
     fn gated_command(&self) -> Option<String> {
         match self {
+            Self::FileOpen(_) => None,
             Self::DeepLink(link) => Some(format!(
                 "cap-desktop://action?value={}",
                 serde_json::to_string(link).unwrap_or_default()
@@ -308,7 +312,7 @@ impl QueuedAction {
 
     fn execute(self, cx: &mut App) -> Result<(), String> {
         match self {
-            Self::DeepLink(action) => action.execute(cx),
+            Self::DeepLink(action) | Self::FileOpen(action) => action.execute(cx),
             Self::Screenshot(action) => {
                 action.execute(cx);
                 Ok(())
@@ -366,6 +370,21 @@ pub(crate) fn submit_url_action(action: UrlAction) {
     }
 }
 
+/// A `file://` URL is a file to open, routed apart from `cap-desktop://`
+/// commands so the URL scheme API setting never applies to it.
+fn file_open(url: &Url) -> Option<QueuedAction> {
+    if url.scheme() != "file" {
+        return None;
+    }
+    match DeepLinkAction::try_from(url) {
+        Ok(action) => Some(QueuedAction::FileOpen(action)),
+        Err(_) => {
+            tracing::debug!("file URL Cap cannot open; ignored");
+            None
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn submit_reopen() -> bool {
     channel().0.send(QueuedAction::Reopen).is_ok()
@@ -401,6 +420,13 @@ fn submit_action_url(raw: &str) {
         tracing::debug!("deep link is not a URL; ignored");
         return;
     };
+    if let Some(open) = file_open(&url) {
+        tracing::info!("queueing a file open");
+        if channel().0.send(open).is_err() {
+            tracing::error!("failed to queue a file open");
+        }
+        return;
+    }
     match parse_url(&url) {
         Ok(action) => submit_url_action(action),
         Err(ActionParseFromUrlError::ParseFailed(message)) => {
@@ -928,6 +954,36 @@ fn camera_selection(id: DeviceOrModelID) -> SelectedCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finder, Open Recent and the Dock open files with `file://` URLs:
+    /// they never reach the URL scheme API prompt or its setting. A command
+    /// link that asks for the same editor still does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_opens_are_never_gated_and_command_links_are() {
+        let file = Url::parse("file:///tmp/Project%20One.cap").unwrap();
+        let open = file_open(&file).expect("a file open");
+        assert!(matches!(
+            open,
+            QueuedAction::FileOpen(DeepLinkAction::OpenEditor { .. })
+        ));
+        assert_eq!(open.gated_command(), None);
+        let image = Url::parse("file:///tmp/shot.png").unwrap();
+        assert_eq!(
+            file_open(&image).and_then(|open| open.gated_command()),
+            None
+        );
+
+        let link = Url::parse(
+            "cap-desktop://action?value=%7B%22open_editor%22%3A%7B%22project_path%22%3A%22%2Ftmp%2Fx.cap%22%7D%7D",
+        )
+        .unwrap();
+        assert!(file_open(&link).is_none());
+        let Ok(UrlAction::Action(action)) = parse_url(&link) else {
+            panic!("an action link")
+        };
+        assert!(QueuedAction::DeepLink(action).gated_command().is_some());
+    }
 
     #[test]
     fn every_screenshot_url_names_its_slot() {
