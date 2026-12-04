@@ -105,4 +105,15 @@ class StudioEditorModelTest {
 
         assertNull(model.tool)
     }
+
+    @Test
+    fun openingAPanelPausesPlayback() {
+        val model = model()
+        model.togglePlay()
+        assertTrue(model.isPlaying)
+
+        model.choose(StudioEditorModel.Tool.BACKGROUND)
+
+        assertTrue(!model.isPlaying)
+    }
 }
