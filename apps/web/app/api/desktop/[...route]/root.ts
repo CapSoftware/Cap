@@ -55,7 +55,22 @@ import {
 	toDesktopOrganization,
 } from "./organization-branding";
 
+import { receiveUploadProbe, UploadProbeError } from "./upload-health";
+
 export const app = new Hono();
+
+app.post("/upload-health", withAuth, async (c) => {
+	c.header("Cache-Control", "no-store");
+	try {
+		const receivedBytes = await receiveUploadProbe(c.req.raw);
+		return c.json({ receivedBytes });
+	} catch (error) {
+		if (error instanceof UploadProbeError) {
+			return c.json({ error: error.message }, error.status);
+		}
+		return c.json({ error: "Upload probe failed" }, 400);
+	}
+});
 
 const MAX_DESKTOP_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
 
