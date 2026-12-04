@@ -1516,13 +1516,17 @@ impl HistoryView {
         match action {
             Action::Keep(keep) => {
                 self.prefs.keep = keep;
-                cx.background_executor()
-                    .spawn(async move {
-                        if !set_keep(keep) {
-                            tracing::error!("capture history: saving Keep History failed");
-                        }
-                    })
-                    .detach();
+                let save = cx.background_executor().spawn(async move {
+                    if !set_keep(keep) {
+                        tracing::error!("capture history: saving Keep History failed");
+                    }
+                });
+                // The menu's Recent rows follow, as after Remove and Clear History.
+                cx.spawn(async move |_, cx| {
+                    save.await;
+                    cx.update(crate::tray::refresh_previous);
+                })
+                .detach();
                 self.rescan(cx);
             }
             Action::ClearHistory => self.popup = Some(Popup::ConfirmClear),
