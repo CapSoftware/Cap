@@ -145,7 +145,15 @@ fun RecordScreen(
     val consent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
-                ScreenRecordingService.start(context, granted, model.screenMicrophone)
+                countdown.start(defaults.countdownSeconds) {
+                    ScreenRecordingService.start(
+                        context,
+                        granted,
+                        model.screenMicrophone,
+                        quality = defaults.quality,
+                        framesPerSecond = defaults.framesPerSecond,
+                    )
+                }
             }
         }
     LaunchedEffect(model) {
@@ -444,8 +452,10 @@ private fun Controls(
                 val capturing = model.screen is ScreenRecordingState.Recording
                 RecordButton(
                     isRecording = capturing,
-                    isBusy = model.screen == ScreenRecordingState.Saving,
-                    enabled = model.screen != ScreenRecordingState.Saving,
+                    isBusy =
+                        model.screen == ScreenRecordingState.Saving || countdown.remaining != null,
+                    enabled =
+                        countdown.remaining == null && model.screen != ScreenRecordingState.Saving,
                 ) {
                     if (capturing) {
                         haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)

@@ -94,7 +94,7 @@ class RecordModel(
     var screen: ScreenRecordingState by mutableStateOf(ScreenRecordingState.Idle)
         private set
 
-    var screenMicrophone by mutableStateOf(false)
+    var screenMicrophone by mutableStateOf(defaults.microphoneOn)
         private set
 
     var phase: RecordPhase by mutableStateOf(RecordPhase.Preparing)
@@ -140,7 +140,9 @@ class RecordModel(
         ) {
             return
         }
-        if (hasMicrophone != microphoneGranted) screenMicrophone = microphoneGranted
+        val microphoneWasGranted = hasMicrophone
+        if (!microphoneGranted) screenMicrophone = false
+        else if (!microphoneWasGranted) screenMicrophone = defaults.microphoneOn
         hasMicrophone = microphoneGranted
         if (!cameraGranted) {
             phase = RecordPhase.CameraDenied
