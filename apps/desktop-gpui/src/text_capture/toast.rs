@@ -576,8 +576,15 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
     cx.set_global(ToastWindow { handle, generation });
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
         platform::set_window_click_through(&native, !interactive);
-        platform::set_window_capture_hidden(&native, true);
+        platform::set_window_capture_hidden(&native, !recordable());
     }
+}
+
+/// The bubble stays out of screen captures, so it never lands in a
+/// screenshot. Debug builds can keep it in them for recorded proof
+/// (`CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE=1`).
+fn recordable() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE").is_some()
 }
 
 /// For the log: which bubble, without the text it carries.
