@@ -4798,37 +4798,36 @@ label = "Allow other apps to control Cap"
 title = "Automation"
 
 [screenshot_output.output]
-background = "Background preset"
-background_description = "Apply a background preset to all screenshots. You can create presets in Annotate. Hold ⇧ Shift while capturing a screenshot to disable this option."
-border = "Add 1px border to all screenshots"
-format = "File format"
+background = "Background"
+background_description = "Adds a background to every screenshot. Hold ⇧ while you capture to skip it."
+border = "Add a 1 px border"
+format = "Format"
+more_options = "More options"
 none = "None"
 quality = "Quality"
 quality_value = "{value}%"
-scale = "Scale Retina screenshots to 1x"
-srgb = "Convert to sRGB profile"
-title = "Output"
+scale = "Save Retina screenshots at 1x"
+srgb = "Convert colors to sRGB"
+title = "Files"
 
 [screenshot_output.export]
 choose = "Choose…"
-description = "Set the default save location used when saving from the Quick access overlay, After capture, and other save actions across the app."
+description = "Where Save puts your screenshots."
 desktop = "Desktop"
-location = "Export location"
-title = "Export"
+location = "Save to"
 
 [screenshot_output.file_name]
-ask = "Ask for name after every capture"
+ask = "Name each screenshot as you take it"
 customize = "Customize…"
-format = "File name format"
-hint = "Type text and drag elements to create a custom format:"
+format = "File name"
+hint = "Type text and drag in the parts you want."
 preview_label = "Preview:"
-remove_illegal = "Remove illegal characters"
+remove_illegal = "Drop characters other apps can't read"
 restore = "Restore defaults"
-retina_suffix = "Add \"@2x\" suffix to Retina screenshots"
-retina_suffix_description = "This option improves compatibility with displaying Retina screenshots in third-party apps."
+retina_suffix = "Add @2x to Retina file names"
+retina_suffix_description = "Helps other apps show Retina screenshots at the right size."
 start_number = "Auto-increment starts at"
-title = "File Name"
-use_utc = "Use UTC time zone"
+use_utc = "Use UTC time"
 
 [screenshot_output.token]
 am_pm = "AM/PM"
@@ -4847,20 +4846,19 @@ with_colon = "{label}:"
 year = "Year"
 
 [screenshot_output.clipboard]
-description = "Adjust this option if you've encountered any issues with pasting from clipboard or clipboard managers."
+description = "Change this if pasting into some apps or clipboard managers goes wrong."
 file = "File only"
-file_and_image = "File & Image (default)"
+file_and_image = "Image and file (default)"
 image = "Image only"
-label = "Copy to clipboard"
-title = "Clipboard"
+label = "Copy as"
 
 [screenshot_output.sounds]
-classic = "Classic"
-eight_bit = "8-Bit"
+classic = "Shutter"
+eight_bit = "Retro"
 play = "Play sounds"
 pop = "Pop"
-shutter = "Shutter sound"
-subtle = "Subtle"
+shutter = "Capture sound"
+subtle = "Soft"
 system_default = "System default"
 title = "Sounds"
 
@@ -4871,8 +4869,19 @@ white = "White"
 
 [screenshot_output.name_prompt]
 discard = "Discard"
-label = "File name:"
+label = "Name"
 title = "Name screenshot"
+
+[screenshot_output.after_capture]
+copy = "copy it"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
 
 [capture_overlay.action]
 previous_area = "Same Area Again"
@@ -5007,7 +5016,6 @@ keys_swipe = { text = "swipe down to hide", context = "Last item in the row of k
 
 [capture_output]
 background = "Background"
-capture_title = "Capture"
 choose_image = "Choose…"
 color = "Plain color"
 desktop = "Your wallpaper"

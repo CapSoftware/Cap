@@ -1,5 +1,5 @@
-//! Settings › General: "After Capture" and the Quick Access Overlay's
-//! appearance and behaviour.
+//! Settings › Screenshots: "After you capture" and the card's appearance and
+//! behaviour.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -26,8 +26,8 @@ pub(crate) struct PageState {
     size_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     size_dragging: bool,
     refused: bool,
-    /// Where "After capture" sits on the General page, for the Shortcuts
-    /// page's link to scroll to.
+    /// Where "After you capture" sits on the Screenshots page, for the
+    /// Shortcuts page's link to scroll to.
     anchor: Option<ScrollAnchor>,
     scroll_request: bool,
 }
@@ -121,6 +121,31 @@ fn action_label(action: Action) -> (&'static str, Option<&'static str>) {
     }
 }
 
+fn after_capture_phrase(steps: &[Action]) -> String {
+    let words: Vec<&str> = steps
+        .iter()
+        .map(|step| match step {
+            Action::ShowCard => tr::screenshot_output::after_capture::show_card(),
+            Action::Copy => tr::screenshot_output::after_capture::copy(),
+            Action::Save => tr::screenshot_output::after_capture::save(),
+            Action::Upload => tr::screenshot_output::after_capture::upload(),
+            Action::OpenEditor => tr::screenshot_output::after_capture::open_editor(),
+            Action::Pin => tr::screenshot_output::after_capture::pin(),
+        })
+        .collect();
+    match words.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => {
+            let mut head = rest[0].to_string();
+            for word in &rest[1..] {
+                head = tr::screenshot_output::after_capture::list(&head, word);
+            }
+            tr::screenshot_output::after_capture::pair(&head, last)
+        }
+    }
+}
+
 fn size_fraction(size: usize) -> f32 {
     size as f32 / (settings::SIZE_STEPS.len() - 1) as f32
 }
@@ -132,7 +157,7 @@ fn size_at(fraction: f32) -> usize {
 impl SettingsWindow {
     /// The one place After capture is set: Settings › Shortcuts links here.
     pub(crate) fn open_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_page(Page::General, window, cx);
+        self.set_page(Page::Screenshots, window, cx);
         self.screenshot_card.anchor = Some(ScrollAnchor::for_handle(self.page_scroll.clone()));
         self.screenshot_card.scroll_request = true;
         cx.notify();
@@ -140,7 +165,7 @@ impl SettingsWindow {
 
     /// Run from the window's render, where scrolling can happen.
     pub(crate) fn scroll_to_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::General || !self.screenshot_card.scroll_request {
+        if self.page != Page::Screenshots || !self.screenshot_card.scroll_request {
             return;
         }
         self.screenshot_card.scroll_request = false;
@@ -169,26 +194,37 @@ impl SettingsWindow {
 
     pub(crate) fn render_after_capture(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let after = Settings::load().after;
-        let mut rows: Vec<gpui::AnyElement> = Action::ALL
+        let actions: Vec<Action> = Action::ALL
             .into_iter()
             .filter(|action| action.available())
-            .map(|action| {
-                let (label, description) = action_label(action);
-                let on = after.get(action);
-                self.setting_row(
-                    label,
-                    description,
-                    self.toggle(
-                        gpui::SharedString::from(format!("after-capture-{action:?}")),
-                        label,
-                        on,
-                        cx,
-                        move |this, cx| this.set_after_capture(action, !on, cx),
-                    )
-                    .into_any_element(),
-                )
-            })
             .collect();
+        let chips = div().flex().flex_row().flex_wrap().gap(px(8.)).children(
+            actions
+                .iter()
+                .map(|action| self.after_capture_chip(*action, after.get(*action), cx)),
+        );
+        let on: Vec<Action> = actions
+            .iter()
+            .copied()
+            .filter(|action| after.get(*action))
+            .collect();
+        let summary = div()
+            .text_size(px(12.))
+            .text_color(self.theme.settings_muted())
+            .child(tr::screenshot_output::after_capture::summary(
+                &after_capture_phrase(&on),
+            ));
+        let mut rows: Vec<gpui::AnyElement> = vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .px(px(16.))
+                .py(px(12.))
+                .child(chips)
+                .child(summary)
+                .into_any_element(),
+        ];
         // Copy and Upload both want the clipboard: which one ends there.
         if after.copy && after.upload && Action::Upload.available() {
             let choice = Settings::load().card.clipboard_when_both;
@@ -229,6 +265,73 @@ impl SettingsWindow {
                 this.anchor_scroll(Some(anchor))
             })
             .child(section)
+            .into_any_element()
+    }
+
+    fn after_capture_chip(
+        &self,
+        action: Action,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let (label, description) = action_label(action);
+        let (bg, border, text) = if on {
+            (
+                Hsla::from(theme.blue_3),
+                Hsla::from(theme.blue_8),
+                Hsla::from(theme.blue_11),
+            )
+        } else {
+            (
+                theme.settings_fill(),
+                theme.settings_border(),
+                theme.settings_text(),
+            )
+        };
+        div()
+            .id(gpui::SharedString::from(format!(
+                "after-capture-{action:?}"
+            )))
+            .tab_index(0)
+            .role(gpui::Role::Switch)
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .aria_label(label)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .h(px(28.))
+            .px(px(11.))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_size(px(12.))
+            .text_color(text)
+            .cursor_pointer()
+            .when(on, |this| {
+                this.child(
+                    gpui::svg()
+                        .path("icons/check.svg")
+                        .size(px(12.))
+                        .flex_shrink_0()
+                        .text_color(text),
+                )
+            })
+            .child(label)
+            .when_some(description, |this, description| {
+                this.tooltip(move |_, cx| {
+                    ui::Tooltip::new(&theme, description)
+                        .style(ui::TooltipStyle::Light)
+                        .view(cx)
+                })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.set_after_capture(action, !on, cx)))
             .into_any_element()
     }
 
