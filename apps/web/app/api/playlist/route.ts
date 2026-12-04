@@ -241,8 +241,8 @@ const leadWithStartRendition = (master: string) => {
 };
 
 const getHlsMasterKey = (video: Video.Video) => {
-	const key = (video.source as { hlsMasterKey?: unknown }).hlsMasterKey;
-	if (typeof key !== "string" || !key.endsWith(".m3u8")) return null;
+	const key = video.source.hlsMasterKey;
+	if (!key?.endsWith(".m3u8")) return null;
 	const prefix = `${video.ownerId}/${video.id}/`;
 	if (
 		!key.startsWith(prefix) ||

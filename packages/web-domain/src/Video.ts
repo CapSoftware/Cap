@@ -48,6 +48,7 @@ export class Video extends Schema.Class<Video>("Video")({
 		audioLevelSourceKey: Schema.optional(Schema.String),
 		thumbnailKey: Schema.optional(Schema.String),
 		previewKey: Schema.optional(Schema.String),
+		hlsMasterKey: Schema.optional(Schema.String),
 		type: Schema.Literal(
 			"MediaConvert",
 			"local",
