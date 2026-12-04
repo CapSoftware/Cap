@@ -801,7 +801,7 @@ impl ScreenshotEditorWindow {
     #[cfg(target_os = "macos")]
     pub(crate) fn share_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
-        let anchor = self.canvas.anchor_bounds(super::CanvasAnchor::Share);
+        let anchor = self.canvas.anchor_bounds(super::CanvasAnchor::More);
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let written = cx
@@ -903,36 +903,27 @@ impl ScreenshotEditorWindow {
             self.toggle_background_panel(window, cx);
             return true;
         }
-        if !self.canvas_has_changes() {
-            self.close_editor(window, cx);
-            return true;
-        }
-        self.canvas.output.prompt_open = true;
-        let answer = window.prompt(
-            gpui::PromptLevel::Info,
-            tr::screenshot_canvas::close::title(),
-            Some(tr::screenshot_canvas::close::detail()),
-            &[
-                gpui::PromptButton::Ok(tr::common::save().into()),
-                gpui::PromptButton::Other(tr::common::close().into()),
-                gpui::PromptButton::Cancel(tr::common::cancel().into()),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.ok();
-            this.update_in(cx, |this, window, cx| {
-                this.canvas.output.prompt_open = false;
-                match choice {
-                    Some(0) => this.save_and_close(window, cx),
-                    Some(1) => this.close_editor(window, cx),
-                    _ => {}
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.close_saving_edits(window, cx);
         true
+    }
+
+    /// Esc and ⌘W never ask: edits save into the capture as Done saves
+    /// them (the original stays in the bundle), then the window closes. With
+    /// nothing changed, or while a render or export holds the output, it
+    /// just closes; the project config is written on close either way.
+    pub(crate) fn close_saving_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_save_edits_now() {
+            self.save_and_close(window, cx);
+        } else {
+            self.close_editor(window, cx);
+        }
+    }
+
+    pub(crate) fn can_save_edits_now(&self) -> bool {
+        self.canvas_has_changes()
+            && self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting
     }
 }
 

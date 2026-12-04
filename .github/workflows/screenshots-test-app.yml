@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: screenshots-test-app
+  group: screenshots-test-app-j2-ownux
   cancel-in-progress: true
 
 jobs:
