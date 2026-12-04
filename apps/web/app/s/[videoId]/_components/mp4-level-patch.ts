@@ -346,7 +346,6 @@ export async function createLevelPatchedMp4ObjectUrl(
 	options?: {
 		fetchImpl?: typeof fetch;
 		signal?: AbortSignal;
-		maxAllowedLevel?: number;
 		targetLevel?: number;
 		maxBytes?: number;
 		probe?: Mp4AvcProbe | null;
