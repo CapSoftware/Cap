@@ -17,6 +17,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let client: QueryClient;
 let transcript: string | undefined;
+let onTranscriptRendered: ((rendered: string | undefined) => void) | undefined;
 
 function Consumer({
 	status,
@@ -26,6 +27,7 @@ function Consumer({
 	enabled?: boolean;
 }) {
 	transcript = useTranscript(videoId, status, { enabled }).data;
+	onTranscriptRendered?.(transcript);
 	return null;
 }
 
@@ -39,9 +41,20 @@ async function render(status: string | null, enabled?: boolean) {
 			),
 		),
 	);
+}
+
+// Resolves once the hook renders `content`, signalled from the consumer's
+// render rather than by waiting a fixed amount of time.
+async function settleTranscript(content: string) {
+	const settled = Promise.withResolvers<void>();
+	onTranscriptRendered = (rendered) => {
+		if (rendered === content) settled.resolve();
+	};
+	if (transcript === content) settled.resolve();
 	await act(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await settled.promise;
 	});
+	onTranscriptRendered = undefined;
 }
 
 beforeEach(() => {
@@ -85,6 +98,7 @@ describe("useTranscript enabled flag", () => {
 	it("fetches once the gate opens when nothing is cached", async () => {
 		await render("COMPLETE", false);
 		await render("COMPLETE", true);
+		await settleTranscript("WEBVTT fresh");
 
 		expect(getTranscript).toHaveBeenCalledTimes(1);
 		expect(transcript).toBe("WEBVTT fresh");
@@ -95,6 +109,7 @@ describe("useTranscript enabled flag", () => {
 
 		await render("PROCESSING");
 		await render("COMPLETE");
+		await settleTranscript("WEBVTT fresh");
 
 		expect(getTranscript).toHaveBeenCalledTimes(1);
 		expect(transcript).toBe("WEBVTT fresh");
