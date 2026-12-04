@@ -917,6 +917,7 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
                     .unwrap_or(0);
             }
             view.bar = bar;
+            view.handle = Some(handle);
             let _ = cx;
             platform::native_window(window)
         })
@@ -1317,6 +1318,9 @@ pub struct PinView {
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
     hover_poll: Option<Task<()>>,
+    /// The pin's own window. Polls and the close run through it rather
+    /// than through whichever window an event arrived on.
+    handle: Option<WindowHandle<PinView>>,
     /// The hover bar above the pin, in its own window.
     bar: Option<WindowHandle<bar::PinBar>>,
     bar_width: f32,
@@ -1431,6 +1435,7 @@ impl PinView {
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
+            handle: None,
             bar: None,
             bar_width: bar::BAR_START_WIDTH,
             bar_visible: false,
@@ -1671,9 +1676,13 @@ impl PinView {
         // the window goes once that last frame has been shown.
         let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total())
             + Duration::from_millis(60);
+        let own = self.handle;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
-            this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            match own {
+                Some(own) => own.update(cx, |_, window, _| window.remove_window()).ok(),
+                None => this.update_in(cx, |_, window, _| window.remove_window()).ok(),
+            };
             cx.update(|_, cx| forget(id, cx)).ok();
         })
         .detach();
@@ -1763,12 +1772,18 @@ impl PinView {
         if locked {
             // The pointer is on the lock button that was just clicked, so the
             // pin keeps taking clicks until the first poll says otherwise.
+            let own = self.handle;
             self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(LOCK_POLL).await;
-                    let polling = this
-                        .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
-                        .unwrap_or(false);
+                    let polling = match own {
+                        Some(own) => own
+                            .update(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                        None => this
+                            .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                    };
                     if !polling {
                         break;
                     }
@@ -1978,12 +1993,18 @@ impl PinView {
             return;
         }
         self.hover_polling = true;
+        let own = self.handle;
         self.hover_poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOCK_POLL).await;
-                let polling = this
-                    .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
-                    .unwrap_or(false);
+                let polling = match own {
+                    Some(own) => own
+                        .update(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                    None => this
+                        .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                };
                 if !polling {
                     break;
                 }
