@@ -173,6 +173,12 @@ export const loopsSyncJobs = mysqlTable(
 	}),
 );
 
+export const checkoutRecoveryEmails = mysqlTable("checkout_recovery_emails", {
+	userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+	checkoutSessionId: varchar("checkoutSessionId", { length: 255 }).notNull(),
+	sentAt: datetime("sentAt", { mode: "date" }).notNull(),
+});
+
 export const accounts = mysqlTable(
 	"accounts",
 	{

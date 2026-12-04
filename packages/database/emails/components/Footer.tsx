@@ -4,10 +4,12 @@ export default function Footer({
 	email,
 	marketing,
 	manageNotificationsUrl,
+	unsubscribeUrl,
 }: {
 	email: string;
 	marketing?: boolean;
 	manageNotificationsUrl?: string;
+	unsubscribeUrl?: string;
 }) {
 	return (
 		<Tailwind>
@@ -27,7 +29,10 @@ export default function Footer({
 					<span className="text-black">{email}</span>. If you were not expecting
 					this email, you can ignore this email. If you don't want to receive
 					emails like this in the future, you can{" "}
-					<a href="{{{RESEND_UNSUBSCRIBE_URL}}}" className="text-gray-600">
+					<a
+						href={unsubscribeUrl ?? "{{{RESEND_UNSUBSCRIBE_URL}}}"}
+						className="text-gray-600"
+					>
 						unsubscribe here
 					</a>
 					.
