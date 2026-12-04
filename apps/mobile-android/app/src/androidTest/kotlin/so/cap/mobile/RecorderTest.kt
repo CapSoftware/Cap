@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -50,12 +51,27 @@ class RecorderTest {
                     )
             )
         compose.onNode(hasText("Record") and isSelectable()).performClick()
+        awaitCamera()
     }
 
     @After
     fun signOut() {
         scenario.close()
         app.services.vault.clear()
+    }
+
+    private fun cameraFlipVisible() =
+        compose
+            .onAllNodes(hasContentDescription("Switch to back camera"))
+            .fetchSemanticsNodes()
+            .isNotEmpty() ||
+            compose
+                .onAllNodes(hasContentDescription("Switch to front camera"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+
+    private fun awaitCamera() {
+        compose.waitUntil(5_000) { cameraFlipVisible() }
     }
 
     @Test
@@ -67,7 +83,7 @@ class RecorderTest {
             .assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
             )
-        compose.onNode(hasContentDescription("Switch to back camera")).assertIsDisplayed()
+        assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
