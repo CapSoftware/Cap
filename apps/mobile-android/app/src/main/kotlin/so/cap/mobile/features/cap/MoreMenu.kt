@@ -170,6 +170,7 @@ private fun CapShareSheet(
             )
         null -> {}
     }
+    LaunchedEffect(management) { management.loadSharingAudience() }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         scrimColor = Color(0x80111111),
@@ -224,28 +225,42 @@ private fun CapShareSheet(
                     color = CapTheme.colors.textSecondary,
                     style = CapType.small,
                 )
-                val restricted =
-                    cap.linkAccess == LinkAccess.RESTRICTED || cap.linkRestricted == true
-                CapRadioRow(
-                    stringResource(R.string.cap_audience_anyone),
-                    selected = cap.isPublic && !restricted,
-                    onClick = {
-                        management.setAudience(isPublic = true, LinkAccess.ANYONE)
-                    },
-                )
-                CapRadioRow(
-                    stringResource(R.string.cap_audience_organization),
-                    selected = cap.isPublic && restricted,
-                    onClick = {
-                        management.setAudience(isPublic = true, LinkAccess.RESTRICTED)
-                    },
-                )
-                CapRadioRow(
-                    stringResource(R.string.cap_audience_private),
-                    selected = !cap.isPublic,
-                    onClick = { management.setPublic(false) },
-                    bottomHairline = false,
-                )
+                val audience = management.sharingAudience
+                if (audience != null) {
+                    val restricted = cap.isPublic && cap.linkRestricted == true
+                    if (!audience.hasOrganizationRestriction || audience.canOpenToAnyone) {
+                        CapRadioRow(
+                            stringResource(R.string.cap_audience_anyone),
+                            selected = cap.isPublic && !restricted,
+                            onClick = {
+                                if (audience.canOpenToAnyone) {
+                                    management.setAudience(isPublic = true, LinkAccess.ANYONE)
+                                } else {
+                                    management.setPublic(true)
+                                }
+                            },
+                        )
+                    }
+                    if (audience.hasOrganizationRestriction) {
+                        CapRadioRow(
+                            stringResource(R.string.cap_audience_organization),
+                            selected = cap.isPublic && restricted,
+                            onClick = {
+                                if (audience.canOpenToAnyone) {
+                                    management.setAudience(isPublic = true, LinkAccess.RESTRICTED)
+                                } else {
+                                    management.setPublic(true)
+                                }
+                            },
+                        )
+                    }
+                    CapRadioRow(
+                        stringResource(R.string.cap_audience_private),
+                        selected = !cap.isPublic,
+                        onClick = { management.setPublic(false) },
+                        bottomHairline = false,
+                    )
+                }
                 CapHairlineRow(minHeight = 60.dp, topHairline = false, bottomHairline = true) {
                     Text(
                         stringResource(R.string.cap_password_sheet_title),
