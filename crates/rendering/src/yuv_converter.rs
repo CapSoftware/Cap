@@ -139,6 +139,27 @@ fn align_dimension(dim: u32) -> u32 {
     dim.div_ceil(TEXTURE_SIZE_PADDING) * TEXTURE_SIZE_PADDING
 }
 
+fn validate_nv12_upload_dimensions(
+    width: u32,
+    height: u32,
+    gpu_max_texture_size: u32,
+) -> Result<(), YuvConversionError> {
+    let padded_limit = gpu_max_texture_size / TEXTURE_SIZE_PADDING * TEXTURE_SIZE_PADDING;
+    for (dimension, value, max) in [
+        ("width", width, MAX_TEXTURE_WIDTH.min(padded_limit)),
+        ("height", height, MAX_TEXTURE_HEIGHT.min(padded_limit)),
+    ] {
+        if value > max {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension,
+                value,
+                max,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_dimensions(
     width: u32,
     height: u32,
@@ -870,10 +891,7 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let width = frame.width;
         let height = frame.height;
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        self.ensure_uv_extent(device, width, height, width / 2, height / 2)?;
+        self.ensure_nv12_planes(device, width, height, width / 2, height / 2)?;
         self.swap_output_buffer();
 
         let pitch = u64::from(width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
@@ -1014,7 +1032,7 @@ impl YuvToRgbaConverter {
         (texture, view)
     }
 
-    fn ensure_uv_extent(
+    fn ensure_nv12_planes(
         &mut self,
         device: &wgpu::Device,
         width: u32,
@@ -1022,6 +1040,7 @@ impl YuvToRgbaConverter {
         uv_width: u32,
         uv_height: u32,
     ) -> Result<(), YuvConversionError> {
+        validate_nv12_upload_dimensions(width, height, self.gpu_max_texture_size)?;
         if uv_width == 0 || uv_height == 0 {
             return Err(YuvConversionError::PlaneSizeMismatch {
                 plane: "UV",
@@ -1029,6 +1048,7 @@ impl YuvToRgbaConverter {
                 actual: 0,
             });
         }
+        self.ensure_texture_size(device, width, height);
         // An odd hardware frame can fill only floor-half of a padded allocation.
         // The shader clamps to the view, so its last reachable texel must be current.
         if self.uv_texture.width().min(width.div_ceil(2)) != uv_width
@@ -1200,10 +1220,7 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        self.ensure_uv_extent(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
+        self.ensure_nv12_planes(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1270,10 +1287,7 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        self.ensure_uv_extent(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
+        self.ensure_nv12_planes(device, width, height, width.div_ceil(2), height.div_ceil(2))?;
         self.swap_output_buffer();
 
         upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
@@ -1652,10 +1666,7 @@ impl YuvToRgbaConverter {
         width: u32,
         height: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(wgpu_device, effective_width, effective_height);
-        self.ensure_uv_extent(wgpu_device, width, height, width / 2, height / 2)?;
+        self.ensure_nv12_planes(wgpu_device, width, height, width / 2, height / 2)?;
         tracing::debug!(
             width = width,
             height = height,
@@ -2346,6 +2357,22 @@ mod colour_matrix_tests {
     }
 
     #[test]
+    fn nv12_upload_rejects_oversized_planes_before_allocation() {
+        for (width, height, limit, axis, expected_max) in [
+            (20000, 1000, 8192, "width", MAX_TEXTURE_WIDTH),
+            (1000, 20000, 8192, "height", MAX_TEXTURE_HEIGHT),
+            (4097, 1000, 4097, "width", 4096),
+        ] {
+            assert!(matches!(
+                validate_nv12_upload_dimensions(width, height, limit),
+                Err(YuvConversionError::DimensionExceedsLimit { dimension, max, .. })
+                    if dimension == axis && max == expected_max
+            ));
+        }
+        assert!(validate_nv12_upload_dimensions(4095, 4096, 4097).is_ok());
+    }
+
+    #[test]
     fn odd_preview_clamps_to_the_uploaded_chroma_extent() {
         let Some((device, queue)) = device() else {
             return;
@@ -2364,7 +2391,7 @@ mod colour_matrix_tests {
         let corner = ((WIDTH + 1) * 4) as usize;
         assert!(host[corner + 2] > host[corner]);
 
-        converter.ensure_uv_extent(&device, 5, 5, 2, 2).unwrap();
+        converter.ensure_nv12_planes(&device, 5, 5, 2, 2).unwrap();
         assert_eq!(
             (converter.uv_texture.width(), converter.uv_texture.height()),
             (2, 2)
