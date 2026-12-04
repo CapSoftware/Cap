@@ -27,25 +27,26 @@ beforeEach(() => {
 		if (query.includes("left join `users`")) {
 			return { rows: videoRow ? [videoRow] : [] };
 		}
-		if (query.includes("not exists")) {
-			return {
-				rows: Array.from({ length: earlierVideos }, (_, index) => [
-					`earlier-${index}`,
-				]),
-			};
+		if (query.includes("from `users`")) {
+			return { rows: videoRow ? [videoRow.slice(4)] : [] };
 		}
-		if (query.includes("from `imported_videos`")) {
-			return { rows: Number(imported) > 0 ? [[VIDEO]] : [] };
+		if (query.includes("count(")) {
+			return {
+				rows: [
+					[
+						Math.min(earlierVideos, Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH),
+						imported,
+					],
+				],
+			};
 		}
 		throw new Error(`unexpected query: ${query}`);
 	});
 });
 
 const countQueries = () =>
-	mocks.query.mock.calls.filter(([query]) => {
-		const sql = String(query);
-		return sql.includes("from `videos`") && !sql.includes("left join `users`");
-	}).length;
+	mocks.query.mock.calls.filter(([query]) => String(query).includes("count("))
+		.length;
 
 describe("isVideoLockedByShareableLinkLimit", () => {
 	it("locks a video past the monthly allowance once its owner is no longer Pro", async () => {
@@ -97,17 +98,20 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 
 	it("leaves imported videos out of the allowance count", async () => {
 		await isVideoLockedByShareableLinkLimit(VIDEO);
-		const call = mocks.query.mock.calls.find(([query]) => {
-			const sql = String(query);
-			return (
-				sql.includes("from `videos`") && !sql.includes("left join `users`")
-			);
-		});
+		const call = mocks.query.mock.calls.find(([query]) =>
+			String(query).includes("count("),
+		);
 		const query = String(call?.[0]);
+		const params: unknown[] = call?.[1] ?? [];
+		expect(query).toContain(
+			"exists (select `id` from `imported_videos` where `imported_videos`.`id` = ?)",
+		);
+		expect(params[0]).toBe(VIDEO);
 		expect(query).toContain(
 			"not exists (select `id` from `imported_videos` where `imported_videos`.`id` = `videos`.`id`)",
 		);
 		expect(query).toContain("limit ?");
+		expect(params.at(-1)).toBe(Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH);
 	});
 
 	it("treats a missing video as unlocked", async () => {
@@ -132,5 +136,32 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 				String(query).includes("left join `users`"),
 			),
 		).toBe(false);
+	});
+
+	it("looks billing up when a loaded video carries only part of it", async () => {
+		videoRow = [
+			VIDEO,
+			"user-owner",
+			"2026-10-20 12:00:00",
+			0,
+			null,
+			"sub_third",
+		];
+		mocks.query.mockClear();
+		expect(
+			await isVideoLockedByShareableLinkLimit({
+				id: VIDEO,
+				ownerId: User.UserId.make("user-owner"),
+				createdAt: new Date("2026-10-20T12:00:00Z"),
+				isScreenshot: false,
+				stripeSubscriptionStatus: null,
+			}),
+		).toBe(false);
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("from `users`"),
+			),
+		).toBe(true);
+		expect(countQueries()).toBe(0);
 	});
 });
