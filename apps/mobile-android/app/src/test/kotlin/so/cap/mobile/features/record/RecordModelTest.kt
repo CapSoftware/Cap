@@ -236,6 +236,28 @@ class RecordModelTest {
     }
 
     @Test
+    fun theMicrophoneSwitchOverridesASilentDefault() {
+        val world = world(defaults = RecordingDefaults(microphoneOn = false))
+        world.ready()
+        world.model.toggleScreenMicrophone()
+        world.model.record()
+
+        val job = (commands.last() as RecorderCommand.Start).job
+        assertTrue(job.hasAudio)
+    }
+
+    @Test
+    fun theMicrophoneSwitchOverridesAnEnabledDefault() {
+        val world = world(defaults = RecordingDefaults(microphoneOn = true))
+        world.ready()
+        world.model.toggleScreenMicrophone()
+        world.model.record()
+
+        val job = (commands.last() as RecorderCommand.Start).job
+        assertFalse(job.hasAudio)
+    }
+
+    @Test
     fun stoppingHandsTheRecordingToTheUploadsAndStaysReady() {
         val world = world()
         val job = world.record()

@@ -202,7 +202,7 @@ class RecordModel(
                     ),
                 organizationId = session.organizationId,
                 folderId = folderId,
-                hasAudio = hasMicrophone && defaults.microphoneOn,
+                hasAudio = hasMicrophone && screenMicrophone,
             )
         jobId = job.id
         recordingRotation = rotation
