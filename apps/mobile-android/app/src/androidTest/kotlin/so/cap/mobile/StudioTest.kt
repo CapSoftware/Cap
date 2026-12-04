@@ -195,7 +195,11 @@ class StudioTest {
         assertTrue(abs(project.recording.cameraOffset) < 5.0)
         compose.onNode(hasTestTag("studio-timeline")).assertExists()
         compose.onNode(hasTestTag("studio-export")).performClick()
-        compose.onNode(hasText("Upload to Cap")).performClick()
+        compose.onNode(hasTestTag("export-start")).performClick()
+        compose.waitUntil(EXPORT_MILLIS) {
+            compose.onAllNodes(hasTestTag("export-upload")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasTestTag("export-upload")).performClick()
         compose.waitUntil(EXPORT_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
