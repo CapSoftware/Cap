@@ -4670,6 +4670,7 @@ background = "Fondo"
 background_description = "Añade un fondo predefinido a cada captura. Crea fondos predefinidos en el editor de imágenes. Mantén ⇧ al capturar para omitirlo."
 border = "Añadir un borde de 1 px"
 format = "Formato"
+more_options = "Más opciones"
 none = "Ninguno"
 quality = "Calidad"
 quality_value = "{value} %"
@@ -4682,7 +4683,6 @@ choose = "Elegir…"
 description = "Donde Guardar deja tus capturas."
 desktop = "Escritorio"
 location = "Guardar en"
-title = "Exportar"
 
 [screenshot_output.file_name]
 ask = "Poner nombre a cada captura al guardarla"
@@ -4695,7 +4695,6 @@ restore = "Restaurar valores"
 retina_suffix = "Añadir @2x a los nombres de archivos Retina"
 retina_suffix_description = "Ayuda a otras apps a mostrar las capturas Retina al tamaño correcto."
 start_number = "El autoincremento empieza en"
-title = "Nombre de archivo"
 use_utc = "Usar la hora UTC"
 
 [screenshot_output.token]
@@ -4720,7 +4719,6 @@ file = "Solo archivo"
 file_and_image = "Imagen y archivo (predeterminado)"
 image = "Solo imagen"
 label = "Copiar como"
-title = "Portapapeles"
 
 [screenshot_output.sounds]
 classic = "Obturador"

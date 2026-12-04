@@ -4670,6 +4670,7 @@ background = "背景"
 background_description = "すべてのスクリーンショットに背景プリセットを追加します。プリセットは画像エディタで作成できます。撮影時に⇧を押したままにすると適用しません。"
 border = "1pxの枠線を追加"
 format = "形式"
+more_options = "その他のオプション"
 none = "なし"
 quality = "画質"
 quality_value = "{value}%"
@@ -4682,7 +4683,6 @@ choose = "選択…"
 description = "「保存」でスクリーンショットを置く場所です。"
 desktop = "デスクトップ"
 location = "保存先"
-title = "書き出し"
 
 [screenshot_output.file_name]
 ask = "保存時に毎回名前を付ける"
@@ -4695,7 +4695,6 @@ restore = "デフォルトに戻す"
 retina_suffix = "Retinaのファイル名に@2xを付ける"
 retina_suffix_description = "他のアプリでRetinaスクリーンショットを正しいサイズで表示できます。"
 start_number = "連番の開始値"
-title = "ファイル名"
 use_utc = "UTC時刻を使用"
 
 [screenshot_output.token]
@@ -4720,7 +4719,6 @@ file = "ファイルのみ"
 file_and_image = "画像とファイル（デフォルト）"
 image = "画像のみ"
 label = "コピー形式"
-title = "クリップボード"
 
 [screenshot_output.sounds]
 classic = "シャッター"

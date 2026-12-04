@@ -4670,6 +4670,7 @@ background = "背景"
 background_description = "为每张截图添加背景预设。可在图片编辑器中创建预设。截图时按住 ⇧ 可跳过。"
 border = "添加 1 px 边框"
 format = "格式"
+more_options = "更多选项"
 none = "无"
 quality = "质量"
 quality_value = "{value}%"
@@ -4682,7 +4683,6 @@ choose = "选择…"
 description = "“保存”会把截图放在这里。"
 desktop = "桌面"
 location = "保存到"
-title = "导出"
 
 [screenshot_output.file_name]
 ask = "保存时为每张截图命名"
@@ -4695,7 +4695,6 @@ restore = "恢复默认"
 retina_suffix = "为 Retina 文件名添加 @2x"
 retina_suffix_description = "帮助其他应用以正确尺寸显示 Retina 截图。"
 start_number = "自动递增起始值"
-title = "文件名"
 use_utc = "使用 UTC 时间"
 
 [screenshot_output.token]
@@ -4720,7 +4719,6 @@ file = "仅文件"
 file_and_image = "图像和文件（默认）"
 image = "仅图像"
 label = "复制为"
-title = "剪贴板"
 
 [screenshot_output.sounds]
 classic = "快门"

@@ -4670,6 +4670,7 @@ background = "बैकग्राउंड"
 background_description = "हर स्क्रीनशॉट में बैकग्राउंड प्रीसेट जोड़ता है। प्रीसेट इमेज एडिटर में बनाएँ। इसे छोड़ने के लिए कैप्चर करते समय ⇧ दबाए रखें।"
 border = "1 px बॉर्डर जोड़ें"
 format = "फ़ॉर्मैट"
+more_options = "और विकल्प"
 none = "कोई नहीं"
 quality = "क्वालिटी"
 quality_value = "{value}%"
@@ -4682,7 +4683,6 @@ choose = "चुनें…"
 description = "सेव करने पर आपके स्क्रीनशॉट यहाँ रखे जाते हैं।"
 desktop = "डेस्कटॉप"
 location = "यहाँ सेव करें"
-title = "एक्सपोर्ट"
 
 [screenshot_output.file_name]
 ask = "सेव करते समय हर स्क्रीनशॉट को नाम दें"
@@ -4695,7 +4695,6 @@ restore = "डिफ़ॉल्ट वापस लाएँ"
 retina_suffix = "Retina फ़ाइल नामों में @2x जोड़ें"
 retina_suffix_description = "दूसरे ऐप्स को Retina स्क्रीनशॉट सही साइज़ में दिखाने में मदद करता है।"
 start_number = "ऑटो-इंक्रीमेंट यहाँ से शुरू होता है"
-title = "फ़ाइल नाम"
 use_utc = "UTC समय इस्तेमाल करें"
 
 [screenshot_output.token]
@@ -4720,7 +4719,6 @@ file = "सिर्फ़ फ़ाइल"
 file_and_image = "इमेज और फ़ाइल (डिफ़ॉल्ट)"
 image = "सिर्फ़ इमेज"
 label = "इस रूप में कॉपी करें"
-title = "क्लिपबोर्ड"
 
 [screenshot_output.sounds]
 classic = "शटर"

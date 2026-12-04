@@ -4672,6 +4672,7 @@ background = "Background"
 background_description = "Adds a background preset to every screenshot. Make presets in the image editor. Hold ⇧ while you capture to skip it."
 border = "Add a 1 px border"
 format = "Format"
+more_options = "More options"
 none = "None"
 quality = "Quality"
 quality_value = "{value}%"
@@ -4684,7 +4685,6 @@ choose = "Choose…"
 description = "Where Save puts your screenshots."
 desktop = "Desktop"
 location = "Save to"
-title = "Export"
 
 [screenshot_output.file_name]
 ask = "Name each screenshot when it saves"
@@ -4697,7 +4697,6 @@ restore = "Restore defaults"
 retina_suffix = "Add @2x to Retina file names"
 retina_suffix_description = "Helps other apps show Retina screenshots at the right size."
 start_number = "Auto-increment starts at"
-title = "File Name"
 use_utc = "Use UTC time"
 
 [screenshot_output.token]
@@ -4722,7 +4721,6 @@ file = "File only"
 file_and_image = "Image and file (default)"
 image = "Image only"
 label = "Copy as"
-title = "Clipboard"
 
 [screenshot_output.sounds]
 classic = "Shutter"

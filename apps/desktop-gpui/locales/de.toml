@@ -4670,6 +4670,7 @@ background = "Hintergrund"
 background_description = "Fügt jedem Screenshot eine Hintergrundvorlage hinzu. Vorlagen erstellen Sie im Bildeditor. Halten Sie beim Aufnehmen ⇧ gedrückt, um sie auszulassen."
 border = "1-px-Rahmen hinzufügen"
 format = "Format"
+more_options = "Weitere Optionen"
 none = "Keine"
 quality = "Qualität"
 quality_value = "{value} %"
@@ -4682,7 +4683,6 @@ choose = "Auswählen…"
 description = "Hier legt Sichern Ihre Screenshots ab."
 desktop = "Schreibtisch"
 location = "Sichern in"
-title = "Export"
 
 [screenshot_output.file_name]
 ask = "Jeden Screenshot beim Sichern benennen"
@@ -4695,7 +4695,6 @@ restore = "Standard wiederherstellen"
 retina_suffix = "@2x an Retina-Dateinamen anhängen"
 retina_suffix_description = "Damit zeigen andere Apps Retina-Screenshots in der richtigen Größe an."
 start_number = "Fortlaufende Nummer beginnt bei"
-title = "Dateiname"
 use_utc = "UTC-Zeit verwenden"
 
 [screenshot_output.token]
@@ -4720,7 +4719,6 @@ file = "Nur Datei"
 file_and_image = "Bild und Datei (Standard)"
 image = "Nur Bild"
 label = "Kopieren als"
-title = "Zwischenablage"
 
 [screenshot_output.sounds]
 classic = "Auslöser"
