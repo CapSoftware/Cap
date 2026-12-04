@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - shots064/all
+      - shots064-probe/card-redact
   workflow_dispatch:
 
 # One build at a time per branch: a newer push or dispatch on the same ref replaces the older
