@@ -177,8 +177,15 @@ impl OverlayWindow {
         let Some(press) = self.hud.press.take() else {
             return false;
         };
-        // The same lookup as the Area picker's click-a-window.
-        let window = self.window_under(press, cx);
+        // The Area picker's lookup; its window list is macOS-only, so the
+        // other platforms look up the window under the pointer.
+        let window = if cfg!(target_os = "macos") {
+            self.window_under(press, cx)
+        } else {
+            crate::devices::topmost_foreign_window_at_cursor()
+                .as_ref()
+                .and_then(HoveredWindow::from_window)
+        };
         if let Some(window) = window {
             self.hints.dismiss();
             let target = ScreenCaptureTarget::Window {
