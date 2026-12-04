@@ -70,9 +70,8 @@ pub fn edited_image(bundle: &Path) -> Option<PathBuf> {
     Some(edited_path(bundle)).filter(|path| path.is_file())
 }
 
-/// The image a card, history or pin should show for a capture: the last
-/// Done result, else the capture itself.
-#[allow(dead_code)]
+/// The image a card, history, pin or the editor's Get link shows for a
+/// capture: the last Done result, else the capture itself.
 pub fn display_image(bundle: &Path) -> Option<PathBuf> {
     edited_image(bundle).or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
 }
@@ -430,10 +429,23 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.write_edit(true, window, cx, then);
+    }
+
+    /// Writes the edit into the bundle as Done does (the card is told) and
+    /// then runs `then` with its path. `hide` hides the window meanwhile, for
+    /// callers that close it.
+    pub(crate) fn write_edit(
+        &mut self,
+        hide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
             return;
         }
-        if let Some(native) = super::window::fade_handle(window) {
+        if hide && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
         self.pending_save().borrow_mut().flush();
@@ -457,7 +469,7 @@ impl ScreenshotEditorWindow {
                     }
                     Err(error) => {
                         tracing::error!("saving the edited screenshot failed: {error}");
-                        if let Some(native) = super::window::fade_handle(window) {
+                        if hide && let Some(native) = super::window::fade_handle(window) {
                             native.set(1.);
                         }
                         this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);

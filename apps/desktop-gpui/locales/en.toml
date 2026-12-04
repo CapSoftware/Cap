@@ -1887,19 +1887,14 @@ position = "Position"
 [screenshot_editor.error]
 encode = { text = "Failed to encode screenshot export: {error}", context = "{error} is a technical error message, usually in English." }
 load_meta = { text = "Failed to load screenshot meta: {error}", context = "{error} is a technical error message, usually in English." }
-load_metadata = { text = "Failed to load screenshot metadata: {error}", context = "{error} is a technical error message, usually in English." }
 no_image = { text = "No PNG found in {path}", context = "{path} is a folder path." }
 not_screenshot = "Not a screenshot bundle"
 open_image = { text = "Failed to open image: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_failed = { text = "The GPU renderer failed to start: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_not_running = "The screenshot renderer is not running"
 renderer_stopped = "The renderer stopped before the export finished"
-save_project = { text = "Error saving project: {error}", context = "{error} is a technical error message, usually in English." }
 serialize = { text = "Failed to serialize screenshot config: {error}", context = "{error} is a technical error message, usually in English." }
-sign_in_to_share = "Sign in to Cap in your browser, then share again"
 too_large = { text = "Image dimensions exceed maximum: {width}x{height}", context = "{width} and {height} are pixel sizes." }
-upgrade_required = "This feature requires an upgraded plan"
-upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
 [screenshot_editor.layers]
 empty = "No layers yet"

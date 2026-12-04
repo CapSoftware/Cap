@@ -913,14 +913,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::error::renderer_stopped(),
             "The renderer stopped before the export finished",
         ),
-        (
-            tr::screenshot_editor::error::sign_in_to_share(),
-            "Sign in to Cap in your browser, then share again",
-        ),
-        (
-            tr::screenshot_editor::error::upgrade_required(),
-            "This feature requires an upgraded plan",
-        ),
         (tr::screenshot_editor::layers::empty(), "No layers yet"),
         (
             tr::screenshot_editor::layers::empty_hint(),
@@ -1326,10 +1318,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!("Failed to load screenshot meta: {error}"),
         ),
         (
-            tr::screenshot_editor::error::load_metadata(error),
-            format!("Failed to load screenshot metadata: {error}"),
-        ),
-        (
             tr::screenshot_editor::error::no_image(path.display()),
             format!("No PNG found in {}", path.display()),
         ),
@@ -1342,16 +1330,8 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!("The GPU renderer failed to start: {error}"),
         ),
         (
-            tr::screenshot_editor::error::save_project(error),
-            format!("Error saving project: {error}"),
-        ),
-        (
             tr::screenshot_editor::error::serialize(error),
             format!("Failed to serialize screenshot config: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::upload_task(error),
-            format!("The upload task failed: {error}"),
         ),
         (
             tr::transcription::download::failed(error),

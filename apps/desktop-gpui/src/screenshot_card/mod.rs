@@ -564,8 +564,9 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
 
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
-/// capture took over; that one hands out the link.
-async fn share_link(
+/// capture took over; that one hands out the link. Every Get link of a
+/// screenshot goes through here: the card's, the pin's and the editor's.
+pub(crate) async fn share_link(
     bundle: PathBuf,
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
@@ -3993,6 +3994,68 @@ mod share_turn_tests {
 
     fn saved(bundle: &Path) -> cap_project::SharingMeta {
         RecordingMeta::load_for_project(bundle).unwrap().sharing.unwrap()
+    }
+
+    /// The image editor's Get link used to save a link with a hash of its
+    /// project config. That link never stands for an edit: the edit goes up
+    /// into the same record, and the link is saved with the edit's own
+    /// fingerprint.
+    #[tokio::test]
+    async fn a_link_the_editor_saved_from_its_config_is_not_reused_for_an_edit() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "editor".into(),
+            "https://cap.link/editor".into(),
+            Some(format!("sha256:{}", "0".repeat(64))),
+        );
+        let edited = edit(bundle, 90);
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+
+        let result = share_turn(&UploadSlot::new(), bundle, &edited, &ops).await;
+
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![(sha(&std::fs::read(&edited).unwrap()), Some("editor".into()))]
+        );
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/editor".into())));
+    }
+
+    /// What the editor's Get link hands over as the image the capture shows:
+    /// the capture itself until an edit is written, then that edit, into
+    /// the same record.
+    #[tokio::test]
+    async fn the_editor_shares_the_image_the_bundle_shows() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+
+        let shown = crate::screenshot_canvas::output::display_image(bundle).unwrap();
+        assert_eq!(shown, original);
+        let first = share_turn(&slot, bundle, &shown, &ops).await;
+
+        let edited = edit(bundle, 30);
+        let shown = crate::screenshot_canvas::output::display_image(bundle).unwrap();
+        assert_eq!(shown, edited);
+        let second = share_turn(&slot, bundle, &shown, &ops).await;
+
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![
+                (sha(&std::fs::read(&original).unwrap()), None),
+                (sha(&std::fs::read(&edited).unwrap()), Some("shot1".into())),
+            ]
+        );
+        assert_eq!(first, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(second, first);
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
     }
 
     /// A pin's upload of the capture starts, the capture is redacted and
