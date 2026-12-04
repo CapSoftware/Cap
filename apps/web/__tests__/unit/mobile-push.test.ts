@@ -24,6 +24,7 @@ vi.mock("@/lib/apns", () => ({
 		return mocks.results;
 	},
 }));
+vi.mock("@/lib/fcm", () => ({ fcmConfig: () => null }));
 vi.mock("@cap/database", async () => {
 	const schema = await import("@cap/database/schema");
 	return {

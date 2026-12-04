@@ -1110,10 +1110,15 @@ export const mobilePushTokens = mysqlTable(
 		token: varchar("token", { length: 200 }).notNull(),
 		// SHA-256 of the auth_api_keys id that registered it, so the token dies with that session.
 		sessionHash: varchar("sessionHash", { length: 64 }).notNull(),
+		provider: varchar("provider", { length: 10, enum: ["apns", "fcm"] })
+			.notNull()
+			.default("apns"),
+		// Null for FCM rows. Servers from before the provider column pick tokens by environment, so a null
+		// keeps them from sending a Firebase installation ID to Apple and deleting it as a bad device token.
 		environment: varchar("environment", {
 			length: 10,
 			enum: ["sandbox", "production"],
-		}).notNull(),
+		}),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
 		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
 	},

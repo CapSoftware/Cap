@@ -38,6 +38,13 @@ function createServerEnv() {
 			APNS_TEAM_ID: z.string().optional(),
 			APNS_PRIVATE_KEY: z.string().optional(),
 
+			// Push notifications for the Android app through Firebase Cloud Messaging: the project_id,
+			// client_email and private_key of a Firebase service account. Android push is off when any
+			// of these are unset.
+			FCM_PROJECT_ID: z.string().optional(),
+			FCM_CLIENT_EMAIL: z.string().optional(),
+			FCM_PRIVATE_KEY: z.string().optional(),
+
 			// Cap uses Resend for email sending, including sending login code emails
 			RESEND_API_KEY: z.string().optional(),
 			RESEND_FROM_DOMAIN: z.string().optional(),

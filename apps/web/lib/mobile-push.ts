@@ -11,12 +11,13 @@ import { type User, Video } from "@cap/web-domain";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { after } from "next/server";
 import {
-	type ApnsConfig,
 	apnsConfig,
 	type PushMessage,
+	type PushResult,
 	type PushTarget,
 	sendPushes,
 } from "@/lib/apns";
+import { fcmConfig, sendFcmPushes } from "@/lib/fcm";
 
 export type PushNotificationType =
 	| "view"
@@ -103,10 +104,11 @@ export async function claimViewPush(params: {
 }
 
 /** Tokens whose session still exists: a phone that signed out, or lost its session, gets nothing. */
-async function liveTokens(userId: string): Promise<PushTarget[]> {
-	const rows = await db()
+function liveTokens(userId: string) {
+	return db()
 		.select({
 			token: mobilePushTokens.token,
+			provider: mobilePushTokens.provider,
 			environment: mobilePushTokens.environment,
 		})
 		.from(mobilePushTokens)
@@ -120,16 +122,34 @@ async function liveTokens(userId: string): Promise<PushTarget[]> {
 		.where(eq(mobilePushTokens.userId, userId as User.UserId))
 		.orderBy(sql`${mobilePushTokens.updatedAt} DESC`)
 		.limit(MAX_TOKENS_PER_PUSH);
-	return rows as PushTarget[];
 }
 
-async function send(
-	config: ApnsConfig,
-	targets: PushTarget[],
-	message: PushMessage,
-) {
-	const results = await sendPushes(config, targets, message);
-	const invalid = [...results]
+type Sender = (message: PushMessage) => Promise<Map<string, PushResult>>;
+
+async function sendersFor(userId: string): Promise<Sender[]> {
+	const apns = apnsConfig();
+	const fcm = fcmConfig();
+	if (!apns && !fcm) return [];
+	const rows = await liveTokens(userId);
+	const apnsTargets: PushTarget[] = [];
+	const installationIds: string[] = [];
+	for (const row of rows) {
+		if (row.provider === "fcm") installationIds.push(row.token);
+		else if (row.environment)
+			apnsTargets.push({ token: row.token, environment: row.environment });
+	}
+	const senders: Sender[] = [];
+	if (apns && apnsTargets.length > 0)
+		senders.push((message) => sendPushes(apns, apnsTargets, message));
+	if (fcm && installationIds.length > 0)
+		senders.push((message) => sendFcmPushes(fcm, installationIds, message));
+	return senders;
+}
+
+async function send(senders: Sender[], message: PushMessage) {
+	const results = await Promise.all(senders.map((sender) => sender(message)));
+	const invalid = results
+		.flatMap((sent) => [...sent])
 		.filter(([, result]) => result === "invalid-token")
 		.map(([token]) => token);
 	if (invalid.length > 0) {
@@ -144,10 +164,8 @@ export async function deliverPushToUser(
 	message: PushMessage,
 ): Promise<void> {
 	try {
-		const config = apnsConfig();
-		if (!config) return;
-		const targets = await liveTokens(userId);
-		if (targets.length > 0) await send(config, targets, message);
+		const senders = await sendersFor(userId);
+		if (senders.length > 0) await send(senders, message);
 	} catch (error) {
 		console.error("Failed to deliver push notification", error);
 	}
@@ -166,10 +184,8 @@ export async function deliverNotificationPush(
 	input: NotificationPushInput,
 ): Promise<void> {
 	try {
-		const config = apnsConfig();
-		if (!config) return;
-		const targets = await liveTokens(input.recipientId);
-		if (targets.length === 0) return;
+		const senders = await sendersFor(input.recipientId);
+		if (senders.length === 0) return;
 		if (
 			(input.type === "view" || input.type === "anon_view") &&
 			!(await claimViewPush({
@@ -194,8 +210,7 @@ export async function deliverNotificationPush(
 			actorName = author?.name ?? null;
 		}
 		await send(
-			config,
-			targets,
+			senders,
 			pushMessageFor({
 				type: input.type,
 				capId: input.videoId,
