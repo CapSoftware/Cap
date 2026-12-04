@@ -47,7 +47,6 @@ pub(crate) struct OutputPageState {
     /// Reduce Motion was on as the sheet opened: it appears settled.
     sheet_still: bool,
     fade: Option<gpui::Task<()>>,
-    /// More options under Files is open. Folded each time Settings opens.
     more_open: bool,
     _subscriptions: [gpui::Subscription; 1],
 }
@@ -620,8 +619,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Files: where Save puts a screenshot, what it is called and its format
-    /// come first. The settings people rarely change fold under More options.
     pub(super) fn render_files_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let mut rows = vec![
@@ -735,7 +732,6 @@ impl SettingsWindow {
         )
     }
 
-    /// The name the next screenshot gets, and Customize… for its parts.
     fn file_name_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let settings = &self.output.settings;
         let preview: SharedString = format!(
@@ -775,8 +771,6 @@ impl SettingsWindow {
         )
     }
 
-    /// Format as one segmented control, every choice in view; Quality follows
-    /// when the format has one.
     fn format_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = &self.output.settings;
         let options = FileFormat::ALL
@@ -824,14 +818,14 @@ impl SettingsWindow {
         )
     }
 
-    /// The More options line under the Files rows: a chevron and its label,
-    /// opening the rows below it in place.
     fn more_options_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let open = self.output.more_open;
         div()
             .id("output-more-options")
             .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_expanded(open)
             .aria_label(tr::screenshot_output::output::more_options())
             .flex()
             .flex_row()
@@ -854,11 +848,6 @@ impl SettingsWindow {
             )
             .child(tr::screenshot_output::output::more_options())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_more_options(cx)))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.toggle_more_options(cx);
-                }
-            }))
             .into_any_element()
     }
 
@@ -867,7 +856,6 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Colour, scale, border, the @2x suffix and the clipboard's form.
     fn more_option_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = &self.output.settings;
         let mut rows = Vec::new();
