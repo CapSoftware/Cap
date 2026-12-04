@@ -21,6 +21,7 @@ vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 import { CheckoutRecovery } from "@cap/database/emails/checkout-recovery";
 import {
 	type ExpiredCheckoutSession,
+	isNewerSession,
 	liveRecoveryDeps,
 	RECOVERY_COOLDOWN_MS,
 	type RecoveryDeps,
@@ -314,6 +315,22 @@ describe("checkout recovery decision", () => {
 		expect((await recoverExpiredCheckout(session(), retry.deps)).sent).toBe(
 			true,
 		);
+	});
+});
+
+describe("newer checkout ordering", () => {
+	it("lets exactly one of two same-second checkouts send", () => {
+		const a = { id: "cs_a", created: 100 };
+		const b = { id: "cs_b", created: 100 };
+		expect(isNewerSession(b, a.created, a.id)).toBe(true);
+		expect(isNewerSession(a, b.created, b.id)).toBe(false);
+		expect(isNewerSession({ id: "cs_0", created: 101 }, 100, "cs_z")).toBe(
+			true,
+		);
+		expect(isNewerSession({ id: "cs_z", created: 99 }, 100, "cs_a")).toBe(
+			false,
+		);
+		expect(isNewerSession(a, a.created, a.id)).toBe(false);
 	});
 });
 

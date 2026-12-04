@@ -220,6 +220,14 @@ export async function recoverExpiredCheckout(
 	return { sent: true, userId: user.id, target };
 }
 
+export const isNewerSession = (
+	other: { id: string; created: number },
+	created: number,
+	sessionId: string,
+) =>
+	other.created > created ||
+	(other.created === created && other.id > sessionId);
+
 const affectedRows = (result: unknown) => {
 	const item = Array.isArray(result) ? result[0] : result;
 	if (!item || typeof item !== "object" || !("affectedRows" in item)) return 0;
@@ -334,7 +342,8 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		return row?.sentAt ?? null;
 	},
 	laterCheckout: async (customerIds, since, sessionId) => {
-		const created = { gte: Math.floor(since.getTime() / 1000) };
+		const sinceSeconds = Math.floor(since.getTime() / 1000);
+		const created = { gte: sinceSeconds };
 		const results = await Promise.all(
 			customerIds.map(async (customer) => {
 				const [sessions, live] = await Promise.all([
@@ -345,7 +354,9 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 					}),
 					hasLiveProSubscription(customer),
 				]);
-				const others = sessions.data.filter((other) => other.id !== sessionId);
+				const others = sessions.data.filter((other) =>
+					isNewerSession(other, sinceSeconds, sessionId),
+				);
 				if (live || others.some((other) => other.status === "complete")) {
 					return "purchased" as const;
 				}
