@@ -224,6 +224,15 @@ fun RecordScreen(
                 .then(if (recording) Modifier.keepScreenOn() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
+            Controls(
+                model,
+                coordinator,
+                onOpenCap,
+                close,
+                countdown,
+                defaults.countdownSeconds,
+                cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
+            )
             when (val phase = model.phase) {
                 RecordPhase.CameraDenied ->
                     Blocked(
@@ -242,15 +251,6 @@ fun RecordScreen(
                 RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
                 else -> Unit
             }
-            Controls(
-                model,
-                coordinator,
-                onOpenCap,
-                close,
-                countdown,
-                defaults.countdownSeconds,
-                cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
-            )
         }
     }
 }
@@ -365,7 +365,7 @@ private fun Controls(
         clock = clock,
         microphoneOn = model.microphoneOn,
         cameraOn = cameraOn,
-        cameraVisible = false,
+        cameraVisible = true,
         shutterEnabled = counting || phase == RecordPhase.Ready || model.isRecording,
         screenshot = false,
         saved = savedCapture != null,
