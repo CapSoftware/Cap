@@ -1130,8 +1130,8 @@ impl Frame {
     ///
     /// The capture texture is reused once this frame is dropped, so the frame
     /// stays inside the ticket until `Map` has observed the copy. Callers map
-    /// the previous ticket after this returns, which is what lets that wait
-    /// overlap the encode of the frame before.
+    /// the previous ticket after this returns, so that wait overlaps the
+    /// encode of the frame before. The mapped frame is one frame behind.
     pub fn queue_staging_copy(self) -> windows::core::Result<StagingCopy> {
         let acquired = self.staging_pool.acquire(self.width, self.height)?;
         unsafe {

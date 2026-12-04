@@ -118,11 +118,12 @@ fn buffer_to_ffmpeg(
         PixelFormat::B8G8R8A8Unorm => Pixel::BGRA,
     };
     let mut ff_frame = pooled_frame(ffmpeg_pixel, width, buffer.height());
+    let dest_stride = ff_frame.stride(0);
     copy_frame_data(
         src_bytes,
         src_stride,
         ff_frame.data_mut(0),
-        ff_frame.stride(0),
+        dest_stride,
         row_length,
         height,
     );

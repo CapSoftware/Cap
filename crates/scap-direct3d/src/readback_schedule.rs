@@ -1,8 +1,10 @@
 //! One-deep staging readback.
 //!
-//! `CopyResource` for frame N is issued before frame N-1 is mapped, so a
-//! blocking `Map` of N-1 runs after the encode of N-2 and the wait is already
-//! over when that encode outlasts the copy.
+//! `CopyResource` for frame N is issued before frame N-1 is mapped, so the
+//! blocking `Map` of N-1 is already finished when the previous encode outlasts
+//! the copy. That encode is whatever the Windows ffmpeg screen path opened
+//! (h264_amf on AMD). The frame is delivered one frame later, on the next
+//! push or on flush, and its timestamp is unchanged.
 
 #[cfg(test)]
 use std::time::Duration;
