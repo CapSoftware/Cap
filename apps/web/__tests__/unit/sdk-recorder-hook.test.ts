@@ -3,6 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CapRecorder } from "../../../../packages/sdk-recorder/src/index";
 import { useCapRecorder } from "../../../../packages/sdk-recorder/src/react/useCapRecorder";
 import type { RecorderOptions } from "../../../../packages/sdk-recorder/src/types";
 
@@ -201,5 +202,91 @@ describe("SDK React recorder ownership", () => {
 		expect(createUpload).not.toHaveBeenCalled();
 		expect(latest).toHaveBeenCalledTimes(1);
 		expect(value().videoId).toBe("second-video");
+	});
+
+	it("starts a new recording after completing one without remounting", async () => {
+		await render();
+		await start();
+		await act(async () => {
+			await value().stop();
+		});
+		expect(value().phase).toBe("complete");
+		expect(value().videoId).toBe("first-video");
+		expect(value().durationMs).toBe(2000);
+
+		await act(async () => {
+			await value().start();
+		});
+		expect(value().phase).toBe("recording");
+		expect(value().videoId).toBeNull();
+		expect(value().durationMs).toBe(0);
+	});
+
+	it("recovers and starts again after permission denial leaves phase in error", async () => {
+		const originalGetDisplayMedia = navigator.mediaDevices.getDisplayMedia;
+		let attempts = 0;
+		vi.stubGlobal("navigator", {
+			mediaDevices: {
+				...navigator.mediaDevices,
+				getDisplayMedia: async (constraints: MediaStreamConstraints) => {
+					attempts++;
+					if (attempts === 1) {
+						throw new DOMException("Permission denied", "NotAllowedError");
+					}
+					return originalGetDisplayMedia(constraints);
+				},
+			},
+		});
+
+		await render({
+			...initial,
+			mode: "fullscreen",
+			camera: { enabled: false },
+		});
+		await act(async () => {
+			await expect(value().start()).rejects.toThrow("Permission denied");
+		});
+		expect(value().phase).toBe("error");
+
+		await act(async () => {
+			await value().start();
+		});
+		expect(value().phase).toBe("recording");
+	});
+
+	it("blocks re-entrant start calls from a durationchange listener on restart", async () => {
+		const recorder = new CapRecorder({
+			createUpload: async () => {
+				throw new Error("Fixture upload failed");
+			},
+			mode: "camera",
+			microphone: { enabled: false },
+		});
+		let nestedStart: Promise<unknown> | undefined;
+		try {
+			await recorder.start();
+			now = 3000;
+			await expect(recorder.stop()).rejects.toThrow("Fixture upload failed");
+			expect(recorder.phase).toBe("error");
+			expect(recorder.durationMs).toBe(2000);
+
+			recorder.on("durationchange", ({ durationMs }) => {
+				if (durationMs === 0 && !nestedStart) {
+					nestedStart = recorder.start().catch((error: unknown) => error);
+				}
+			});
+
+			await recorder.start();
+			expect(nestedStart).toBeDefined();
+			expect(await nestedStart).toBeInstanceOf(Error);
+			expect(((await nestedStart) as Error).message).toBe(
+				'Cannot start from phase "requesting-permission"',
+			);
+			expect(tracks).toHaveLength(2);
+			expect(recorder.phase).toBe("recording");
+		} finally {
+			recorder.destroy();
+		}
+		expect(tracks.every((track) => track.readyState === "ended")).toBe(true);
 	});
 });
