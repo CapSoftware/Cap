@@ -271,6 +271,16 @@ class CapMenuTest {
     }
 
     @Test
+    fun aTeamMemberWithDownloadPermissionKeepsDownload() {
+        open("cap_stress")
+
+        openShareSheet()
+
+        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Download to this phone") and hasClickAction()).assertIsDisplayed()
+    }
+
+    @Test
     fun aSavedCapIsAddedToTheDevicesVideos() {
         open("cap_london")
         val resolver = app.contentResolver
