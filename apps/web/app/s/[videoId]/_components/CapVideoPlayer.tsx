@@ -26,6 +26,7 @@ import {
 	isMediaLoadError,
 	isSignedMediaUrl,
 	type PlaybackSnapshot,
+	playbackRefreshDueAt,
 	signedUrlRefreshDueAt,
 	sourceMayHaveExpired,
 	trackPlaybackIntent,
@@ -165,6 +166,17 @@ interface Props {
 
 const FRAME_COVER_LEAD_MS = 100;
 
+function isUnprobedRouteSource(
+	source: ResolvedPlaybackSource | null | undefined,
+): boolean {
+	return Boolean(
+		source?.unprobed &&
+			!source.fromInitialUrl &&
+			source.url.startsWith("/") &&
+			!source.url.startsWith("//"),
+	);
+}
+
 type HeldTimeRef = { current: (() => void) | null };
 
 function replaceHeldTime(
@@ -297,14 +309,15 @@ export function CapVideoPlayer({
 		isUploading || isProcessing || isGeneratingThumbnail;
 	const shouldDeferResolvedSource = shouldDeferPlaybackSource(uploadProgress);
 
+	const resolvedSrcQueryKey = [
+		"resolvedSrc",
+		videoSrc,
+		rawFallbackSrc,
+		enableCrossOrigin,
+		preferredSource,
+	] as const;
 	const resolvedSrc = useQuery<ResolvedPlaybackSource | null>({
-		queryKey: [
-			"resolvedSrc",
-			videoSrc,
-			rawFallbackSrc,
-			enableCrossOrigin,
-			preferredSource,
-		],
+		queryKey: resolvedSrcQueryKey,
 		queryFn: shouldDeferResolvedSource
 			? skipToken
 			: async () => {
@@ -321,6 +334,8 @@ export function CapVideoPlayer({
 						rawFallbackSrc,
 						enableCrossOrigin,
 						preferredSource,
+						refresh:
+							queryClient.getQueryData(resolvedSrcQueryKey) !== undefined,
 					});
 				},
 		initialData:
@@ -331,6 +346,7 @@ export function CapVideoPlayer({
 						supportsCrossOrigin: enableCrossOrigin,
 						fromInitialUrl: true,
 						fromServer: true,
+						unprobed: true,
 					}
 				: undefined,
 		refetchOnWindowFocus: false,
@@ -414,17 +430,18 @@ export function CapVideoPlayer({
 
 	const currentSourceUrl = resolvedSrc.data?.url;
 	const currentSourceType = resolvedSrc.data?.type;
+	const currentSourceIsRoute = isUnprobedRouteSource(resolvedSrc.data);
 	useEffect(() => {
 		const video = videoRef.current;
-		if (
-			!video ||
-			!currentSourceUrl ||
-			!currentSourceType ||
-			iosLevelPatchedUrl ||
-			!isSignedMediaUrl(currentSourceUrl)
-		)
+		if (!video || !currentSourceUrl || !currentSourceType || iosLevelPatchedUrl)
 			return;
-		const dueAt = signedUrlRefreshDueAt(currentSourceUrl);
+		// The playlist route hides the signed URL it redirects to, so its
+		// expiry is the route's signing lifetime from when it was loaded.
+		const dueAt = isSignedMediaUrl(currentSourceUrl)
+			? signedUrlRefreshDueAt(currentSourceUrl)
+			: currentSourceIsRoute
+				? playbackRefreshDueAt(sourceObtainedAt.current)
+				: null;
 		if (dueAt === null) return;
 		const intent = trackPlaybackIntent(video);
 		const stopDueCheck = whenSourceRefreshDue(video, dueAt, async () => {
@@ -434,6 +451,7 @@ export function CapVideoPlayer({
 				rawFallbackSrc,
 				enableCrossOrigin,
 				preferredSource,
+				refresh: true,
 			});
 			if (
 				!fresh ||
@@ -478,6 +496,7 @@ export function CapVideoPlayer({
 			intent.stop();
 		};
 	}, [
+		currentSourceIsRoute,
 		currentSourceType,
 		currentSourceUrl,
 		enableCrossOrigin,
@@ -671,8 +690,7 @@ export function CapVideoPlayer({
 				});
 		};
 
-		const handleError = () => {
-			if (initialPlaybackSourceRetryPending.current) return;
+		const continueErrorFallback = () => {
 			const sourceUrl = resolvedSrc.data?.url;
 			const sourceType = resolvedSrc.data?.type;
 			// A signed URL refused after the page sat open has expired; signing it
@@ -681,7 +699,8 @@ export function CapVideoPlayer({
 				sourceUrl &&
 				sourceType &&
 				!video.currentSrc.startsWith("blob:") &&
-				isSignedMediaUrl(sourceUrl) &&
+				(isSignedMediaUrl(sourceUrl) ||
+					isUnprobedRouteSource(resolvedSrc.data)) &&
 				isMediaLoadError(video.error) &&
 				sourceMayHaveExpired(sourceObtainedAt.current) &&
 				signedSourceRefreshes.current.tryStart()
@@ -689,11 +708,10 @@ export function CapVideoPlayer({
 				refreshPlaybackSource(sourceUrl, sourceType, hasPlayedOnce);
 				return;
 			}
-			// A server-rendered source never ran the client probe, so its failure
-			// takes the path a failed probe would: playlist route, then raw.
+			// An unprobed source has not been checked yet, so its failure takes
+			// the path a failed probe would: the playlist route, then raw.
 			if (
-				(!rawFallbackSrc || resolvedSrc.data?.fromServer) &&
-				resolvedSrc.data?.fromInitialUrl &&
+				resolvedSrc.data?.unprobed &&
 				sourceUrl &&
 				!hasRetriedInitialPlaybackSource.current
 			) {
@@ -720,6 +738,11 @@ export function CapVideoPlayer({
 			releaseHeldTime(heldTime);
 			setIsRefreshingInitialPlaybackSource(false);
 			setHasError(true);
+		};
+
+		const handleError = () => {
+			if (initialPlaybackSourceRetryPending.current) return;
+			continueErrorFallback();
 		};
 
 		const cleanupCaptionTracks = bindCaptionTrackCueText(video, setCurrentCue);
@@ -824,8 +847,7 @@ export function CapVideoPlayer({
 		hasTriedRawFallback,
 		isRefreshingInitialPlaybackSource,
 		rawFallbackSrc,
-		resolvedSrc.data?.fromInitialUrl,
-		resolvedSrc.data?.fromServer,
+		resolvedSrc.data,
 		resolvedSrc.data?.type,
 		resolvedSrc.data?.url,
 		resolvedSrc.refetch,

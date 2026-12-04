@@ -49,12 +49,13 @@ vi.mock("@/app/s/[videoId]/_components/VideoPreviewGif", () => ({
 vi.mock("@/app/s/[videoId]/_components/caption-tracks", () => ({
 	bindCaptionTrackCueText: () => () => undefined,
 }));
-vi.mock("@/app/s/[videoId]/_components/mp4-level-patch", () => ({
-	AVC_LEVEL_IOS_HARDWARE_CEILING: 42,
+const levelPatch = vi.hoisted(() => ({
 	createLevelPatchedMp4ObjectUrl: vi.fn(),
-	isIosSafari: () => false,
-	probeAvcLevelFromUrl: vi.fn(),
+	isIosSafari: vi.fn(() => false),
+	probeAvcFromUrl: vi.fn(),
+	shouldPatchAvcLevelForIos: vi.fn(() => false),
 }));
+vi.mock("@/app/s/[videoId]/_components/mp4-level-patch", () => levelPatch);
 vi.mock("@/app/s/[videoId]/_components/video-frame-thumbnail", () => ({
 	captureVideoFrameDataUrl: () => undefined,
 }));
@@ -210,64 +211,98 @@ describe("share MP4 playback after its initial signature expires", () => {
 		delete actEnvironment.IS_REACT_ACT_ENVIRONMENT;
 	});
 
-	it.each([false, true])(
-		"refetches a fresh authorized URL once when the initial probe redirected=%s",
-		async (initialRedirected) => {
-			const initialUrl =
-				"https://media.example.com/initial.mp4?signature=fixture";
-			const initialPlayableUrl = initialRedirected
-				? "https://media.example.com/redirected.mp4?signature=fixture"
-				: initialUrl;
-			const freshUrl = "https://media.example.com/fresh.mp4?signature=fixture";
-			const fetchImpl = vi
-				.fn<typeof fetch>()
-				.mockResolvedValueOnce(
-					response(initialPlayableUrl, 206, initialRedirected),
-				)
-				.mockResolvedValueOnce(response(freshUrl, 206, true));
-			vi.stubGlobal("fetch", fetchImpl);
-			const player = createPlayer(initialUrl);
+	it("loads the page URL without a probe and refetches a fresh authorized URL once", async () => {
+		const initialUrl =
+			"https://media.example.com/initial.mp4?signature=fixture";
+		const initialPlayableUrl = initialUrl;
+		const freshUrl = "https://media.example.com/fresh.mp4?signature=fixture";
+		const fetchImpl = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(response(freshUrl, 206, true));
+		vi.stubGlobal("fetch", fetchImpl);
+		const player = createPlayer(initialUrl);
 
-			try {
-				await act(async () => {
-					player.root.render(
-						createElement(
-							QueryClientProvider,
-							{ client: player.client },
-							createElement(CapVideoPlayer, player.props),
-						),
-					);
-				});
-				await settleFetch(fetchImpl, 1);
-				await vi.waitFor(() => {
-					expect(player.videoRef.current?.getAttribute("src")).toBe(
-						initialPlayableUrl,
-					);
-				});
-				expect(fetchImpl).toHaveBeenCalledTimes(1);
-
-				await act(async () => {
-					player.videoRef.current?.dispatchEvent(new Event("error"));
-				});
-				await settleFetch(fetchImpl, 2);
-				await vi.waitFor(() => {
-					expect(player.videoRef.current?.getAttribute("src")).toBe(freshUrl);
-				});
-				expect(fetchImpl).toHaveBeenCalledTimes(2);
-				expect(fetchImpl.mock.calls[1]?.[0]).toMatch(
-					/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+		try {
+			await act(async () => {
+				player.root.render(
+					createElement(
+						QueryClientProvider,
+						{ client: player.client },
+						createElement(CapVideoPlayer, player.props),
+					),
 				);
+			});
+			await vi.waitFor(() => {
+				expect(player.videoRef.current?.getAttribute("src")).toBe(
+					initialPlayableUrl,
+				);
+			});
+			expect(fetchImpl).toHaveBeenCalledTimes(0);
 
-				await act(async () => {
-					player.videoRef.current?.dispatchEvent(new Event("error"));
-				});
-				expect(fetchImpl).toHaveBeenCalledTimes(2);
-			} finally {
-				await act(async () => player.root.unmount());
-				player.client.clear();
-			}
-		},
-	);
+			await act(async () => {
+				player.videoRef.current?.dispatchEvent(new Event("error"));
+			});
+			await settleFetch(fetchImpl, 1);
+			await vi.waitFor(() => {
+				expect(player.videoRef.current?.getAttribute("src")).toBe(freshUrl);
+			});
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
+				/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+			);
+
+			await act(async () => {
+				player.videoRef.current?.dispatchEvent(new Event("error"));
+			});
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		} finally {
+			await act(async () => player.root.unmount());
+			player.client.clear();
+		}
+	});
+
+	it("loads the playlist route without a probe when the page has no signed URL", async () => {
+		const freshUrl = "https://media.example.com/fresh.mp4?signature=fixture";
+		const fetchImpl = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(response(freshUrl, 206, true));
+		vi.stubGlobal("fetch", fetchImpl);
+		const player = createPlayer("");
+		player.props = { ...player.props, initialPlaybackUrl: undefined };
+
+		try {
+			await act(async () => {
+				player.root.render(
+					createElement(
+						QueryClientProvider,
+						{ client: player.client },
+						createElement(CapVideoPlayer, player.props),
+					),
+				);
+			});
+			await vi.waitFor(() => {
+				expect(player.videoRef.current?.getAttribute("src")).toBe(
+					"/api/playlist?videoType=mp4",
+				);
+			});
+			expect(player.videoRef.current?.getAttribute("preload")).toBe("auto");
+			expect(fetchImpl).not.toHaveBeenCalled();
+
+			await act(async () => {
+				player.videoRef.current?.dispatchEvent(new Event("error"));
+			});
+			await settleFetch(fetchImpl, 1);
+			expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
+				/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+			);
+			await vi.waitFor(() => {
+				expect(player.videoRef.current?.getAttribute("src")).toBe(freshUrl);
+			});
+		} finally {
+			await act(async () => player.root.unmount());
+			player.client.clear();
+		}
+	});
 
 	it("restores playback after refreshing an expired URL and shows a later media error", async () => {
 		const initialUrl =
@@ -276,7 +311,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 		const refreshResponse = deferred<Response>();
 		const fetchImpl = vi
 			.fn<typeof fetch>()
-			.mockResolvedValueOnce(response(initialUrl, 206))
 			.mockReturnValueOnce(refreshResponse.promise);
 		vi.stubGlobal("fetch", fetchImpl);
 		const player = createPlayer(initialUrl);
@@ -291,7 +325,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 					),
 				);
 			});
-			await settleFetch(fetchImpl, 1);
 			await vi.waitFor(() => {
 				expect(player.videoRef.current?.getAttribute("src")).toBe(initialUrl);
 			});
@@ -319,11 +352,11 @@ describe("share MP4 playback after its initial signature expires", () => {
 			await act(async () => {
 				video.dispatchEvent(new Event("error"));
 			});
-			await settleFetch(fetchImpl, 2);
+			await settleFetch(fetchImpl, 1);
 			expect(
 				player.container.querySelector('[data-testid="media-player-error"]'),
 			).toBeNull();
-			expect(fetchImpl.mock.calls[1]?.[0]).toMatch(
+			expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
 				/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
 			);
 
@@ -358,7 +391,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 			expect(
 				player.container.querySelector('[data-testid="media-player-error"]'),
 			).not.toBeNull();
-			expect(fetchImpl).toHaveBeenCalledTimes(2);
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
 		} finally {
 			await act(async () => player.root.unmount());
 			player.client.clear();
@@ -370,7 +403,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			"https://media.example.com/initial.mp4?signature=fixture";
 		const fetchImpl = vi
 			.fn<typeof fetch>()
-			.mockResolvedValueOnce(response(initialUrl, 206))
 			.mockResolvedValueOnce(response("/api/playlist?videoType=mp4", 404));
 		vi.stubGlobal("fetch", fetchImpl);
 		const player = createPlayer(initialUrl);
@@ -385,7 +417,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 					),
 				);
 			});
-			await settleFetch(fetchImpl, 1);
 			await vi.waitFor(() => {
 				expect(player.videoRef.current?.getAttribute("src")).toBe(initialUrl);
 			});
@@ -393,13 +424,13 @@ describe("share MP4 playback after its initial signature expires", () => {
 			await act(async () => {
 				player.videoRef.current?.dispatchEvent(new Event("error"));
 			});
-			await settleFetch(fetchImpl, 2);
+			await settleFetch(fetchImpl, 1);
 			await vi.waitFor(() => {
 				expect(player.container.textContent).toContain(
 					"Could not load a playable video source. Reload to try again.",
 				);
 			});
-			expect(fetchImpl).toHaveBeenCalledTimes(2);
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
 		} finally {
 			await act(async () => player.root.unmount());
 			player.client.clear();
@@ -411,20 +442,12 @@ describe("share MP4 playback after its initial signature expires", () => {
 			`https://cdn.example.com/owner/video/${name}.mp4?Expires=1&Signature=sig-${name}&Key-Pair-Id=KTEST`;
 		const MINUTE = 60 * 1000;
 
-		function createProbedPlayer() {
-			const player = createPlayer("");
-			return {
-				...player,
-				props: { ...player.props, initialPlaybackUrl: undefined },
-			};
-		}
-
 		async function renderPlaying(
 			fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>,
 			sourceUrl: string,
 		) {
 			vi.stubGlobal("fetch", fetchImpl);
-			const player = createProbedPlayer();
+			const player = createPlayer(sourceUrl);
 			await act(async () => {
 				player.root.render(
 					createElement(
@@ -434,7 +457,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 					),
 				);
 			});
-			await settleFetch(fetchImpl, 1);
 			await vi.waitFor(() => {
 				expect(player.videoRef.current?.getAttribute("src")).toBe(sourceUrl);
 			});
@@ -442,6 +464,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 			const state = {
 				currentTime: 0,
 				paused: true,
+				readyState: 0,
 				error: null as { code: number } | null,
 			};
 			const play = vi.fn(async () => {
@@ -461,6 +484,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 				},
 				paused: { configurable: true, get: () => state.paused },
 				ended: { configurable: true, get: () => false },
+				readyState: { configurable: true, get: () => state.readyState },
 				error: { configurable: true, get: () => state.error },
 				play: { configurable: true, value: play },
 			});
@@ -488,7 +512,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true))
 				.mockResolvedValueOnce(response(signed("second"), 206, true));
 			const { player, video, state, play } = await renderPlaying(
 				fetchImpl,
@@ -501,8 +524,8 @@ describe("share MP4 playback after its initial signature expires", () => {
 				now.mockReturnValue(start + 25 * 60 * MINUTE);
 
 				await failLoad(video, state);
-				await settleFetch(fetchImpl, 2);
-				expect(fetchImpl.mock.calls[1]?.[0]).toMatch(
+				await settleFetch(fetchImpl, 1);
+				expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
 					/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
 				);
 				await vi.waitFor(() => {
@@ -543,7 +566,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true))
 				.mockResolvedValueOnce(response(signed("second"), 206, true));
 			const { player, video, state, play } = await renderPlaying(
 				fetchImpl,
@@ -562,7 +584,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 				await act(async () => {
 					video.dispatchEvent(new Event("pause"));
 				});
-				await settleFetch(fetchImpl, 2);
+				await settleFetch(fetchImpl, 1);
 				await vi.waitFor(() => {
 					expect(video.getAttribute("src")).toBe(signed("second"));
 				});
@@ -589,7 +611,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true))
 				.mockResolvedValueOnce(response(signed("second"), 206, true));
 			const { player, video, state, play } = await renderPlaying(
 				fetchImpl,
@@ -601,7 +622,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 				now.mockReturnValue(start + 25 * 60 * MINUTE);
 
 				await failLoad(video, state, 4);
-				await settleFetch(fetchImpl, 2);
+				await settleFetch(fetchImpl, 1);
 				await vi.waitFor(() => {
 					expect(video.getAttribute("src")).toBe(signed("second"));
 				});
@@ -630,7 +651,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true))
 				.mockResolvedValueOnce(response(signed("second"), 206, true))
 				.mockResolvedValueOnce(response(signed("third"), 206, true));
 			const { player, video, state } = await renderPlaying(
@@ -640,7 +660,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 			try {
 				now.mockReturnValue(start + 25 * 60 * MINUTE);
 				await failLoad(video, state);
-				await settleFetch(fetchImpl, 2);
+				await settleFetch(fetchImpl, 1);
 				await vi.waitFor(() => {
 					expect(video.getAttribute("src")).toBe(signed("second"));
 				});
@@ -652,7 +672,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 
 				now.mockReturnValue(start + 50 * 60 * MINUTE);
 				await failLoad(video, state);
-				await settleFetch(fetchImpl, 3);
+				await settleFetch(fetchImpl, 2);
 				await vi.waitFor(() => {
 					expect(video.getAttribute("src")).toBe(signed("third"));
 				});
@@ -669,7 +689,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true))
 				.mockResolvedValueOnce(response(signed("second"), 206, true));
 			const { player, video, state } = await renderPlaying(
 				fetchImpl,
@@ -678,7 +697,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 			try {
 				now.mockReturnValue(start + 25 * 60 * MINUTE);
 				await failLoad(video, state);
-				await settleFetch(fetchImpl, 2);
+				await settleFetch(fetchImpl, 1);
 				await vi.waitFor(() => {
 					expect(video.getAttribute("src")).toBe(signed("second"));
 				});
@@ -688,7 +707,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 				await act(async () => {
 					await waitForQueryNotification();
 				});
-				expect(fetchImpl).toHaveBeenCalledTimes(2);
+				expect(fetchImpl).toHaveBeenCalledTimes(1);
 				await vi.waitFor(() => {
 					expect(
 						player.container.querySelector(
@@ -706,7 +725,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 		it("keeps the normal error handling for a source that fails soon after loading", async () => {
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true));
+				.mockResolvedValue(response("/api/playlist?videoType=mp4", 404));
 			const { player, video, state } = await renderPlaying(
 				fetchImpl,
 				signed("first"),
@@ -716,11 +735,18 @@ describe("share MP4 playback after its initial signature expires", () => {
 				await act(async () => {
 					await waitForQueryNotification();
 				});
+				// The page URL was never probed, so it gets the one playlist retry
+				// a failed probe would have made, and nothing more.
 				expect(fetchImpl).toHaveBeenCalledTimes(1);
+				expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
+					/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+				);
 				expect(video.getAttribute("src")).toBe(signed("first"));
-				expect(
-					player.container.querySelector('[data-testid="media-player-error"]'),
-				).not.toBeNull();
+				await vi.waitFor(() => {
+					expect(player.container.textContent).toContain(
+						"Could not load a playable video source",
+					);
+				});
 			} finally {
 				await act(async () => player.root.unmount());
 				player.client.clear();
@@ -733,7 +759,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 			now.mockReturnValue(start);
 			const fetchImpl = vi
 				.fn<typeof fetch>()
-				.mockResolvedValueOnce(response(signed("first"), 206, true));
+				.mockResolvedValue(response("/api/playlist?videoType=mp4", 404));
 			const { player, video, state } = await renderPlaying(
 				fetchImpl,
 				signed("first"),
@@ -744,7 +770,12 @@ describe("share MP4 playback after its initial signature expires", () => {
 				await act(async () => {
 					await waitForQueryNotification();
 				});
+				// The page URL was never probed, so it gets the one playlist retry
+				// a failed probe would have made, and nothing more.
 				expect(fetchImpl).toHaveBeenCalledTimes(1);
+				expect(fetchImpl.mock.calls[0]?.[0]).toMatch(
+					/^\/api\/playlist\?videoType=mp4&_t=\d+$/,
+				);
 			} finally {
 				now.mockRestore();
 				await act(async () => player.root.unmount());
@@ -781,7 +812,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 				const second = policyUrl("second", start + 46 * HOUR);
 				const fetchImpl = vi
 					.fn<typeof fetch>()
-					.mockResolvedValueOnce(response(first, 206, true))
 					.mockResolvedValueOnce(response(second, 206, true));
 				const { player, video, state, play } = await renderPlaying(
 					fetchImpl,
@@ -800,13 +830,13 @@ describe("share MP4 playback after its initial signature expires", () => {
 						video.dispatchEvent(new Event("waiting"));
 						await waitForQueryNotification();
 					});
-					expect(fetchImpl).toHaveBeenCalledTimes(1);
+					expect(fetchImpl).toHaveBeenCalledTimes(0);
 
 					now.mockReturnValue(start + 22 * HOUR);
 					await act(async () => {
 						video.dispatchEvent(new Event("waiting"));
 					});
-					await settleFetch(fetchImpl, 2);
+					await settleFetch(fetchImpl, 1);
 					await act(async () => {
 						await vi.waitFor(() => {
 							expect(video.getAttribute("src")).toBe(second);
@@ -844,7 +874,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 				const second = policyUrl("second", start + 46 * HOUR);
 				const fetchImpl = vi
 					.fn<typeof fetch>()
-					.mockResolvedValueOnce(response(first, 206, true))
 					.mockResolvedValueOnce(response(second, 206, true));
 				const { player, video, state, play } = await renderPlaying(
 					fetchImpl,
@@ -860,7 +889,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 					await act(async () => {
 						video.dispatchEvent(new Event("waiting"));
 					});
-					await settleFetch(fetchImpl, 2);
+					await settleFetch(fetchImpl, 1);
 					await act(async () => {
 						await vi.waitFor(() => {
 							expect(video.getAttribute("src")).toBe(second);
@@ -892,7 +921,6 @@ describe("share MP4 playback after its initial signature expires", () => {
 				const first = policyUrl("first", start + 24 * HOUR);
 				const fetchImpl = vi
 					.fn<typeof fetch>()
-					.mockResolvedValueOnce(response(first, 206, true))
 					.mockResolvedValueOnce(response("/api/playlist?videoType=mp4", 404));
 				const { player, video } = await renderPlaying(fetchImpl, first);
 				try {
@@ -900,7 +928,7 @@ describe("share MP4 playback after its initial signature expires", () => {
 					await act(async () => {
 						video.dispatchEvent(new Event("play"));
 					});
-					await settleFetch(fetchImpl, 2);
+					await settleFetch(fetchImpl, 1);
 					await act(async () => {
 						await waitForQueryNotification();
 					});

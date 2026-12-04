@@ -101,15 +101,10 @@ describe("canPlayRawContentType", () => {
 });
 
 describe("resolvePlaybackSource", () => {
-	it("uses the page's signed URL without a playlist request or changing its signature", async () => {
+	it("uses the page's signed URL without a request or changing its signature", async () => {
 		const initialUrl =
-			"https://bucket.s3.amazonaws.com/result.mp4?signature=abc";
-		const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
-			createResponse(initialUrl, {
-				status: 206,
-				redirected: false,
-			}),
-		);
+			"https://media.example.com/result.mp4?Signature=abc&Key-Pair-Id=k";
+		const fetchImpl = vi.fn<typeof fetch>();
 		expect(
 			await resolvePlaybackSource({
 				videoSrc: "/api/playlist?videoType=mp4",
@@ -123,90 +118,46 @@ describe("resolvePlaybackSource", () => {
 			type: "mp4",
 			supportsCrossOrigin: true,
 			fromInitialUrl: true,
+			unprobed: true,
 		});
-		expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(initialUrl, {
-			headers: { range: "bytes=0-0" },
-		});
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
-	it("retains the initial URL origin after a signed media redirect", async () => {
-		const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
-			createResponse("https://media.example.com/redirected.mp4", {
-				status: 206,
-				redirected: true,
-			}),
-		);
+	it("leaves cross-origin off for a page URL on a bucket without CORS", async () => {
+		const initialUrl =
+			"https://bucket.s3.eu-west-2.amazonaws.com/result.mp4?X-Amz-Signature=abc";
 		expect(
 			await resolvePlaybackSource({
 				videoSrc: "/api/playlist?videoType=mp4",
-				initialUrl: "https://media.example.com/initial.mp4",
-				fetchImpl,
-			}),
-		).toMatchObject({
-			url: "https://media.example.com/redirected.mp4",
-			fromInitialUrl: true,
-		});
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
-	});
-
-	it.each([401, 403, 404, 500])(
-		"refreshes a failed initial URL through the authorized playlist route (HTTP %s)",
-		async (status) => {
-			const fetchImpl = vi
-				.fn<typeof fetch>()
-				.mockResolvedValueOnce(new Response(null, { status }))
-				.mockResolvedValueOnce(
-					createResponse("https://media.example.com/fresh.mp4", {
-						status: 206,
-						redirected: true,
-					}),
-				);
-			expect(
-				await resolvePlaybackSource({
-					videoSrc: "/api/playlist?videoType=mp4",
-					initialUrl: "https://media.example.com/expired.mp4",
-					fetchImpl,
-					now: () => 123,
-				}),
-			).toMatchObject({
-				url: "https://media.example.com/fresh.mp4",
-				type: "mp4",
-			});
-			expect(fetchImpl).toHaveBeenCalledTimes(2);
-			expect(fetchImpl).toHaveBeenLastCalledWith(
-				"/api/playlist?videoType=mp4&_t=123",
-				{ headers: { range: "bytes=0-0" } },
-			);
-		},
-	);
-
-	it("uses native playback without repeating a CORS-blocked signed probe", async () => {
-		const fetchImpl = vi
-			.fn<typeof fetch>()
-			.mockRejectedValue(new TypeError("CORS"));
-		expect(
-			await resolvePlaybackSource({
-				videoSrc: "/api/playlist?videoType=mp4",
-				initialUrl: "https://media.example.com/result.mp4",
-				fetchImpl,
+				initialUrl,
 				enableCrossOrigin: true,
+				fetchImpl: vi.fn<typeof fetch>(),
+			}),
+		).toMatchObject({ url: initialUrl, supportsCrossOrigin: false });
+	});
+
+	it("loads the playlist route directly on first load, without a cache buster", async () => {
+		const fetchImpl = vi.fn<typeof fetch>();
+		expect(
+			await resolvePlaybackSource({
+				videoSrc: "/api/playlist?videoType=mp4",
+				rawFallbackSrc: "/api/playlist?videoType=raw-preview",
+				enableCrossOrigin: true,
+				fetchImpl,
 				now: () => 123,
 			}),
 		).toEqual({
-			url: "/api/playlist?videoType=mp4&_t=123",
+			url: "/api/playlist?videoType=mp4",
 			type: "mp4",
-			supportsCrossOrigin: false,
+			supportsCrossOrigin: true,
+			unprobed: true,
 		});
-		expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-			"https://media.example.com/result.mp4",
-			{ headers: { range: "bytes=0-0" } },
-		);
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
-	it("preserves the raw fallback after the initial and refreshed MP4 are missing", async () => {
+	it("preserves the raw fallback when the refreshed MP4 is missing", async () => {
 		const fetchImpl = vi
 			.fn<typeof fetch>()
-			.mockResolvedValueOnce(new Response(null, { status: 404 }))
 			.mockResolvedValueOnce(new Response(null, { status: 404 }))
 			.mockResolvedValueOnce(
 				createResponse("https://media.example.com/raw.webm", {
@@ -218,12 +169,13 @@ describe("resolvePlaybackSource", () => {
 		expect(
 			await resolvePlaybackSource({
 				videoSrc: "/api/playlist?videoType=mp4",
-				initialUrl: "https://media.example.com/result.mp4",
 				rawFallbackSrc: "/api/playlist?videoType=raw-preview",
+				refresh: true,
 				fetchImpl,
 				createVideoElement: () => ({ canPlayType: () => "probably" }),
 			}),
 		).toMatchObject({ type: "raw", url: "https://media.example.com/raw.webm" });
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
 	});
 
 	it("does not retry the initial MP4 when switching to raw playback", async () => {
@@ -258,6 +210,7 @@ describe("resolvePlaybackSource", () => {
 					new Response(new ReadableStream({ cancel }), { status }),
 				);
 			const result = await resolvePlaybackSource({
+				refresh: true,
 				videoSrc: "/api/playlist?videoType=mp4",
 				fetchImpl,
 			});
@@ -278,6 +231,7 @@ describe("resolvePlaybackSource", () => {
 			),
 		);
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "https://v.cap.so/result.mp4",
 			fetchImpl,
 		});
@@ -303,6 +257,7 @@ describe("resolvePlaybackSource", () => {
 				}),
 			);
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			fetchImpl,
@@ -315,7 +270,7 @@ describe("resolvePlaybackSource", () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(2);
 	});
 
-	it("returns the MP4 source immediately when it is available", async () => {
+	it("probes the playlist route for its signed URL on a refresh", async () => {
 		const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
 			createResponse("https://bucket.s3.amazonaws.com/result.mp4", {
 				status: 206,
@@ -324,6 +279,7 @@ describe("resolvePlaybackSource", () => {
 		);
 
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			enableCrossOrigin: true,
@@ -360,6 +316,7 @@ describe("resolvePlaybackSource", () => {
 			);
 
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			enableCrossOrigin: true,
@@ -469,6 +426,7 @@ describe("resolvePlaybackSource", () => {
 			);
 
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			fetchImpl,
@@ -487,6 +445,7 @@ describe("resolvePlaybackSource", () => {
 			.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			enableCrossOrigin: true,
@@ -519,6 +478,7 @@ describe("resolvePlaybackSource", () => {
 			);
 
 		const result = await resolvePlaybackSource({
+			refresh: true,
 			videoSrc: "https://cap.so/api/playlist?videoType=mp4",
 			rawFallbackSrc: "/api/playlist?videoType=raw-preview",
 			fetchImpl,
