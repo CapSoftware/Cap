@@ -29,7 +29,10 @@ let jobManager: typeof import("../../lib/job-manager");
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl = "";
 const workDir = mkdtempSync(join(tmpdir(), "cap-ladder-route-"));
-const uploads = new Map<string, { bytes: Uint8Array; contentType: string }>();
+const uploads = new Map<
+	string,
+	{ bytes: Uint8Array; contentType: string; cacheControl: string | null }
+>();
 const webhooks: JobProgress[] = [];
 
 async function waitForTerminalJob(jobId: string): Promise<Job> {
@@ -102,6 +105,7 @@ beforeAll(async () => {
 				uploads.set(url.pathname.slice("/uploads/".length), {
 					bytes: new Uint8Array(await request.arrayBuffer()),
 					contentType: request.headers.get("content-type") ?? "",
+					cacheControl: request.headers.get("cache-control"),
 				});
 				return new Response(null, { status: 200, headers: { ETag: '"x"' } });
 			}
@@ -287,6 +291,47 @@ describe("POST /video/ladder", () => {
 			expect(admitted.status).toBe(200);
 			const sliceJob = (await admitted.json()) as { jobId: string };
 			expect((await waitForTerminalJob(sliceJob.jobId)).phase).toBe("complete");
+		} finally {
+			for (const jobId of held) jobManager.deleteJob(jobId);
+		}
+	}, 180_000);
+
+	test("leaves the last slot to other work for a bulk ladder and uploads with the requested Cache-Control", async () => {
+		const { effectiveMax } = jobManager.getSystemResources();
+		if (effectiveMax <= 1) {
+			console.warn(
+				`[test] ${effectiveMax} slot here, a bulk ladder takes the only one`,
+			);
+			return;
+		}
+		const held = Array.from(
+			{ length: effectiveMax - 1 },
+			(_, index) => `bulk-held-${index}`,
+		);
+		for (const jobId of held) jobManager.createJob(jobId, "other", "user-1");
+		try {
+			const bulk = await startLadder({
+				uploads: uploadTargets("bulk-held"),
+				priority: "bulk",
+			});
+			expect(bulk.status).toBe(503);
+			expect(bulk.headers.get("retry-after")).not.toBeNull();
+
+			jobManager.deleteJob(held[0] as string);
+			const admitted = await startLadder({
+				uploads: uploadTargets("bulk"),
+				priority: "bulk",
+				maxTier: "720p",
+				cacheControl: "public, max-age=31536000, immutable",
+			});
+			expect(admitted.status).toBe(200);
+			const { jobId } = (await admitted.json()) as { jobId: string };
+			expect((await waitForTerminalJob(jobId)).phase).toBe("complete");
+			const written = [...uploads].filter(([key]) => key.startsWith("bulk/"));
+			expect(written.length).toBeGreaterThan(0);
+			for (const [, upload] of written) {
+				expect(upload.cacheControl).toBe("public, max-age=31536000, immutable");
+			}
 		} finally {
 			for (const jobId of held) jobManager.deleteJob(jobId);
 		}
