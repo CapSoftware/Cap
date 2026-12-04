@@ -455,11 +455,8 @@ impl WindowsOOPFragmentedM4SMuxer {
                                         reason = %err_str,
                                         "Windows OOP subprocess crash propagated from encoder loop; aborting"
                                     );
-                                    finalize_tracker_once(
-                                        tracker,
-                                        normalized_ts,
-                                        &tracker_finalized,
-                                    );
+                                    tracker.flush_pending_segments();
+                                    tracker.finalize(normalized_ts);
                                     return Err(anyhow!(
                                         "Windows OOP subprocess crashed: {err_str}"
                                     ));
