@@ -1208,8 +1208,10 @@ no_matching_displays = "Keine passenden Bildschirme"
 no_matching_windows = "Keine passenden Fenster"
 no_windows = "Keine Fenster gefunden"
 notes = "Notizen"
+scrolling = "Scrollen"
+text = "Text"
+timer = "Timer"
 window = "Fenster"
-
 [recordings_overlay]
 close = "Schließen"
 copy = "In die Zwischenablage kopieren"
@@ -5406,3 +5408,19 @@ title = "Fenster"
 
 [screenshot_canvas.zoom]
 fit = "An Leinwand anpassen"
+
+[main.after_capture]
+change = "Ändern"
+copy = "kopieren"
+freeze = "Bildschirm einfrieren"
+keep = "in Zuletzt behalten"
+list = "{a}, {b}"
+open = "Öffnen"
+open_editor = "im Editor öffnen"
+pair = "{a} und {b}"
+pin = "anheften"
+recent = "Letzte Aufnahmen"
+save = "speichern"
+show_card = "Karte zeigen"
+summary = "Nach einem Bildschirmfoto: {steps}"
+upload = "Link erstellen"

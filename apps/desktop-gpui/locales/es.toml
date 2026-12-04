@@ -1208,8 +1208,10 @@ no_matching_displays = "No hay pantallas que coincidan"
 no_matching_windows = "No hay ventanas que coincidan"
 no_windows = "No se encontraron ventanas"
 notes = "Notas"
+scrolling = "Desplazar"
+text = "Texto"
+timer = "Temporizador"
 window = "Ventana"
-
 [recordings_overlay]
 close = "Cerrar"
 copy = "Copiar al portapapeles"
@@ -5406,3 +5408,19 @@ title = "Ventana"
 
 [screenshot_canvas.zoom]
 fit = "Ajustar al lienzo"
+
+[main.after_capture]
+change = "Cambiar"
+copy = "copiarla"
+freeze = "Congelar pantalla"
+keep = "dejarla en Recientes"
+list = "{a}, {b}"
+open = "Abrir"
+open_editor = "abrirla en el editor"
+pair = "{a} y {b}"
+pin = "fijarla"
+recent = "Capturas recientes"
+save = "guardarla"
+show_card = "mostrar una tarjeta"
+summary = "Después de una captura: {steps}"
+upload = "obtener un enlace"

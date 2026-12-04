@@ -679,6 +679,82 @@ impl SourceTile {
     }
 }
 
+/// What a screenshot does once it is taken, as the main window's summary
+/// line puts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterStep {
+    ShowCard,
+    Copy,
+    Save,
+    Upload,
+    OpenEditor,
+    Pin,
+}
+
+/// A screenshot mode that lives outside the main window: its tile runs it,
+/// and its shortcut is read from the hotkey store under `store_key`.
+#[derive(Clone, Copy)]
+pub struct ScreenshotTileHook {
+    pub run: fn(&mut gpui::App),
+    pub store_key: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub struct FreezeHook {
+    pub get: fn() -> bool,
+    pub set: fn(bool),
+}
+
+/// The screenshot features screenshot mode shows when they are built in.
+/// Until something registers these, screenshot mode keeps Display, Window
+/// and Area only.
+#[derive(Clone, Copy)]
+pub struct ScreenshotModeHooks {
+    /// Scrolling, Text and Timer: the second row and keys 4 to 6.
+    pub tiles: [ScreenshotTileHook; 3],
+    pub after_capture: fn() -> Vec<AfterStep>,
+    pub open_after_capture_settings: fn(&mut gpui::App),
+    /// `None` where the screen cannot be frozen.
+    pub freeze: Option<FreezeHook>,
+    pub open_recent: fn(&mut gpui::App),
+}
+
+impl gpui::Global for ScreenshotModeHooks {}
+
+pub fn register_screenshot_mode(hooks: ScreenshotModeHooks, cx: &mut gpui::App) {
+    cx.set_global(hooks);
+}
+
+fn screenshot_mode_hooks(cx: &gpui::App) -> Option<ScreenshotModeHooks> {
+    cx.try_global::<ScreenshotModeHooks>().copied()
+}
+
+/// "show a card and copy it": the steps as one phrase, in the UI language.
+fn after_capture_phrase(steps: &[AfterStep]) -> String {
+    let words: Vec<&str> = steps
+        .iter()
+        .map(|step| match step {
+            AfterStep::ShowCard => tr::main::after_capture::show_card(),
+            AfterStep::Copy => tr::main::after_capture::copy(),
+            AfterStep::Save => tr::main::after_capture::save(),
+            AfterStep::Upload => tr::main::after_capture::upload(),
+            AfterStep::OpenEditor => tr::main::after_capture::open_editor(),
+            AfterStep::Pin => tr::main::after_capture::pin(),
+        })
+        .collect();
+    match words.as_slice() {
+        [] => tr::main::after_capture::keep().to_string(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => {
+            let mut head = rest[0].to_string();
+            for word in &rest[1..] {
+                head = tr::main::after_capture::list(&head, word);
+            }
+            tr::main::after_capture::pair(&head, last)
+        }
+    }
+}
+
 /// How long the tile grid takes to change between the full grid and the
 /// screenshot row.
 const TILE_MORPH: std::time::Duration = std::time::Duration::from_millis(180);
@@ -1334,6 +1410,10 @@ pub struct MainWindow {
     /// read from the store and refreshed when Settings changes them.
     post_screenshot: crate::screenshot_card::settings::AfterCapture,
     screenshot_hotkeys: [Option<crate::store::Hotkey>; 3],
+    /// Read through [`ScreenshotModeHooks`] when they are registered.
+    extra_hotkeys: [Option<crate::store::Hotkey>; 3],
+    after_steps: Vec<AfterStep>,
+    freeze_on: bool,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1729,6 +1809,9 @@ impl MainWindow {
             base_controls_height: Rc::new(Cell::new(BASE_CONTROLS_HEIGHT)),
             post_screenshot: crate::screenshot_card::settings::Settings::load().after,
             screenshot_hotkeys: load_screenshot_hotkeys(),
+            extra_hotkeys: [None, None, None],
+            after_steps: Vec::new(),
+            freeze_on: false,
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -3836,7 +3919,8 @@ impl Render for MainWindow {
                     return;
                 }
                 let blockers = this.tile_key_blockers(window, cx);
-                let screenshot = this.effective_mode(cx) == Mode::Screenshot;
+                let screenshot = this.effective_mode(cx) == Mode::Screenshot
+                    && screenshot_mode_hooks(cx).is_none();
                 if let Some(tile) =
                     tile_for_key(&event.keystroke, event.is_held, blockers, screenshot)
                 {
@@ -5182,35 +5266,44 @@ impl MainWindow {
                     // meeting is close; it leads so it is never below the fold.
                     .children(self.render_meeting_row(cx))
                     .child(self.render_targets(cx))
-                    .when(self.tile_morph_level < 1., |this| {
-                        // Screenshot mode folds the device block away with the
-                        // second tile row; the column's 8px gap goes with it.
-                        let fold = self.tile_morph_level;
-                        let natural = self.base_controls_height.get();
-                        this.child(
-                            div()
-                                .w_full()
-                                .flex_shrink_0()
-                                .when(fold > 0., |this| {
-                                    this.h(px(natural * (1. - fold)))
-                                        .mt(px(-8. * fold))
-                                        .overflow_hidden()
-                                        .opacity(1. - fold)
-                                })
-                                .child(self.render_base_controls(cx)),
-                        )
+                    .when(screenshot_mode_hooks(cx).is_some(), |this| {
+                        this.child(self.render_lower_block(cx))
                     })
-                    .when(self.tile_morph_level > 0., |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .w_full()
-                                .opacity(self.tile_morph_level)
-                                .child(self.render_after_screenshot(cx)),
-                        )
-                    }),
+                    .when(
+                        screenshot_mode_hooks(cx).is_none() && self.tile_morph_level < 1.,
+                        |this| {
+                            // Screenshot mode folds the device block away with the
+                            // second tile row; the column's 8px gap goes with it.
+                            let fold = self.tile_morph_level;
+                            let natural = self.base_controls_height.get();
+                            this.child(
+                                div()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .when(fold > 0., |this| {
+                                        this.h(px(natural * (1. - fold)))
+                                            .mt(px(-8. * fold))
+                                            .overflow_hidden()
+                                            .opacity(1. - fold)
+                                    })
+                                    .child(self.render_base_controls(cx)),
+                            )
+                        },
+                    )
+                    .when(
+                        screenshot_mode_hooks(cx).is_none() && self.tile_morph_level > 0.,
+                        |this| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .w_full()
+                                    .opacity(self.tile_morph_level)
+                                    .child(self.render_after_screenshot(cx)),
+                            )
+                        },
+                    ),
             ),
         }
     }
@@ -8199,8 +8292,10 @@ impl MainWindow {
     }
 
     fn render_targets(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Screenshot mode folds the second row away.
+        // Screenshot mode folds the second row away, unless the screenshot
+        // features fill it: then the row stays and its tiles cross-fade.
         let morph = self.tile_morph_level;
+        let full = screenshot_mode_hooks(cx).is_some();
         div()
             .flex()
             .flex_col()
@@ -8219,7 +8314,8 @@ impl MainWindow {
                 [SourceTile::Display, SourceTile::Window, SourceTile::Area],
                 cx,
             ))
-            .when(morph < 1., |this| {
+            .when(full, |this| this.child(self.render_second_row(morph, cx)))
+            .when(!full && morph < 1., |this| {
                 this.child(
                     div()
                         .mt(px(8. * (1. - morph)))
@@ -8234,6 +8330,261 @@ impl MainWindow {
                         )),
                 )
             })
+    }
+
+    /// The second tile row with the screenshot features registered: Camera,
+    /// Audio and Notes while recording, Scrolling, Text and Timer for
+    /// screenshots, in the same place so switching modes moves nothing.
+    fn render_second_row(&self, morph: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let recording = || {
+            self.render_source_row(
+                [SourceTile::Camera, SourceTile::Audio, SourceTile::Notes],
+                cx,
+            )
+        };
+        let row = div().relative().mt(px(8.)).w_full();
+        if morph <= 0. {
+            return row.child(recording());
+        }
+        let screenshot = div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .items_stretch()
+            .w_full()
+            .children((0..3).map(|slot| self.render_screenshot_tile(slot, cx)));
+        if morph >= 1. {
+            return row.child(screenshot);
+        }
+        row.child(recording().opacity(1. - morph))
+            .child(screenshot.absolute().inset_0().opacity(morph))
+    }
+
+    fn render_screenshot_tile(&self, slot: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let (tile, icon, label) = match slot {
+            0 => (
+                SourceTile::Camera,
+                "icons/tile-scrolling.svg",
+                tr::main::target::scrolling(),
+            ),
+            1 => (
+                SourceTile::Audio,
+                "icons/tile-text.svg",
+                tr::main::target::text(),
+            ),
+            _ => (
+                SourceTile::Notes,
+                "icons/tile-timer.svg",
+                tr::main::target::timer(),
+            ),
+        };
+        let id = ["scrolling-tile", "text-tile", "timer-tile"][slot];
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .map(|this| glass_button(this, theme, false))
+            .child(
+                self.tile_body(id, icon, label, false, false)
+                    .aria_label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_screenshot_tile(slot, cx);
+                    })),
+            )
+            .child(self.render_tile_number(tile, false))
+            .children(
+                self.extra_hotkeys[slot]
+                    .as_ref()
+                    .map(|hotkey| self.shortcut_chip(hotkey, 5.)),
+            )
+            .into_any_element()
+    }
+
+    /// Keys and clicks on the second row run the screenshot feature there
+    /// while screenshot mode shows them.
+    fn screenshot_tile_slot(&self, tile: SourceTile, cx: &gpui::App) -> Option<usize> {
+        screenshot_mode_hooks(cx)?;
+        if self.effective_mode(cx) != Mode::Screenshot {
+            return None;
+        }
+        match tile {
+            SourceTile::Camera => Some(0),
+            SourceTile::Audio => Some(1),
+            SourceTile::Notes => Some(2),
+            _ => None,
+        }
+    }
+
+    fn run_screenshot_tile(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if let Some(hooks) = screenshot_mode_hooks(cx) {
+            let run = hooks.tiles[slot].run;
+            cx.defer(run);
+        }
+    }
+
+    /// The device block, or in screenshot mode the summary line and three
+    /// rows in exactly its shape, cross-fading in place.
+    fn render_lower_block(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let morph = self.tile_morph_level;
+        let block = div().relative().w_full().flex_shrink_0();
+        if morph <= 0. {
+            return block.child(self.render_base_controls(cx));
+        }
+        if morph >= 1. {
+            return block
+                .h(px(self.base_controls_height.get()))
+                .child(self.render_screenshot_block(cx));
+        }
+        block
+            .child(
+                div()
+                    .opacity(1. - morph)
+                    .child(self.render_base_controls(cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(morph)
+                    .child(self.render_screenshot_block(cx)),
+            )
+    }
+
+    fn render_screenshot_block(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let hooks = screenshot_mode_hooks(cx);
+        let bound = self
+            .screenshot_hotkeys
+            .iter()
+            .chain(&self.extra_hotkeys)
+            .filter(|hotkey| hotkey.is_some())
+            .count();
+        let freeze = hooks.and_then(|hooks| hooks.freeze);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(18.))
+                    .px(px(4.))
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .child(div().min_w_0().truncate().text_color(theme.gray_11).child(
+                        tr::main::after_capture::summary(&after_capture_phrase(&self.after_steps)),
+                    ))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.gray_9)
+                            .child("\u{b7}"),
+                    )
+                    .child(
+                        div()
+                            .id("after-capture-change")
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(theme.blue_11)
+                            .hover(|style| style.opacity(0.8))
+                            .child(tr::main::after_capture::change())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                if let Some(hooks) = screenshot_mode_hooks(cx) {
+                                    cx.defer(hooks.open_after_capture_settings);
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div().flex().flex_col().child(
+                    self.render_device_row(
+                        "shot-shortcuts-row",
+                        "icons/hotkeys.svg",
+                        tr::main::after_shot::shortcuts().to_string(),
+                        if bound == 0 {
+                            PillState::Accent(tr::main::after_shot::set_up())
+                        } else {
+                            PillState::Label(tr::main::after_shot::edit())
+                        },
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let action = this.first_unbound_shortcut(cx);
+                        cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                    })),
+                ),
+            )
+            .child(
+                div().flex().flex_col().child(
+                    self.render_device_row(
+                        "shot-freeze-row",
+                        "icons/tile-freeze.svg",
+                        tr::main::after_capture::freeze().to_string(),
+                        if self.freeze_on {
+                            PillState::On
+                        } else {
+                            PillState::Off
+                        },
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(freeze) = freeze {
+                            (freeze.set)(!this.freeze_on);
+                            this.freeze_on = (freeze.get)();
+                            cx.notify();
+                        }
+                    })),
+                ),
+            )
+            .child(
+                div().flex().flex_col().child(
+                    self.render_device_row(
+                        "shot-recent-row",
+                        "icons/tile-recent.svg",
+                        tr::main::after_capture::recent().to_string(),
+                        PillState::Label(tr::main::after_capture::open()),
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        if let Some(hooks) = screenshot_mode_hooks(cx) {
+                            cx.defer(hooks.open_recent);
+                        }
+                    })),
+                ),
+            )
+    }
+
+    /// The first screenshot shortcut without a binding, in tile order
+    /// across all six tiles, else Area.
+    fn first_unbound_shortcut(&self, cx: &gpui::App) -> &'static str {
+        let Some(hooks) = screenshot_mode_hooks(cx) else {
+            return first_unbound_screenshot_action(
+                self.screenshot_hotkeys.each_ref().map(Option::is_some),
+            );
+        };
+        SCREENSHOT_SHORTCUT_ACTIONS
+            .into_iter()
+            .zip(&self.screenshot_hotkeys)
+            .chain(
+                hooks
+                    .tiles
+                    .iter()
+                    .map(|tile| tile.store_key)
+                    .zip(&self.extra_hotkeys),
+            )
+            .find(|(_, hotkey)| hotkey.is_none())
+            .map_or("screenshotArea", |(action, _)| action)
     }
 
     fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
@@ -8276,6 +8627,15 @@ impl MainWindow {
     pub(crate) fn reload_screenshot_prefs(&mut self, cx: &mut Context<Self>) {
         self.post_screenshot = crate::screenshot_card::settings::Settings::load().after;
         self.screenshot_hotkeys = load_screenshot_hotkeys();
+        if let Some(hooks) = screenshot_mode_hooks(cx) {
+            let raw = crate::store::hotkeys_raw();
+            self.extra_hotkeys = hooks.tiles.map(|tile| {
+                raw.get(tile.store_key)
+                    .and_then(crate::store::hotkey_from_value)
+            });
+            self.after_steps = (hooks.after_capture)();
+            self.freeze_on = hooks.freeze.is_some_and(|freeze| (freeze.get)());
+        }
         cx.notify();
     }
 
@@ -8390,12 +8750,16 @@ impl MainWindow {
             return None;
         }
         let hotkey = self.screenshot_hotkeys[index].as_ref()?;
+        Some(self.shortcut_chip(hotkey, if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
+    }
+
+    fn shortcut_chip(&self, hotkey: &crate::store::Hotkey, right: f32) -> gpui::Div {
         let theme = self.theme;
-        Some(
+        {
             div()
                 .absolute()
                 .top(px(4.))
-                .right(px(if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
+                .right(px(right))
                 .h(px(13.))
                 .px(px(3.))
                 .flex()
@@ -8407,8 +8771,8 @@ impl MainWindow {
                 .line_height(px(11.))
                 .text_color(theme.gray_10)
                 .opacity(self.tile_morph_level)
-                .child(crate::settings_pages::hotkey_inline_text(hotkey)),
-        )
+                .child(crate::settings_pages::hotkey_inline_text(hotkey))
+        }
     }
 
     /// Screenshot mode cannot use Camera or Audio: put either aside while it
@@ -8695,6 +9059,10 @@ impl MainWindow {
     }
 
     fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
+        if let Some(slot) = self.screenshot_tile_slot(tile, cx) {
+            self.run_screenshot_tile(slot, cx);
+            return;
+        }
         match tile.target() {
             Some(target) => self.toggle_target(target, cx),
             None => Self::open_notes(cx),
@@ -9959,6 +10327,27 @@ mod after_screenshot_tests {
             "screenshotDisplay"
         );
         assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
+    }
+
+    #[test]
+    fn the_summary_line_reads_as_one_sentence() {
+        assert_eq!(after_capture_phrase(&[]), "keep it in Recent");
+        assert_eq!(after_capture_phrase(&[AfterStep::ShowCard]), "show a card");
+        assert_eq!(
+            after_capture_phrase(&[AfterStep::ShowCard, AfterStep::Copy]),
+            "show a card and copy it"
+        );
+        assert_eq!(
+            after_capture_phrase(&[AfterStep::ShowCard, AfterStep::Copy, AfterStep::Save]),
+            "show a card, copy it and save it"
+        );
+        assert_eq!(
+            tr::main::after_capture::summary(&after_capture_phrase(&[
+                AfterStep::ShowCard,
+                AfterStep::Copy
+            ])),
+            "After a screenshot: show a card and copy it"
+        );
     }
 
     #[test]

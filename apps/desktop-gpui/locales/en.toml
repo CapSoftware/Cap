@@ -1210,8 +1210,10 @@ no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
 notes = { text = "Notes", max_px = 84, size = 12 }
+scrolling = { text = "Scrolling", max_px = 100, size = 12 }
+text = { text = "Text", max_px = 100, size = 12 }
+timer = { text = "Timer", max_px = 100, size = 12 }
 window = { text = "Window", max_px = 82, size = 12 }
-
 [recordings_overlay]
 close = "Close"
 copy = "Copy to clipboard"
@@ -5408,3 +5410,19 @@ title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit Canvas"
+
+[main.after_capture]
+change = "Change"
+copy = "copy it"
+freeze = "Freeze screen"
+keep = "keep it in Recent"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open = "Open"
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+recent = "Recent captures"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
