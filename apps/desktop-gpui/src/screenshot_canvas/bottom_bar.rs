@@ -32,11 +32,50 @@ pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     items
 }
 
+/// What the bottom bar's ⋯ holds: Share (macOS) and Pin, when Cap can pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoreAction {
+    Share,
+    Pin,
+}
+
+pub(crate) fn more_actions(cx: &gpui::App) -> Vec<MoreAction> {
+    let mut actions = Vec::new();
+    if cfg!(target_os = "macos") {
+        actions.push(MoreAction::Share);
+    }
+    if super::output::pin_hook(cx).is_some() {
+        actions.push(MoreAction::Pin);
+    }
+    actions
+}
+
+pub(crate) fn more_menu_items(actions: &[MoreAction]) -> Vec<ui::MenuItem> {
+    actions
+        .iter()
+        .map(|action| {
+            let label = match action {
+                MoreAction::Share => tr::screenshot_canvas::bottom::share(),
+                MoreAction::Pin => tr::screenshot_canvas::bottom::pin(),
+            };
+            ui::MenuItem::new(label, false)
+        })
+        .collect()
+}
+
 pub fn actual_percent(zoom: f32, fit_scale: f32, scale_factor: f32) -> i32 {
     (zoom * fit_scale * scale_factor * 100.).round() as i32
 }
 
 impl ScreenshotEditorWindow {
+    pub(crate) fn commit_more_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.canvas.more_actions.get(index) {
+            Some(MoreAction::Share) => self.share_output(window, cx),
+            Some(MoreAction::Pin) => self.pin_output(window, cx),
+            None => {}
+        }
+    }
+
     pub(crate) fn commit_zoom_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match index {
             0 | 1 => {
@@ -231,68 +270,63 @@ impl ScreenshotEditorWindow {
                 }))),
             ));
         }
-        #[cfg(target_os = "macos")]
-        {
-            let cell = self.canvas.anchor(CanvasAnchor::Share);
-            buttons.push(
-                div()
-                    .id("screenshot-canvas-share-hover")
-                    .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                        if !*hovered && this.canvas.share_tip_hidden {
-                            this.canvas.share_tip_hidden = false;
-                            cx.notify();
-                        }
-                    }))
-                    .child(super::anchored(
-                        cell,
-                        super::pill(&theme, button(
-                            "screenshot-canvas-share",
-                            "icons/share.svg",
-                            tr::screenshot_canvas::bottom::share().into(),
-                        )
+        buttons.push(super::pill(
+            &theme,
+            ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
+                .left_icon("icons/copy.svg")
+                .icon_size(px(14.))
+                .label(tr::screenshot_canvas::bottom::copy())
+                .padding_x(px(10.))
+                .height(px(28.))
+                .disabled(busy)
+                .when(!hide_tips, |button| {
+                    button.tooltip(&theme, format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()))
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.copy_output(window, cx);
+                })),
+        ));
+        let upload_label: gpui::SharedString = match self.export_status {
+            ExportStatus::Idle => tr::screenshot_canvas::bottom::upload().into(),
+            _ => upload_tooltip.clone(),
+        };
+        buttons.push(
+            div()
+                .id("screenshot-canvas-upload-tip")
+                .when(!hide_tips, |tip| {
+                    tip.tooltip(move |_window, cx| ui::Tooltip::new(&theme, upload_tooltip.clone()).view(cx))
+                })
+                .child(
+                    ui::Button::plain(&theme, "screenshot-canvas-upload", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
+                        .label(upload_label)
+                        .height(px(28.))
+                        .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.canvas.share_tip_hidden = true;
-                            this.share_output(window, cx);
-                        }))),
-                    ))
-                    .into_any_element(),
-            );
-        }
-        if super::output::pin_hook(cx).is_some() {
-            buttons.push(super::pill(
-                &theme,
-                button(
-                    "screenshot-canvas-pin",
-                    "icons/pin.svg",
-                    tr::screenshot_canvas::bottom::pin().into(),
+                            this.upload_output(window, cx);
+                        })),
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.pin_output(window, cx);
-                })),
+                .into_any_element(),
+        );
+        if !more_actions(cx).is_empty() {
+            let cell = self.canvas.anchor(CanvasAnchor::More);
+            buttons.push(super::anchored(
+                cell,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-more")
+                    .left_icon("icons/more-horizontal.svg")
+                    .icon_size(px(16.))
+                    .width(px(28.))
+                    .height(px(28.))
+                    .disabled(busy)
+                    .pressed(self.canvas_menu_open(CanvasMenu::More))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.canvas.more_actions = more_actions(cx);
+                        this.toggle_canvas_menu(CanvasMenu::More, CanvasAnchor::More, window, cx);
+                    })),
             ));
         }
-        buttons.push(super::pill(
-            &theme,
-            button(
-                "screenshot-canvas-copy",
-                "icons/copy.svg",
-                format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()).into(),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                this.copy_output(window, cx);
-            })),
-        ));
-        buttons.push(super::pill(
-            &theme,
-            button("screenshot-canvas-upload", "icons/cloud-upload.svg", upload_tooltip.into())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.upload_output(window, cx);
-                })),
-        ));
         buttons
     }
 

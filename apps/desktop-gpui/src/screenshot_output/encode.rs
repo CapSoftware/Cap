@@ -44,6 +44,31 @@ pub fn is_opaque(image: &RgbaImage) -> bool {
     image.pixels().all(|pixel| pixel.0[3] == 255)
 }
 
+/// Whether `png` is an 8-bit RGB PNG (IHDR bit depth 8, colour type 2): the
+/// shape of a capture's own PNG, and what [`encode`] writes for an opaque
+/// image.
+pub fn is_rgb8_png(png: &[u8]) -> bool {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    png.len() >= 33
+        && png.starts_with(SIGNATURE)
+        && &png[12..16] == b"IHDR"
+        && png[24] == 8
+        && png[25] == 2
+}
+
+/// The clipboard's image flavour: RGB when every pixel is opaque (the same
+/// picture in three quarters of the bytes), RGBA otherwise.
+pub fn clipboard_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    let (width, height) = image.dimensions();
+    if is_opaque(image) {
+        let rgb = cap_gpui_kernels::codec::rgba_to_rgb(image.as_raw());
+        cap_gpui_kernels::png::encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+    } else {
+        cap_gpui_kernels::codec::encode_png_rgba(image.as_raw(), width, height)
+    }
+    .map_err(|error| error.to_string())
+}
+
 pub fn encode(
     image: &RgbaImage,
     format: FileFormat,

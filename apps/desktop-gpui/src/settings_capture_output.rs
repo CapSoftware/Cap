@@ -54,8 +54,8 @@ impl CaptureOutputState {
         self.wallpaper_anchor = Some(ScrollAnchor::for_handle(page_scroll.clone()));
     }
 
-    /// A "wallpaper settings" link was followed and the page is ready to
-    /// scroll to the Wallpaper section.
+    /// A wallpaper link was followed and the page is ready to scroll to the
+    /// Wallpaper section.
     pub fn take_wallpaper_scroll(&mut self) -> Option<ScrollAnchor> {
         if std::mem::take(&mut self.scroll_to_wallpaper) {
             self.wallpaper_anchor.clone()
@@ -95,7 +95,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// A setting row whose help text links "wallpaper settings" to the
+    /// A setting row whose help text links the word "wallpaper" to the
     /// Wallpaper section.
     fn wallpaper_link_row(
         &self,
@@ -148,7 +148,7 @@ impl SettingsWindow {
     }
 
     /// General › Capture: hide desktop icons while capturing.
-    pub(crate) fn render_general_capture(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn desktop_icons_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !desktop_icons::SUPPORTED {
             return None;
         }
@@ -163,22 +163,13 @@ impl SettingsWindow {
                 this.write(desktop_icons::WHILE_CAPTURING_KEY, Value::from(hide), cx);
             },
         );
-        let row = self.wallpaper_link_row(
+        Some(self.wallpaper_link_row(
             "hide-desktop-icons-help",
             tr::capture_output::hide_while_capturing(),
             tr::capture_output::hide_while_capturing_description(),
             toggle.into_any_element(),
             cx,
-        );
-        Some(
-            self.section(
-                tr::capture_output::capture_title(),
-                None,
-                None,
-                vec![self.rows(vec![row]).into_any_element()],
-            )
-            .into_any_element(),
-        )
+        ))
     }
 
     fn wallpaper_kind_label(kind: Kind) -> &'static str {
@@ -279,20 +270,12 @@ impl SettingsWindow {
         } else {
             None
         };
-        let background_row = match description {
-            Some(text) => self.wallpaper_link_row(
-                "window-shot-background-help",
-                tr::capture_output::background(),
-                text,
-                background.into_any_element(),
-                cx,
-            ),
-            None => self.setting_row(
-                tr::capture_output::background(),
-                None,
-                background.into_any_element(),
-            ),
-        };
+        let background_row = self.setting_row(
+            tr::capture_output::background(),
+            description,
+            background.into_any_element(),
+        );
+        let desktop_icons = self.desktop_icons_row(cx);
         self.section(
             tr::capture_output::window_title(),
             None,
@@ -313,7 +296,10 @@ impl SettingsWindow {
                 ])
                 .into_any_element(),
                 div().flex().justify_end().child(reset).into_any_element(),
-            ],
+            ]
+            .into_iter()
+            .chain(desktop_icons.map(|row| self.rows(vec![row]).into_any_element()))
+            .collect(),
         )
     }
 
@@ -559,13 +545,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wallpaper_link_is_found_in_every_help_text() {
+    fn link_range_finds_the_link_word_only_when_present() {
+        assert_eq!(
+            link_range("Uses the wallpaper below to cover them.", "wallpaper"),
+            Some(9..18)
+        );
+        assert_eq!(
+            link_range("Hold ⇧ for a transparent background.", "wallpaper"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_hide_icons_help_links_its_wallpaper_word_in_every_language() {
         const CHILD: &str = "CAP_GPUI_TEST_WALLPAPER_LINK";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "settings_capture_output::tests::the_wallpaper_link_is_found_in_every_help_text",
+                    "settings_capture_output::tests::the_hide_icons_help_links_its_wallpaper_word_in_every_language",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -585,18 +583,12 @@ mod tests {
                 continue;
             }
             crate::i18n::init(Some(locale.code()));
-            let link = tr::capture_output::wallpaper_link();
-            for text in [
-                tr::capture_output::window_description_mac(),
-                tr::capture_output::window_description(),
-                tr::capture_output::hide_while_capturing_description(),
-            ] {
-                assert!(
-                    link_range(text, link).is_some(),
-                    "{}: {text}",
-                    locale.code()
-                );
-            }
+            let text = tr::capture_output::hide_while_capturing_description();
+            assert!(
+                link_range(text, tr::capture_output::wallpaper_link()).is_some(),
+                "{}: {text}",
+                locale.code()
+            );
         }
         crate::i18n::init(Some(crate::i18n::Locale::En.code()));
     }

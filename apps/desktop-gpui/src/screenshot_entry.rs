@@ -143,21 +143,40 @@ pub const SETTINGS_AFTER_RECORDING: [SettingsGroup; 5] = [
 /// KEY-005: the editor's tool keys follow this group on the Shortcuts tab.
 pub const TOOL_KEYS_AFTER: &str = "shortcuts-annotate";
 
-pub const MENU_CAPTURE: [ShotAction; 8] = [
-    ShotAction::AllInOne,
+/// The menu bar menu's Screenshot section, under Quick Capture.
+pub const MENU_SCREENSHOT: [ShotAction; 5] = [
     ShotAction::Area,
-    ShotAction::PreviousArea,
-    ShotAction::Fullscreen,
     ShotAction::Window,
+    ShotAction::Fullscreen,
     ShotAction::Scrolling,
-    ShotAction::SelfTimer,
     ShotAction::Text,
 ];
 
-pub const MENU_TOOLS: [&[ShotAction]; 3] = [
+/// The Screenshot section's More submenu, in groups.
+pub const MENU_MORE: [&[ShotAction]; 2] = [
+    &[
+        ShotAction::SelfTimer,
+        ShotAction::PreviousArea,
+        ShotAction::PinImage,
+        ShotAction::OpenFile,
+    ],
     &[ShotAction::ToggleDesktopIcons],
-    &[ShotAction::OpenFile, ShotAction::PinImage],
-    &[ShotAction::CaptureHistory],
+];
+
+/// Every screenshot row the menu bar menu has.
+pub const MENU_ALL: [ShotAction; 12] = [
+    ShotAction::AllInOne,
+    ShotAction::Area,
+    ShotAction::Window,
+    ShotAction::Fullscreen,
+    ShotAction::Scrolling,
+    ShotAction::Text,
+    ShotAction::SelfTimer,
+    ShotAction::PreviousArea,
+    ShotAction::PinImage,
+    ShotAction::OpenFile,
+    ShotAction::ToggleDesktopIcons,
+    ShotAction::CaptureHistory,
 ];
 
 /// What a "Capture Area & …" shortcut does with its one capture, whatever
@@ -668,40 +687,36 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_lists_captures_in_reference_order() {
-        let titles: Vec<_> = MENU_CAPTURE
+    fn menu_titles_use_caps_own_words() {
+        let titles: Vec<_> = MENU_ALL
             .iter()
             .map(|action| action.menu_title(false))
             .collect();
         assert_eq!(
             titles,
             [
-                "All-In-One",
-                "Capture Area",
-                "Capture Previous Area",
-                "Capture Fullscreen",
-                "Capture Window",
-                "Scrolling Capture",
-                "Self-Timer",
-                "Capture Text (OCR)",
-            ]
-        );
-        let tools: Vec<Vec<_>> = MENU_TOOLS
-            .iter()
-            .map(|group| group.iter().map(|action| action.menu_title(false)).collect())
-            .collect();
-        assert_eq!(
-            tools,
-            [
-                vec!["Hide Desktop Icons"],
-                vec!["Open...", "Pin to the Screen..."],
-                vec!["Capture History..."],
+                "Quick Capture",
+                "Screenshot Area",
+                "Screenshot Window",
+                "Screenshot Display",
+                "Scrolling Screenshot",
+                "Copy Text from Screen",
+                "Screenshot with Timer",
+                "Same Area Again",
+                "Pin an Image\u{2026}",
+                "Edit an Image\u{2026}",
+                "Hide Desktop Icons",
+                "Recent Captures\u{2026}",
             ]
         );
         assert_eq!(
             ShotAction::ToggleDesktopIcons.menu_title(true),
             "Show Desktop Icons"
         );
+        let more: Vec<_> = MENU_MORE.iter().flat_map(|group| group.iter()).collect();
+        for action in MENU_SCREENSHOT.iter().chain(more) {
+            assert!(MENU_ALL.contains(action), "{action:?}");
+        }
     }
 
     #[test]
@@ -763,8 +778,8 @@ mod tests {
         }
     }
 
-    /// Settings › Shortcuts names the overlay slots in sentence case; the
-    /// menus keep their Title Case names.
+    /// Settings › Shortcuts names the card slots in sentence case; the menus
+    /// use the card's own menu names.
     #[test]
     fn overlay_slots_are_sentence_case_in_settings_and_title_case_in_menus() {
         let actions = [
@@ -774,11 +789,11 @@ mod tests {
         ];
         assert_eq!(
             actions.map(ShotAction::settings_label),
-            ["Hide/show overlays", "Save all overlays", "Close all overlays"]
+            ["Show or hide cards", "Save all cards", "Close all cards"]
         );
         assert_eq!(
             actions.map(|action| action.menu_title(false)),
-            ["Hide/Show Overlays", "Save All Overlays", "Close All Overlays"]
+            ["Show or hide cards", "Save All Cards", "Close All Cards"]
         );
     }
 

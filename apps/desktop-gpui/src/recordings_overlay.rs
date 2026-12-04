@@ -280,7 +280,79 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
 /// A screenshot brought back from capture history.
 pub fn show_screenshot(png: PathBuf, cx: &mut App) {
     let model = model(cx);
-    model.update(cx, |overlay, cx| overlay.add(png, MediaKind::Screenshot, cx));
+    model.update(cx, |overlay, cx| {
+        overlay.add(png, MediaKind::Screenshot, cx)
+    });
+}
+
+/// Recent Captures' L for a screenshot: shows its card and gets its link,
+/// with the card's progress, sign-in and upgrade handling.
+pub fn share_screenshot_from(png: PathBuf, cx: &mut App) {
+    show_and_share(png, MediaKind::Screenshot, cx);
+}
+
+/// Recent Captures' L for a Studio recording, as [`share_screenshot_from`].
+pub fn share_recording_from(project_dir: PathBuf, cx: &mut App) {
+    show_and_share(project_dir, MediaKind::Recording, cx);
+}
+
+fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(path.clone(), kind, cx);
+        let Some(id) = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.id)
+        else {
+            return;
+        };
+        // A recording's length decides the plan check. The card is marked
+        // busy (so the card limit keeps it) while the length is read in the
+        // background, then the share takes over.
+        if kind == MediaKind::Recording
+            && overlay
+                .entry(id)
+                .is_some_and(|entry| entry.details.is_none())
+        {
+            let first = Stage::Rendering {
+                rendered: 0,
+                total: 0,
+            };
+            if !overlay.begin(id, ActionKind::Share, first, cx) {
+                return;
+            }
+            let project = path.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { recording_duration_secs(&project) });
+            cx.spawn(async move |this, cx| {
+                let duration_secs = task.await;
+                this.update(cx, |overlay, cx| {
+                    let Some(entry) = overlay.entry_mut(id) else {
+                        return;
+                    };
+                    if entry.details.is_none() {
+                        entry.details = Some(Details {
+                            duration_secs,
+                            size_bytes: 0,
+                        });
+                    }
+                    // Unless it was cancelled meanwhile, hand over to the
+                    // share, which takes the busy state again.
+                    if matches!(entry.state, ActionState::Busy(ActionKind::Share, _)) {
+                        entry.state = ActionState::Idle;
+                        overlay.share(id, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        overlay.share(id, cx);
+    });
 }
 
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
@@ -1028,7 +1100,7 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, cx).await,
+                MediaKind::Screenshot => share_screenshot(path, bundle, None, None, cx).await,
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {
@@ -1310,13 +1382,15 @@ async fn share_recording(
     }
 }
 
-/// The screenshot as captured, the Tauri overlay's `upload_screenshot` of the
-/// file itself. The link is saved on the bundle without a content hash, so a
-/// later share from the screenshot editor re-uploads its render under the
-/// same record and link.
+/// The screenshot file itself, the Tauri overlay's `upload_screenshot`. With
+/// `video_id` it goes into that saved record, whose link stays the same.
+/// `content_hash` (the edit's fingerprint, if any) is saved with the link, so
+/// a later share knows whether the link shows the current edit.
 pub(crate) async fn share_screenshot(
     png: PathBuf,
     bundle: PathBuf,
+    video_id: Option<String>,
+    content_hash: Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
     let bytes = cx
@@ -1325,7 +1399,7 @@ pub(crate) async fn share_screenshot(
         .await
         .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
-        crate::upload::upload_rendered_screenshot(bytes, "image/png", None, None).await
+        crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None).await
     });
     let item = match upload.await {
         Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => item,
@@ -1343,7 +1417,7 @@ pub(crate) async fn share_screenshot(
             meta.sharing = Some(SharingMeta {
                 id: item.id,
                 link: item.link.clone(),
-                content_hash: None,
+                content_hash,
             });
             if let Err(error) = meta.save_for_project() {
                 tracing::warn!(?error, "saving the screenshot share link failed");
@@ -1355,7 +1429,14 @@ pub(crate) async fn share_screenshot(
 }
 
 fn load_details(project: &Path) -> Details {
-    let duration_secs = RecordingMeta::load_for_project(project)
+    Details {
+        duration_secs: recording_duration_secs(project),
+        size_bytes: directory_size(project),
+    }
+}
+
+fn recording_duration_secs(project: &Path) -> Option<f64> {
+    RecordingMeta::load_for_project(project)
         .ok()
         .and_then(|meta| {
             let displays: Vec<PathBuf> = match meta.studio_meta()? {
@@ -1377,11 +1458,7 @@ fn load_details(project: &Path) -> Details {
                 }
             }
             (total > 0.).then_some(total)
-        });
-    Details {
-        duration_secs,
-        size_bytes: directory_size(project),
-    }
+        })
 }
 
 fn directory_size(path: &Path) -> u64 {

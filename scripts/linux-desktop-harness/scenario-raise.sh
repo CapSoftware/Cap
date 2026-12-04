@@ -38,6 +38,7 @@ if [[ ${RAISE_WINDOW:-onboarding} == main ]]; then
     "hasCompletedStartup": true,
     "hasCompletedOnboarding": true,
     "didAskAboutUrlSchemeApi": true,
+    "allowUrlSchemeApi": true,
     "enableNotifications": false,
     "enableTelemetry": false,
     "recordingCountdown": 0
