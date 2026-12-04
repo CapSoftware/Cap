@@ -2051,17 +2051,23 @@ impl PinView {
             f32::from(pin.size.width),
             f32::from(pin.size.height),
         );
-        let area = window
-            .display(cx)
-            .map(|display| {
-                let area = display.visible_bounds();
-                (
-                    f32::from(area.origin.x),
-                    f32::from(area.origin.y),
-                    f32::from(area.size.width),
-                    f32::from(area.size.height),
-                )
-            })
+        let rect = |bounds: Bounds<Pixels>| {
+            (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        };
+        // The display the pin is on now: gpui's `window.display` stays the
+        // one it opened on after a drag to another display.
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| (rect(display.bounds()), rect(display.visible_bounds())))
+            .collect();
+        let area = bar::display_area(pin, &displays)
+            .or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())))
             .unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
         let (x, y) = bar::bar_origin(pin, self.bar_width, area);
         (x, y, self.bar_width, bar::BAR_HEIGHT)

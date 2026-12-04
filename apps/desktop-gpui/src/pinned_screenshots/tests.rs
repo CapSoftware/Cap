@@ -546,6 +546,29 @@ fn the_bar_sits_centred_above_the_pin_or_below_it_at_the_top() {
 }
 
 #[test]
+fn the_bar_follows_its_pin_onto_another_display() {
+    let main = ((0., 0., 1920., 1080.), (0., 25., 1920., 1055.));
+    let right = ((1920., 0., 1920., 1080.), (1920., 0., 1920., 1080.));
+    let above = ((120., -1080., 1920., 1080.), (120., -1080., 1920., 1080.));
+    let displays = [main, right, above];
+    // Centre on the right display: its area.
+    assert_eq!(bar::display_area((2400., 300., 600., 300.), &displays), Some(right.1));
+    // Centre on the display above (negative origin).
+    assert_eq!(bar::display_area((400., -900., 600., 300.), &displays), Some(above.1));
+    // Still on main.
+    assert_eq!(bar::display_area((660., 405., 600., 300.), &displays), Some(main.1));
+    // Centre off every display: the one it overlaps most (380 x 80 on the
+    // right one against 220 x 80 on main).
+    assert_eq!(bar::display_area((1700., 1000., 600., 300.), &displays), Some(right.1));
+    // Nowhere near a display.
+    assert_eq!(bar::display_area((9000., 9000., 10., 10.), &displays), None);
+    // The bar then sits on that display.
+    let area = bar::display_area((2400., 300., 600., 300.), &displays).unwrap();
+    let (x, _) = bar::bar_origin((2400., 300., 600., 300.), 380., area);
+    assert!(x >= 1920.);
+}
+
+#[test]
 fn the_bar_slider_spans_the_pin_opacity_range() {
     assert!(close(bar::opacity_fraction(1.), 1.));
     assert!(close(bar::opacity_fraction(MIN_OPACITY), 0.));

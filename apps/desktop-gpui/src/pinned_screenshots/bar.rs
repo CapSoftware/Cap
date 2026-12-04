@@ -49,6 +49,36 @@ pub fn bar_origin(pin: (f32, f32, f32, f32), width: f32, area: (f32, f32, f32, f
     (x, y.clamp(area_y, (area_y + area_height - BAR_HEIGHT).max(area_y)))
 }
 
+/// The usable area of the display a pin at `pin` is on now, from each
+/// display's (bounds, usable area): the one holding the pin's centre, else
+/// the one it overlaps most. A pin dragged onto another display takes its
+/// bar with it.
+pub fn display_area(
+    pin: (f32, f32, f32, f32),
+    displays: &[((f32, f32, f32, f32), (f32, f32, f32, f32))],
+) -> Option<(f32, f32, f32, f32)> {
+    let (pin_x, pin_y, pin_width, pin_height) = pin;
+    let centre = (pin_x + pin_width / 2., pin_y + pin_height / 2.);
+    let holds = |(x, y, width, height): (f32, f32, f32, f32)| {
+        centre.0 >= x && centre.0 < x + width && centre.1 >= y && centre.1 < y + height
+    };
+    let overlap = |(x, y, width, height): (f32, f32, f32, f32)| {
+        let across = (pin_x + pin_width).min(x + width) - pin_x.max(x);
+        let down = (pin_y + pin_height).min(y + height) - pin_y.max(y);
+        across.max(0.) * down.max(0.)
+    };
+    displays
+        .iter()
+        .find(|(bounds, _)| holds(*bounds))
+        .or_else(|| {
+            displays
+                .iter()
+                .filter(|(bounds, _)| overlap(*bounds) > 0.)
+                .max_by(|a, b| overlap(a.0).total_cmp(&overlap(b.0)))
+        })
+        .map(|(_, area)| *area)
+}
+
 /// The slider covers the pin's whole opacity range, from the '2' preset up.
 pub fn opacity_fraction(opacity: f32) -> f32 {
     ((opacity - MIN_OPACITY) / (1. - MIN_OPACITY)).clamp(0., 1.)
