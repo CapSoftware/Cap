@@ -4667,7 +4667,7 @@ shortcuts = "键盘快捷键"
 
 [screenshot_output.output]
 background = "背景"
-background_description = "为每张截图添加背景预设。可在图片编辑器中创建预设。截图时按住 ⇧ 可跳过。"
+background_description = "为每张截图添加背景。截图时按住 ⇧ 可跳过。"
 border = "添加 1 px 边框"
 format = "格式"
 more_options = "更多选项"
