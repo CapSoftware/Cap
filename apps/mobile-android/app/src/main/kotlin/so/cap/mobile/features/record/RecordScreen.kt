@@ -611,8 +611,12 @@ private fun Controls(
         },
         onCamera = {},
         onLibrary = {
-            if (captureMode == CaptureMode.STUDIO) lastProject?.let(onOpenStudio)
-            else latest?.capId?.let(onOpenCap)
+            if (captureMode == CaptureMode.STUDIO) {
+                onCancelCountdown()
+                lastProject?.let(onOpenStudio)
+            } else {
+                latest?.capId?.let(onOpenCap)
+            }
         },
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
