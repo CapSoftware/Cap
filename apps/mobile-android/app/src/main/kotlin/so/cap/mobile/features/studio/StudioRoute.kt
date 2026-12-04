@@ -1,5 +1,7 @@
 package so.cap.mobile.features.studio
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -9,30 +11,20 @@ import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
@@ -41,6 +33,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -50,6 +43,8 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.app.UploadJob
+import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
@@ -90,7 +85,6 @@ fun StudioRoute(
 }
 
 @OptIn(UnstableApi::class)
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StudioSession(
     initial: StudioProject,
@@ -134,49 +128,57 @@ private fun StudioSession(
             preview.release()
         }
     }
-    var exportOpen by remember { mutableStateOf(false) }
-    var quality by remember { mutableStateOf(ExportQuality.FULL_HD) }
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var running by remember { mutableStateOf<StudioExport?>(null) }
-    val export: (ExportAction) -> Unit = { action ->
-        model.pause()
-        progress = 0f
-        val out = projects.export(model.project)
-        running =
+    val exports = remember { StudioExportModel(model) }
+    DisposableEffect(exports) {
+        onDispose { exports.cancel() }
+    }
+    val beginExport = {
+        exports.start {
+            val out = projects.export(model.project)
             startStudioExport(
                 context,
                 model.project,
                 projects.screen(initial.id),
                 camera,
-                quality,
+                exports.quality,
                 out,
                 scope,
-                onProgress = { progress = it },
+                onProgress = exports::progressed,
                 onFinished = { result ->
-                    running = null
-                    progress = null
                     when (result) {
-                        is StudioExportResult.Failed ->
+                        is StudioExportResult.Failed -> {
+                            exports.failed()
                             toasts.show(
                                 resources.getString(result.message),
                                 R.drawable.ic_warning,
                                 Toast.Style.Error,
                             )
-                        is StudioExportResult.Done -> {
-                            exportOpen = false
-                            deliver(context, action, result.file, uploads, toasts, scope)
                         }
+                        is StudioExportResult.Done -> exports.finished(result.file)
                     }
                 },
             )
+        }
+    }
+    val deliverExport: (ExportAction) -> Unit = { action ->
+        exports.file?.let { deliver(context, action, it, uploads, toasts, scope) }
     }
     StudioEditorScreen(
         model = model,
         filmstrip = preview.filmstrip,
         onClose = onClose,
-        onExport = {
-            model.pause()
-            exportOpen = true
+        onExport = exports::open,
+        export = exports,
+        exportContent = { modifier ->
+            StudioExportContent(
+                exports = exports,
+                duration = formatDuration(model.timeline.outputDuration),
+                onExport = beginExport,
+                onUpload = { deliverExport(ExportAction.UPLOAD) },
+                onShare = { deliverExport(ExportAction.SHARE) },
+                onSave = { deliverExport(ExportAction.SAVE) },
+                modifier = modifier,
+            )
         },
         camera =
             preview.cameraPlayer
@@ -203,40 +205,6 @@ private fun StudioSession(
             }
         },
     )
-    if (exportOpen) {
-        ModalBottomSheet(
-            onDismissRequest = {
-                running?.cancel()
-                running = null
-                progress = null
-                exportOpen = false
-            },
-            sheetState =
-                rememberBottomSheetState(
-                    SheetValue.Hidden,
-                    setOf(SheetValue.Hidden, SheetValue.Expanded),
-                ),
-            containerColor = Color(0xFF1C1C1E),
-        ) {
-            StudioExportContent(
-                quality = quality,
-                progress = progress,
-                duration = formatDuration(model.timeline.outputDuration),
-                onQuality = { quality = it },
-                onUpload = { export(ExportAction.UPLOAD) },
-                onShare = { export(ExportAction.SHARE) },
-                onSave = { export(ExportAction.SAVE) },
-                onCancel = {
-                    running?.cancel()
-                    running = null
-                    progress = null
-                },
-                modifier =
-                    Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(bottom = 16.dp),
-            )
-        }
-    }
 }
 
 private fun deliver(
@@ -249,7 +217,9 @@ private fun deliver(
 ) {
     when (action) {
         ExportAction.UPLOAD -> {
+            val existing = uploads.jobs.toSet()
             uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null)
+            copyUploadLinkWhenReady(context, uploads, existing, toasts, scope)
             toasts.show(context.getString(R.string.export_uploading), R.drawable.ic_arrow_upward)
         }
         ExportAction.SHARE -> {
@@ -276,6 +246,28 @@ private fun deliver(
                         Toast.Style.Error,
                     )
             }
+    }
+}
+
+private fun copyUploadLinkWhenReady(
+    context: Context,
+    uploads: UploadCenter,
+    existing: Set<UploadJob>,
+    toasts: ToastCenter,
+    scope: CoroutineScope,
+) {
+    val job = uploads.jobs.firstOrNull { it !in existing } ?: return
+    scope.launch {
+        val created = snapshotFlow {
+            job.shareUrl to job.phase
+        }
+            .first { (url, phase) -> url != null || phase is UploadPhase.Failed }
+        val url = created.first ?: return@launch
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@launch
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText(context.getString(R.string.cap_link_clip_label), url)
+        )
+        toasts.show(context.getString(R.string.cap_link_copied), R.drawable.ic_link)
     }
 }
 
