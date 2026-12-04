@@ -121,6 +121,7 @@ class StudioEditorModel(
         get() = selectedClip?.let { timeline.deleting(it) } != null
 
     fun choose(tool: Tool) {
+        if (isPlaying) pause()
         this.tool = tool
         if (tool != Tool.ZOOM) selectedZoom = null
     }
