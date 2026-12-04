@@ -224,6 +224,7 @@ pub(crate) enum MenuKind {
     AutomationExportCompression(usize, usize),
     AutomationPreset(usize, usize),
     Meetings(crate::meetings_ui::settings::MeetingsMenu),
+    TextRecognitionLanguage,
 }
 
 struct OpenMenu {
@@ -1806,6 +1807,7 @@ impl SettingsWindow {
                 .map(|window| ui::MenuItem::new(window_option_label(&window), false))
                 .collect(),
             MenuKind::Meetings(menu) => self.meetings_menu_items(menu),
+            MenuKind::TextRecognitionLanguage => self.text_recognition_language_items(),
             kind => self.pages_menu_items(kind),
         }
     }
@@ -1871,6 +1873,7 @@ impl SettingsWindow {
                 self.write_excluded(next, cx);
             }
             MenuKind::Meetings(menu) => self.meetings_choose(menu, index, window, cx),
+            MenuKind::TextRecognitionLanguage => self.choose_text_recognition_language(index),
             kind => self.pages_choose(kind, index, window, cx),
         }
         cx.notify();
@@ -3502,6 +3505,9 @@ impl SettingsWindow {
         sections.extend([
             self.render_app_section(cx).into_any_element(),
             self.render_recording(cx).into_any_element(),
+        ]);
+        sections.extend(self.render_text_recognition(cx));
+        sections.extend([
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),

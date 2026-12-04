@@ -124,6 +124,7 @@ mod style_presets;
 mod target_overlay;
 mod target_thumbnails;
 mod teleprompter_window;
+mod text_capture;
 mod theme;
 mod transcript;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -319,6 +320,13 @@ fn main() {
     // A copy of Cap started to self-test a hardware H264 encoder runs only
     // that test and exits, before logging, crash capture or single-instance.
     cap_enc_ffmpeg::isolated_self_test::run_child_or_register_host();
+
+    // A copy of Cap started to read one image's text does only that and exits,
+    // so Vision's model never stays in the app's own process.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = text_capture::run_recognition_child() {
+        std::process::exit(code);
+    }
 
     #[cfg(target_os = "linux")]
     if let Some(threads) = cap_utils::linux_runtime::llvmpipe_thread_count() {
@@ -610,6 +618,10 @@ fn main() {
         }
         // `CAP_GPUI_AUTO_TRAY` / `CAP_GPUI_TRAY_DUMP`: the tray's harness path.
         tray::drive_from_env(cx);
+        #[cfg(target_os = "macos")]
+        text_capture::warm_up_after_launch(cx);
+        #[cfg(debug_assertions)]
+        text_capture::demo::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against
         // that window after a delay -- exercises the exact deferred close path
         // without synthetic keypresses (which race whatever the user has

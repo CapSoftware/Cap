@@ -4664,3 +4664,45 @@ editor = "एडिटर में खोलें"
 heading = "स्क्रीनशॉट के बाद"
 set_up = "सेट करें"
 shortcuts = "कीबोर्ड शॉर्टकट"
+
+[text_capture]
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
+overlay_pill = "टेक्स्ट"
+
+[text_capture.link]
+copy = "कॉपी करें"
+open = "खोलें"
+title = "एक लिंक मिला"
+
+[text_capture.settings]
+ask_before_opening_links = "लिंक खोलने से पहले पूछें"
+ask_before_opening_links_description = "QR कोड में मिले लिंक के लिए खोलें और कॉपी करें दिखते हैं। बंद होने पर लिंक तुरंत कॉपी हो जाता है।"
+automatic_language = "भाषा पहचानें"
+description = "टेक्स्ट कैप्चर करें किसी चुने हुए हिस्से को कैसे पढ़ता है। पहचान इसी डिवाइस पर होती है।"
+detect_links = "लिंक पहचानें"
+detect_links_description = "जब टेक्स्ट सिर्फ़ एक लिंक हो, तो उसे लिंक के रूप में कॉपी करें।"
+keep_line_breaks = "लाइन ब्रेक रखें"
+keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
+language = "भाषा"
+title = "स्क्रीन से टेक्स्ट"
+
+[text_capture.shortcuts]
+capture_text = "स्क्रीन से टेक्स्ट कॉपी करें"
+capture_text_effect = "किसी क्षेत्र का टेक्स्ट कॉपी करें"
+capture_text_sentence = "किसी क्षेत्र का टेक्स्ट कॉपी करें।"
+with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
+with_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें"
+with_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट उसके लाइन ब्रेक के साथ कॉपी करें।"
+without_line_breaks = "टेक्स्ट को अनुच्छेदों में कॉपी करें"
+without_line_breaks_effect = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें"
+without_line_breaks_sentence = "किसी क्षेत्र का टेक्स्ट जुड़े हुए पैराग्राफ़ के रूप में कॉपी करें।"
+
+[text_capture.toast]
+copied_link = "लिंक कॉपी किया गया"
+copied_words = { one = "{count} शब्द कॉपी किया गया", other = "{count} शब्द कॉपी किए गए" }
+failed = "वहाँ कोई टेक्स्ट नहीं मिला"
+initializing = "टेक्स्ट पहचान तैयार हो रही है। यह इंस्टॉल या macOS अपडेट के बाद होता है।"
+keep_lines = "लाइनें रखें"
+paragraphs = "अनुच्छेद"
+undo = "पूर्ववत करें"
+unreadable = "वह हिस्सा पढ़ा नहीं जा सका"

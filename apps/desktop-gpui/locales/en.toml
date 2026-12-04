@@ -4666,3 +4666,45 @@ editor = "Open in editor"
 heading = "After a screenshot"
 set_up = "Set up"
 shortcuts = "Keyboard shortcuts"
+
+[text_capture]
+capture_text = "Copy Text from Screen"
+overlay_pill = "Text"
+
+[text_capture.link]
+copy = "Copy"
+open = "Open"
+title = "Found a link"
+
+[text_capture.settings]
+ask_before_opening_links = "Ask before opening links"
+ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
+automatic_language = "Detect language"
+description = "How Capture Text reads a selection. Recognition runs on this device."
+detect_links = "Detect links"
+detect_links_description = "When the text is a single link, copy it as a link."
+keep_line_breaks = "Keep line breaks"
+keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
+language = "Language"
+title = "Text from screen"
+
+[text_capture.shortcuts]
+capture_text = "Copy text from screen"
+capture_text_effect = "copy the text in an area"
+capture_text_sentence = "Copy the text in an area."
+with_line_breaks = "Copy text, keep lines"
+with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
+with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
+without_line_breaks = "Copy text as paragraphs"
+without_line_breaks_effect = "copy the text in an area as joined paragraphs"
+without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
+
+[text_capture.toast]
+copied_link = "Copied a link"
+copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
+failed = "No text found there"
+initializing = "Getting text recognition ready. This happens after an install or macOS update."
+keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
+unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
