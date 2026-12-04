@@ -8,6 +8,7 @@
     <string name="studio_tool_camera">Camera</string>
     <string name="studio_tool_zoom">Zoom</string>
     <string name="studio_tool_frame">Frame</string>
+    <string name="studio_tool_reframe">Reframe</string>
     <string name="studio_split_at">Split at %1$s</string>
     <string name="studio_delete_clip">Delete clip</string>
     <string name="studio_time_total">of %1$s</string>
@@ -93,6 +94,9 @@
     <string name="reframe_square">1:1</string>
     <string name="reframe_wide">16:9</string>
     <string name="reframe_all">All three</string>
+    <string name="reframe_explanation">Cap keeps your taps and the camera inside the frame.</string>
+    <string name="reframe_export_all">Export all three</string>
+    <string name="reframe_export_all_detail">One render, three files.</string>
     <string name="export_percent">%1$d%%</string>
     <string name="export_cancel">Cancel</string>
     <string name="studio_recording_kept">Couldn\'t finish saving, %1$d s kept</string>

@@ -66,6 +66,7 @@ import so.cap.kit.CameraConfiguration
 import so.cap.kit.CameraShape
 import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceStyle
+import so.cap.kit.SocialAspect
 import so.cap.kit.Studio
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
@@ -656,6 +657,69 @@ fun FramePanel(
                 text = stringResource(R.string.device_status_bar_unknown),
                 color = CapTheme.colors.textSecondary,
                 style = CapType.metadata,
+            )
+        }
+    }
+}
+
+
+@Composable
+fun ReframePanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .heightIn(min = 64.dp),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SocialAspect.entries.forEach { aspect ->
+                val selected = model.reframe == aspect
+                val label = aspect.label
+                Text(
+                    label,
+                    color =
+                        if (selected) CapTheme.colors.editorText else CapTheme.colors.mutedControl,
+                    style = CapType.bigOption.monospacedDigit(),
+                    maxLines = 1,
+                    modifier =
+                        Modifier.selectable(
+                                selected = selected,
+                                onClick = {
+                                    model.showReframe(aspect)
+                                    model.exportAll(false)
+                                },
+                                role = Role.RadioButton,
+                            )
+                            .testTag("studio-reframe-" + aspect.name.lowercase(Locale.ROOT)),
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.reframe_explanation),
+            color = CapTheme.colors.textSecondary,
+            style = CapType.metadata,
+        )
+        PanelSwitchRow(
+            title = stringResource(R.string.reframe_export_all),
+            subtitle = stringResource(R.string.reframe_export_all_detail),
+            checked = model.exportAll,
+            onChange = model::exportAll,
+            bottomBorder = true,
+            modifier = Modifier.testTag("studio-reframe-all-row"),
+        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PanelTextButton(
+                text = stringResource(R.string.reframe_original),
+                onClick = {
+                    model.showReframe(null)
+                    model.exportAll(false)
+                },
+                enabled = model.reframe != null || model.exportAll,
+                tag = "studio-reframe-original",
             )
         }
     }

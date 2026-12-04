@@ -95,17 +95,6 @@ fun StudioEditorScreen(
                     label = "studio preview panel scale",
                 )
             StudioTopBar(model, onClose, onExport, Modifier.align(Alignment.TopCenter))
-            AspectChips(
-                options = ExportFormat.SINGLE,
-                selected = ExportFormat.of(model.reframe),
-                tag = "studio-aspect",
-                onSelect = { model.showReframe(it.aspects.single()) },
-                modifier =
-                    Modifier.align(Alignment.TopStart)
-                        .padding(top = 56.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-            )
             PreviewFrame(
                 model = model,
                 scale = previewScale,
@@ -398,7 +387,6 @@ private fun StudioPanel(
                     modifier = Modifier.fillMaxWidth(),
                     aspectRatio = project.aspectRatio.takeIf { model.reframe == null },
                     onAspectRatio = { model.changeShown(project.copy(aspectRatio = it)) },
-                    statusBarKnown = project.recording.insets.isNotEmpty(),
                 )
             StudioEditorModel.Tool.CAMERA ->
                 CameraPanel(
@@ -415,12 +403,13 @@ private fun StudioPanel(
                     device = project.background.device,
                     statusBarKnown = model.insets != null,
                     onChange = {
-                        model.change(
+                        model.changeShown(
                             project.copy(background = project.background.copy(device = it))
                         )
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            StudioEditorModel.Tool.REFRAME -> ReframePanel(model, Modifier.fillMaxWidth())
         }
     }
 }
@@ -432,4 +421,5 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
         StudioEditorModel.Tool.CAMERA -> stringResource(R.string.studio_tool_camera)
         StudioEditorModel.Tool.ZOOM -> stringResource(R.string.studio_tool_zoom)
         StudioEditorModel.Tool.FRAME -> stringResource(R.string.studio_tool_frame)
+        StudioEditorModel.Tool.REFRAME -> stringResource(R.string.studio_tool_reframe)
     }

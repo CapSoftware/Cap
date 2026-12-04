@@ -36,6 +36,7 @@ class StudioEditorModel(
         CAMERA,
         ZOOM,
         FRAME,
+        REFRAME,
     }
 
     sealed interface ZoomAnalysis {
@@ -66,6 +67,9 @@ class StudioEditorModel(
         private set
 
     var reframe: SocialAspect? by mutableStateOf(null)
+        private set
+
+    var exportAll by mutableStateOf(false)
         private set
 
     val shown: StudioProject
@@ -150,6 +154,10 @@ class StudioEditorModel(
 
     fun showReframe(aspect: SocialAspect?) {
         reframe = aspect
+    }
+
+    fun exportAll(next: Boolean) {
+        exportAll = next
     }
 
     fun changeShown(next: StudioProject) = change(project.editingReframe(reframe, next))
