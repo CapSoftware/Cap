@@ -261,9 +261,10 @@ private fun Playhead(model: StudioEditorModel, timeline: EditTimeline, track: Tr
     val clip = timeline.clips[located.index]
     val raw = track.position(model.playheadSource).toFloat()
     val centre =
-        raw.coerceIn(
-            track.position(clip.start).toFloat() + 1f,
-            track.position(clip.end).toFloat() - 1f,
+        playheadCentre(
+            raw,
+            track.position(clip.start).toFloat(),
+            track.position(clip.end).toFloat(),
         )
     val label = stringResource(R.string.editor_playhead)
     Box(
@@ -277,6 +278,12 @@ private fun Playhead(model: StudioEditorModel, timeline: EditTimeline, track: Tr
                 stateDescription = seconds(model.playheadSource)
             }
     )
+}
+
+internal fun playheadCentre(raw: Float, start: Float, end: Float): Float {
+    val lower = start + 1f
+    val upper = end - 1f
+    return if (lower <= upper) raw.coerceIn(lower, upper) else (lower + upper) / 2f
 }
 
 private suspend fun PointerInputScope.studioGestures(
