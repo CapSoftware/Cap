@@ -37,8 +37,6 @@ const LEGACY_EXPORT_LOCATION: &str = "exportLocation";
 /// Save writes to. Absent means the Desktop.
 const OUTPUT_SECTION: &str = "screenshot_output";
 const OUTPUT_EXPORT_PATH: &str = "exportPath";
-/// Close All Overlays' "Don't ask for confirmation".
-const SKIP_CLOSE_ALL_CONFIRM: &str = "skipCloseAllConfirm";
 /// The first-use tips already shown, by key.
 const TIPS_SHOWN: &str = "tipsShown";
 /// The tip that greets a first screenshot; existing installs never see it.
@@ -458,20 +456,6 @@ pub fn migrated_section(
         next.insert(TIPS_SHOWN.into(), Value::from(vec![FIRST_CAPTURE_TIP]));
     }
     Some(next)
-}
-
-pub fn skip_close_all_confirm() -> bool {
-    store::store_section(SECTION)
-        .get(SKIP_CLOSE_ALL_CONFIRM)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-pub fn set_skip_close_all_confirm(skip: bool) -> bool {
-    store::update_store_section(SECTION, |section| {
-        section.insert(SKIP_CLOSE_ALL_CONFIRM.into(), Value::from(skip));
-        true
-    })
 }
 
 /// The tips already shown, from `section`.

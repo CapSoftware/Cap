@@ -763,8 +763,8 @@ mod tests {
         }
     }
 
-    /// Settings › Shortcuts names the overlay slots in sentence case; the
-    /// menus keep their Title Case names.
+    /// Settings › Shortcuts names the card slots in sentence case; the menus
+    /// use the card's own menu names.
     #[test]
     fn overlay_slots_are_sentence_case_in_settings_and_title_case_in_menus() {
         let actions = [
@@ -774,11 +774,11 @@ mod tests {
         ];
         assert_eq!(
             actions.map(ShotAction::settings_label),
-            ["Hide/show overlays", "Save all overlays", "Close all overlays"]
+            ["Show or hide cards", "Save all cards", "Close all overlays"]
         );
         assert_eq!(
             actions.map(|action| action.menu_title(false)),
-            ["Hide/Show Overlays", "Save All Overlays", "Close All Overlays"]
+            ["Show or hide cards", "Save All Cards", "Close All Cards"]
         );
     }
 

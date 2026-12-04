@@ -19,11 +19,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// Reset All Warning Dialogs: every screenshot confirm with a "Don't ask"
-/// box asks again: History's remove and the cards' Close All.
+/// box asks again. Closing all cards no longer asks, so History's remove is
+/// the only one.
 pub fn reset_warning_dialogs() -> bool {
-    let history = crate::capture_history::reset_warning_dialogs();
-    let cards = crate::screenshot_card::settings::set_skip_close_all_confirm(false);
-    history && cards
+    crate::capture_history::reset_warning_dialogs()
 }
 
 /// Where Save As starts and the name it suggests for a capture's bundle:
