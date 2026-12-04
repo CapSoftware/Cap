@@ -53,7 +53,7 @@ const levelPatch = vi.hoisted(() => ({
 	createLevelPatchedMp4ObjectUrl: vi.fn(),
 	isIosSafari: vi.fn(() => false),
 	probeAvcFromUrl: vi.fn(),
-	shouldPatchAvcLevelForIos: vi.fn(() => false),
+	shouldPatchAvcLevelForIos: vi.fn((_probe: unknown): boolean => false),
 }));
 vi.mock("@/app/s/[videoId]/_components/mp4-level-patch", () => levelPatch);
 vi.mock("@/app/s/[videoId]/_components/video-frame-thumbnail", () => ({
@@ -522,6 +522,49 @@ describe("share MP4 playback after its initial signature expires", () => {
 					video.dispatchEvent(new Event("seeked"));
 				});
 				expect(video.playbackRate).toBe(1.25);
+			} finally {
+				await act(async () => player.root.unmount());
+				player.client.clear();
+			}
+		});
+
+		it("checks the level again for the fresh URL the playlist retry returns", async () => {
+			levelPatch.isIosSafari.mockReturnValue(true);
+			const freshUrl = "https://media.example.com/fresh.mp4?signature=fixture";
+			levelPatch.probeAvcFromUrl
+				.mockResolvedValueOnce(null)
+				.mockResolvedValueOnce({ level: 0x3e, width: 1920, height: 1080 });
+			levelPatch.shouldPatchAvcLevelForIos.mockImplementation(
+				(probe: unknown): boolean => probe !== null,
+			);
+			levelPatch.createLevelPatchedMp4ObjectUrl.mockResolvedValue({
+				objectUrl: "blob:patched",
+				size: 10,
+				patched: true,
+				originalLevel: 0x3e,
+			});
+			const initialUrl = "https://media.example.com/web.mp4?signature=fixture";
+			const { player, video, state, fetchImpl } = await renderIos(initialUrl);
+			fetchImpl.mockResolvedValue(response(freshUrl, 206, true));
+			try {
+				state.error = { code: 4 };
+				await act(async () => {
+					video.dispatchEvent(new Event("error"));
+				});
+				await settleFetch(fetchImpl, 1);
+				await vi.waitFor(() => {
+					expect(video.getAttribute("src")).toBe(freshUrl);
+				});
+				await act(async () => {
+					video.dispatchEvent(new Event("error"));
+				});
+				await vi.waitFor(() => {
+					expect(video.getAttribute("src")).toBe("blob:patched");
+				});
+				expect(levelPatch.probeAvcFromUrl).toHaveBeenLastCalledWith(
+					freshUrl,
+					expect.anything(),
+				);
 			} finally {
 				await act(async () => player.root.unmount());
 				player.client.clear();

@@ -299,7 +299,7 @@ export function CapVideoPlayer({
 	const signedSourceRefreshes = useRef(createSourceRefreshBudget());
 	const sourceObtainedAt = useRef(Date.now());
 	const heldTime = useRef<(() => void) | null>(null);
-	const iosLevelPatchAttempted = useRef(false);
+	const iosLevelPatchAttemptedFor = useRef<string | null>(null);
 	const iosLevelPatchController = useRef<AbortController | null>(null);
 	const cancelIosPlaybackRestore = useRef<(() => void) | null>(null);
 
@@ -399,7 +399,7 @@ export function CapVideoPlayer({
 		playbackToRestore.current = null;
 		releaseHeldTime(heldTime);
 		signedSourceRefreshes.current = createSourceRefreshBudget();
-		iosLevelPatchAttempted.current = false;
+		iosLevelPatchAttemptedFor.current = null;
 		iosLevelPatchController.current?.abort();
 		iosLevelPatchController.current = null;
 		cancelIosPlaybackRestore.current?.();
@@ -746,7 +746,7 @@ export function CapVideoPlayer({
 			if (
 				!sourceUrl ||
 				resolvedSrc.data?.type !== "mp4" ||
-				iosLevelPatchAttempted.current ||
+				iosLevelPatchAttemptedFor.current === sourceUrl ||
 				video.currentSrc.startsWith("blob:") ||
 				typeof window === "undefined" ||
 				!isIosSafari(window.navigator?.userAgent)
@@ -754,7 +754,7 @@ export function CapVideoPlayer({
 				return false;
 			}
 
-			iosLevelPatchAttempted.current = true;
+			iosLevelPatchAttemptedFor.current = sourceUrl;
 			const controller = new AbortController();
 			iosLevelPatchController.current = controller;
 
@@ -1009,7 +1009,7 @@ export function CapVideoPlayer({
 		const checkIosDecode = () => {
 			if (
 				iosDecodeChecked ||
-				iosLevelPatchAttempted.current ||
+				iosLevelPatchAttemptedFor.current === resolvedSrc.data?.url ||
 				video.paused ||
 				video.seeking ||
 				typeof video.getVideoPlaybackQuality !== "function" ||
