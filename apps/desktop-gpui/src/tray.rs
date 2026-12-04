@@ -2502,7 +2502,7 @@ mod tests {
             "Take a Screenshot",
         ]);
         if crate::scrolling_capture::supported() {
-            expected.push("Scrolling Capture");
+            expected.push("Scrolling Screenshot");
         }
         expected.extend([
             "-",

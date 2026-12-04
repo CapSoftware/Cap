@@ -57,7 +57,7 @@ const CHIP_WINDOW: (f32, f32) = (180., 25.);
 const CHIP_INSET: f32 = 15.;
 const INDICATOR_SIZE: (f32, f32) = (24., 46.);
 const INDICATOR_INSET: f32 = 15.;
-/// "Please slow down..." sits on the region with the pointer near its
+/// "Slow down a little" sits on the region with the pointer near its
 /// lower-left, as measured in the reference.
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
@@ -468,7 +468,7 @@ pub(crate) fn picker_controls(
         .into_any_element()
 }
 
-/// The row Start Capture and help share: as wide as the area, never so
+/// The row Start and help share: as wide as the area, never so
 /// narrow that help covers Start, and kept on the display.
 fn start_row(x: f32, width: f32, display_width: f32) -> (f32, f32) {
     let least = START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE + 8.);
@@ -991,7 +991,7 @@ fn run_capture(
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
-            // "Please slow down" holds while frames come too fast to follow,
+            // "Slow down a little" holds while frames come too fast to follow,
             // and goes once a few in a row can be followed again, even while
             // the capture still waits for the content to come back.
             if step == Step::Lost && stitcher.too_fast() {
@@ -3287,21 +3287,15 @@ mod tests {
 
     #[test]
     fn english_strings() {
-        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Capture");
-        assert_eq!(tr::scrolling_capture::start_capture(), "Start Capture");
-        assert_eq!(tr::scrolling_capture::slow_down(), "Please slow down...");
-        assert_eq!(
-            tr::scrolling_capture::very_large(),
-            "Screenshot is very large"
-        );
+        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Screenshot");
+        assert_eq!(tr::scrolling_capture::start_capture(), "Start");
+        assert_eq!(tr::scrolling_capture::slow_down(), "Slow down a little");
+        assert_eq!(tr::scrolling_capture::very_large(), "Getting very long");
         assert_eq!(
             tr::scrolling_capture::move_cursor_here(),
-            "Move cursor here to start scrolling"
+            "Move the pointer here, then scroll"
         );
-        assert_eq!(
-            tr::scrolling_capture::scroll_slowly(),
-            "Slowly scroll down the content"
-        );
+        assert_eq!(tr::scrolling_capture::scroll_slowly(), "Scroll to capture");
         assert_eq!(tr::scrolling_capture::cancel(), "Cancel");
         assert_eq!(tr::scrolling_capture::done(), "Done");
         assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
@@ -3309,7 +3303,7 @@ mod tests {
             tr::scrolling_capture::guide_select_title(),
             "How to select an area?"
         );
-        assert_eq!(tr::scrolling_capture::start_capturing(), "Start capturing");
+        assert_eq!(tr::scrolling_capture::start_capturing(), "Start");
     }
 
     #[test]
