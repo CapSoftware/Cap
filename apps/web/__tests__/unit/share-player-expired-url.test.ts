@@ -1058,6 +1058,56 @@ describe("share MP4 playback after its initial signature expires", () => {
 				}
 			});
 
+			it("keeps watching a stall that began with the first play", async () => {
+				const now = vi.spyOn(Date, "now");
+				const start = Date.UTC(2026, 10, 23, 12);
+				now.mockReturnValue(start);
+				vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+				const player = createPlayer(signed("first"));
+				await act(async () => {
+					player.root.render(
+						createElement(
+							QueryClientProvider,
+							{ client: player.client },
+							createElement(CapVideoPlayer, player.props),
+						),
+					);
+				});
+				await vi.waitFor(() => {
+					expect(player.videoRef.current?.getAttribute("src")).toBe(
+						signed("first"),
+					);
+				});
+				const video = player.videoRef.current as HTMLVideoElement;
+				let currentTime = 0;
+				Object.defineProperties(video, {
+					currentTime: {
+						configurable: true,
+						get: () => currentTime,
+						set: (time: number) => {
+							currentTime = time;
+						},
+					},
+					paused: { configurable: true, get: () => false },
+					ended: { configurable: true, get: () => false },
+					readyState: { configurable: true, get: () => 1 },
+				});
+				vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+				try {
+					await act(async () => {
+						video.dispatchEvent(new Event("play"));
+						video.dispatchEvent(new Event("waiting"));
+					});
+					await advance(now, start, 6000);
+					expect(currentTime).toBeCloseTo(0.001, 5);
+				} finally {
+					vi.useRealTimers();
+					now.mockRestore();
+					await act(async () => player.root.unmount());
+					player.client.clear();
+				}
+			});
+
 			it("leaves playback alone once the playhead moves again", async () => {
 				const now = vi.spyOn(Date, "now");
 				const start = Date.UTC(2026, 10, 23, 12);

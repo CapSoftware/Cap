@@ -302,6 +302,12 @@ export function CapVideoPlayer({
 	const iosLevelPatchAttemptedFor = useRef<string | null>(null);
 	const iosLevelPatchController = useRef<AbortController | null>(null);
 	const cancelIosPlaybackRestore = useRef<(() => void) | null>(null);
+	const stall = useRef<{
+		startedAt: number | null;
+		time: number;
+		nudged: boolean;
+		nudgeSeekPending: boolean;
+	}>({ startedAt: null, time: 0, nudged: false, nudgeSeekPending: false });
 
 	useEffect(() => {
 		const checkMobile = () => {
@@ -894,10 +900,10 @@ export function CapVideoPlayer({
 		// without ever reporting an error. After a while the playhead is nudged
 		// to make the browser request the range again, and if that doesn't help
 		// the source is loaded again at the same time, speed and play state.
-		let stallStartedAt: number | null = null;
-		let stallTime = 0;
-		let stallNudged = false;
-		let nudgeSeekPending = false;
+		// The stall state outlives this effect, which reruns on state changes
+		// such as the first play, so a stall that began before a rerun keeps
+		// its clock and its watcher.
+		const stallState = stall.current;
 		let stallInterval: number | null = null;
 
 		const clearStallInterval = () => {
@@ -905,14 +911,14 @@ export function CapVideoPlayer({
 			stallInterval = null;
 		};
 		const resetStallRecovery = () => {
-			stallStartedAt = null;
-			stallNudged = false;
+			stallState.startedAt = null;
+			stallState.nudged = false;
 			clearStallInterval();
 		};
 		const playbackLooksStalled = () =>
 			!video.paused && !video.ended && video.readyState < HAVE_FUTURE_DATA;
 		const playheadMovedSinceStall = () =>
-			Math.abs(video.currentTime - stallTime) >
+			Math.abs(video.currentTime - stallState.time) >
 			STALL_TIME_ADVANCE_TOLERANCE_SECONDS;
 		const emitStallTelemetry = (recovery: string, stallDurationMs: number) => {
 			trackPlaybackEvent("video_stall", {
@@ -925,7 +931,7 @@ export function CapVideoPlayer({
 			});
 		};
 		const checkStallRecovery = () => {
-			if (stallStartedAt === null) return;
+			if (stallState.startedAt === null) return;
 			if (!playbackLooksStalled() || playheadMovedSinceStall()) {
 				resetStallRecovery();
 				return;
@@ -937,8 +943,8 @@ export function CapVideoPlayer({
 			)
 				return;
 
-			const elapsed = Date.now() - stallStartedAt;
-			if (elapsed >= STALL_RELOAD_DELAY_MS && stallNudged) {
+			const elapsed = Date.now() - stallState.startedAt;
+			if (elapsed >= STALL_RELOAD_DELAY_MS && stallState.nudged) {
 				emitStallTelemetry("reload", elapsed);
 				resetStallRecovery();
 				const sourceUrl = resolvedSrc.data?.url;
@@ -956,8 +962,8 @@ export function CapVideoPlayer({
 				return;
 			}
 
-			if (elapsed >= STALL_NUDGE_DELAY_MS && !stallNudged) {
-				stallNudged = true;
+			if (elapsed >= STALL_NUDGE_DELAY_MS && !stallState.nudged) {
+				stallState.nudged = true;
 				emitStallTelemetry("nudge", elapsed);
 				const duration = video.duration;
 				const step =
@@ -965,20 +971,20 @@ export function CapVideoPlayer({
 					video.currentTime + STALL_NUDGE_SECONDS >= duration
 						? -STALL_NUDGE_SECONDS
 						: STALL_NUDGE_SECONDS;
-				nudgeSeekPending = true;
+				stallState.nudgeSeekPending = true;
 				try {
 					video.currentTime = Math.max(0, video.currentTime + step);
 				} catch {
-					nudgeSeekPending = false;
+					stallState.nudgeSeekPending = false;
 				}
 			}
 		};
 		const startStallRecovery = () => {
 			if (!playbackLooksStalled()) return;
-			if (stallStartedAt === null) {
-				stallStartedAt = Date.now();
-				stallTime = video.currentTime;
-				stallNudged = false;
+			if (stallState.startedAt === null) {
+				stallState.startedAt = Date.now();
+				stallState.time = video.currentTime;
+				stallState.nudged = false;
 			}
 			if (stallInterval === null) {
 				stallInterval = window.setInterval(
@@ -988,14 +994,14 @@ export function CapVideoPlayer({
 			}
 		};
 		const handleStallProgress = () => {
-			if (stallStartedAt !== null && playheadMovedSinceStall()) {
+			if (stallState.startedAt !== null && playheadMovedSinceStall()) {
 				resetStallRecovery();
 			}
 		};
 		// The nudge is a seek of its own, so only the viewer's seeks start over.
 		const handleStallSeeking = () => {
-			if (nudgeSeekPending) {
-				nudgeSeekPending = false;
+			if (stallState.nudgeSeekPending) {
+				stallState.nudgeSeekPending = false;
 				return;
 			}
 			resetStallRecovery();
@@ -1050,6 +1056,9 @@ export function CapVideoPlayer({
 		video.addEventListener("seeking", handleStallSeeking);
 		video.addEventListener("timeupdate", checkIosDecode);
 		video.addEventListener("seeking", handleIosDecodeSeeking);
+
+		if (playbackLooksStalled()) startStallRecovery();
+		else resetStallRecovery();
 
 		if (video.readyState === 4) {
 			handleLoadedData();
