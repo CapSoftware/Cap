@@ -92,10 +92,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoFormatProbe
@@ -128,12 +124,7 @@ fun RecordScreen(
             value = settings.recordingDefaults()
         }
     val defaults = loadedDefaults ?: return
-    val countdownJob = remember { SupervisorJob() }
-    val countdown =
-        remember(countdownJob) {
-            RecordingCountdown(CoroutineScope(countdownJob + Dispatchers.Default))
-        }
-    DisposableEffect(countdownJob) { onDispose { countdownJob.cancel() } }
+    val countdown = remember(scope) { RecordingCountdown(scope) }
     val model =
         remember(defaults) {
             RecordModel(
@@ -154,13 +145,17 @@ fun RecordScreen(
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null) {
                 countdown.start(defaults.countdownSeconds) {
-                    ScreenRecordingService.start(
-                        context,
-                        granted,
-                        model.screenMicrophone,
-                        quality = defaults.quality,
-                        framesPerSecond = defaults.framesPerSecond,
-                    )
+                    if (
+                        model.mode == RecordMode.SCREEN && model.screen == ScreenRecordingState.Idle
+                    ) {
+                        ScreenRecordingService.start(
+                            context,
+                            granted,
+                            model.screenMicrophone,
+                            quality = defaults.quality,
+                            framesPerSecond = defaults.framesPerSecond,
+                        )
+                    }
                 }
             }
         }
@@ -205,7 +200,10 @@ fun RecordScreen(
             )
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.pause() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        countdown.cancel()
+        model.pause()
+    }
     DisposableEffect(model) {
         coordinator.isRecorderVisible = true
         onDispose {
@@ -408,7 +406,14 @@ private fun Controls(
         }
         val screenIdle = model.screen == ScreenRecordingState.Idle
         if (!model.isRecording && !finishing && screenIdle) {
-            ModePicker(model.mode, model::choose, Modifier.padding(bottom = 20.dp))
+            ModePicker(
+                model.mode,
+                { mode ->
+                    countdown.cancel()
+                    model.choose(mode)
+                },
+                Modifier.padding(bottom = 20.dp),
+            )
         }
         if (model.mode == RecordMode.SCREEN && screenIdle) {
             MicrophoneChip(
