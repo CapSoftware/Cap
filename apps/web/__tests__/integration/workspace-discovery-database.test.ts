@@ -420,6 +420,34 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(fixture.sent).toEqual([]);
 		});
 
+		it("keeps removed members out even with auto-approve on", async () => {
+			const { domain, organizationId } = await discoverableCompany({
+				autoApprove: true,
+			});
+			const colleague = await createUser(`ren@${domain}`);
+			as(colleague);
+			expect(await requestToJoinWorkspace(organizationId)).toEqual({
+				ok: true,
+				status: "joined",
+			});
+			await database()
+				.delete(Db.organizationMembers)
+				.where(
+					and(
+						eq(Db.organizationMembers.organizationId, organizationId),
+						eq(Db.organizationMembers.userId, colleague),
+					),
+				);
+			expect(
+				await findDiscoverableWorkspaces(await loadUser(colleague)),
+			).toEqual([]);
+			expect(await requestToJoinWorkspace(organizationId)).toEqual({
+				ok: false,
+				reason: "unavailable",
+			});
+			expect(await membership(organizationId, colleague)).toEqual([]);
+		});
+
 		it("revokes pending requests when discovery is turned off or the domain changes", async () => {
 			const { domain, admin, organizationId } = await discoverableCompany();
 			const colleague = await createUser(`max@${domain}`);

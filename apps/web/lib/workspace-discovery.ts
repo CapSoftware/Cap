@@ -119,7 +119,10 @@ export async function findDiscoverableWorkspaces(
 		)
 		.limit(5);
 
-	const visible = rows.filter((row) => row.requestStatus !== "declined");
+	const visible = rows.filter(
+		(row) =>
+			row.requestStatus !== "declined" && row.requestStatus !== "approved",
+	);
 	if (visible.length === 0) return [];
 	if (!(await isTeamWorkDomain(domain))) return [];
 
