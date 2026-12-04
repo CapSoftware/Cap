@@ -423,6 +423,26 @@ describe("embed page server load", () => {
 		},
 	);
 
+	it("shows the limit message instead of preparing when a limit is already known", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		earlierVideos = 25;
+		mocks.firstViewDecision.mockResolvedValue("pending");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(markup).toContain("over its free limit");
+		expect(markup).not.toContain("Preparing video");
+		expect(markup).not.toContain('http-equiv="refresh"');
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+
+	it("shows preparing for an unmeasured free video within its limits", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		mocks.firstViewDecision.mockResolvedValue("pending");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(markup).toContain("Preparing video");
+		expect(markup).not.toContain("over its free limit");
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		new Policy.PolicyDeniedError(),
 		new Video.VerifyVideoPasswordError({
