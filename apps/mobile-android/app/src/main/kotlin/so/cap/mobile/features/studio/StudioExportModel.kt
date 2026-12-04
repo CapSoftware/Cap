@@ -10,8 +10,14 @@ import so.cap.kit.SocialAspect
 
 class StudioExportModel(
     private val editor: StudioEditorModel,
-    private val saveFile: (File) -> Boolean,
+    private val saveFile: (File) -> Boolean = { true },
 ) {
+    enum class Stage {
+        CHOOSING,
+        EXPORTING,
+        DONE,
+    }
+
     data class Saved(val count: Int, val total: Int)
 
     var isOpen by mutableStateOf(false)
@@ -26,7 +32,13 @@ class StudioExportModel(
     var motionBlur by mutableStateOf(true)
         private set
 
+    var stage by mutableStateOf(Stage.CHOOSING)
+        private set
+
     var progress by mutableStateOf<ExportProgress?>(null)
+        private set
+
+    var files by mutableStateOf<List<File>>(emptyList())
         private set
 
     var unsaved by mutableStateOf<List<File>>(emptyList())
@@ -35,20 +47,30 @@ class StudioExportModel(
     private var running: StudioBatch? = null
     private var saving = false
 
-    val canUpload: Boolean
+    val outputOpen
+        get() = isOpen && stage != Stage.CHOOSING
+
+    val canUpload
         get() = format != ExportFormat.ALL
 
-    val offersMotionBlur: Boolean
+    val offersMotionBlur
         get() = editor.project.zoomSegments.isNotEmpty()
 
     fun open() {
         editor.pause()
+        editor.closePanel()
+        editor.clearSelection()
         format = if (editor.exportAll) ExportFormat.ALL else ExportFormat.of(editor.reframe)
+        stage = Stage.CHOOSING
+        progress = null
+        files = emptyList()
+        unsaved = emptyList()
         isOpen = true
     }
 
     fun choose(next: ExportFormat) {
         format = next
+        files = emptyList()
         unsaved = emptyList()
         editor.exportAll(next == ExportFormat.ALL)
         if (next != ExportFormat.ALL) editor.showReframe(next.aspects.single())
@@ -56,51 +78,66 @@ class StudioExportModel(
 
     fun choose(next: ExportQuality) {
         quality = next
+        files = emptyList()
         unsaved = emptyList()
     }
 
     fun blur(on: Boolean) {
         motionBlur = on
+        files = emptyList()
         unsaved = emptyList()
     }
 
     fun start(begin: (List<SocialAspect?>) -> StudioBatch) {
-        if (running != null || saving) return
+        if (running != null || saving || stage == Stage.EXPORTING) return
         editor.pause()
+        files = emptyList()
         unsaved = emptyList()
         progress = ExportProgress(format.aspects, 0, 0f)
+        stage = Stage.EXPORTING
         running = begin(format.aspects)
     }
 
     fun progressed(index: Int, fraction: Float) {
-        progress = progress?.copy(index = index, fraction = fraction)
+        if (stage == Stage.EXPORTING) progress = progress?.copy(index = index, fraction = fraction)
     }
 
-    fun finished(closing: Boolean) {
+    fun finished(done: List<File>) {
+        if (stage != Stage.EXPORTING) return
         running = null
         progress = null
-        if (closing) isOpen = false
+        files = done
+        stage = Stage.DONE
+    }
+
+    fun failed() {
+        running = null
+        progress = null
+        files = emptyList()
+        if (stage == Stage.EXPORTING) stage = Stage.CHOOSING
     }
 
     fun cancel() {
         running?.cancel()
         running = null
         progress = null
+        files = emptyList()
+        if (stage == Stage.EXPORTING) stage = Stage.CHOOSING
     }
 
     fun dismiss() {
         cancel()
         unsaved = emptyList()
+        stage = Stage.CHOOSING
         isOpen = false
     }
 
-    suspend fun save(files: List<File>): Saved? {
+    suspend fun save(toSave: List<File>): Saved? {
         if (saving) return null
         saving = true
-        val missing = withContext(Dispatchers.IO) { files.filterNot(saveFile) }
+        val missing = withContext(Dispatchers.IO) { toSave.filterNot(saveFile) }
         saving = false
         unsaved = missing
-        isOpen = missing.isNotEmpty()
-        return Saved(files.size - missing.size, files.size)
+        return Saved(toSave.size - missing.size, toSave.size)
     }
 }
