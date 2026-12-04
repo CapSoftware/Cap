@@ -26,6 +26,18 @@ pub fn set_click_through(window: &mut Window, click_through: bool) -> bool {
     true
 }
 
+/// Whether the desktop gives the keyboard to a window Cap opens on its own.
+/// GNOME Shell does that only with an activation from the person's own input
+/// to Cap, which a window picked in its picker does not leave, so there the
+/// window would only show in the dock; KWin and the wlroots desktops do.
+pub fn new_windows_get_the_keyboard() -> bool {
+    !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("GNOME"))
+    })
+}
+
 /// Wayland: a one-pixel transparent window of Cap's own that asks for the
 /// keyboard, for a clipboard write when nothing of Cap's has it (a window
 /// picked in the desktop's own picker). Only a focused app may set the

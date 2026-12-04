@@ -8568,6 +8568,7 @@ pub fn screenshot_finished(
         && copies
         && captured.is_some()
         && cap_recording::screenshot::uses_wayland_portal()
+        && crate::linux_input::new_windows_get_the_keyboard()
         && let Some(window) = crate::linux_input::open_clipboard_window(cx)
     {
         held_picker.push(window);
