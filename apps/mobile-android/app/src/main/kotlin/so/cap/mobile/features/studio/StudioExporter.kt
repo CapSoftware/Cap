@@ -5,10 +5,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
+import android.media.ImageWriter
 import android.media.MediaCodecInfo
+import android.media.metrics.LogSessionId
 import android.opengl.GLES20
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -20,6 +29,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
@@ -39,6 +49,7 @@ import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -133,10 +144,12 @@ fun startStudioExport(
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setPortraitEncodingEnabled(true)
             .setEncoderFactory(
-                DefaultEncoderFactory.Builder(context)
-                    .setVideoEncoderSelector(::hardwareFirst)
-                    .setEnableFallback(true)
-                    .build()
+                StudioEncoderFactory(
+                    DefaultEncoderFactory.Builder(context)
+                        .setVideoEncoderSelector(::hardwareFirst)
+                        .setEnableFallback(true)
+                        .build()
+                )
             )
             .addListener(
                 object : Transformer.Listener {
@@ -168,6 +181,97 @@ fun startStudioExport(
         }
     }
     return StudioExport(transformer, polling)
+}
+
+@OptIn(UnstableApi::class)
+private class StudioEncoderFactory(private val delegate: Codec.EncoderFactory) :
+    Codec.EncoderFactory by delegate {
+    override fun createForVideoEncoding(format: Format, logSessionId: LogSessionId?): Codec {
+        val codec = delegate.createForVideoEncoding(format, logSessionId)
+        // Android 10's software AVC encoder leaves its input surface without a default size, so
+        // frames rendered into it are 1x1 and the encoder rejects them. Relay them at the codec's
+        // configured size, as recording already does in GlFrameRenderer.
+        return if (
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && codec.name == SOFTWARE_AVC_ENCODER
+        )
+            RelayedEncoderInputCodec(codec)
+        else codec
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class RelayedEncoderInputCodec(private val delegate: Codec) : Codec by delegate {
+    private var relay: EncoderSurfaceRelay? = null
+
+    override fun getInputSurface(): Surface {
+        val direct = delegate.inputSurface
+        val format = delegate.configurationFormat
+        return relay?.input
+            ?: EncoderSurfaceRelay(direct, format.width, format.height).also { relay = it }.input
+    }
+
+    override fun signalEndOfInputStream() {
+        relay?.forward()
+        delegate.signalEndOfInputStream()
+    }
+
+    override fun release() {
+        relay?.release()
+        relay = null
+        delegate.release()
+    }
+}
+
+private class EncoderSurfaceRelay(output: Surface, width: Int, height: Int) {
+    private val thread = HandlerThread("so.cap.mobile.EncoderSurfaceRelay").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val reader =
+        ImageReader.newInstance(
+            width,
+            height,
+            PixelFormat.RGBA_8888,
+            2,
+            HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_VIDEO_ENCODE,
+        )
+    private val writer =
+        try {
+            ImageWriter.newInstance(output, 2, PixelFormat.RGBA_8888)
+        } catch (error: RuntimeException) {
+            reader.close()
+            thread.quitSafely()
+            throw error
+        }
+
+    val input: Surface
+        get() = reader.surface
+
+    init {
+        reader.setOnImageAvailableListener({ forward() }, handler)
+    }
+
+    @Synchronized
+    fun forward() {
+        while (true) {
+            val image =
+                try {
+                    reader.acquireNextImage()
+                } catch (_: RuntimeException) {
+                    null
+                } ?: break
+            try {
+                writer.queueInputImage(image)
+            } catch (_: RuntimeException) {
+                image.close()
+            }
+        }
+    }
+
+    fun release() {
+        reader.setOnImageAvailableListener(null, null)
+        reader.close()
+        writer.close()
+        thread.quitSafely()
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -457,6 +561,7 @@ private val NO_HOLE = floatArrayOf(-1e4f, -1e4f, 0f, 0f, 0f)
 
 private const val MICROS = 1_000_000.0
 private const val PROGRESS_MILLIS = 250L
+private const val SOFTWARE_AVC_ENCODER = "c2.android.avc.encoder"
 
 private const val VERTEX_SHADER =
     """
