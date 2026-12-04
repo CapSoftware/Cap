@@ -5890,6 +5890,7 @@ impl EditorWindow {
     /// handler -- gpui bubbles child to parent -- so a press released *outside*
     /// the timeline is dropped rather than seeking.
     pub(crate) fn window_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.range.pending_add = None;
         match self.scrub.take() {
             Some(Scrub::Range { .. }) => self.finish_range_drag(cx),
             Some(_) => cx.notify(),
@@ -6630,7 +6631,6 @@ impl EditorWindow {
             return;
         }
         self.scrub = None;
-        cx.stop_propagation();
         self.add_in_empty_lane(pending, window, cx);
         cx.notify();
     }
