@@ -60,9 +60,7 @@ class Notifications(private val context: Context) {
                     PendingIntent.FLAG_IMMUTABLE,
                 )
             )
-            .setSmallIcon(
-                if (stopping) R.drawable.ic_hourglass else R.drawable.ic_radio_button_checked
-            )
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentText(RecordingCopy.detail(stopping, studio, paused))
             .setOngoing(true)
             .setGroup(RECORDING)
