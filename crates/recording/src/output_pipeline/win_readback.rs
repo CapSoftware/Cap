@@ -1,7 +1,7 @@
 use super::win::reference_video_frame;
 use crate::screen_capture::ScreenFrame;
 use anyhow::{Context, anyhow};
-use scap_direct3d::{EmissionClock, OverlapQueue, Push, QueueCopy};
+use scap_direct3d::{EmissionClock, OverlapQueue, Push, QueueCopy, accept_real_frame};
 use std::time::Duration;
 use tracing::warn;
 
@@ -65,6 +65,11 @@ impl SoftwareFrameReadback {
         let timestamp = pending.timestamp;
         drop(pending);
         Some(timestamp)
+    }
+
+    pub(super) fn note_failed_final_submit(&mut self) -> u64 {
+        self.discarded += 1;
+        self.discarded
     }
 
     pub(super) fn on_frame(&mut self, frame: ScreenFrame, timestamp: Duration) -> ReadbackBatch {
@@ -152,7 +157,14 @@ impl SoftwareFrameReadback {
         video: ffmpeg::frame::Video,
         timestamp: Duration,
     ) {
-        if batch.failed.is_some() || !self.clock.observe(timestamp) {
+        let emit = accept_real_frame(
+            &mut self.clock,
+            &mut self.last,
+            timestamp,
+            reference_video_frame(&video),
+            batch.failed.is_some(),
+        );
+        if !emit {
             if batch.failed.is_none() {
                 warn!(
                     ?timestamp,
@@ -161,7 +173,6 @@ impl SoftwareFrameReadback {
             }
             return;
         }
-        self.remember(&video);
         batch.frames.push(DeliveredFrame {
             frame: video,
             timestamp,
@@ -202,10 +213,6 @@ impl SoftwareFrameReadback {
         }
         batch.failed = Some((timestamp, error));
     }
-
-    fn remember(&mut self, frame: &ffmpeg::frame::Video) {
-        self.last = Some(reference_video_frame(frame));
-    }
 }
 
 pub(super) fn submit_batch(
@@ -213,23 +220,36 @@ pub(super) fn submit_batch(
     batch: ReadbackBatch,
     submit: &mut dyn FnMut(DeliveredFrame) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let result = (|| {
-        for delivered in batch.frames {
-            submit(delivered)?;
-        }
-        let Some((_, error)) = batch.failed else {
-            return Ok(());
+    let mut frames = batch.frames.into_iter();
+    let submit_result = loop {
+        let Some(delivered) = frames.next() else {
+            break Ok(());
         };
-        Err(anyhow!(error)).context("frame readback")
-    })();
-    if result.is_err()
-        && let Some(timestamp) = readback.discard_pending()
-    {
-        warn!(
-            ?timestamp,
-            discarded = readback.discarded,
-            "discarded overlapped frame after encoder error"
-        );
+        if let Err(error) = submit(delivered) {
+            break Err(error);
+        }
+    };
+    let result = match (submit_result, batch.failed) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Some((_, error))) => Err(anyhow!(error)).context("frame readback"),
+        (Ok(()), None) => Ok(()),
+    };
+    if result.is_err() {
+        for dropped in frames {
+            readback.discarded += 1;
+            warn!(
+                timestamp = ?dropped.timestamp,
+                discarded = readback.discarded,
+                "discarded frame dropped after an earlier encode error"
+            );
+        }
+        if let Some(timestamp) = readback.discard_pending() {
+            warn!(
+                ?timestamp,
+                discarded = readback.discarded,
+                "discarded overlapped frame after encoder error"
+            );
+        }
     }
     result
 }

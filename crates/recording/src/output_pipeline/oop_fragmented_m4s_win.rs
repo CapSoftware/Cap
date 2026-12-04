@@ -432,11 +432,20 @@ impl WindowsOOPFragmentedM4SMuxer {
                                 warn!("Windows OOP encoder converter failure: {e}");
                                 Ok(())
                             }
+                            Err(EncodePacketError::RespawnExhausted { attempts }) => {
+                                error!(
+                                    attempts,
+                                    "Windows OOP subprocess respawn exhausted; aborting"
+                                );
+                                tracker.flush_pending_segments();
+                                tracker.finalize(normalized_ts);
+                                Err(anyhow!(
+                                    "Windows OOP subprocess respawn exhausted after {attempts} attempts"
+                                ))
+                            }
                             Err(EncodePacketError::Encode(e)) => {
                                 let err_str = format!("{e:?}");
-                                if err_str.contains("Crashed")
-                                    || err_str.contains("RespawnExhausted")
-                                {
+                                if err_str.contains("Crashed") {
                                     error!(
                                         reason = %err_str,
                                         "Windows OOP subprocess crash propagated from encoder loop; aborting"
@@ -506,7 +515,8 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                warn!("Failed to encode flushed frame: {e}");
+                                let discarded = readback.note_failed_final_submit();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
                             let drain_start = std::time::Instant::now();
                             let drain_timeout = Duration::from_millis(500);
@@ -536,7 +546,8 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                warn!("Failed to encode flushed frame: {e}");
+                                let discarded = readback.note_failed_final_submit();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
                             break;
                         }
@@ -659,9 +670,7 @@ fn dispatch_packet(
         }
         Err(MuxerSubprocessError::RespawnExhausted { attempts }) => {
             error!(attempts, "Windows OOP subprocess respawn budget exhausted");
-            Err(EncodePacketError::Encode(ffmpeg::Error::Other {
-                errno: ffmpeg::ffi::AVERROR_EXTERNAL,
-            }))
+            Err(EncodePacketError::RespawnExhausted { attempts })
         }
         Err(MuxerSubprocessError::DiskFull(reason)) => {
             warn!(reason, "Windows OOP subprocess exited with disk full");

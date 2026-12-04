@@ -593,8 +593,10 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
-fn immediate_context_protected(device: &ID3D11Device) -> bool {
-    let Ok(multithread) = device.cast::<ID3D11Multithread>() else {
+/// `ID3D11Multithread` on the immediate context the capture callback and the
+/// encoder thread share. The device is a different object.
+fn immediate_context_protected(context: &ID3D11DeviceContext) -> bool {
+    let Ok(multithread) = context.cast::<ID3D11Multithread>() else {
         return false;
     };
     unsafe {
@@ -689,7 +691,7 @@ impl Capturer {
             .map_err(NewCapturerError::Context)?
             .unwrap();
 
-        let multithread_protected = immediate_context_protected(&d3d_device);
+        let multithread_protected = immediate_context_protected(&d3d_context);
         let staging_pool = Arc::new(StagingTexturePool::new(
             d3d_device.clone(),
             settings.pixel_format,
@@ -883,6 +885,9 @@ impl Capturer {
                             let cropped_texture =
                                 trim.take(&d3d_device, width, height, pixel_format)?;
 
+                            // This callback and an overlapped copy share `d3d_context`.
+                            // Overlap stays off unless that context confirmed
+                            // multithread protection. This copy is unchanged.
                             unsafe {
                                 d3d_context.CopySubresourceRegion(
                                     &cropped_texture,
@@ -1127,6 +1132,9 @@ impl Frame {
         self.staging_pool.multithread_protected
     }
 
+    /// Copy and map on the calling thread, and unmap when the buffer is
+    /// dropped. That is the synchronous path from main. Overlap does not use
+    /// this function.
     pub fn as_buffer(&self) -> windows::core::Result<FrameBuffer> {
         let acquired = self.staging_pool.acquire(self.width, self.height)?;
         unsafe {
@@ -1240,9 +1248,9 @@ pub struct FrameBuffer {
     slot: Option<usize>,
 }
 
-// The pointer stays valid until `Unmap` on drop. Overlapped `CopyResource` runs
-// on the encoder thread only after `ID3D11Multithread` protection was confirmed
-// on this immediate context. Otherwise the caller maps synchronously.
+// `Send` is for the overlapped ticket this branch maps on the encoder thread,
+// and only after the immediate context confirmed multithread protection.
+// `as_buffer` still maps and unmaps on the caller, as on main.
 unsafe impl Send for FrameBuffer {}
 
 impl Drop for FrameBuffer {

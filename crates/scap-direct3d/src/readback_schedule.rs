@@ -158,6 +158,22 @@ impl EmissionClock {
     }
 }
 
+/// Store a real frame's pixels even when its timestamp cannot be emitted.
+/// Returns whether the frame itself should be submitted.
+pub fn accept_real_frame<T>(
+    clock: &mut EmissionClock,
+    remembered: &mut Option<T>,
+    timestamp: Duration,
+    pixels: T,
+    batch_failed: bool,
+) -> bool {
+    *remembered = Some(pixels);
+    if batch_failed {
+        return false;
+    }
+    clock.observe(timestamp)
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadbackEvent {
@@ -412,6 +428,44 @@ mod tests {
         for codec in ["h264_nvenc", "h264_qsv", "h264_mf", "h264_videotoolbox"] {
             assert!(!codec_uses_overlapped_readback(codec), "{codec}");
         }
+    }
+
+    #[test]
+    fn a_dropped_real_frame_still_updates_the_pixels_a_repeat_would_copy() {
+        let mut clock = EmissionClock::new();
+        let mut remembered = None;
+        assert!(accept_real_frame(
+            &mut clock,
+            &mut remembered,
+            Duration::from_millis(10),
+            1u8,
+            false,
+        ));
+        assert!(!accept_real_frame(
+            &mut clock,
+            &mut remembered,
+            Duration::from_millis(10),
+            2,
+            false,
+        ));
+        assert_eq!(remembered, Some(2));
+        assert!(!accept_real_frame(
+            &mut clock,
+            &mut remembered,
+            Duration::from_millis(5),
+            9,
+            true,
+        ));
+        assert_eq!(remembered, Some(9));
+        assert!(clock.is_after(Duration::from_millis(11)));
+        assert!(accept_real_frame(
+            &mut clock,
+            &mut remembered,
+            Duration::from_millis(11),
+            3,
+            false,
+        ));
+        assert_eq!(remembered, Some(3));
     }
 
     #[test]

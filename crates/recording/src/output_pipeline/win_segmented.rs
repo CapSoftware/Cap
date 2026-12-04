@@ -602,7 +602,10 @@ impl WindowsSegmentedMuxer {
                             overlap_readback,
                             false,
                         );
-                        let pause_slice = Duration::from_secs_f64(0.5 / f64::from(frame_rate.max(1)));
+                        // 1.5 frame intervals, so the next frame can arrive
+                        // before this pending ticket is flushed.
+                        let pause_slice =
+                            Duration::from_secs_f64(1.5 / f64::from(frame_rate.max(1)));
                         let mut submit = |delivered: super::win_readback::DeliveredFrame| {
                             let Ok(mut output) = output_clone.lock() else {
                                 return Ok(());

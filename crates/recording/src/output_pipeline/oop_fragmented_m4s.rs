@@ -469,6 +469,13 @@ impl OutOfProcessFragmentedM4SMuxer {
                                 Err(EncodePacketError::Converter(e)) => {
                                     warn!("OOP encoder converter failure: {e}");
                                 }
+                                Err(EncodePacketError::RespawnExhausted { attempts }) => {
+                                    error!(
+                                        attempts,
+                                        "OOP subprocess respawn budget exhausted; draining further frames to disk-only fragments"
+                                    );
+                                    subprocess_fatal = true;
+                                }
                                 Err(EncodePacketError::Encode(e)) => {
                                     if subprocess.is_exhausted() {
                                         error!(

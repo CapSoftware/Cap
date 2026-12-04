@@ -671,7 +671,8 @@ impl WindowsFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                warn!("Failed to encode flushed frame: {e}");
+                                let discarded = readback.note_failed_final_submit();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
                             let mut drained = 0u64;
                             let drain_start = std::time::Instant::now();
@@ -704,7 +705,8 @@ impl WindowsFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                warn!("Failed to encode flushed frame: {e}");
+                                let discarded = readback.note_failed_final_submit();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
 
                             if drained > 0 {
