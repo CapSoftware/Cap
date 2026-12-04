@@ -419,13 +419,30 @@ async fn write_bundle(
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
 
-    let png = bundle.join("original.png");
-    write_png(png.clone(), image).await?;
-    if let Some((window, placement)) = bare_window {
-        // After the result is on disk, so it never waits on this.
+    write_image_and_sidecar(&bundle, image, bare_window).await
+}
+
+/// Writes the screenshot and, for a window capture, the bare window beside
+/// it, side by side, and returns only once both are on disk: whatever opens
+/// the bundle next (the editor, the card) finds them whole. Side by side,
+/// the wait is the slower of the two writes, not both.
+async fn write_image_and_sidecar(
+    bundle: &std::path::Path,
+    image: image::DynamicImage,
+    bare_window: Option<(image::RgbaImage, crate::window_shot::SidecarMeta)>,
+) -> anyhow::Result<PathBuf> {
+    let sidecar = bare_window.map(|(window, placement)| {
+        let bundle = bundle.to_path_buf();
         tokio::task::spawn_blocking(move || {
             crate::window_shot::write_sidecar(&bundle, window, &placement)
-        });
+        })
+    });
+    let png = bundle.join("original.png");
+    write_png(png.clone(), image).await?;
+    if let Some(sidecar) = sidecar
+        && let Err(error) = sidecar.await
+    {
+        tracing::warn!("the bare window task died: {error}");
     }
     Ok(png)
 }
@@ -463,4 +480,46 @@ async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<
     })
     .await
     .context("the PNG encode task died")?
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    /// A window capture's bundle is handed on only when the screenshot, the
+    /// bare window and its placement are all whole on disk, with no part
+    /// files left: the editor opening it next always finds the window.
+    #[tokio::test]
+    async fn a_window_capture_is_whole_before_anything_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = image::DynamicImage::ImageRgba8(image::RgbaImage::new(640, 400));
+        let window = image::RgbaImage::from_pixel(2400, 1600, image::Rgba([40, 90, 200, 255]));
+        let placement = crate::window_shot::SidecarMeta {
+            background: "wallpaper".into(),
+            padding_px: 64,
+            shadow: true,
+            system_shadow: false,
+            window_x: 64,
+            window_y: 64,
+        };
+        let png = write_image_and_sidecar(dir.path(), shot, Some((window, placement.clone())))
+            .await
+            .unwrap();
+
+        assert_eq!(image::image_dimensions(&png).unwrap(), (640, 400));
+        let bare = dir.path().join(crate::window_shot::SIDECAR_IMAGE);
+        let bare = image::open(&bare).unwrap();
+        assert_eq!((bare.width(), bare.height()), (2400, 1600));
+        let meta: crate::window_shot::SidecarMeta = serde_json::from_slice(
+            &std::fs::read(dir.path().join(crate::window_shot::SIDECAR_META)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta, placement);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 }
