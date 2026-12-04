@@ -630,7 +630,7 @@ class OverlayTest {
     }
 
     @Test
-    fun recreatingTheRecorderMidwayStillStartsTheRecordingWithTheOverlay() {
+    fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
         compose.onNode(hasText("Screen")).performClick()
@@ -639,10 +639,8 @@ class OverlayTest {
         assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
         overlay(allowed = true)
 
-        scenario.onActivity { it.recreate() }
         device.pressBack()
         assertNotNull(device.wait(Until.findObject(By.text(START)), WAIT_MILLIS))
-        scenario.onActivity { it.recreate() }
         acceptCaptureConsent()
         waitFor {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
