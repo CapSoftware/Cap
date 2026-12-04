@@ -14,9 +14,12 @@ const mocks = vi.hoisted(() => ({
 	refresh: vi.fn(),
 	router: { refresh: (): void => mocks.refresh() },
 	loadSource: vi.fn(),
-	hlsConfig: {} as { startPosition?: number },
+	hlsConfig: {} as Record<string, unknown>,
 	hlsSupported: true,
 	startLoad: vi.fn(),
+	instances: [] as unknown[],
+	recoverMediaError: vi.fn(),
+	swapAudioCodec: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -79,18 +82,49 @@ vi.mock("hls.js", () => ({
 			MANIFEST_LOADED: "manifestLoaded",
 			MANIFEST_PARSED: "manifestParsed",
 			FRAG_LOADED: "fragLoaded",
+			FRAG_BUFFERED: "fragBuffered",
+			LEVEL_SWITCHED: "levelSwitched",
+			LEVEL_UPDATED: "levelUpdated",
 			MEDIA_ATTACHING: "mediaAttaching",
 		};
 		static ErrorTypes = { NETWORK_ERROR: "network", MEDIA_ERROR: "media" };
 		static ErrorDetails = {
 			FRAG_LOAD_ERROR: "fragLoadError",
 			KEY_LOAD_ERROR: "keyLoadError",
+			BUFFER_STALLED_ERROR: "bufferStalledError",
+			FRAG_LOAD_TIMEOUT: "fragLoadTimeOut",
+			FRAG_PARSING_ERROR: "fragParsingError",
+			BUFFER_ADD_CODEC_ERROR: "bufferAddCodecError",
+			BUFFER_APPEND_ERROR: "bufferAppendError",
 		};
-		config = mocks.hlsConfig;
+		config: Record<string, unknown>;
+		levels: { bitrate: number; width: number; height: number }[] = [];
+		autoLevelEnabled = true;
+		autoLevelCapping = -1;
+		bandwidthEstimate = 5_000_000;
+		private manualLevel = 0;
+		get currentLevel() {
+			return this.manualLevel;
+		}
+		set currentLevel(level: number) {
+			this.manualLevel = level;
+			this.loadLevel = level;
+		}
+		nextLevel = -1;
+		nextAutoLevel = -1;
+		loadLevel = -1;
+		mainForwardBufferInfo = { len: 10 };
+		constructor(config: Record<string, unknown>) {
+			mocks.hlsConfig = config;
+			this.config = config;
+			mocks.instances.push(this);
+		}
 		loadSource = mocks.loadSource;
 		attachMedia() {}
 		startLoad = mocks.startLoad;
 		stopLoad = mocks.stopLoad;
+		recoverMediaError = mocks.recoverMediaError;
+		swapAudioCodec = mocks.swapAudioCodec;
 		destroy() {}
 		on(event: string, callback: (...args: unknown[]) => void) {
 			mocks.handlers.set(event, callback);
@@ -159,6 +193,15 @@ describe("Instant player readiness and failure UX", () => {
 		mocks.hlsConfig = {};
 		mocks.hlsSupported = true;
 		mocks.startLoad.mockReset();
+		mocks.instances = [];
+		mocks.recoverMediaError.mockReset();
+		mocks.swapAudioCodec.mockReset();
+		vi.stubGlobal(
+			"MediaSource",
+			Object.assign(function MediaSource() {}, {
+				isTypeSupported: () => true,
+			}),
+		);
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
@@ -194,7 +237,11 @@ describe("Instant player readiness and failure UX", () => {
 
 	it("waits for a decoded frame, not just a parsed playlist", async () => {
 		await render();
-		await act(async () => mocks.handlers.get("manifestParsed")?.());
+		await act(async () =>
+			mocks.handlers.get("manifestParsed")?.("manifestParsed", {
+				levels: [{ bitrate: 2_000_000, width: 1280, height: 720 }],
+			}),
+		);
 		expect(container.textContent).not.toContain("Ready to play");
 		await decodeFrame();
 		expect(container.textContent).toContain("Ready to play");
@@ -295,7 +342,12 @@ describe("Instant player readiness and failure UX", () => {
 
 			expect(mocks.loadSource).toHaveBeenCalledTimes(1);
 			expect(mocks.loadSource).toHaveBeenCalledWith(videoSrc);
-			expect(mocks.hlsConfig.startPosition).toBe(754.5);
+			await act(async () =>
+				mocks.handlers.get("manifestParsed")?.("manifestParsed", {
+					levels: [{ bitrate: 2_000_000, width: 1280, height: 720 }],
+				}),
+			);
+			expect(mocks.startLoad).toHaveBeenCalledWith(754.5);
 			expect(video.playbackRate).toBe(1.5);
 			expect(play).toHaveBeenCalledTimes(1);
 		});
@@ -339,7 +391,12 @@ describe("Instant player readiness and failure UX", () => {
 			await failFragment(10, 410);
 
 			expect(mocks.loadSource).toHaveBeenCalledTimes(1);
-			expect(mocks.hlsConfig.startPosition).toBe(30);
+			await act(async () =>
+				mocks.handlers.get("manifestParsed")?.("manifestParsed", {
+					levels: [{ bitrate: 2_000_000, width: 1280, height: 720 }],
+				}),
+			);
+			expect(mocks.startLoad).toHaveBeenCalledWith(30);
 			expect(play).not.toHaveBeenCalled();
 		});
 
@@ -396,10 +453,15 @@ describe("Instant player readiness and failure UX", () => {
 			await failFragment(100, 403, true);
 
 			expect(mocks.loadSource).toHaveBeenCalledExactlyOnceWith(videoSrc);
-			expect(mocks.hlsConfig.startPosition).toBe(300.25);
+			await act(async () =>
+				mocks.handlers.get("manifestParsed")?.("manifestParsed", {
+					levels: [{ bitrate: 2_000_000, width: 1280, height: 720 }],
+				}),
+			);
+			expect(mocks.startLoad).toHaveBeenCalledWith(300.25);
 			expect(video.playbackRate).toBe(2);
 			expect(play).toHaveBeenCalledTimes(1);
-			expect(mocks.startLoad).not.toHaveBeenCalled();
+			expect(mocks.startLoad).toHaveBeenCalledTimes(1);
 			expect(container.textContent).not.toContain("Retry");
 		});
 
@@ -436,7 +498,7 @@ describe("Instant player readiness and failure UX", () => {
 	])(
 		"plays early only on MediaSource (available: %s)",
 		async (available, expected) => {
-			if (available) vi.stubGlobal("MediaSource", class {});
+			if (!available) vi.stubGlobal("MediaSource", undefined);
 			await act(async () => {
 				root.render(
 					createElement(HLSVideoPlayer, {
@@ -460,6 +522,143 @@ describe("Instant player readiness and failure UX", () => {
 			expect(probe).toContain(expected);
 		},
 	);
+
+	describe("playback tuning and quality control", () => {
+		const ladder = [
+			{
+				bitrate: 800_000,
+				width: 640,
+				height: 360,
+				uri: "360p.m3u8",
+			},
+			{
+				bitrate: 2_000_000,
+				width: 1280,
+				height: 720,
+				uri: "720p.m3u8",
+			},
+		];
+		const instance = () =>
+			mocks.instances[0] as {
+				levels: typeof ladder;
+				bandwidthEstimate: number;
+				currentLevel: number;
+				nextLevel: number;
+				nextAutoLevel: number;
+				loadLevel: number;
+				mainForwardBufferInfo: { len: number };
+			};
+		const renderVod = (defaultPlaybackSpeed?: number) =>
+			act(async () => {
+				root.render(
+					createElement(HLSVideoPlayer, {
+						videoId: "recording" as Parameters<
+							typeof HLSVideoPlayer
+						>[0]["videoId"],
+						videoSrc: "/api/playlist?videoId=recording&videoType=video",
+						videoRef,
+						chaptersSrc: "",
+						captionsSrc: "",
+						defaultPlaybackSpeed,
+					}),
+				);
+			});
+		const stall = (forwardBuffer: number) =>
+			act(async () => {
+				instance().mainForwardBufferInfo = { len: forwardBuffer };
+				mocks.handlers.get("error")?.("hlsError", {
+					details: "bufferStalledError",
+					fatal: false,
+					type: "network",
+				});
+			});
+
+		it("uses conservative ABR startup settings and rescales them with playback rate", async () => {
+			await renderVod(2);
+
+			expect(mocks.hlsConfig).toMatchObject({
+				autoStartLoad: false,
+				capLevelToPlayerSize: true,
+				abrEwmaDefaultEstimate: 1_200_000,
+				abrEwmaDefaultEstimateMax: 1_200_000,
+				startFragPrefetch: true,
+				fragLoadingTimeOut: 10_000,
+				maxBufferLength: 60,
+				maxBufferSize: 120_000_000,
+			});
+			expect(mocks.hlsConfig.abrBandWidthFactor).toBeCloseTo(0.4);
+			expect(mocks.hlsConfig.abrBandWidthUpFactor).toBeCloseTo(0.325);
+			expect(mocks.hlsConfig).toHaveProperty("subtitleStreamController");
+
+			const video = videoRef.current as HTMLVideoElement;
+			video.playbackRate = 1.5;
+			await act(async () => {
+				video.dispatchEvent(new Event("ratechange"));
+			});
+			const config = (mocks.instances[0] as { config: Record<string, number> })
+				.config;
+			expect(config.abrBandWidthFactor).toBeCloseTo(0.8 / 1.5);
+			expect(config.abrBandWidthUpFactor).toBeCloseTo(0.65 / 1.5);
+			expect(config.maxBufferLength).toBe(45);
+		});
+
+		it("drops to the lowest rung on a starved buffer and returns to auto", async () => {
+			await renderVod();
+			instance().levels = ladder;
+			instance().currentLevel = 1;
+			instance().loadLevel = 1;
+
+			await stall(1);
+
+			expect(instance().nextAutoLevel).toBe(0);
+			expect(instance().currentLevel).toBe(0);
+			expect(instance().loadLevel).toBe(0);
+			await act(async () =>
+				mocks.handlers.get("fragBuffered")?.("fragBuffered", {
+					frag: { type: "main", level: 0 },
+				}),
+			);
+			expect(instance().loadLevel).toBe(-1);
+		});
+
+		it("holds auto quality down after repeated stalls at one rung", async () => {
+			vi.useFakeTimers();
+			try {
+				await renderVod();
+				instance().levels = ladder;
+				instance().currentLevel = 1;
+
+				await stall(2);
+				await stall(2);
+
+				const config = (
+					mocks.instances[0] as { config: Record<string, number> }
+				).config;
+				expect(config.abrBandWidthFactor).toBeCloseTo(0.4);
+				await act(async () => {
+					vi.advanceTimersByTime(30_000);
+				});
+				expect(config.abrBandWidthFactor).toBeCloseTo(0.8);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("swaps the audio codec once while recovering a fatal audio media error", async () => {
+			await renderVod();
+			const audioError = {
+				details: "bufferAppendError",
+				fatal: true,
+				type: "media",
+				sourceBufferName: "audio",
+			};
+			await act(async () =>
+				mocks.handlers.get("error")?.("hlsError", audioError),
+			);
+			expect(mocks.swapAudioCodec).toHaveBeenCalledOnce();
+			expect(mocks.recoverMediaError).toHaveBeenCalledOnce();
+		});
+	});
 
 	it("builds hls.js once across re-renders after mount", async () => {
 		const renderVod = () =>
