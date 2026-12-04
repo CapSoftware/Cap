@@ -123,6 +123,12 @@ class SignInTest {
     private fun SemanticsNodeInteraction.scrollToAndClick() =
         performScrollTo().assertIsDisplayed().performClick()
 
+    private fun completeFirstRun() {
+        compose.onNode(hasText("Allow what you'll use.")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Screen capture")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Continue")).performScrollTo().performClick()
+    }
+
     private fun reachTheCodeStep() {
         compose.onNode(hasText("Continue with email")).scrollToAndClick()
         compose.onNode(email).performTextInput("richie@cap.so")
@@ -158,6 +164,7 @@ class SignInTest {
 
         compose.onNode(code).performTextInput("123456")
 
+        completeFirstRun()
         tab("Caps").assertIsSelected()
         assertEquals(richie, app.services.vault.credentials)
         assertEquals(richie, credentialStore(app, app.services.environment).load())
@@ -259,6 +266,7 @@ class SignInTest {
         launch()
         reachTheCodeStep()
         compose.onNode(code).performTextInput("123456")
+        completeFirstRun()
         tab("Caps").assertIsSelected()
         compose.unregisterIdlingResource(requests)
         compose.unregisterIdlingResource(keyboard)
@@ -327,6 +335,7 @@ class SignInTest {
 
         deliver("$callback&state=${AuthCallback.state(url)}")
 
+        completeFirstRun()
         tab("Caps").assertIsSelected()
         assertEquals(richie, app.services.vault.credentials)
     }

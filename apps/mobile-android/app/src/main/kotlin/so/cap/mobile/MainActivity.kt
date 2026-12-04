@@ -22,6 +22,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.createSavedStateHandle
@@ -38,6 +41,7 @@ import so.cap.mobile.app.Phase
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.settings.SettingsScreen
@@ -88,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
             ) {
-                CapTheme { Root(model, services.version, ::signInWith) }
+                CapTheme { Root(model, services.version, services.firstRun, ::signInWith) }
             }
         }
     }
@@ -142,7 +146,12 @@ class MainActivity : ComponentActivity() {
 private const val PHASE_FADE_MILLIS = 300
 
 @Composable
-private fun Root(model: AppModel, version: AppVersion, onProvider: (String) -> Unit) {
+private fun Root(
+    model: AppModel,
+    version: AppVersion,
+    firstRun: so.cap.mobile.app.FirstRunPreferences,
+    onProvider: (String) -> Unit,
+) {
     val phase by model.phase.collectAsState()
     AnimatedContent(
         targetState = phase,
@@ -154,12 +163,28 @@ private fun Root(model: AppModel, version: AppVersion, onProvider: (String) -> U
     ) { current ->
         when (current) {
             is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
-            is Phase.SignedIn ->
-                MainShell(
-                    settings = {
-                        SettingsScreen(version, model.isSigningOut, onSignOut = { model.signOut() })
+            is Phase.SignedIn -> {
+                var firstRunComplete by
+                    remember(current.credentials) {
+                        mutableStateOf(firstRun.completed())
                     }
-                )
+                if (firstRunComplete) {
+                    MainShell(
+                        settings = {
+                            SettingsScreen(
+                                version,
+                                model.isSigningOut,
+                                onSignOut = { model.signOut() },
+                            )
+                        }
+                    )
+                } else {
+                    FirstRunScreen(firstRun) {
+                        firstRun.setCompleted(true)
+                        firstRunComplete = true
+                    }
+                }
+            }
         }
     }
 }

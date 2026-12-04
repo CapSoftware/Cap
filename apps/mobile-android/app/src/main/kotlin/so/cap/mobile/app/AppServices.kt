@@ -27,6 +27,8 @@ class AppServices(
 
     val vault = CredentialVault(credentialStore(context, environment))
 
+    val firstRun = FirstRunPreferences(context)
+
     private val rejectedSessions =
         Channel<CredentialSnapshot>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
