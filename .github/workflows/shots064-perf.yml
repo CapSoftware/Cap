@@ -206,7 +206,10 @@ jobs:
       - name: Reliability loop
         run: |
           . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/reliab-${{ matrix.set.name }}" CHURN=1
-          bash perf-harness/mac/reliab.sh ${{ matrix.set.variant }} ${{ needs.config.outputs.reliab_n }} ${{ matrix.set.modes }}
+          # A set may name several variants ("base all"): each runs its own loop in this one job.
+          for v in ${{ matrix.set.variant }}; do
+            bash perf-harness/mac/reliab.sh $v ${{ needs.config.outputs.reliab_n }} ${{ matrix.set.modes }}
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
