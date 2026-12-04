@@ -29,6 +29,8 @@
     <string name="recorder_open_last_cap">Open the library. Last Cap</string>
     <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
     <string name="recorder_studio_caption">Screen, camera and voice on separate tracks. Edit before anything uploads.</string>
+    <string name="recorder_stopped_studio_caption">Saved on this phone. Open it to edit.</string>
+    <string name="recorder_stopped_screenshot_caption">Saved. Open it to mark it up.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
     <string name="recorder_stopped_instant_caption">Stopped. The link is already copied.</string>
     <string name="recorder_mode_camera">Camera</string>

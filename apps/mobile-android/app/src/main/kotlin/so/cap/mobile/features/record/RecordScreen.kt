@@ -422,7 +422,7 @@ fun RecordScreen(
             countingDown ||
             model.isRecording ||
             model.screen is ScreenRecordingState.Recording ||
-            studio.state is StudioRecordingState.Recording
+            studio is StudioRecordingState.Recording
     DisposableEffect(activity, recorderDark) {
         val insets =
             activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -460,12 +460,6 @@ fun RecordScreen(
     }
     BackHandler(onBack = close)
 
-    val recorderDark =
-        isSystemInDarkTheme() ||
-            countingDown ||
-            model.isRecording ||
-            model.screen is ScreenRecordingState.Recording ||
-            studio is StudioRecordingState.Recording
     CapTheme(darkTheme = recorderDark) {
         if (confirmingDiscard) {
             AlertDialog(
