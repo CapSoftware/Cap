@@ -2648,21 +2648,40 @@ mod frame_scaler_tests {
         );
     }
 
-    fn pitched_checkerboard(width: usize, height: usize, stride: usize) -> Vec<u8> {
+    fn pitched_step(width: usize, height: usize, stride: usize) -> Vec<u8> {
         assert!(stride > width * 4);
         let mut buf = vec![0xA5u8; stride * height];
         for y in 0..height {
             for x in 0..width {
-                let pixel = if (x + y) % 2 == 0 {
-                    [0, 0, 0, 0]
+                let pixel = if x >= 2 {
+                    [255, 0, 0, 255]
                 } else {
-                    [255, 255, 255, 0]
+                    [0, 0, 0, 255]
                 };
                 let i = y * stride + x * 4;
                 buf[i..i + 4].copy_from_slice(&pixel);
             }
         }
         buf
+    }
+
+    fn box2x_mean(src: &[u8], stride: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+        let mut out = vec![0u8; dst_w * dst_h * 4];
+        for y in 0..dst_h {
+            for x in 0..dst_w {
+                for c in 0..4 {
+                    let mut sum = 0u16;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let i = (y * 2 + dy) * stride + (x * 2 + dx) * 4 + c;
+                            sum += u16::from(src[i]);
+                        }
+                    }
+                    out[(y * dst_w + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        out
     }
 
     fn bilinear_bgra(
@@ -2713,7 +2732,7 @@ mod frame_scaler_tests {
         ffmpeg::init().expect("FFmpeg initializes");
         let (src_w, src_h, dst_w, dst_h) = (8u32, 4, 4, 2);
         let stride = (src_w as usize) * 4 + 16;
-        let src = pitched_checkerboard(src_w as usize, src_h as usize, stride);
+        let src = pitched_step(src_w as usize, src_h as usize, stride);
         let mut scaler = WindowsFrameScaler::new(
             dst_w,
             dst_h,
@@ -2723,7 +2742,11 @@ mod frame_scaler_tests {
         let scaled = scaler
             .scale_buffer(&src, stride, src_w, src_h)
             .expect("exact 2x");
-        let expected = scale_exact_box(
+        let hand = box2x_mean(&src, stride, dst_w as usize, dst_h as usize);
+        assert_eq!(&hand[..4], &[0, 0, 0, 255][..]);
+        assert_eq!(&hand[4..8], &[255, 0, 0, 255][..]);
+        assert_eq!(scaled, hand, "exact 2x is the 2x2 mean");
+        let kernel = scale_exact_box(
             ExactBox::Box2x,
             &src,
             stride,
@@ -2733,15 +2756,12 @@ mod frame_scaler_tests {
             &mut Vec::new(),
         )
         .expect("box kernel");
-        assert_eq!(scaled, expected);
-        assert!(
-            scaled
-                .chunks_exact(4)
-                .all(|pixel| pixel == [128, 128, 128, 0]),
-            "checkerboard 2x is the rounded average"
-        );
+        assert_eq!(scaled, kernel);
         let bilinear = bilinear_bgra(&src, stride, src_w, src_h, dst_w, dst_h);
-        assert_ne!(scaled, bilinear, "box path matched bilinear");
+        assert!(
+            scaled.iter().zip(bilinear.iter()).any(|(a, b)| a != b),
+            "box path matched bilinear"
+        );
 
         let mut other = WindowsFrameScaler::new(
             6,
@@ -2752,9 +2772,11 @@ mod frame_scaler_tests {
         let bilinear_scaled = other
             .scale_buffer(&src, stride, src_w, src_h)
             .expect("non-exact ratio stays on bilinear");
+        let bilinear_direct = bilinear_bgra(&src, stride, src_w, src_h, 6, 2);
+        assert_eq!(bilinear_scaled.len(), 6 * 2 * 4);
         assert_eq!(
-            bilinear_scaled,
-            bilinear_bgra(&src, stride, src_w, src_h, 6, 2)
+            bilinear_scaled, bilinear_direct,
+            "non-exact ratio must match swscale bilinear"
         );
     }
 
