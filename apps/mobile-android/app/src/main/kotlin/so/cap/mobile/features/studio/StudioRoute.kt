@@ -1,7 +1,5 @@
 package so.cap.mobile.features.studio
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -21,8 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,7 +33,6 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -53,8 +48,6 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.app.UploadJob
-import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
@@ -349,9 +342,7 @@ private fun deliver(
 ) {
     when (action) {
         ExportAction.UPLOAD -> {
-            val existing = uploads.jobs.toSet()
-            uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null)
-            copyUploadLinkWhenReady(context, uploads, existing, toasts, scope)
+            uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
             toasts.show(context.getString(R.string.export_uploading), R.drawable.ic_arrow_upward)
         }
         ExportAction.SHARE -> {
@@ -395,28 +386,6 @@ fun shareIntent(uris: List<Uri>): Intent =
                 .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)))
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-
-private fun copyUploadLinkWhenReady(
-    context: Context,
-    uploads: UploadCenter,
-    existing: Set<UploadJob>,
-    toasts: ToastCenter,
-    scope: CoroutineScope,
-) {
-    val job = uploads.jobs.firstOrNull { it !in existing } ?: return
-    scope.launch {
-        val created = snapshotFlow {
-            job.shareUrl to job.phase
-        }
-            .first { (url, phase) -> url != null || phase is UploadPhase.Failed }
-        val url = created.first ?: return@launch
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@launch
-        clipboard.setPrimaryClip(
-            ClipData.newPlainText(context.getString(R.string.cap_link_clip_label), url)
-        )
-        toasts.show(context.getString(R.string.cap_link_copied), R.drawable.ic_link)
-    }
-}
 
 private fun saveToMovies(context: Context, file: File): Boolean {
     val resolver = context.contentResolver
