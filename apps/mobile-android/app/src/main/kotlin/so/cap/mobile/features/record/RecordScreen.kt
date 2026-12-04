@@ -278,6 +278,16 @@ fun RecordScreen(
                 .then(if (recording) Modifier.keepScreenOn() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
+            Controls(
+                model,
+                coordinator,
+                onOpenCap,
+                close,
+                countdown,
+                defaults.countdownSeconds,
+                cancelCountdown,
+                cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
+            )
             when (val phase = model.phase) {
                 RecordPhase.CameraDenied ->
                     Blocked(
@@ -296,16 +306,6 @@ fun RecordScreen(
                 RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
                 else -> Unit
             }
-            Controls(
-                model,
-                coordinator,
-                onOpenCap,
-                close,
-                countdown,
-                defaults.countdownSeconds,
-                cancelCountdown,
-                cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
-            )
         }
     }
 }
@@ -332,6 +332,8 @@ private fun Controls(
     val screenRecording = model.screen as? ScreenRecordingState.Recording
     val screenMicrophoneOn by ScreenRecordingService.microphoneOn.collectAsState()
     val counting = countdown.remaining != null || model.screen is ScreenRecordingState.Counting
+    val screenCountdown = (model.screen as? ScreenRecordingState.Counting)?.recordingAt
+    val screenCountdownRemaining = serviceCountdownSeconds(screenCountdown)
     val cameraMode = model.mode == RecordMode.CAMERA
     val screenMode = model.mode == RecordMode.SCREEN
     var savedCapture by remember { mutableStateOf<SavedCapture?>(null) }
@@ -368,7 +370,8 @@ private fun Controls(
     val clock = recordingClock(liveSeconds)
     val readout =
         when (visualPhase) {
-            RecorderVisualPhase.Countdown -> (countdown.remaining ?: countdownSeconds).toString()
+            RecorderVisualPhase.Countdown ->
+                (countdown.remaining ?: screenCountdownRemaining ?: countdownSeconds).toString()
             RecorderVisualPhase.Saved -> recordingClock(savedCapture?.seconds ?: liveSeconds)
             else -> recordingClock(0)
         }
@@ -453,10 +456,11 @@ private fun Controls(
         clock = clock,
         microphoneOn = if (screenRecording != null) screenMicrophoneOn else model.screenMicrophone,
         cameraOn = cameraOn,
-        cameraVisible = false,
+        cameraVisible = true,
         shutterEnabled =
             counting ||
                 model.screen is ScreenRecordingState.Counting ||
+                (screenMode && model.screen == ScreenRecordingState.Idle) ||
                 (cameraMode && phase == RecordPhase.Ready) ||
                 model.isRecording ||
                 screenRecording != null,
@@ -601,6 +605,34 @@ private fun GlassIconButton(
             tint = Color.White,
         )
     }
+}
+
+@Composable
+private fun serviceCountdownSeconds(recordingAt: Long?): Int? {
+    val remaining by
+        produceState(initialValue = recordingAt?.let(::secondsUntil), recordingAt) {
+            val target = recordingAt
+            if (target == null) {
+                value = null
+                return@produceState
+            }
+            while (true) {
+                val left = target - System.currentTimeMillis()
+                if (left <= 0) {
+                    value = null
+                    break
+                }
+                value = ((left + 999) / 1000).toInt()
+                val nextSecond = left % 1000
+                delay(if (nextSecond == 0L) 1000 else nextSecond)
+            }
+        }
+    return remaining
+}
+
+private fun secondsUntil(target: Long): Int? {
+    val left = target - System.currentTimeMillis()
+    return if (left <= 0) null else ((left + 999) / 1000).toInt()
 }
 
 @Composable
