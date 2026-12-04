@@ -416,20 +416,26 @@ fun RecordScreen(
                 }
             }
         }
-    DisposableEffect(activity) {
+    val recording = model.isRecording
+    val recorderDark =
+        isSystemInDarkTheme() ||
+            countingDown ||
+            model.isRecording ||
+            model.screen is ScreenRecordingState.Recording ||
+            studio.state is StudioRecordingState.Recording
+    DisposableEffect(activity, recorderDark) {
         val insets =
             activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
                 ?: return@DisposableEffect onDispose {}
         val lightStatusBars = insets.isAppearanceLightStatusBars
         val lightNavigationBars = insets.isAppearanceLightNavigationBars
-        insets.isAppearanceLightStatusBars = false
-        insets.isAppearanceLightNavigationBars = false
+        insets.isAppearanceLightStatusBars = !recorderDark
+        insets.isAppearanceLightNavigationBars = !recorderDark
         onDispose {
             insets.isAppearanceLightStatusBars = lightStatusBars
             insets.isAppearanceLightNavigationBars = lightNavigationBars
         }
     }
-    val recording = model.isRecording
     DisposableEffect(recording) {
         val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (recording) {
@@ -868,7 +874,14 @@ private fun Controls(
         onPause = pause,
         onMicrophone = microphone,
         onCamera = camera,
-        onLibrary = { latest?.capId?.let(onOpenCap) },
+        onLibrary = {
+            if (captureMode == CaptureMode.STUDIO) {
+                onCancelCountdown()
+                studio.lastProject?.let(studio.onResume)
+            } else {
+                latest?.capId?.let(onOpenCap)
+            }
+        },
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
@@ -885,6 +898,14 @@ private fun Controls(
                     },
                     Modifier,
                 )
+                if (screenMode && overlay.overlayOff) {
+                    Chip(
+                        icon = R.drawable.ic_picture_in_picture_alt,
+                        label = stringResource(R.string.overlay_off),
+                        role = Role.Button,
+                        onClick = overlay.onTurnOnOverlay,
+                    )
+                }
                 if (cameraMode) {
                     val turn by
                         animateFloatAsState(
