@@ -250,6 +250,9 @@ pub(crate) struct Stack {
     /// Tooltips still fading out, kept until they close so a capture can
     /// close them first.
     tip_fading: Vec<WindowHandle<tooltip::TipView>>,
+    /// Whether the account has Pro, read when a card is hovered (its
+    /// controls only show then): Get link takes the middle for Pro.
+    pub pro: bool,
     /// The hovered card's key row beside it, and the wait before it shows.
     key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
     key_row_pending: Option<Task<()>>,
@@ -2155,6 +2158,7 @@ impl Stack {
         }
         if hovered && !leaving {
             self.hovered = Some(id);
+            self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
             self.schedule_key_row(id, cx);
         } else if self.hovered == Some(id) {

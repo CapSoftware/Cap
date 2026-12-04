@@ -34,6 +34,12 @@ fn corner_glyph(icon: &str) -> f32 {
     }
 }
 const CORNER_INSET: f32 = 5.;
+/// The upload ring: its size, line, the arc that goes round while the
+/// upload runs, and how long one turn takes.
+const RING: f32 = 30.;
+const RING_STROKE: f32 = 3.;
+const RING_ARC: f32 = std::f32::consts::FRAC_PI_2;
+const RING_TURN: f32 = 0.9;
 const DRAG_THRESHOLD: f32 = 4.;
 const PILL_HEIGHT: f32 = 29.;
 const PILL_GAP: f32 = 8.;
@@ -338,8 +344,10 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy and Save: no hover state, a darker fill while pressed, and ✓
-    /// in place of the label once done.
+    /// Copy, Save and Get link: no hover state, a darker fill while
+    /// pressed, and ✓ in place of the label once done. `primary` draws it in
+    /// the accent (Get link, for Pro).
+    #[allow(clippy::too_many_arguments)]
     fn pill(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -347,10 +355,16 @@ impl CardView {
         done: bool,
         tooltip: &'static str,
         key: Key,
+        primary: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
         let id: gpui::ElementId = id.into();
+        let ink = if primary {
+            gpui::white()
+        } else {
+            gpui::black().opacity(0.88)
+        };
         div()
             .id(id.clone())
             .h(px(PILL_HEIGHT))
@@ -360,12 +374,18 @@ impl CardView {
             .justify_center()
             .rounded_full()
             // Translucent: (209,218,222) over the dimmed thumbnail, and about
-            // twenty levels darker while pressed.
-            .bg(gpui::white().opacity(0.66))
-            .text_color(gpui::black().opacity(0.88))
+            // twenty levels darker while pressed. The accent one is solid.
+            .when(primary, |this| {
+                this.bg(theme.blue_9)
+                    .active(move |style| style.bg(theme.blue_10))
+            })
+            .when(!primary, |this| {
+                this.bg(gpui::white().opacity(0.66))
+                    .active(|style| style.bg(gpui::white().opacity(0.48)))
+            })
+            .text_color(ink)
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .active(|style| style.bg(gpui::white().opacity(0.48)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -376,7 +396,7 @@ impl CardView {
                         svg()
                             .path("icons/check.svg")
                             .size(px(14.))
-                            .text_color(gpui::black().opacity(0.88)),
+                            .text_color(ink),
                     )
                 } else {
                     this.child(label)
@@ -420,7 +440,10 @@ impl CardView {
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
-        let shown_hovered = self.model.read(cx).shown_hovered == Some(id);
+        let (shown_hovered, pro) = {
+            let stack = self.model.read(cx);
+            (stack.shown_hovered == Some(id), stack.pro)
+        };
         let mut animating = false;
 
         let appear = anim::progress(card.added, now, anim::APPEAR);
@@ -527,21 +550,41 @@ impl CardView {
                         checked(Job::Copy),
                         tr::screenshot_card::copy_tooltip(),
                         Key::Copy,
+                        false,
                         cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             let keep = event.modifiers().alt;
                             this.update_stack(cx, |stack, cx| stack.copy(id, keep, cx));
                         }),
                     ))
-                    .child(self.pill(
-                        ("screenshot-card-save", id),
-                        tr::screenshot_card::save(),
-                        checked(Job::Save),
-                        tr::screenshot_card::save_tooltip(),
-                        Key::Save,
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            this.save(id, event.modifiers().alt, window, cx);
-                        }),
-                    )),
+                    // Pro: Get link is the second action, one click to a
+                    // copied link. Free: Save, and Get link sits in a corner.
+                    .map(|this| {
+                        if pro {
+                            this.child(self.pill(
+                                ("screenshot-card-get-link", id),
+                                tr::screenshot_card::upload_tooltip(),
+                                false,
+                                tr::screenshot_card::upload_tooltip(),
+                                Key::Upload,
+                                true,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_stack(cx, |stack, cx| stack.upload(id, cx));
+                                }),
+                            ))
+                        } else {
+                            this.child(self.pill(
+                                ("screenshot-card-save", id),
+                                tr::screenshot_card::save(),
+                                checked(Job::Save),
+                                tr::screenshot_card::save_tooltip(),
+                                Key::Save,
+                                false,
+                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.save(id, event.modifiers().alt, window, cx);
+                                }),
+                            ))
+                        }
+                    }),
             )
             .child(
                 div()
@@ -558,28 +601,11 @@ impl CardView {
                         }),
                     )),
             )
-            .when(settings::PIN_AVAILABLE, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top(px(CORNER_INSET))
-                        .right(px(CORNER_INSET))
-                        .child(self.corner_button(
-                            ("screenshot-card-pin", id),
-                            "icons/pin.svg",
-                            tr::screenshot_card::pin_tooltip(),
-                            None,
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_stack(cx, |stack, cx| stack.pin(id, cx));
-                            }),
-                        )),
-                )
-            })
             .child(
                 div()
                     .absolute()
-                    .bottom(px(CORNER_INSET))
-                    .left(px(CORNER_INSET))
+                    .top(px(CORNER_INSET))
+                    .right(px(CORNER_INSET))
                     .child(self.corner_button(
                         ("screenshot-card-annotate", id),
                         "icons/pencil.svg",
@@ -594,18 +620,50 @@ impl CardView {
                 div()
                     .absolute()
                     .bottom(px(CORNER_INSET))
-                    .right(px(CORNER_INSET))
-                    .child(self.corner_button(
-                        ("screenshot-card-upload", id),
-                        "icons/cloud-upload.svg",
-                        tr::screenshot_card::upload_tooltip(),
-                        Some(Key::Upload),
-                        cx.listener(move |this, _, _, cx| {
-                            this.update_stack(cx, |stack, cx| stack.upload(id, cx));
-                        }),
-                    )),
-            );
+                    .left(px(CORNER_INSET))
+                    .map(|this| {
+                        if pro {
+                            this.child(self.corner_button(
+                                ("screenshot-card-save", id),
+                                "icons/download.svg",
+                                tr::screenshot_card::save_tooltip(),
+                                Some(Key::Save),
+                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.save(id, event.modifiers().alt, window, cx);
+                                }),
+                            ))
+                        } else {
+                            this.child(self.corner_button(
+                                ("screenshot-card-upload", id),
+                                "icons/cloud-upload.svg",
+                                tr::screenshot_card::upload_tooltip(),
+                                Some(Key::Upload),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_stack(cx, |stack, cx| stack.upload(id, cx));
+                                }),
+                            ))
+                        }
+                    }),
+            )
+            .when(settings::PIN_AVAILABLE, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(CORNER_INSET))
+                        .right(px(CORNER_INSET))
+                        .child(self.corner_button(
+                            ("screenshot-card-pin", id),
+                            "icons/pin.svg",
+                            tr::screenshot_card::pin_tooltip(),
+                            None,
+                            cx.listener(move |this, _, _, cx| {
+                                this.update_stack(cx, |stack, cx| stack.pin(id, cx));
+                            }),
+                        )),
+                )
+            });
 
+        animating |= !reduce && card.state == CardState::Busy(Job::Upload);
         // Copy and Save answer in their pill; only Upload and failures take
         // over the card.
         let quiet = matches!(card.state, CardState::Busy(Job::Copy | Job::Save));
@@ -621,8 +679,15 @@ impl CardView {
                 CardState::Failed(_, message) => Some(crate::i18n::messages::localize(message)),
                 _ => None,
             };
+            // An upload shows its ring instead of the bar: going round while
+            // it runs (how far along is not known), whole once it is done.
+            let ring = match &card.state {
+                CardState::Busy(Job::Upload) => Some(Some(ring_angle(since_added, reduce))),
+                CardState::Done(Job::Upload) => Some(None),
+                _ => None,
+            };
             let progress = match &card.state {
-                CardState::Busy(Job::Upload) => Some(0.6),
+                CardState::Busy(Job::Upload) | CardState::Done(Job::Upload) => None,
                 CardState::Busy(_) => Some(0.5),
                 CardState::Done(_) => Some(1.),
                 _ => None,
@@ -639,6 +704,9 @@ impl CardView {
                 .rounded(px(RADIUS))
                 .bg(gpui::black().opacity(0.78))
                 .text_color(gpui::white())
+                .when_some(ring, |this, spin| {
+                    this.child(upload_ring(spin, Hsla::from(self.theme.blue_9)))
+                })
                 .child(
                     div()
                         .text_size(px(12.))
@@ -1098,6 +1166,99 @@ struct Motion {
     below: f32,
     /// How far the cards have frosted over on their way into the tab.
     veil: f32,
+}
+
+/// Where the upload ring's arc starts, `since` into the card's life: one
+/// turn every [`RING_TURN`] seconds from twelve o'clock; still, at twelve,
+/// when motion is reduced.
+fn ring_angle(since: Duration, reduce: bool) -> f32 {
+    let turns = if reduce {
+        0.
+    } else {
+        (since.as_secs_f32() / RING_TURN).fract()
+    };
+    turns * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2
+}
+
+/// The upload's ring: a faint track with `color`'s arc going round from
+/// `spin`, or with `spin` at `None` the whole ring in `color` and a ✓.
+fn upload_ring(spin: Option<f32>, color: Hsla) -> impl IntoElement {
+    let ring = gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let stroke = px(RING_STROKE);
+            let center = bounds.center();
+            let side = if bounds.size.width < bounds.size.height {
+                bounds.size.width
+            } else {
+                bounds.size.height
+            };
+            let radius = side / 2. - stroke;
+            let radii = gpui::point(radius, radius);
+            let at = |angle: f32| {
+                gpui::point(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                )
+            };
+            let mut track = gpui::PathBuilder::stroke(stroke);
+            track.move_to(at(0.));
+            track.arc_to(radii, px(0.), false, true, at(std::f32::consts::PI));
+            track.arc_to(radii, px(0.), false, true, at(0.));
+            let track_color = if spin.is_some() {
+                gpui::white().opacity(0.22)
+            } else {
+                color
+            };
+            if let Ok(path) = track.build() {
+                window.paint_path(path, track_color);
+            }
+            if let Some(start) = spin {
+                let mut arc = gpui::PathBuilder::stroke(stroke);
+                arc.move_to(at(start));
+                arc.arc_to(radii, px(0.), false, true, at(start + RING_ARC));
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full();
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(px(RING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ring)
+        .when(spin.is_none(), |this| {
+            this.child(
+                svg()
+                    .path("icons/check.svg")
+                    .size(px(14.))
+                    .text_color(gpui::white()),
+            )
+        })
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_turns_once_per_turn_time_and_rests_when_motion_is_reduced() {
+        let top = -std::f32::consts::FRAC_PI_2;
+        assert!((ring_angle(Duration::ZERO, false) - top).abs() < 1e-5);
+        let half = Duration::from_secs_f32(RING_TURN / 2.);
+        assert!((ring_angle(half, false) - (std::f32::consts::PI + top)).abs() < 1e-3);
+        let whole = Duration::from_secs_f32(RING_TURN * 3.);
+        let turned = ring_angle(whole, false);
+        assert!((turned - top).abs() < 1e-3 || (turned - (std::f32::consts::TAU + top)).abs() < 1e-3);
+        assert_eq!(ring_angle(half, true), top);
+    }
 }
 
 struct CardSnapshot {
