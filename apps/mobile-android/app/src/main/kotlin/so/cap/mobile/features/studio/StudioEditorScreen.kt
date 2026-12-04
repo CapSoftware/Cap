@@ -153,7 +153,7 @@ fun StudioEditorScreen(
                 modifier =
                     Modifier.align(Alignment.TopStart)
                         .padding(horizontal = 24.dp)
-                        .offset(y = timelineTop)
+                        .offset { androidx.compose.ui.unit.IntOffset(0, timelineTop.roundToPx()) }
                         .fillMaxWidth()
                         .height(timelineHeight),
             )
