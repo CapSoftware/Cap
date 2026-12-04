@@ -301,7 +301,7 @@ class RecordModelTest {
 
         assertTrue(job.hasAudio)
         assertFalse(start.microphoneOn)
-        world.model.toggleMicrophone()
+        world.model.toggleScreenMicrophone()
         assertEquals(RecorderCommand.SetMicrophone(true), commands.last())
     }
 
