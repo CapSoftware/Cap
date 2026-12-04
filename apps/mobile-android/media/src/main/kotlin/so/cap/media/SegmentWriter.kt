@@ -67,6 +67,8 @@ class SegmentWriter(
     private var requestedMark = -1L
     private var audioBroken = false
     private var finishing = false
+    private var paused = false
+    private var resuming = false
     private var videoDone = false
     private var failure: SegmentWriterException.Reason? = null
     private var released = false
@@ -129,9 +131,29 @@ class SegmentWriter(
             }
     }
 
+    fun pause(timeUs: Long) {
+        handler.post {
+            if (finishing || paused) return@post
+            paused = true
+            resuming = false
+            videoTimeline.pause(timeUs)
+        }
+    }
+
+    fun resume(timeUs: Long) {
+        handler.post {
+            if (finishing || !paused) return@post
+            paused = false
+            resuming = true
+            videoTimeline.resume(timeUs)
+            videoEncoder.requestSyncFrame()
+        }
+    }
+
     fun appendAudio(pcm: ByteArray, timeUs: Long) {
         handler.post {
             if (finishing || failed || audioBroken || audioEncoder == null) return@post
+            if (paused) return@post
             val offset = videoTimeline.offsetUs
             if (offset == null) {
                 earlyAudio.addLast(pcm to timeUs)
@@ -152,7 +174,7 @@ class SegmentWriter(
                 completion(Result.failure(SegmentWriterException(reason)))
                 return@post
             }
-            this.stopUs = stopUs
+            this.stopUs = stopUs.takeUnless { paused }
             drain.start(backlogUs(), completion, ::keep)
             saving += this
             try {
@@ -173,7 +195,8 @@ class SegmentWriter(
 
     private fun audio(pcm: ByteArray, timeUs: Long, offset: Long) {
         if (timeUs < offset) return
-        val silence = audioTimeline.silenceBefore(timeUs - offset) ?: return
+        val silence =
+            audioTimeline.silenceBefore(timeUs - offset - videoTimeline.pausedUs) ?: return
         appendSilence(silence)
         appendPcm(pcm)
     }
@@ -187,6 +210,11 @@ class SegmentWriter(
     private fun videoSample(data: ByteArray, timeUs: Long, sync: Boolean) {
         if (failed || released) return
         val writer = videoWriter ?: return fail(SegmentWriterException.Reason.CANT_ENCODE)
+        if (!videoTimeline.takes(timeUs)) return
+        if (resuming) {
+            if (!sync) return
+            resuming = false
+        }
         val time = videoTimeline.ticks(timeUs)
         writer.append(data, time, sync)
         duration = videoTimeline.endUs / MICROS
@@ -312,7 +340,7 @@ class SegmentWriter(
 
     private fun backlogUs(): Long {
         val recordedUs = (SystemClock.elapsedRealtime() - startedAt) * 1_000
-        val video = maxOf(0L, recordedUs - videoTimeline.endUs)
+        val video = maxOf(0L, recordedUs - videoTimeline.pausedUs - videoTimeline.endUs)
         val audio =
             maxOf(0L, audioTimeline.end - audioPacketsEnd) * 1_000_000 / AudioEncoder.SAMPLE_RATE
         return video + audio
@@ -355,20 +383,49 @@ internal class VideoTimeline(fps: Int) {
     var endUs = 0L
         private set
 
+    var pausedUs = 0L
+        private set
+
+    private var pausedAtUs: Long? = null
+
+    private var resumedAtUs = Long.MIN_VALUE
+
+    fun pause(timeUs: Long) {
+        pausedAtUs = timeUs
+        val offset = offsetUs ?: return
+        endUs = maxOf(timeUs - offset - pausedUs, micros90k(lastTicks + 1))
+    }
+
+    fun resume(timeUs: Long) {
+        val pausedAt = pausedAtUs ?: return
+        pausedAtUs = null
+        resumedAtUs = timeUs
+        if (offsetUs != null) pausedUs += timeUs - pausedAt
+    }
+
+    fun takes(timeUs: Long): Boolean =
+        timeUs >= resumedAtUs && pausedAtUs.let { it == null || timeUs < it }
+
     fun ticks(timeUs: Long): Long {
         val offset = offsetUs ?: timeUs.also { offsetUs = it }
-        val shifted = timeUs - offset
+        val shifted = timeUs - offset - pausedUs
         val ticks = maxOf(ticks90k(shifted), lastTicks + 1)
         lastTicks = ticks
-        endUs = maxOf(endUs, shifted + frameUs)
+        val pausedAt = pausedAtUs
+        endUs =
+            if (pausedAt == null) {
+                maxOf(endUs, shifted + frameUs)
+            } else {
+                maxOf(endUs, pausedAt - offset - pausedUs, micros90k(ticks + 1))
+            }
         return ticks
     }
 
     fun finish(stopUs: Long?): Long {
         val offset = offsetUs ?: return 0
         if (stopUs != null) {
-            val held = stopUs - offset - endUs
-            if (held > frameUs && held < MAX_HOLD_US) endUs = stopUs - offset
+            val held = stopUs - offset - pausedUs - endUs
+            if (held > frameUs && held < MAX_HOLD_US) endUs = stopUs - offset - pausedUs
         }
         return endUs
     }
@@ -377,5 +434,7 @@ internal class VideoTimeline(fps: Int) {
         private const val MAX_HOLD_US = 5_000_000L
 
         fun ticks90k(timeUs: Long): Long = Math.floorDiv(timeUs * 9 + 50, 100L)
+
+        private fun micros90k(ticks: Long): Long = Math.floorDiv(ticks * 100, 9L)
     }
 }

@@ -3,6 +3,7 @@ package so.cap.mobile.services
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,23 +27,41 @@ enum class ScreenRecordingStop {
 }
 
 class ScreenRecordingStops(
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     limit: Duration?,
+    private val time: TimeSource = TimeSource.Monotonic,
     private val onStop: (ScreenRecordingStop) -> Unit,
 ) {
     var reason: ScreenRecordingStop? = null
         private set
 
-    private var limitTimer: Job? = limit?.let {
-        scope.launch {
-            delay(it)
-            stop(ScreenRecordingStop.LIMIT)
-        }
+    private var remaining = limit
+    private var since = time.markNow()
+    private var limitTimer: Job? = limit?.let(::arm)
+
+    fun pause() {
+        val timer = limitTimer ?: return
+        timer.cancel()
+        limitTimer = null
+        remaining = remaining?.minus(since.elapsedNow())
+    }
+
+    fun resume() {
+        if (reason != null || limitTimer != null) return
+        val left = remaining ?: return
+        since = time.markNow()
+        limitTimer = arm(left)
     }
 
     fun lift() {
         limitTimer?.cancel()
         limitTimer = null
+        remaining = null
+    }
+
+    private fun arm(after: Duration): Job = scope.launch {
+        delay(after)
+        stop(ScreenRecordingStop.LIMIT)
     }
 
     fun stop(reason: ScreenRecordingStop) {
