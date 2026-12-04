@@ -112,6 +112,9 @@ pub(crate) struct Card {
     pub blurred: Option<PathBuf>,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
+    /// The latest thumbnail request: an older one that finishes later is
+    /// dropped, so a bigger size never loses to a smaller one.
+    thumbs_asked: u64,
     drag_file: Option<PathBuf>,
     pub state: CardState,
     /// The last upload put its link on the clipboard (the Clipboard setting
@@ -167,8 +170,8 @@ impl Card {
     }
 }
 
-/// A control's tooltip with its shortcut in brackets, as the reference
-/// writes it: "Copy to clipboard (⌘C)", or "(Ctrl+C)" off macOS.
+/// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
+/// "(Ctrl+C)" off macOS.
 fn tooltip_text(label: &str, chips: &[&str]) -> String {
     if chips.is_empty() {
         return label.to_string();
@@ -234,7 +237,8 @@ pub(crate) struct Stack {
     note_window: Option<(WindowHandle<tips::TipNoteView>, gpui::Bounds<gpui::Pixels>)>,
     /// The note's own height once it has drawn; until then `tips::HEIGHT`.
     note_height: Option<f32>,
-    /// Every card window is left out of screen captures (while recording).
+    /// Every card window is left out of screen captures: always where the
+    /// system can do it per window, otherwise while recording.
     capture_excluded: bool,
     /// Where the pointer last was over the stack, in screen points.
     pointer: Option<gpui::Point<gpui::Pixels>>,
@@ -245,6 +249,12 @@ pub(crate) struct Stack {
     /// Tooltips still fading out, kept until they close so a capture can
     /// close them first.
     tip_fading: Vec<WindowHandle<tooltip::TipView>>,
+    /// Whether the account has Pro, read when a card is hovered (its
+    /// controls only show then): Get link takes the middle for Pro.
+    pub pro: bool,
+    /// The hovered card's key row beside it, and the wait before it shows.
+    key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
+    key_row_pending: Option<Task<()>>,
     /// Where the open window sits, for placing the preview beside a card.
     placed: Option<Placed>,
     preview: Option<(u64, WindowHandle<preview::PreviewView>)>,
@@ -282,6 +292,7 @@ fn model(cx: &mut App) -> Entity<Stack> {
     }
     let model = cx.new(|_| Stack {
         prefs: Settings::load().card,
+        capture_excluded: ALWAYS_EXCLUDED,
         ..Stack::default()
     });
     cx.observe(&model, |model, cx| {
@@ -521,7 +532,7 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
 /// register: everything a slot needs, unbound by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OverlayAction {
-    /// Hide/Show Overlays.
+    /// Show or hide cards.
     Toggle,
     SaveAll,
     CloseAll,
@@ -598,7 +609,7 @@ impl OverlayAction {
     }
 }
 
-/// Hide/Show Overlays: folds the stack into its tab, or brings it back.
+/// Show or hide cards: folds the stack into its tab, or brings it back.
 pub fn toggle_overlays(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
@@ -617,12 +628,7 @@ pub fn overlays_hidden(cx: &App) -> bool {
     existing_model(cx).is_some_and(|model| model.read(cx).folded)
 }
 
-/// Whether there are cards for the bulk actions to act on.
-pub fn has_overlays(cx: &App) -> bool {
-    existing_model(cx).is_some_and(|model| model.read(cx).visible_cards().next().is_some())
-}
-
-/// Save All Overlays: every card's capture to the export location. The
+/// Save All Cards: every card's capture to the export location. The
 /// cards stay.
 pub fn save_all(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
@@ -641,30 +647,10 @@ pub fn save_all(cx: &mut App) {
     });
 }
 
-/// Close All Overlays: asks first ("Don't ask for confirmation" remembers),
-/// then every card closes. Nothing is saved.
+/// Close All Cards: every card closes at once, with no question. Nothing is
+/// lost: each capture stays in the library, and Restore Last Capture and
+/// Recent Captures bring it back.
 pub fn close_all(cx: &mut App) {
-    if !has_overlays(cx) {
-        return;
-    }
-    if settings::skip_close_all_confirm() {
-        close_all_now(cx);
-        return;
-    }
-    // The alert runs its own event loop, so it waits for a clean borrow.
-    cx.spawn(async move |cx| {
-        let Some(dont_ask) = native::confirm_close_all() else {
-            return;
-        };
-        if dont_ask {
-            settings::set_skip_close_all_confirm(true);
-        }
-        cx.update(close_all_now);
-    })
-    .detach();
-}
-
-fn close_all_now(cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
     };
@@ -676,25 +662,49 @@ fn close_all_now(cx: &mut App) {
     });
 }
 
+/// Where the system can leave one window out of screen captures (macOS
+/// sharing type none, Windows display affinity), the cards never appear in
+/// one: a screenshot taken with cards up neither hides them nor waits for
+/// them to go, and a recording never shows them.
+const ALWAYS_EXCLUDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether captures leave the cards out on their own, so a screenshot need
+/// not take them down first: every card window on screen has to report it
+/// (Windows keeps them capturable on a streamed desktop or when exclusion is
+/// switched off, and then they are taken down as before).
+pub fn stays_out_of_captures(cx: &mut App) -> bool {
+    if !ALWAYS_EXCLUDED {
+        return false;
+    }
+    windows_on_screen(cx).into_iter().all(|handle| {
+        handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+            .is_some_and(|native| platform::window_capture_hidden(&native))
+    })
+}
+
 /// Leaves every card window (stack, tooltip, preview, tip) out of screen
 /// captures, or puts them back: cards stay usable during a recording without
-/// appearing in it.
+/// appearing in it. Where [`ALWAYS_EXCLUDED`], they stay out either way.
 pub fn set_capture_excluded(excluded: bool, cx: &mut App) {
+    let excluded = excluded || ALWAYS_EXCLUDED;
     let model = model(cx);
     let windows = model.update(cx, |stack, _| {
         stack.capture_excluded = excluded;
         (
             stack.window,
-            stack.tip_window,
+            stack.tip_windows(),
             stack.preview.map(|(_, handle)| handle),
             stack.note_window.map(|(handle, _)| handle),
         )
     });
-    let (stack, tip, preview, note) = windows;
+    let (stack, tips, preview, note) = windows;
     if let Some(handle) = stack {
         exclude_window(handle, excluded, cx);
     }
-    if let Some(handle) = tip {
+    for handle in tips {
         exclude_window(handle, excluded, cx);
     }
     if let Some(handle) = preview {
@@ -872,20 +882,38 @@ fn pick_latest(
 /// on top of the stack, exactly as a fresh capture would, unless it is
 /// already showing.
 pub fn restore(png: PathBuf, cx: &mut App) {
+    // The card is all Restore wants; which one it is does not matter here.
+    let _ = card_for(png, cx);
+}
+
+/// Recent Captures' Get link for a screenshot: the capture comes up as a
+/// card (or the card already showing it is used), and Get link runs there,
+/// exactly as a click on the card's own Get link: one click, the ring, the
+/// link on the clipboard.
+pub fn get_link(png: PathBuf, cx: &mut App) {
+    if let Some((model, id)) = card_for(png, cx) {
+        model.update(cx, |stack, cx| stack.upload(id, cx));
+    }
+}
+
+/// The card for `png`: the one showing it, or a new one on top of the stack,
+/// as a fresh capture brings. `None` when the file is gone.
+fn card_for(png: PathBuf, cx: &mut App) -> Option<(Entity<Stack>, u64)> {
     if !png.exists() {
-        return;
+        return None;
     }
     let model = model(cx);
-    model.update(cx, |stack, cx| {
-        if stack.visible_cards().any(|card| card.png == png) {
-            return;
+    let id = model.update(cx, |stack, cx| {
+        if let Some(card) = stack.visible_cards().find(|card| card.png == png) {
+            return card.id;
         }
         stack.prefs = Settings::load().card;
         if stack.prefs.follow_active_screen {
             stack.display = active_display();
         }
-        stack.bring_back(png, cx);
+        stack.bring_back(png, cx)
     });
+    Some((model, id))
 }
 
 /// What other features lend the card, registered once at startup. Each is
@@ -961,7 +989,14 @@ pub fn edited(png: &Path, image: &Path, cx: &mut App) {
 pub fn settings_changed(cx: &mut App) {
     if let Some(model) = existing_model(cx) {
         model.update(cx, |stack, cx| {
+            let was = stack.prefs.size;
             stack.prefs = Settings::load().card;
+            if stack.prefs.size > was {
+                let ids: Vec<u64> = stack.visible_cards().map(|card| card.id).collect();
+                for id in ids {
+                    stack.prepare_thumbnails(id, cx);
+                }
+            }
             stack.reschedule_auto_close(cx);
             cx.notify();
         });
@@ -1029,8 +1064,7 @@ pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
         .window
         .map(Into::into)
         .into_iter()
-        .chain(stack.tip_window.map(Into::into))
-        .chain(stack.tip_fading.iter().map(|&handle| handle.into()))
+        .chain(stack.tip_windows().into_iter().map(Into::into))
         .chain(stack.preview.map(|(_, preview)| preview.into()))
         .chain(stack.note_window.map(|(note, _)| note.into()))
         .collect()
@@ -1065,15 +1099,10 @@ pub fn empty_for_screenshot(cx: &mut App) -> Vec<tokio::sync::oneshot::Receiver<
     let mut shown = Vec::new();
     let (window, preview, tips, note) = {
         let stack = model.read(cx);
-        let tips: Vec<_> = stack
-            .tip_window
-            .into_iter()
-            .chain(stack.tip_fading.iter().copied())
-            .collect();
         (
             stack.window,
             stack.preview,
-            tips,
+            stack.tip_windows(),
             stack.note_window.map(|(handle, _)| handle),
         )
     };
@@ -1453,11 +1482,11 @@ fn set_under(reason: u8, open: bool, cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
     };
-    let (stack, tip, preview, note) = {
+    let (stack, tips, preview, note) = {
         let stack = model.read(cx);
         (
             stack.window,
-            stack.tip_window,
+            stack.tip_windows(),
             stack.preview.map(|(_, handle)| handle),
             stack.note_window.map(|(handle, _)| handle),
         )
@@ -1466,7 +1495,7 @@ fn set_under(reason: u8, open: bool, cx: &mut App) {
     if let Some(handle) = stack {
         natives.extend(native_of(handle, cx));
     }
-    if let Some(handle) = tip {
+    for handle in tips {
         natives.extend(native_of(handle, cx));
     }
     if let Some(handle) = preview {
@@ -1746,9 +1775,15 @@ impl Stack {
         cx.notify();
     }
 
+    /// The hover is over: the card's keys go back, and its key row goes at
+    /// once (the callers that let it fade hide it first).
     fn release_keys(&mut self, cx: &mut App) {
         self.keys.release(cx);
         self.hovered = None;
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            tooltip::close(handle, cx);
+        }
     }
 
     pub fn pointer_moved(&mut self, at: gpui::Point<gpui::Pixels>) {
@@ -1799,11 +1834,81 @@ impl Stack {
         // tooltip.
         let tip = crate::ui::Tooltip::new(&theme, tooltip_text(label, chips))
             .style(crate::ui::TooltipStyle::Light);
-        self.tip_window = tooltip::open(tip, bounds, placed.display_id, due, cx);
+        self.tip_window = tooltip::open(
+            move |_, cx| cx.new(|_| tip).into(),
+            false,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
         if let Some(handle) = self.tip_window
             && self.capture_excluded
         {
             exclude_window(handle, true, cx);
+        }
+    }
+
+    /// Every tooltip window up: the shown one, the key row, and those still
+    /// fading out.
+    fn tip_windows(&self) -> Vec<WindowHandle<tooltip::TipView>> {
+        self.tip_window
+            .into_iter()
+            .chain(self.key_row.map(|(_, handle)| handle))
+            .chain(self.tip_fading.iter().copied())
+            .collect()
+    }
+
+    /// The key row for a hovered card: it shows once the card's hover has
+    /// eased in, beside the card, and fades out when the pointer leaves.
+    fn schedule_key_row(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.key_row.is_some_and(|(shown, _)| shown == id) {
+            return;
+        }
+        self.hide_key_row(cx);
+        let due = Instant::now() + anim::HOVER_IN;
+        self.key_row_pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(anim::HOVER_IN).await;
+            this.update(cx, |stack, cx| stack.show_key_row(id, due, cx))
+                .ok();
+        }));
+    }
+
+    fn show_key_row(&mut self, id: u64, due: Instant, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if self.hovered != Some(id) || self.folded || self.hidden() || self.window.is_none() {
+            return;
+        }
+        let Some(placed) = self.placed else {
+            return;
+        };
+        let Some(card) = self.card_rect(id, placed.bounds) else {
+            return;
+        };
+        let (bounds, align_end) = tooltip::key_row_bounds(card, placed.work_area, self.prefs.side);
+        let handle = tooltip::open(
+            |window, cx| {
+                let theme = crate::theme::Theme::for_window(window, cx, false);
+                cx.new(|_| tooltip::KeyRow::new(theme)).into()
+            },
+            align_end,
+            bounds,
+            placed.display_id,
+            due,
+            cx,
+        );
+        if let Some(handle) = handle {
+            if self.capture_excluded {
+                exclude_window(handle, true, cx);
+            }
+            self.key_row = Some((id, handle));
+        }
+    }
+
+    fn hide_key_row(&mut self, cx: &mut Context<Self>) {
+        self.key_row_pending = None;
+        if let Some((_, handle)) = self.key_row.take() {
+            self.fade_out_tip(handle, cx);
         }
     }
 
@@ -1813,6 +1918,10 @@ impl Stack {
         let Some(handle) = self.tip_window.take() else {
             return;
         };
+        self.fade_out_tip(handle, cx);
+    }
+
+    fn fade_out_tip(&mut self, handle: WindowHandle<tooltip::TipView>, cx: &mut Context<Self>) {
         let now = Instant::now();
         handle
             .update(cx, |view, _, cx| view.fade_out(now, cx))
@@ -1836,8 +1945,10 @@ impl Stack {
     fn close_tip_now(&mut self, cx: &mut App) {
         self.tip_pending = None;
         self.tip_owner = None;
+        self.key_row_pending = None;
         let fading = std::mem::take(&mut self.tip_fading);
-        for handle in self.tip_window.take().into_iter().chain(fading) {
+        let key_row = self.key_row.take().map(|(_, handle)| handle);
+        for handle in self.tip_window.take().into_iter().chain(key_row).chain(fading) {
             tooltip::close(handle, cx);
         }
     }
@@ -1985,6 +2096,7 @@ impl Stack {
                 sharp: None,
                 blurred: None,
                 aspect: None,
+                thumbs_asked: 0,
                 drag_file: None,
                 state: CardState::Idle,
                 link_copied: true,
@@ -2021,29 +2133,49 @@ impl Stack {
     }
 
     fn prepare_thumbnails(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(card) = self.card(id) else {
+        let Some(card) = self.card_mut(id) else {
             return;
         };
+        card.thumbs_asked += 1;
+        let asked = card.thumbs_asked;
+        let card = &*card;
         let png = card.content().to_path_buf();
         let dir = match card.edits {
             0 => card.thumbnail_dir(),
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
         let stem = card.stem.clone();
-        let width = (settings::SIZE_STEPS[settings::SIZE_STEPS.len() - 1] * THUMBNAIL_SCALE) as u32;
+        // Sized to the card as it is now; a bigger card size makes new ones.
+        let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
         let task = cx
             .background_executor()
             .spawn(async move { write_thumbnails(&png, &dir, &stem, width) });
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |stack, cx| {
-                if let Some(card) = stack.card_mut(id) {
+                let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
+                if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
                     match made {
                         Ok(made) => {
+                            // The card draws the thumbnails from now on:
+                            // the full-size capture (unless its preview is
+                            // up) and any older thumbnails can go.
+                            let mut spent: Vec<PathBuf> = card
+                                .sharp
+                                .iter()
+                                .chain(card.blurred.iter())
+                                .cloned()
+                                .collect();
+                            if !previewing {
+                                spent.push(card.png.clone());
+                                spent.extend(card.edited.clone());
+                            }
+                            spent.retain(|path| *path != made.sharp && *path != made.blurred);
                             card.sharp = Some(made.sharp);
                             card.blurred = Some(made.blurred);
                             card.drag_file = Some(made.drag_file);
                             card.aspect = Some(made.aspect);
+                            evict_images(spent, cx);
                         }
                         Err(error) => tracing::warn!("screenshot card thumbnail failed: {error}"),
                     }
@@ -2107,10 +2239,13 @@ impl Stack {
         }
         if hovered && !leaving {
             self.hovered = Some(id);
+            self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
+            self.schedule_key_row(id, cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
             self.keys.release(cx);
+            self.hide_key_row(cx);
             self.schedule_auto_close(id, cx);
         }
         cx.notify();
@@ -2137,6 +2272,7 @@ impl Stack {
             (card.visible, card.exit)
         };
         if self.hovered == Some(id) {
+            self.hide_key_row(cx);
             self.release_keys(cx);
             self.tip_owner = None;
             self.hide_tip(cx);
@@ -2183,7 +2319,7 @@ impl Stack {
                 tracing::info!(id, "screenshot card closed");
                 self.closed.push(card.png.clone());
             }
-            forget_thumbnails(&card);
+            forget_thumbnails(&card, cx);
         }
         if self.hovered == Some(id) {
             self.release_keys(cx);
@@ -2202,6 +2338,7 @@ impl Stack {
             if self.folded || self.fold_anim.is_some_and(|(_, hiding)| hiding) {
                 return;
             }
+            self.hide_key_row(cx);
             self.release_keys(cx);
             self.tip_owner = None;
             self.hide_tip(cx);
@@ -2576,7 +2713,7 @@ impl Stack {
             .position(|card| card.id == id && !card.visible && !card.state.is_busy() && !card.saving);
         if let Some(index) = spent {
             let card = self.cards.remove(index);
-            forget_thumbnails(&card);
+            forget_thumbnails(&card, cx);
             cx.notify();
         }
     }
@@ -2773,9 +2910,6 @@ impl Stack {
     }
 
     fn watch_preview(&mut self, cx: &mut Context<Self>) {
-        if settings::PIN_AVAILABLE {
-            self.offer_tip(tips::Tip::Pin, cx);
-        }
         self.drop_preview_watch(cx);
         self.preview_esc = crate::hotkeys::hold(
             &[global_hotkey::hotkey::HotKey::new(None, global_hotkey::hotkey::Code::Escape)],
@@ -2979,7 +3113,6 @@ impl Stack {
                     card.swipe_dy = 0.;
                     card.exit = anim::Exit::Swiped;
                     self.leave_from(id, offset, cx);
-                    self.offer_history_tip(cx);
                     return;
                 }
                 if layout::hides_early(card.swipe_dx, card.swipe_dy) {
@@ -3018,10 +3151,7 @@ impl Stack {
                     card.exit = anim::Exit::Swiped;
                 }
                 match outcome {
-                    Some(layout::Swipe::Close) => {
-                        self.leave_from(id, offset, cx);
-                        self.offer_history_tip(cx);
-                    }
+                    Some(layout::Swipe::Close) => self.leave_from(id, offset, cx),
                     Some(layout::Swipe::Hide) => self.set_folded(true, cx),
                     None => cx.notify(),
                 }
@@ -3050,16 +3180,8 @@ impl Stack {
             return;
         }
         let shown = settings::tips_shown();
-        if let Some(tip) = tips::for_capture(&shown, self.visible_cards().count()) {
+        if let Some(tip) = tips::for_capture(&shown) {
             self.offer_tip(tip, cx);
-        }
-    }
-
-    /// After a swipe close: History can bring the card back, when there is
-    /// one to point at.
-    fn offer_history_tip(&mut self, cx: &mut Context<Self>) {
-        if hooks(cx).latest_capture.is_some() {
-            self.offer_tip(tips::Tip::History, cx);
         }
     }
 }
@@ -3140,10 +3262,11 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     let aspect = image.width() as f32 / image.height().max(1) as f32;
     let height = ((width as f32) * settings::CARD_ASPECT * 1.5) as u32;
     let small = image.thumbnail(width, height.max(1));
-    let sharp = dir.join("sharp.png");
+    // The width is in the name: gpui caches a decoded image by its path.
+    let sharp = dir.join(format!("sharp-{width}.png"));
     small.save(&sharp).map_err(|error| error.to_string())?;
     let blurred_image = small.blur(BLUR_SIGMA);
-    let blurred = dir.join("blurred.png");
+    let blurred = dir.join(format!("blurred-{width}.png"));
     blurred_image
         .save(&blurred)
         .map_err(|error| error.to_string())?;
@@ -3163,9 +3286,35 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
     })
 }
 
+/// Lets go of decoded images gpui keeps for the paths it was asked to draw
+/// (the asset cache and every window's texture atlas). Deferred so no window
+/// is mid-update and every atlas is reached.
+pub(crate) fn evict_images(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for path in paths {
+            gpui::ImageSource::from(path).evict(None, cx);
+        }
+    });
+}
+
+/// Every image a card may have had drawn: the capture, its edit, the
+/// thumbnails.
+fn card_images(card: &Card) -> Vec<PathBuf> {
+    std::iter::once(card.png.clone())
+        .chain(card.edited.clone())
+        .chain(card.sharp.clone())
+        .chain(card.blurred.clone())
+        .collect()
+}
+
 /// The folder also holds the named copy a drag handed to another app, which
 /// may still be copying it after the card closes, so it goes a minute later.
-fn forget_thumbnails(card: &Card) {
+/// The decoded images go at once.
+fn forget_thumbnails(card: &Card, cx: &mut App) {
+    evict_images(card_images(card), cx);
     let dir = card.thumbnail_dir();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
@@ -3191,6 +3340,39 @@ mod level_tests {
             assert_eq!(free, POP_UP_MENU_LEVEL + 2);
             assert!(level_for(UNDER_HISTORY) < platform::target_overlay_level());
         }
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    /// Thumbnails come at the size asked for (the card's, doubled), named by
+    /// width so a bigger size never reuses a cached smaller one.
+    #[test]
+    fn thumbnails_are_card_sized_and_named_by_width() {
+        let root = std::env::temp_dir().join(format!("cap-card-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let png = root.join("capture.png");
+        image::RgbaImage::from_pixel(1920, 1080, image::Rgba([200, 100, 50, 255]))
+            .save(&png)
+            .unwrap();
+        let width = (settings::SIZE_STEPS[2] * THUMBNAIL_SCALE) as u32;
+        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture", width).unwrap();
+        assert!(made.sharp.ends_with(format!("sharp-{width}.png")));
+        assert!(made.blurred.ends_with(format!("blurred-{width}.png")));
+        let sharp = image::open(&made.sharp).unwrap();
+        assert!(sharp.width() <= width, "{}", sharp.width());
+        assert!(sharp.width() < 1920 / 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cards_stay_out_of_captures_where_the_system_allows() {
+        assert_eq!(
+            ALWAYS_EXCLUDED,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
     }
 }
 
@@ -3300,13 +3482,13 @@ mod tooltip_text_tests {
 
     #[test]
     fn tooltips_carry_their_shortcut_in_brackets() {
-        let copy = tooltip_text("Copy to clipboard", Key::Copy.chips());
+        let copy = tooltip_text("Copy", Key::Copy.chips());
         if cfg!(target_os = "macos") {
-            assert_eq!(copy, "Copy to clipboard (⌘C)");
+            assert_eq!(copy, "Copy (⌘C)");
         } else {
-            assert_eq!(copy, "Copy to clipboard (Ctrl+C)");
+            assert_eq!(copy, "Copy (Ctrl+C)");
         }
-        assert_eq!(tooltip_text("Pin to screen", &[]), "Pin to screen");
+        assert_eq!(tooltip_text("Pin", &[]), "Pin");
     }
 }
 

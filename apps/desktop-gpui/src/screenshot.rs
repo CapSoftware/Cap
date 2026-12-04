@@ -161,7 +161,9 @@ fn capture_without_overlays(
     let frozen = options.frozen.clone();
     let finish = options.clone();
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
-    let settle = settle || icons_hiding.is_some();
+    // The settle is for a live grab only: pixels cut from the frozen frame
+    // were taken before anything here was on screen.
+    let settle = (settle && frozen.is_none()) || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if let Some(hidden) = icons_hiding
@@ -370,11 +372,8 @@ async fn write_bundle(
         now.format("%I.%M %p"),
     );
     let filename = crate::recording::project_bundle_filename(&pretty_name);
-    let filename = cap_utils::ensure_unique_filename(&filename, &base)
-        .map_err(|e| anyhow!("unique filename: {e}"))?;
-    let bundle = base.join(filename);
-    std::fs::create_dir_all(&bundle)
-        .with_context(|| format!("creating screenshot bundle {}", bundle.display()))?;
+    let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
+        .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
 
     let meta = cap_project::RecordingMeta {
         platform: Some(cap_project::Platform::default()),

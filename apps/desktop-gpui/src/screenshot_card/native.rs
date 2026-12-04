@@ -54,26 +54,6 @@ fn drag_channel() -> &'static (flume::Sender<DragEnded>, flume::Receiver<DragEnd
     CHANNEL.get_or_init(flume::unbounded)
 }
 
-/// Close All Overlays' question. `None` when cancelled, otherwise whether
-/// "Don't ask for confirmation" was ticked (macOS has the box; elsewhere the
-/// system dialog has none). Runs its own event loop: call it with no gpui
-/// borrow held.
-pub fn confirm_close_all() -> Option<bool> {
-    use crate::i18n::tr;
-    let title = tr::screenshot_card::close_all::title();
-    let body = tr::screenshot_card::close_all::body();
-    let accept = tr::screenshot_card::close_all::accept();
-    let cancel = tr::screenshot_card::close_all::cancel();
-    #[cfg(target_os = "macos")]
-    {
-        mac::confirm_with_dont_ask(title, body, accept, cancel, tr::screenshot_card::close_all::dont_ask())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        crate::platform::confirm_dialog(title, body, accept, cancel, true).then_some(false)
-    }
-}
-
 /// A save panel that starts in `dir` with `name` filled in: Save As begins
 /// where Save writes. Linux's panel opens in its usual place.
 pub async fn choose_save_path_in(
@@ -263,44 +243,6 @@ mod mac {
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
     use super::{DragEnded, MenuRow, drag_channel};
-
-    /// NSAlert with its suppression box: `None` when cancelled, otherwise
-    /// whether the box was ticked. The accept button is the default one.
-    pub fn confirm_with_dont_ask(
-        title: &str,
-        message: &str,
-        accept: &str,
-        cancel: &str,
-        dont_ask: &str,
-    ) -> Option<bool> {
-        /// `NSAlertFirstButtonReturn`.
-        const FIRST_BUTTON: isize = 1000;
-        /// `NSAlertStyleWarning`.
-        const WARNING: usize = 0;
-        unsafe {
-            let alert: *mut AnyObject = msg_send![class!(NSAlert), new];
-            if alert.is_null() {
-                return None;
-            }
-            let _: () = msg_send![alert, setMessageText: &*NSString::from_str(title)];
-            let _: () = msg_send![alert, setInformativeText: &*NSString::from_str(message)];
-            let _: () = msg_send![alert, setAlertStyle: WARNING];
-            let _: *mut AnyObject = msg_send![alert, addButtonWithTitle: &*NSString::from_str(accept)];
-            let _: *mut AnyObject = msg_send![alert, addButtonWithTitle: &*NSString::from_str(cancel)];
-            let _: () = msg_send![alert, setShowsSuppressionButton: true];
-            let suppression: *mut AnyObject = msg_send![alert, suppressionButton];
-            if !suppression.is_null() {
-                let _: () = msg_send![suppression, setTitle: &*NSString::from_str(dont_ask)];
-            }
-            let response: isize = msg_send![alert, runModal];
-            let ticked = !suppression.is_null() && {
-                let state: isize = msg_send![suppression, state];
-                state == 1
-            };
-            let _: () = msg_send![alert, release];
-            (response == FIRST_BUTTON).then_some(ticked)
-        }
-    }
 
     /// NSSavePanel in `dir`, suggesting `name`, limited to `extension`.
     pub fn save_panel(

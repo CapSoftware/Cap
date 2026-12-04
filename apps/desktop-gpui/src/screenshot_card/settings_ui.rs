@@ -278,7 +278,7 @@ impl SettingsWindow {
             ),
             self.setting_row(
                 tr::screenshot_card::settings::follow_active_screen(),
-                Some(tr::screenshot_card::settings::follow_active_screen_description()),
+                None,
                 self.toggle(
                     "screenshot-card-follow",
                     tr::screenshot_card::settings::follow_active_screen(),

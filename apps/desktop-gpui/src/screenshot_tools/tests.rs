@@ -951,3 +951,51 @@ fn an_updated_saved_colour_keeps_its_slot() {
     apply_favorite_ops(&mut elsewhere, &ops);
     assert_eq!(elsewhere, ["#DDDDDD", "#EEEEEE", "#AAAAAA", "#CCCCCC"]);
 }
+
+#[test]
+fn every_tool_sits_in_exactly_one_toolbar_slot() {
+    for tool in Tool::ALL {
+        let slots = TOOL_SLOTS
+            .iter()
+            .filter(|slot| match slot {
+                ToolSlot::Single(single) => *single == tool,
+                ToolSlot::Group(group) => group.tools().contains(&tool),
+            })
+            .count();
+        assert_eq!(slots, 1, "{tool:?}");
+        assert!(TOOL_SLOTS.contains(&slot_of(tool)), "{tool:?}");
+    }
+    assert_eq!(
+        ToolGroup::Shapes.tools(),
+        [
+            Tool::Rectangle,
+            Tool::FilledRectangle,
+            Tool::Circle,
+            Tool::Line,
+            Tool::Arrow
+        ]
+    );
+}
+
+#[test]
+fn a_grouped_button_shows_the_active_tool_then_the_last_used() {
+    let mut settings = ToolSettings::default();
+    assert_eq!(settings.shown_in(ToolGroup::Shapes), Tool::Rectangle);
+    assert_eq!(settings.shown_in(ToolGroup::Pens), Tool::Draw);
+    settings.tool = Tool::Arrow;
+    settings.remember_tool(Tool::Arrow);
+    settings.tool = Tool::Text;
+    settings.remember_tool(Tool::Text);
+    assert_eq!(settings.shown_in(ToolGroup::Shapes), Tool::Arrow);
+
+    let reloaded = ToolSettings::from_map(&settings.to_map());
+    assert_eq!(reloaded.shown_in(ToolGroup::Shapes), Tool::Arrow);
+    assert_eq!(reloaded.tool, Tool::Text);
+
+    let mut stored = Map::new();
+    stored.insert(keys::TOOL.into(), Value::from(Tool::Highlighter.id()));
+    stored.insert(keys::LAST_SHAPE.into(), Value::from(Tool::Draw.id()));
+    let loaded = ToolSettings::from_map(&stored);
+    assert_eq!(loaded.last_in(ToolGroup::Pens), Tool::Highlighter);
+    assert_eq!(loaded.last_in(ToolGroup::Shapes), Tool::Rectangle);
+}
