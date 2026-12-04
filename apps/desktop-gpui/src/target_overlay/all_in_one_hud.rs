@@ -858,31 +858,19 @@ impl OverlayWindow {
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .id("aio-capture")
-                    .h(px(36.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(10.))
-                    .bg(rgb(Theme::TARGET_HIGHLIGHT))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(gpui::white())
-                    .whitespace_nowrap()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(ready, |button| {
-                        button
-                            .hover(|style| style.opacity(0.9))
-                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.hud_pick(HudMode::Area, event.modifiers(), cx);
-                            }))
-                    })
-                    .when(!ready, |button| button.opacity(0.4))
-                    .child(tr::all_in_one::capture())
-                    .child(div().text_color(gpui::hsla(0., 0., 1., 0.7)).child("⏎")),
+                crate::ui::hud::primary_button(
+                    "aio-capture",
+                    tr::all_in_one::capture(),
+                    ready,
+                    true,
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(ready, |button| {
+                    button.on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.hud_pick(HudMode::Area, event.modifiers(), cx);
+                    }))
+                }),
             )
     }
 
