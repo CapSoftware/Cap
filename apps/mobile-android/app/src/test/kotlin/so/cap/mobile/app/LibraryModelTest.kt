@@ -162,6 +162,25 @@ class LibraryModelTest {
     }
 
     @Test
+    fun refreshingAnIncompleteCollectionReturnsToNewestOrder() = runBlocking {
+        val model = model { request ->
+            if (pageNumber(request) == 1) {
+                pageOf(1..30, page = 1, total = 45, hasMore = true)
+            } else {
+                pageOf(31..45, page = 2, total = 45, hasMore = false)
+            }
+        }
+        model.loadIfNeeded().join()
+        checkNotNull(model.loadMoreIfNeeded(model.caps.last())).join()
+        assertEquals(true, model.selectSort(LibrarySort.OLDEST))
+
+        model.refresh().join()
+
+        assertEquals(LibrarySort.NEWEST, model.sort)
+        assertEquals(ids(1..30), model.ids)
+    }
+
+    @Test
     fun offlineSavedCapsAreOnlyClaimedWhenASnapshotExists() = runBlocking {
         val model = model { page("a") }
         model.loadIfNeeded().join()
