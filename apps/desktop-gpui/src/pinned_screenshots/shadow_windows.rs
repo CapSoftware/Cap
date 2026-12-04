@@ -46,7 +46,8 @@ impl ShadowWindow {
         let shadow = create_window()?;
         // SAFETY: the subclass carries the shadow's handle and is removed
         // when either window goes away.
-        let installed = unsafe { SetWindowSubclass(pin, Some(follow), SUBCLASS_ID, shadow as usize) };
+        let installed =
+            unsafe { SetWindowSubclass(pin, Some(follow), SUBCLASS_ID, shadow as usize) };
         if installed == 0 {
             // SAFETY: our own window.
             unsafe { DestroyWindow(shadow) };
@@ -61,6 +62,17 @@ impl ShadowWindow {
         })
     }
 
+    /// Hide Pins and Show Pins: the shadow goes with its pin. Showing waits
+    /// for the pin itself, which places the shadow again as it appears.
+    pub fn set_visible(&self, visible: bool) {
+        if visible {
+            place(self.pin, self.shadow);
+        } else {
+            // SAFETY: our own window.
+            unsafe { ShowWindow(self.shadow, SW_HIDE) };
+        }
+    }
+
     /// The border is drawn inside the pin itself on Windows.
     pub fn update(&mut self, scale: f64, radius: f64, opacity: f32, shadow: bool, _border: bool) {
         let dpi = f64::from(unsafe { GetDpiForWindow(self.pin) }.max(96)) / 96.;
@@ -68,7 +80,12 @@ impl ShadowWindow {
             return;
         };
         let margin = (SHADOW_MARGIN * dpi).round() as i32;
-        let key = (width, height, (scale * 1000.).round() as i64, (radius * dpi * 100.).round() as i64);
+        let key = (
+            width,
+            height,
+            (scale * 1000.).round() as i64,
+            (radius * dpi * 100.).round() as i64,
+        );
         let alpha = (f64::from(opacity.clamp(0., 1.)) * 255.).round() as u8;
         let redraw = self.drawn != Some(key);
         if !redraw && self.shown == Some((alpha, shadow)) {
@@ -174,8 +191,12 @@ fn create_window() -> Option<HWND> {
 fn window_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     let mut rect = unsafe { std::mem::zeroed() };
     // SAFETY: writes the rectangle.
-    (unsafe { GetWindowRect(hwnd, &mut rect) } != 0)
-        .then_some((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+    (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some((
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
 }
 
 fn place(pin: HWND, shadow: HWND) {
@@ -200,7 +221,14 @@ fn place(pin: HWND, shadow: HWND) {
         };
         let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let current = window_rect(shadow);
-        if current == Some((x - margin, y - margin, width + 2 * margin, height + 2 * margin)) {
+        if current
+            == Some((
+                x - margin,
+                y - margin,
+                width + 2 * margin,
+                height + 2 * margin,
+            ))
+        {
             flags |= SWP_NOMOVE | SWP_NOSIZE;
         }
         SetWindowPos(
@@ -253,7 +281,10 @@ fn shadow_pixels(
     let (width, height) = (size.0.max(1) as usize, size.1.max(1) as usize);
     let mut out = vec![0u8; width * height * 4];
     let (w, h) = (f64::from(pin.0) * scale, f64::from(pin.1) * scale);
-    let (cx, cy) = (f64::from(margin) + f64::from(pin.0) / 2., f64::from(margin) + f64::from(pin.1) / 2.);
+    let (cx, cy) = (
+        f64::from(margin) + f64::from(pin.0) / 2.,
+        f64::from(margin) + f64::from(pin.1) / 2.,
+    );
     let half = (w / 2., h / 2.);
     let radius = radius.min(half.0).min(half.1).max(0.);
     let sigma = (SHADOW_RADIUS / 2. * dpi).max(0.5);
@@ -300,15 +331,17 @@ fn coverage(distance: f64, sigma: f64) -> f64 {
 fn erfc(x: f64) -> f64 {
     let z = x.abs();
     let t = 1. / (1. + 0.5 * z);
-    let r = t * (-z * z - 1.265_512_23
-        + t * (1.000_023_68
-            + t * (0.374_091_96
-                + t * (0.096_784_18
-                    + t * (-0.186_288_06
-                        + t * (0.278_868_07
-                            + t * (-1.135_203_98
-                                + t * (1.488_515_87 + t * (-0.822_152_23 + t * 0.170_872_77)))))))))
-        .exp();
+    let r = t
+        * (-z * z - 1.265_512_23
+            + t * (1.000_023_68
+                + t * (0.374_091_96
+                    + t * (0.096_784_18
+                        + t * (-0.186_288_06
+                            + t * (0.278_868_07
+                                + t * (-1.135_203_98
+                                    + t * (1.488_515_87
+                                        + t * (-0.822_152_23 + t * 0.170_872_77)))))))))
+            .exp();
     if x >= 0. { r } else { 2. - r }
 }
 
@@ -337,7 +370,14 @@ fn push(shadow: HWND, origin: POINT, size: SIZE, pixels: &[u8], blend: &BLENDFUN
             return false;
         }
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let section = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let section = CreateDIBSection(
+            dc,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if section.is_null() || bits.is_null() {
             DeleteDC(dc);
             return false;
@@ -390,7 +430,11 @@ mod tests {
         // Corners of the window: clear.
         assert_eq!(alpha(0, 0), 0);
         // Colour channels stay black.
-        assert!(pixels.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0));
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
+        );
     }
 
     #[test]

@@ -626,7 +626,14 @@ pub fn toggle_visibility(cx: &mut App) {
         handle
             .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
             .ok();
-        // TODO(#4822): hide shadow_windows with its pin on Hide Pins
+        #[cfg(target_os = "windows")]
+        handle
+            .update(cx, |view, _, _| {
+                if let Some(shadow) = &view.shadow_window {
+                    shadow.set_visible(!hidden);
+                }
+            })
+            .ok();
         set_window_visible(handle, !hidden, cx);
     }
     crate::tray::refresh_menu(cx);
