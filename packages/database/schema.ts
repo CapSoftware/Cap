@@ -124,6 +124,7 @@ export const users = mysqlTable(
 					pageSize?: number;
 				};
 				passkeyPromptDismissedAt?: string;
+				teamPathDismissedAt?: string;
 			} | null>()
 			.default(null),
 		activeOrganizationId: nanoId(
@@ -147,9 +148,17 @@ export const users = mysqlTable(
 		marketingOrigin: varchar("marketingOrigin", { length: 20 })
 			.notNull()
 			.default("unknown"),
+		emailDomain: varchar("emailDomain", { length: 255 }).generatedAlwaysAs(
+			sql.raw("LOWER(SUBSTRING_INDEX(`email`, '@', -1))"),
+			{ mode: "stored" },
+		),
 	},
 	(table) => ({
 		emailIndex: uniqueIndex("email_idx").on(table.email),
+		emailDomainVerifiedIndex: index("email_domain_verified_idx").on(
+			table.emailDomain,
+			table.emailVerified,
+		),
 	}),
 );
 
