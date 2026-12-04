@@ -26,8 +26,7 @@ export async function finalizeDesktopSegmentsRecording({
 }: {
 	videoId: Video.VideoId;
 }): Promise<
-	| { success: true; result: FinalizeResult }
-	| { success: false; error: string }
+	{ success: true; result: FinalizeResult } | { success: false; error: string }
 > {
 	const user = await getCurrentUser();
 	if (!user) return { success: false, error: "Unauthorized" };
