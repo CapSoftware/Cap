@@ -14,7 +14,6 @@ const REMEMBER_KEY: &str = "rememberLastSelection";
 const SELECTION_KEY: &str = "lastSelection";
 const RATIO_KEY: &str = "aspectRatio";
 const HELP_KEY: &str = "helpShown";
-/// The help line shows on this many opens, then never again.
 const HELP_OPENS: u64 = 3;
 
 pub const MIN_SIDE: f32 = 1.;
@@ -605,7 +604,6 @@ struct Session {
     window_pending: Option<u64>,
     /// Until when that picker holds its tint back, and for which handoff.
     window_reveal_at: Option<(u64, Instant)>,
-    /// Whether this open shows the help line.
     help: bool,
     _observer: Option<gpui::Subscription>,
 }

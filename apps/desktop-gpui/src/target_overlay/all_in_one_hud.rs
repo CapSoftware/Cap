@@ -13,7 +13,6 @@ const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
 const SIZE_SECTION_WIDTH: f32 = 212.;
 const CAPTURE_WIDTH: f32 = 108.;
-/// What joins the bar once there is a selection: size, ratio and Capture.
 const EXTRA_WIDTH: f32 = DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + CAPTURE_WIDTH;
 const FULL_BAR_WIDTH: f32 = MODE_BAR_WIDTH + EXTRA_WIDTH;
 const SIZE_LABEL_HEIGHT: f32 = 24.;
@@ -886,7 +885,6 @@ impl OverlayWindow {
             )
     }
 
-    /// Size, ratio and Capture, added to `bar` once there is a selection.
     fn selection_controls(&self, bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let locked = self.area_ratio.is_some();
         let menu_lit = self.hud.ratio_menu.is_some()
