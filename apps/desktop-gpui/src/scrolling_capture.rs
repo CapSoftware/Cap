@@ -44,16 +44,12 @@ const DONE_HOLD: Duration = Duration::from_millis(95);
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
-const PILL_HEIGHT: f32 = 32.;
-const CANCEL_WIDTH: f32 = 91.;
-const DONE_WIDTH: f32 = 82.;
-const BUTTON_GAP: f32 = 20.;
-const BUTTONS_WIDTH: f32 = 260.;
-const CHIP_WIDTH: f32 = 108.;
-const CHIP_WINDOW: (f32, f32) = (180., 25.);
-const CHIP_INSET: f32 = 15.;
-const INDICATOR_SIZE: (f32, f32) = (24., 46.);
-const INDICATOR_INSET: f32 = 15.;
+const BAR_HEIGHT: f32 = 40.;
+const BAR_PADDING: f32 = 6.;
+const BAR_GAP: f32 = 2.;
+const BAR_BUTTON_HEIGHT: f32 = 28.;
+const BAR_TEXT: f32 = 13.;
+const COUNTER_ROW: f32 = 26.;
 /// "Slow down a little" sits on the region with the pointer near its
 /// lower-left, as measured in the reference.
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
@@ -81,10 +77,6 @@ pub(crate) fn too_large_for_editor(bundle: &std::path::Path) -> Option<std::path
     let (width, height) = image::image_dimensions(&image).ok()?;
     (width.max(height) > EDITOR_MAX_SIDE).then_some(image)
 }
-
-/// Escape reaches a capture only through the global hotkey, which only
-/// macOS registers; elsewhere the Ready bar keeps a Cancel button.
-const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
 
 const IN_REGION_PANELS: bool = cfg!(target_os = "macos");
 
@@ -438,7 +430,6 @@ pub(crate) fn picker_controls(
                 "scrolling-capture-start",
                 "icons/arrow-down.svg",
                 tr::scrolling_capture::start_capture(),
-                true,
             )
             .on_mouse_down(gpui::MouseButton::Left, keep_press)
             .on_click(on_start),
@@ -549,37 +540,15 @@ fn controls_row(display: Rect, selection: Rect, min_width: f64) -> Rect {
     let y = controls_top(
         selection.y as f32,
         selection.height as f32,
-        PILL_HEIGHT,
+        BAR_HEIGHT,
         display.height as f32,
     ) as f64;
     Rect {
         x,
         y,
         width,
-        height: PILL_HEIGHT as f64,
+        height: BAR_HEIGHT as f64,
     }
-}
-
-fn chip_frame(selection: Rect) -> Option<Rect> {
-    let (width, height) = (CHIP_WINDOW.0 as f64, CHIP_WINDOW.1 as f64);
-    let inset = CHIP_INSET as f64;
-    (selection.height >= height + 2. * inset && selection.width >= width).then(|| Rect {
-        x: selection.x + (selection.width - width) / 2.,
-        y: selection.bottom() - inset - height,
-        width,
-        height,
-    })
-}
-
-fn indicator_frame(selection: Rect) -> Option<Rect> {
-    let (width, height) = (INDICATOR_SIZE.0 as f64, INDICATOR_SIZE.1 as f64);
-    let inset = INDICATOR_INSET as f64;
-    (selection.width >= width + 2. * inset && selection.height >= height).then(|| Rect {
-        x: selection.right() - inset - width,
-        y: selection.y + (selection.height - height) / 2.,
-        width,
-        height,
-    })
 }
 
 fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
@@ -1381,7 +1350,7 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
     }
 }
 
-fn shows_auto_chip(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
+fn offers_auto_scroll(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
     auto_scroll_supported() && phase != Phase::Ready && (auto || auto_used || !moved)
 }
 
@@ -1403,7 +1372,7 @@ pub struct ScrollSession {
     preview_box: Option<(Rect, Side)>,
     status_top: Option<f64>,
     pointer: Option<(f64, f64)>,
-    chip: Option<gpui::AnyWindowHandle>,
+    counter_below: bool,
     finish_on_return: Option<Task<()>>,
     _tick: Task<()>,
 }
@@ -1440,8 +1409,6 @@ impl ScrollSession {
                 let presses = platform::return_hotkey_events();
                 platform::register_return_hotkey();
                 self.finish_on_return = Some(on_first_press(presses, cx, done));
-                let session = cx.entity();
-                cx.defer(move |cx| open_capture_panels(session, cx));
             }
             Err(error) => {
                 tracing::error!("scrolling capture thread failed to start: {error}");
@@ -1497,13 +1464,6 @@ impl ScrollSession {
             ])));
             changed = true;
         }
-        if !shows_auto_chip(self.phase, self.auto, self.auto_used, self.snapshot.moved)
-            && let Some(chip) = self.chip.take()
-        {
-            cx.defer(move |cx| {
-                chip.update(cx, |_, window, _| window.remove_window()).ok();
-            });
-        }
         if changed {
             cx.notify();
         }
@@ -1547,12 +1507,7 @@ fn open(
 ) {
     let display = region.display_bounds;
     let selection = region.local;
-    let controls_width = if phase == Phase::Ready {
-        START_PILL.0 as f64
-    } else {
-        BUTTONS_WIDTH as f64
-    };
-    let controls = controls_row(display, selection, controls_width);
+    let controls = controls_row(display, selection, bar_width(cx) as f64);
     let (region, target) = keep_controls_out(region, target, controls);
     let selection = region.local;
     let preview_box = preview_frame(display, selection);
@@ -1567,6 +1522,8 @@ fn open(
     let preview_pixels = preview_box.map_or((1, 1), |(frame, _)| {
         ((frame.width * scale) as u32, (frame.height * scale) as u32)
     });
+    let counter_below = preview_box
+        .is_some_and(|(frame, _)| frame.bottom() + COUNTER_ROW as f64 <= display.height - 4.);
 
     let (wake, woken) = flume::bounded(1);
     let shared = Arc::new(Shared {
@@ -1613,7 +1570,7 @@ fn open(
             preview_box,
             status_top,
             pointer: None,
-            chip: None,
+            counter_below,
             finish_on_return: None,
             _tick: tick,
         }
@@ -1638,10 +1595,17 @@ fn open(
         windows.push(handle.into());
     }
     if let Some((frame, _)) = preview_box
-        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
-            let session = session.clone();
-            move |_, cx| Preview::new(session, cx)
-        })
+        && let Some(handle) = open_panel(
+            preview_window(frame, counter_below).offset(display),
+            false,
+            false,
+            level,
+            cx,
+            {
+                let session = session.clone();
+                move |_, cx| Preview::new(session, cx)
+            },
+        )
     {
         windows.push(handle.into());
     }
@@ -1682,6 +1646,20 @@ fn open(
     }
 }
 
+/// The preview's panel, with a row under it for the height counter where
+/// the display has room.
+fn preview_window(frame: Rect, counter_below: bool) -> Rect {
+    Rect {
+        height: frame.height
+            + if counter_below {
+                COUNTER_ROW as f64
+            } else {
+                0.
+            },
+        ..frame
+    }
+}
+
 /// A region as tall as the display leaves the controls inside it. Where
 /// frames are not grabbed from beneath Cap's panels, the region ends above
 /// them so they never enter the image.
@@ -1714,71 +1692,6 @@ fn trimmed_height(selection: Rect, controls: Rect) -> Option<f64> {
     let inside = controls.y < selection.bottom() && controls.bottom() > selection.y;
     let height = (controls.y - CONTROLS_GAP as f64 / 2. - selection.y).floor();
     (inside && height >= 16.).then_some(height)
-}
-
-/// The chip and the scroll indicator sit inside the captured region, so
-/// they only open once frames are grabbed from beneath the backdrop.
-fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
-    let current = cx
-        .try_global::<SessionWindows>()
-        .is_some_and(|windows| windows.session == session);
-    if !current {
-        return;
-    }
-    let (region, grabbed_beneath) = {
-        let session = session.read(cx);
-        (
-            session.region.clone(),
-            session.shared.below_window.load(Ordering::Acquire) != 0,
-        )
-    };
-    // Only a grab from beneath the backdrop keeps panels inside the region
-    // out of the frames; elsewhere capture exclusion can be refused (remote
-    // and virtual displays on Windows), so they stay off.
-    if !IN_REGION_PANELS || !grabbed_beneath {
-        return;
-    }
-    let display = region.display_bounds;
-    let level = platform::target_overlay_level();
-    let mut opened = Vec::new();
-    if let Some(frame) = indicator_frame(region.local)
-        && let Some(handle) = open_panel(frame.offset(display), false, true, level, cx, {
-            let session = session.clone();
-            move |_, cx| Indicator::new(session, cx)
-        })
-    {
-        opened.push(handle.into());
-    }
-    let chip = auto_scroll_supported()
-        .then(|| chip_frame(region.local))
-        .flatten()
-        .and_then(|frame| {
-            open_panel(frame.offset(display), true, true, level, cx, {
-                let session = session.clone();
-                move |_, cx| Chip::new(session, cx)
-            })
-        })
-        .map(gpui::AnyWindowHandle::from);
-    if let Some(chip) = chip {
-        opened.push(chip);
-        session.update(cx, |session, _| session.chip = Some(chip));
-    }
-    let numbers: Vec<u32> = opened
-        .iter()
-        .filter_map(|handle| {
-            handle
-                .update(cx, |_, window, _| platform::window_number(window))
-                .ok()
-                .flatten()
-                .and_then(|number| u32::try_from(number).ok())
-        })
-        .collect();
-    if let Ok(mut panels) = session.read(cx).shared.panels.lock() {
-        *panels = numbers;
-    }
-    let windows = cx.global_mut::<SessionWindows>();
-    windows.clear_until_handoff.extend(opened.iter().copied());
-    windows.windows.extend(opened);
 }
 
 /// `clear_while_handing_off` orders the panel in fully clear while the
@@ -1996,24 +1909,6 @@ const DARK_PILL: gpui::Hsla = gpui::Hsla {
     l: 0.172,
     a: 0.86,
 };
-const SOFT_FILL: gpui::Hsla = gpui::Hsla {
-    h: 0.667,
-    s: 0.08,
-    l: 0.88,
-    a: 0.95,
-};
-const MARK: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.1,
-    a: 1.,
-};
-const DARK_PILL_HOVER: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.24,
-    a: 0.8,
-};
 const DARK_TEXT: gpui::Hsla = gpui::Hsla {
     h: 0.,
     s: 0.,
@@ -2041,28 +1936,6 @@ fn pill(text: &'static str, light: bool) -> gpui::Div {
         .font_family(crate::theme::UI_FONT)
         .locale_font()
         .child(text)
-}
-
-fn scroll_mark(size: f32, pointing_down: bool) -> gpui::Div {
-    let arrow = svg()
-        .path("icons/play.svg")
-        .size(px(size * 0.45))
-        .text_color(LIGHT_TEXT);
-    let arrow = if pointing_down {
-        arrow.with_transformation(gpui::Transformation::rotate(gpui::radians(
-            std::f32::consts::FRAC_PI_2,
-        )))
-    } else {
-        arrow
-    };
-    div()
-        .size(px(size))
-        .rounded_full()
-        .bg(MARK)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(arrow)
 }
 
 struct Backdrop {
@@ -2205,13 +2078,20 @@ impl Render for Preview {
             }
             ease(t, PREVIEW_EASE)
         });
+        let (box_width, box_height) = preview_box
+            .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
+                (frame.width as f32, frame.height as f32)
+            });
+        let counter = (session.snapshot.lines > 0 && image.is_some())
+            .then(|| height_counter(session.snapshot.lines).opacity(fade));
+        let (counter_inside, counter_below) = if session.counter_below {
+            (None, counter)
+        } else {
+            (counter, None)
+        };
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);
-            let (box_width, box_height) = preview_box
-                .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
-                    (frame.width as f32, frame.height as f32)
-                });
             let natural_w = size.width.0 as f32 / scale;
             let natural_h = size.height.0 as f32 / scale;
             let fit = (box_width / natural_w).min(box_height / natural_h);
@@ -2221,98 +2101,70 @@ impl Render for Preview {
                 .opacity(fade)
                 .shadow_md()
         });
-        div()
-            .size_full()
+        let outer_side = |row: gpui::Div| {
+            row.flex()
+                .when(side == Side::Left, |this| this.justify_start())
+                .when(side == Side::Right, |this| this.justify_end())
+        };
+        let images = div()
+            .w(px(box_width))
+            .h(px(box_height))
+            .relative()
             .flex()
             .flex_col()
             .justify_end()
             .when(side == Side::Left, |this| this.items_end())
             .when(side == Side::Right, |this| this.items_start())
             .children(element)
-    }
-}
-
-struct Indicator;
-
-impl Indicator {
-    fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self
-    }
-}
-
-impl Render for Indicator {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .rounded_full()
-            .bg(INDICATOR_FILL)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(scroll_mark(14., false))
-    }
-}
-
-const INDICATOR_FILL: gpui::Hsla = SOFT_FILL;
-
-struct Chip {
-    session: gpui::Entity<ScrollSession>,
-}
-
-impl Chip {
-    fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
-    }
-}
-
-impl Render for Chip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let auto = session.auto;
-        let shown = shows_auto_chip(
-            session.phase,
-            auto,
-            session.auto_used,
-            session.snapshot.moved,
-        );
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .font_family(crate::theme::UI_FONT)
-            .locale_font()
-            .when(shown, |this| {
-                this.child(
+            .children(counter_inside.map(|counter| {
+                outer_side(
                     div()
-                        .id("scrolling-capture-auto")
-                        .h(px(CHIP_WINDOW.1))
-                        .min_w(px(CHIP_WIDTH))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.))
-                        .rounded_full()
-                        .bg(SOFT_FILL)
-                        .cursor_pointer()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(DARK_TEXT)
-                        .child(scroll_mark(13., true))
-                        .child(if auto {
-                            tr::scrolling_capture::auto_scroll_stop()
-                        } else {
-                            tr::scrolling_capture::auto_scroll()
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |session, cx| session.toggle_auto(cx));
-                        })),
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(6.))
+                        .px(px(6.)),
                 )
-            })
+                .child(counter)
+            }));
+        div().size_full().flex().flex_col().child(images).children(
+            counter_below
+                .map(|counter| outer_side(div().h(px(COUNTER_ROW)).items_end()).child(counter)),
+        )
     }
+}
+
+/// The stitched image's length so far, as the label under the preview.
+fn height_counter(lines: usize) -> gpui::Div {
+    div()
+        .h(px(20.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(gpui::rgba(0x141416e0))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(LIGHT_TEXT)
+        .font_family(crate::theme::UI_FONT)
+        .child(format!("{} px", group_digits(lines)))
+}
+
+fn group_digits(value: usize) -> String {
+    let separator = match crate::i18n::current() {
+        crate::i18n::Locale::De | crate::i18n::Locale::Es => '.',
+        crate::i18n::Locale::Fr => '\u{202f}',
+        _ => ',',
+    };
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(separator);
+        }
+        out.push(digit);
+    }
+    out
 }
 
 struct Bar {
@@ -2326,95 +2178,218 @@ impl Bar {
     }
 }
 
-/// The arrow and check glyphs fill less of their box than the cross, so
-/// they draw larger to match the reference's measured glyphs.
-fn icon_size(icon: &str) -> f32 {
-    if icon == "icons/x.svg" { 10. } else { 13. }
-}
-
+/// The picker's Start, before the capture's own bar exists.
 fn bar_button(
     id: &'static str,
     icon: &'static str,
     text: &'static str,
-    light: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, hover, fg) = if light {
-        (LIGHT_PILL, LIGHT_PILL_HOVER, DARK_TEXT)
-    } else {
-        (DARK_PILL, DARK_PILL_HOVER, LIGHT_TEXT)
-    };
-    let min_width = match id {
-        "scrolling-capture-start" => START_PILL.0,
-        "scrolling-capture-cancel" => CANCEL_WIDTH,
-        _ => DONE_WIDTH,
-    };
     div()
         .id(id)
-        .h(px(PILL_HEIGHT))
-        .min_w(px(min_width))
+        .h(px(START_PILL.1))
+        .min_w(px(START_PILL.0))
         .px(px(13.))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.))
         .rounded_full()
-        .bg(bg)
-        .hover(move |style| style.bg(hover))
+        .bg(LIGHT_PILL)
+        .hover(|style| style.bg(LIGHT_PILL_HOVER))
         .cursor_pointer()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
+        .text_color(DARK_TEXT)
         .font_family(crate::theme::UI_FONT)
         .locale_font()
-        .child(svg().path(icon).size(px(icon_size(icon))).text_color(fg))
+        .child(svg().path(icon).size(px(13.)).text_color(DARK_TEXT))
         .child(text)
+}
+
+const HUD_FILL: u32 = 0x28292bd4;
+const HUD_LINE: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.12,
+};
+const HUD_HINT: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.65,
+};
+const HUD_INK: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.92,
+};
+const DONE_FILL: u32 = 0x2f6fed;
+const DONE_HOVER: u32 = 0x4a82f0;
+const RETURN_KEY: &str = "\u{23ce}";
+
+fn text_width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
+    let system = cx.text_system();
+    let font = gpui::Font {
+        weight,
+        ..gpui::font(crate::theme::UI_FONT)
+    };
+    let id = system.resolve_font(&font);
+    text.chars()
+        .map(|ch| {
+            system
+                .advance(id, px(size), ch)
+                .map_or(size, |advance| f32::from(advance.width))
+        })
+        .sum()
+}
+
+/// Wide enough for the hint and every button the bar can show, in the
+/// current language, so it never reflows as Auto-Scroll comes and goes.
+fn bar_width(cx: &App) -> f32 {
+    let text = |label: &str, weight| text_width(label, BAR_TEXT, weight, cx);
+    let hint = text(tr::scrolling_capture::bar_hint(), FontWeight::NORMAL) + 16.;
+    let divider = 1. + 8.;
+    let cancel = text(tr::scrolling_capture::cancel(), FontWeight::MEDIUM) + 20.;
+    let auto = if auto_scroll_supported() {
+        text(tr::scrolling_capture::auto_scroll(), FontWeight::MEDIUM).max(text(
+            tr::scrolling_capture::auto_scroll_stop(),
+            FontWeight::MEDIUM,
+        )) + 20.
+            + BAR_GAP
+    } else {
+        0.
+    };
+    let primary = text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
+        tr::scrolling_capture::start_capture(),
+        FontWeight::SEMIBOLD,
+    )) + text(RETURN_KEY, FontWeight::NORMAL)
+        + 6.
+        + 24.;
+    let gaps = 3. * BAR_GAP;
+    hint + divider + cancel + auto + primary + gaps + 2. * BAR_PADDING + 2. + 8.
+}
+
+fn hud_button(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(BAR_BUTTON_HEIGHT))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .when(on, |this| this.bg(gpui::hsla(0., 0., 1., 0.12)))
+        .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.08)))
+        .cursor_pointer()
+        .text_size(px(BAR_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(HUD_INK)
+        .child(text)
+}
+
+fn primary_button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(BAR_BUTTON_HEIGHT))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .bg(gpui::rgb(DONE_FILL))
+        .hover(|style| style.bg(gpui::rgb(DONE_HOVER)))
+        .cursor_pointer()
+        .text_size(px(BAR_TEXT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(LIGHT_TEXT)
+        .child(text)
+        .child(
+            div()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(gpui::hsla(0., 0., 1., 0.75))
+                .child(RETURN_KEY),
+        )
 }
 
 impl Render for Bar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let phase = session.phase;
-        let cancel_button = || {
-            bar_button(
-                "scrolling-capture-cancel",
-                "icons/x.svg",
-                tr::scrolling_capture::cancel(),
-                false,
+        let auto = session.auto;
+        let offered = offers_auto_scroll(phase, auto, session.auto_used, session.snapshot.moved);
+        let primary = match phase {
+            Phase::Ready => primary_button(
+                "scrolling-capture-start",
+                tr::scrolling_capture::start_capture(),
             )
-            .on_click(|_, _, cx| cx.defer(cancel))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session
+                    .update(cx, |session, cx| session.start_capture(cx));
+            })),
+            Phase::Capturing | Phase::Finishing => {
+                primary_button("scrolling-capture-done", tr::scrolling_capture::done())
+                    .on_click(|_, _, cx| cx.defer(done))
+            }
         };
-        let row = div()
-            .size_full()
-            .relative()
+        let pill = div()
+            .h(px(BAR_HEIGHT))
+            .px(px(BAR_PADDING))
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(BUTTON_GAP));
-        match phase {
-            Phase::Ready => row
-                .when(!ESCAPE_IS_GLOBAL, |this| this.child(cancel_button()))
-                .child(
-                    bar_button(
-                        "scrolling-capture-start",
-                        "icons/arrow-down.svg",
-                        tr::scrolling_capture::start_capture(),
-                        true,
+            .gap(px(BAR_GAP))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(HUD_LINE)
+            .bg(gpui::rgba(HUD_FILL))
+            .shadow_md()
+            .child(
+                div()
+                    .px(px(8.))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(BAR_TEXT))
+                    .text_color(HUD_HINT)
+                    .child(tr::scrolling_capture::bar_hint()),
+            )
+            .child(div().mx(px(4.)).w(px(1.)).h(px(20.)).bg(HUD_LINE))
+            .child(
+                hud_button(
+                    "scrolling-capture-cancel",
+                    tr::scrolling_capture::cancel(),
+                    false,
+                )
+                .on_click(|_, _, cx| cx.defer(cancel)),
+            )
+            .when(offered, |this| {
+                this.child(
+                    hud_button(
+                        "scrolling-capture-auto",
+                        if auto {
+                            tr::scrolling_capture::auto_scroll_stop()
+                        } else {
+                            tr::scrolling_capture::auto_scroll()
+                        },
+                        auto,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session
-                            .update(cx, |session, cx| session.start_capture(cx));
+                            .update(cx, |session, cx| session.toggle_auto(cx));
                     })),
-                ),
-            Phase::Capturing | Phase::Finishing => row.child(cancel_button()).child(
-                bar_button(
-                    "scrolling-capture-done",
-                    "icons/check.svg",
-                    tr::scrolling_capture::done(),
-                    true,
                 )
-                .on_click(|_, _, cx| cx.defer(done)),
-            ),
-        }
+            })
+            .child(primary);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(crate::theme::UI_FONT)
+            .locale_font()
+            .child(pill)
     }
 }
 
@@ -2501,6 +2476,8 @@ impl HarnessPlan {
 mod tests {
     use super::*;
 
+    const BAR: f64 = 520.;
+
     const DISPLAY: Rect = Rect {
         x: 0.,
         y: 0.,
@@ -2524,25 +2501,25 @@ mod tests {
     #[test]
     fn controls_sit_twenty_points_under_the_selection_then_above_then_inside() {
         let middle = rect(300., 100., 600., 500.);
-        let row = controls_row(DISPLAY, middle, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, middle, BAR);
         assert_eq!(row.y, middle.bottom() + CONTROLS_GAP as f64);
-        assert_eq!(row.height, PILL_HEIGHT as f64);
+        assert_eq!(row.height, BAR_HEIGHT as f64);
         assert_eq!(row.x + row.width / 2., middle.x + middle.width / 2.);
 
         let low = rect(300., 300., 600., 580.);
-        let row = controls_row(DISPLAY, low, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, low, BAR);
         assert_eq!(row.bottom(), low.y - CONTROLS_GAP as f64);
 
         let full = rect(0., 0., 1440., 900.);
-        let row = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, full, BAR);
         assert!(row.y > 0. && row.bottom() < 900.);
     }
 
     #[test]
     fn a_narrow_selection_still_gets_a_full_row_on_the_display() {
         let narrow = rect(1380., 100., 50., 300.);
-        let row = controls_row(DISPLAY, narrow, BUTTONS_WIDTH as f64);
-        assert_eq!(row.width, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, narrow, BAR);
+        assert_eq!(row.width, BAR);
         assert!(row.right() <= DISPLAY.width - 4.);
         assert!(controls_row(DISPLAY, rect(0., 100., 60., 300.), 260.).x >= 4.);
     }
@@ -2577,30 +2554,13 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_and_indicator_sit_inside_the_selection_like_the_reference() {
-        let selection = rect(300., 100., 820., 400.);
-        let chip = chip_frame(selection).unwrap();
-        assert_eq!(chip.bottom(), selection.bottom() - CHIP_INSET as f64);
-        assert_eq!(chip.x + chip.width / 2., selection.x + selection.width / 2.);
-        let indicator = indicator_frame(selection).unwrap();
-        assert_eq!(
-            indicator.right(),
-            selection.right() - INDICATOR_INSET as f64
-        );
-        assert_eq!(indicator.y + indicator.height / 2., 300.);
-        assert_eq!((indicator.width, indicator.height), (24., 46.));
-        assert!(chip_frame(rect(0., 0., 100., 30.)).is_none());
-        assert!(indicator_frame(rect(0., 0., 40., 200.)).is_none());
-    }
-
-    #[test]
     fn panels_outside_the_selection_never_cover_it() {
         for selection in [
             rect(500., 100., 400., 600.),
             rect(40., 60., 400., 700.),
             rect(300., 300., 600., 560.),
         ] {
-            let row = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let row = controls_row(DISPLAY, selection, BAR);
             assert!(!overlaps(row, selection), "{selection:?} {row:?}");
             if let Some((preview, _)) = preview_frame(DISPLAY, selection) {
                 assert!(!overlaps(preview, selection), "{selection:?} {preview:?}");
@@ -2649,7 +2609,7 @@ mod tests {
 
     #[test]
     fn auto_scroll_is_offered_until_a_manual_scroll() {
-        let shown = |phase, auto, used, moved| shows_auto_chip(phase, auto, used, moved);
+        let shown = |phase, auto, used, moved| offers_auto_scroll(phase, auto, used, moved);
         if !auto_scroll_supported() {
             assert!(!shown(Phase::Capturing, false, false, false));
             return;
@@ -2664,11 +2624,11 @@ mod tests {
     #[test]
     fn a_full_height_region_ends_above_controls_inside_it() {
         let full = rect(0., 0., 1440., 900.);
-        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, full, BAR);
         let height = trimmed_height(full, controls).unwrap();
         assert!(full.y + height < controls.y);
         let roomy = rect(300., 100., 600., 500.);
-        let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        let below = controls_row(DISPLAY, roomy, BAR);
         assert_eq!(trimmed_height(roomy, below), None);
     }
 
@@ -2719,18 +2679,18 @@ mod tests {
     #[test]
     fn the_status_pill_never_lands_over_a_region_it_cannot_leave_out() {
         let full = rect(0., 0., 1440., 900.);
-        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, full, BAR);
         let top = status_top(DISPLAY, full, controls);
         assert_eq!(top.is_some(), IN_REGION_PANELS);
         let roomy = rect(300., 200., 600., 400.);
-        let controls = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, roomy, BAR);
         assert_eq!(
             status_top(DISPLAY, roomy, controls),
             Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
         );
         // Tall regions low on the display put the controls above them.
         for selection in [rect(300., 60., 600., 840.), rect(300., 100., 600., 796.)] {
-            let controls = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let controls = controls_row(DISPLAY, selection, BAR);
             let height = STATUS_HEIGHT as f64;
             match status_top(DISPLAY, selection, controls) {
                 // Over the region only where frames leave the pill out.
@@ -2902,6 +2862,27 @@ mod tests {
         assert_eq!(tr::scrolling_capture::cancel(), "Cancel");
         assert_eq!(tr::scrolling_capture::done(), "Done");
         assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
+        assert_eq!(
+            tr::scrolling_capture::bar_hint(),
+            "Scroll slowly. Keep only the moving part inside."
+        );
+    }
+
+    #[test]
+    fn the_height_counter_groups_digits() {
+        assert_eq!(group_digits(7), "7");
+        assert_eq!(group_digits(3240), "3,240");
+        assert_eq!(group_digits(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn the_preview_panel_makes_room_for_the_counter() {
+        let frame = rect(710., 100., 300., 600.);
+        assert_eq!(
+            preview_window(frame, true).height,
+            600. + COUNTER_ROW as f64
+        );
+        assert_eq!(preview_window(frame, false), frame);
     }
 
     #[test]
