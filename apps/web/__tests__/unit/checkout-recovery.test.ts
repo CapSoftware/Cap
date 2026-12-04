@@ -168,7 +168,10 @@ describe("checkout recovery decision", () => {
 			reason: "purchased_since",
 		});
 		expect(laterCheckout).toHaveBeenCalledWith(
-			["cus_session", "cus_user"],
+			{
+				customerIds: ["cus_session", "cus_user"],
+				emails: ["sam@example.com"],
+			},
 			new Date(session().created * 1000),
 			"cs_test_expired",
 		);

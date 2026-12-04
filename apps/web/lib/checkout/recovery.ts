@@ -91,7 +91,7 @@ export type RecoveryDeps = {
 	hasProSeat: (userId: string) => Promise<boolean>;
 	lastSentAt: (userId: string) => Promise<Date | null>;
 	laterCheckout: (
-		customerIds: string[],
+		buyer: { customerIds: string[]; emails: string[] },
 		since: Date,
 		sessionId: string,
 	) => Promise<"purchased" | "newer" | null>;
@@ -171,15 +171,17 @@ export async function recoverExpiredCheckout(
 	);
 	if (!target) return { sent: false, reason: "not_pro_checkout" };
 
-	const customerIds = [
-		...new Set(
-			[customerIdOf(session.customer), user.stripeCustomerId].filter(
-				(id): id is string => Boolean(id),
-			),
-		),
+	const unique = (values: (string | null | undefined)[]) => [
+		...new Set(values.filter((value): value is string => Boolean(value))),
 	];
 	const later = await deps.laterCheckout(
-		customerIds,
+		{
+			customerIds: unique([
+				customerIdOf(session.customer),
+				user.stripeCustomerId,
+			]),
+			emails: unique([user.email, sessionEmail(session)]),
+		},
 		new Date(session.created * 1000),
 		session.id,
 	);
@@ -340,11 +342,17 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 			.limit(1);
 		return row?.sentAt ?? null;
 	},
-	laterCheckout: async (customerIds, since, sessionId) => {
+	laterCheckout: async ({ customerIds, emails }, since, sessionId) => {
 		const sinceSeconds = Math.floor(since.getTime() / 1000);
 		const created = { gte: sinceSeconds };
-		const results = await Promise.all(
-			customerIds.map(async (customer) => {
+		const later = (sessions: {
+			data: { id: string; created: number; status: string | null }[];
+		}) =>
+			sessions.data.filter((other) =>
+				isNewerSession(other, sinceSeconds, sessionId),
+			);
+		const results = await Promise.all([
+			...customerIds.map(async (customer) => {
 				const [sessions, live] = await Promise.all([
 					checkoutStripe().checkout.sessions.list({
 						customer,
@@ -353,17 +361,28 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 					}),
 					hasLiveProSubscription(customer),
 				]);
-				const others = sessions.data.filter((other) =>
-					isNewerSession(other, sinceSeconds, sessionId),
-				);
-				if (live || others.some((other) => other.status === "complete")) {
-					return "purchased" as const;
-				}
-				return others.length > 0 ? ("newer" as const) : null;
+				return { others: later(sessions), live };
 			}),
-		);
-		if (results.includes("purchased")) return "purchased";
-		return results.includes("newer") ? "newer" : null;
+			...emails.map(async (email) => ({
+				others: later(
+					await checkoutStripe().checkout.sessions.list({
+						customer_details: { email },
+						created,
+						limit: 3,
+					}),
+				),
+				live: false,
+			})),
+		]);
+		if (
+			results.some(
+				({ others, live }) =>
+					live || others.some((other) => other.status === "complete"),
+			)
+		) {
+			return "purchased";
+		}
+		return results.some(({ others }) => others.length > 0) ? "newer" : null;
 	},
 	consent: (email) => marketingConsent(email),
 	claim: async (userId, sessionId, now, cutoff) => {
