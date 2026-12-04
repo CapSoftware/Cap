@@ -43,8 +43,20 @@ impl ProbeController {
     }
 
     pub async fn begin_recording(&self) {
-        let mut task = self.task.lock().await;
+        self.block_probes();
+        self.quiesce().await;
+    }
+
+    pub fn block_probes(&self) {
         self.lifecycle.begin_recording();
+    }
+
+    pub fn allow_probes(&self) {
+        self.lifecycle.end_recording();
+    }
+
+    pub async fn quiesce(&self) {
+        let mut task = self.task.lock().await;
         if let Some(task) = task.take() {
             task.abort();
             let _ = task.await;
@@ -133,5 +145,16 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn delayed_quiescence_does_not_reblock_a_cancelled_recording() {
+        let controller = ProbeController::default();
+        controller.block_probes();
+        assert!(!controller.start_probe(|_| async {}).await);
+        controller.allow_probes();
+        controller.quiesce().await;
+        assert!(controller.start_probe(|_| async {}).await);
+        controller.begin_recording().await;
     }
 }
