@@ -77,6 +77,8 @@ fun StudioStage(
     modifier: Modifier = Modifier,
     focus: ZoomSegment? = null,
     onTapScreen: ((Double, Double) -> Unit)? = null,
+    onDragScreen: ((Double, Double) -> Unit)? = null,
+    onDragFinished: (() -> Unit)? = null,
     onMoveCamera: ((CameraPosition) -> Unit)? = null,
     highlightCamera: Boolean = false,
     camera: (@Composable (Modifier) -> Unit)? = null,
@@ -123,12 +125,18 @@ fun StudioStage(
                                     }
                                 }
                                 .pointerInput(project.recording.screen, frame.display, zoom) {
-                                    detectDragGestures { change, _ ->
+                                    detectDragGestures(
+                                        onDragEnd = { onDragFinished?.invoke() },
+                                        onDragCancel = { onDragFinished?.invoke() },
+                                    ) { change, _ ->
                                         change.consume()
                                         val point = change.position
                                         val x = (point.x - frame.display.x) / frame.display.width
                                         val y = (point.y - frame.display.y) / frame.display.height
-                                        onTapScreen(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+                                        (onDragScreen ?: onTapScreen)(
+                                            x.coerceIn(0.0, 1.0),
+                                            y.coerceIn(0.0, 1.0),
+                                        )
                                     }
                                 }
                     )
