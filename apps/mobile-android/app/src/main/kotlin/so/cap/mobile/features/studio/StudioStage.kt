@@ -342,7 +342,7 @@ private fun CameraBubble(
                     drawRoundRect(
                         Color.White,
                         size = size,
-                        cornerRadius = CornerRadius(size.minDimension / 2),
+                        cornerRadius = CornerRadius(frame.cameraRadius.toFloat()),
                         style =
                             Stroke(
                                 width = 1.5.dp.toPx(),
