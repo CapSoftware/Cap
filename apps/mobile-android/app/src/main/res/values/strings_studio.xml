@@ -8,7 +8,6 @@
     <string name="studio_tool_camera">Camera</string>
     <string name="studio_tool_zoom">Zoom</string>
     <string name="studio_tool_frame">Frame</string>
-    <string name="studio_tool_reframe">Reframe</string>
     <string name="studio_split_at">Split at %1$s</string>
     <string name="studio_delete_clip">Delete clip</string>
     <string name="studio_time_total">of %1$s</string>
@@ -74,22 +73,19 @@
     <string name="zoom_keep_all">Keep all</string>
     <string name="export_motion_blur">Motion blur on zooms</string>
     <string name="export_title">Export</string>
-    <string name="export_summary">%1$s, rendered on this phone with your background, camera and zooms.</string>
+    <string name="export_summary">Renders on this phone. Nothing uploads until you say so.</string>
     <string name="export_quality_720">720p</string>
+    <string name="export_quality_choice_720">720</string>
     <string name="export_quality_1080">1080p</string>
-    <string name="export_upload">Upload to Cap</string>
+    <string name="export_quality_choice_1080">1080</string>
+    <string name="export_upload">Upload to Cap and copy the link</string>
+    <string name="export_action">Export %1$s</string>
+    <string name="export_title_exporting">Exporting</string>
+    <string name="export_title_done">Done</string>
+    <string name="export_done_copy">Rendered and saved on this phone.</string>
     <string name="export_share">Share</string>
-    <string name="export_save">Save to device</string>
-    <string name="export_rendering">Rendering your video</string>
-    <string name="export_rendering_count">Rendering video %1$d of %2$d</string>
-    <string name="reframe_original">Original</string>
-    <string name="reframe_vertical">9:16</string>
-    <string name="reframe_square">1:1</string>
-    <string name="reframe_wide">16:9</string>
-    <string name="reframe_all">All three</string>
-    <string name="reframe_explanation">Cap keeps your taps and the camera inside the frame.</string>
-    <string name="reframe_export_all">Export all three</string>
-    <string name="reframe_export_all_detail">One render, three files.</string>
+    <string name="export_save">Save to gallery</string>
+    <string name="export_rendering">Rendering %1$s at %2$s. Keep Cap open.</string>
     <string name="export_percent">%1$d%%</string>
     <string name="export_cancel">Cancel</string>
     <string name="studio_recording_kept">Couldn\'t finish saving, %1$d s kept</string>
@@ -103,9 +99,18 @@
     <string name="export_uploading">Uploading your Studio video</string>
     <string name="export_saved">Saved to Movies/Cap</string>
     <string name="export_save_failed">Cap couldn\'t save the video to your phone.</string>
-    <plurals name="export_saved_some">
-        <item quantity="one">Saved %1$d of %2$d video to Movies/Cap. Tap Save to try again.</item>
-        <item quantity="other">Saved %1$d of %2$d videos to Movies/Cap. Tap Save to try the rest.</item>
-    </plurals>
     <string name="studio_panel_resume">Continue your last recording</string>
+    <string name="reframe_original">Original</string>
+    <string name="reframe_vertical">9:16</string>
+    <string name="reframe_square">1:1</string>
+    <string name="reframe_wide">16:9</string>
+    <string name="reframe_all">All three</string>
+    <string name="reframe_export_all">Export all three</string>
+    <string name="reframe_export_all_detail">One render, three files.</string>
+    <plurals name="export_saved_some">
+        <item quantity="one">Saved %1$d of %2$d videos.</item>
+        <item quantity="other">Saved %1$d of %2$d videos.</item>
+    </plurals>
+    <string name="studio_tool_reframe">Reframe</string>
+    <string name="reframe_explanation">Cap keeps your taps and the camera inside the frame.</string>
 </resources>

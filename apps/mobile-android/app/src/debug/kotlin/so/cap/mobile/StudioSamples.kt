@@ -65,6 +65,8 @@ import so.cap.mobile.features.studio.CaptionsPanel
 import so.cap.mobile.features.studio.CleanupPanel
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
+import so.cap.mobile.features.studio.StudioExportContent
+import so.cap.mobile.features.studio.StudioExportModel
 import so.cap.mobile.features.studio.StudioSpeech
 
 fun sampleStudioProject(): StudioProject =
@@ -102,6 +104,7 @@ fun StudioEditorSample(
     overlay: (@Composable (Modifier) -> Unit)? = null,
     captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     cleanup: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -118,12 +121,25 @@ fun StudioEditorSample(
                     prepare(it)
                 }
         }
+    val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
     StudioEditorScreen(
         model = model,
         filmstrip = null,
         onClose = {},
         onSuggestZooms = {},
-        onExport = {},
+        onExport = exports::open,
+        export = exports,
+        exportContent = { modifier ->
+            StudioExportContent(
+                exports = exports,
+                duration = "0:42",
+                onExport = {},
+                onUpload = {},
+                onShare = {},
+                onSave = {},
+                modifier = modifier,
+            )
+        },
         camera = { SampleCamera(it) },
         overlay = overlay,
         captions = { captions(model, it) },
