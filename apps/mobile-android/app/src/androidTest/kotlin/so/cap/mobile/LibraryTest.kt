@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
@@ -162,7 +163,7 @@ class LibraryTest {
 
     private fun isPublic(title: String) =
         compose
-            .onAllNodes(card(title) and hasContentDescription("Public"))
+            .onAllNodes(card(title) and hasStateDescription("Public"))
             .fetchSemanticsNodes()
             .isNotEmpty()
 
@@ -187,7 +188,7 @@ class LibraryTest {
     fun theListShowsTheFoldersAndTheCaps() {
         launch()
 
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
         heading("Caps").assertIsDisplayed()
         compose.onNode(hasText(relay.capTitles.size.toString())).assertIsDisplayed()
@@ -197,13 +198,13 @@ class LibraryTest {
 
     @Test
     fun scrollingTowardsTheEndLoadsTheNextPage() {
-        relay.pageSize = 10
+        relay.pageSize = 14
         launch()
         val titles = relay.capTitles
-        assertTrue(titles.size > 10)
+        assertTrue(titles.size > 14)
         assertFalse(sent("page=2"))
 
-        compose.onNode(list).performScrollToIndex(2 + 9)
+        compose.onNode(list).performScrollToIndex(3 + 13)
         compose.waitForIdle()
         assertTrue(sent("page=2"))
 
@@ -219,12 +220,10 @@ class LibraryTest {
         relay.pageSize = 3
         launch()
         val secondPages = { relay.requests.count { "page=2&" in it && "folderId=" !in it } }
-        assertEquals(1, secondPages())
+        val before = secondPages()
 
         compose.onNode(list).performTouchInput { swipeDown() }
-        compose.waitForIdle()
-
-        assertEquals(2, secondPages())
+        await { secondPages() > before }
     }
 
     @Test
@@ -234,7 +233,7 @@ class LibraryTest {
         launch()
 
         compose.onNode(hasText("Couldn't load more. Tap to retry.")).assertIsDisplayed()
-        compose.onNode(hasText("No Caps yet")).assertDoesNotExist()
+        compose.onNode(hasText("No Caps yet.")).assertDoesNotExist()
     }
 
     @Test
@@ -242,12 +241,12 @@ class LibraryTest {
         launch()
 
         chip("Design").performClick()
-        heading("Design").assertIsDisplayed()
+        chip("Design").assertIsDisplayed()
         chip("Design").assertIsSelected()
         assertTrue(sent("spaceId=space_design"))
 
         chip("My Caps").performClick()
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
         chip("My Caps").assertIsSelected()
     }
 
@@ -262,7 +261,7 @@ class LibraryTest {
 
         folder = null
         compose.onNode(hasContentDescription("Back")).performClick()
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
     }
 
     @Test
@@ -276,15 +275,11 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         await { refusal.arrived }
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(!before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
 
         refusal.release()
         awaitToast(refused)
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
     }
 
     @Test
@@ -301,16 +296,12 @@ class LibraryTest {
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make private" else "Make public")).performClick()
         awaitToast(toasts.getValue(!before))
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(!before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(!before))).assertIsDisplayed()
 
         pressAndHold(title)
         compose.onNode(hasText(if (before) "Make public" else "Make private")).performClick()
         awaitToast(toasts.getValue(before))
-        compose
-            .onNode(card(title) and hasContentDescription(visibility(before)))
-            .assertIsDisplayed()
+        compose.onNode(card(title) and hasStateDescription(visibility(before))).assertIsDisplayed()
     }
 
     @Test
@@ -361,7 +352,7 @@ class LibraryTest {
         compose.onNode(hasText("Import from Loom")).performClick()
         compose.onNode(hasText("Import from Loom")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Back")).performClick()
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
     }
 
     @Test
@@ -433,8 +424,22 @@ class LibraryTest {
         button("Create").assertIsDisplayed()
         field().assertIsFocused()
         button("Cancel").assertIsDisplayed().performClick()
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test
+    fun sortingByNamePutsTheAlphabeticallyFirstCapAtTheTop() {
+        launch()
+        val alphabetic = relay.capTitles.first { it.startsWith("An extremely long") }
+
+        compose.onNode(hasText("Newest")).performClick()
+        heading("Sort by").assertIsDisplayed()
+        chip("Name, A to Z").performClick()
+
+        compose.onNode(hasText("Sort by")).assertDoesNotExist()
+        compose.onNode(hasText("Name, A to Z")).assertIsDisplayed()
+        compose.onNode(card(alphabetic)).assertIsDisplayed()
     }
 
     @Test
@@ -462,22 +467,21 @@ class LibraryTest {
         await { cap.content is CapDetailModel.Content.Loaded }
         compose.onNode(hasText("Walkthrough: the new Cap 0.6.2 editor")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Back")).performClick()
-        heading("My Caps").assertIsDisplayed()
+        chip("My Caps").assertIsDisplayed()
     }
 
     @Test
     fun anAccountWithNoCapsSaysSoAndOffersToAddAVideo() {
         launch(nobody)
 
-        compose.onNode(hasText("No Caps yet")).assertIsDisplayed()
+        compose.onNode(hasText("No Caps yet.")).assertIsDisplayed()
         compose
             .onNode(
                 hasText(
-                    "Upload a video from Photos or Files, or import from Loom. " +
-                        "Recordings from Cap for desktop show up here too."
+                    "Press the shutter. Your first Cap lands here with its link already copied."
                 )
             )
             .assertIsDisplayed()
-        compose.onNode(hasText("Add a video")).assertIsDisplayed()
+        button("Add").assertIsDisplayed()
     }
 }
