@@ -3,9 +3,6 @@ package so.cap.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
@@ -24,7 +21,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,12 +79,11 @@ class RecorderTest {
     @Test
     fun theRecorderOffersInstantModeAndTheCamera() {
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
-        compose.onNode(hasText("Camera")).assertIsDisplayed()
+        compose.onNode(hasText("Studio")).assertIsDisplayed()
+        compose.onNode(hasText("Screenshot")).assertIsDisplayed()
         compose
-            .onNode(hasText("Screen"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
+            .onNode(hasText("Uploads while you record. The link is ready when you stop."))
+            .assertIsDisplayed()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
@@ -123,22 +118,18 @@ class RecorderTest {
     }
 
     @Test
-    fun theOtherCaptureModesSayTheyAreComingSoon() {
-        compose
-            .onNode(hasContentDescription("Studio Mode"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
-            .performClick()
+    fun theUnavailableCaptureModesStayUnavailableInTheCameraLayer() {
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
+        compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
 
-        compose.onNode(hasText("Studio Mode is coming soon")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Studio Mode")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
+        compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
     @Test
-    fun theRecorderShowsLightStatusBarIconsAndRestoresThemOnClose() {
+    fun theRecorderMatchesItsStatusBarIconsToTheThemeAndRestoresThemOnClose() {
         compose.waitForIdle()
-        assertFalse(lightStatusBarIcons())
+        assertEquals(!darkTheme(), lightStatusBarIcons())
 
         compose.onNode(hasContentDescription("Close")).performClick()
         compose.waitForIdle()

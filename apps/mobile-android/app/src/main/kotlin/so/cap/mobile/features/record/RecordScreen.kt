@@ -13,30 +13,17 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,7 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -70,18 +56,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -100,7 +80,6 @@ import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.designsystem.CapTheme
 
 private val Glass = Color.White.copy(alpha = 0.16f)
-private val Selected = Color.White.copy(alpha = 0.22f)
 
 @Composable
 fun RecordScreen(
@@ -173,20 +152,22 @@ fun RecordScreen(
         model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
     }
     val activity = LocalActivity.current
-    DisposableEffect(activity) {
+    val recording = model.isRecording
+    val countingDown = countdown.remaining != null
+    val recorderDark = isSystemInDarkTheme() || countingDown || recording
+    DisposableEffect(activity, recorderDark) {
         val insets =
             activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
                 ?: return@DisposableEffect onDispose {}
         val lightStatusBars = insets.isAppearanceLightStatusBars
         val lightNavigationBars = insets.isAppearanceLightNavigationBars
-        insets.isAppearanceLightStatusBars = false
-        insets.isAppearanceLightNavigationBars = false
+        insets.isAppearanceLightStatusBars = !recorderDark
+        insets.isAppearanceLightNavigationBars = !recorderDark
         onDispose {
             insets.isAppearanceLightStatusBars = lightStatusBars
             insets.isAppearanceLightNavigationBars = lightNavigationBars
         }
     }
-    val recording = model.isRecording
     DisposableEffect(recording) {
         val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (recording) {
@@ -200,7 +181,7 @@ fun RecordScreen(
     }
     var confirmingDiscard by remember { mutableStateOf(false) }
     val close: () -> Unit = {
-        if (countdown.remaining != null) {
+        if (countingDown) {
             countdown.cancel()
         } else if (model.isRecording) {
             confirmingDiscard = true
@@ -210,7 +191,7 @@ fun RecordScreen(
     }
     BackHandler(onBack = close)
 
-    CapTheme(darkTheme = true) {
+    CapTheme(darkTheme = recorderDark) {
         if (confirmingDiscard) {
             AlertDialog(
                 onDismissRequest = { confirmingDiscard = false },
@@ -243,14 +224,7 @@ fun RecordScreen(
                 .then(if (recording) Modifier.keepScreenOn() else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            val phase = model.phase
-            val live =
-                phase == RecordPhase.Ready ||
-                    phase is RecordPhase.Recording ||
-                    phase == RecordPhase.Finishing
-            val viewfinderAlpha by animateFloatAsState(if (live) 1f else 0f, tween(250))
-            Viewfinder(recorder, Modifier.fillMaxSize().alpha(viewfinderAlpha))
-            when (phase) {
+            when (val phase = model.phase) {
                 RecordPhase.CameraDenied ->
                     Blocked(
                         icon = R.drawable.ic_videocam,
@@ -275,19 +249,15 @@ fun RecordScreen(
                 close,
                 countdown,
                 defaults.countdownSeconds,
+                cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
-            countdown.remaining?.let { remaining ->
-                Text(
-                    text = remaining.toString(),
-                    modifier = Modifier.semantics { contentDescription = remaining.toString() },
-                    color = Color.White,
-                    fontSize = 96.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
         }
     }
 }
+
+private data class SavedCapture(val seconds: Long)
+
+private const val SAVED_HOME_MILLIS = 6_000L
 
 @Composable
 private fun Controls(
@@ -297,117 +267,119 @@ private fun Controls(
     onClose: () -> Unit,
     countdown: RecordingCountdown,
     countdownSeconds: Int,
+    cameraPreview: @Composable (Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val phase = model.phase
-    val finishing = phase == RecordPhase.Finishing
-    Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val cameraRecording = phase as? RecordPhase.Recording
+    val counting = countdown.remaining != null
+    var savedCapture by remember { mutableStateOf<SavedCapture?>(null) }
+    LaunchedEffect(savedCapture) {
+        val shown = savedCapture ?: return@LaunchedEffect
+        delay(SAVED_HOME_MILLIS)
+        if (savedCapture == shown) savedCapture = null
+    }
+    val visualPhase =
+        when {
+            counting -> RecorderVisualPhase.Countdown
+            cameraRecording != null ->
+                if (cameraRecording.paused) RecorderVisualPhase.Paused else RecorderVisualPhase.Live
+            savedCapture != null -> RecorderVisualPhase.Saved
+            else -> RecorderVisualPhase.Idle
+        }
+    val open = visualPhase == RecorderVisualPhase.Idle || visualPhase == RecorderVisualPhase.Saved
+    val ticking by
+        produceState(initialValue = 0, visualPhase) {
+            if (visualPhase != RecorderVisualPhase.Live) return@produceState
+            while (true) {
+                value++
+                delay(1_000)
+            }
+        }
+    val liveSeconds = ticking.let { cameraRecording?.elapsedNow()?.inWholeSeconds ?: 0L }
+    val clock = recordingClock(liveSeconds)
+    val readout =
+        when (visualPhase) {
+            RecorderVisualPhase.Countdown -> (countdown.remaining ?: countdownSeconds).toString()
+            RecorderVisualPhase.Saved -> recordingClock(savedCapture?.seconds ?: liveSeconds)
+            else -> recordingClock(0)
+        }
+    val caption =
+        stringResource(
+            when (visualPhase) {
+                RecorderVisualPhase.Countdown -> R.string.recorder_countdown_caption
+                RecorderVisualPhase.Saved -> R.string.recorder_stopped_instant_caption
+                else -> R.string.recorder_instant_caption
+            }
+        )
+    val modes =
+        listOf(
+            RecorderDialMode(
+                id = "INSTANT",
+                title = stringResource(R.string.recorder_mode_instant),
+                label = stringResource(R.string.recorder_mode_instant_short),
+            ),
+            RecorderDialMode(
+                id = "STUDIO",
+                title = stringResource(R.string.recorder_mode_studio),
+                label = stringResource(R.string.recorder_mode_studio_short),
+                enabled = false,
+            ),
+            RecorderDialMode(
+                id = "SCREENSHOT",
+                title = stringResource(R.string.recorder_mode_screenshot),
+                label = stringResource(R.string.recorder_mode_screenshot_short),
+                enabled = false,
+            ),
+        )
+    val cameraOn =
+        phase == RecordPhase.Ready ||
+            phase is RecordPhase.Recording ||
+            phase == RecordPhase.Finishing
+    val shutter: () -> Unit = {
+        when {
+            counting -> {
+                haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                countdown.cancel()
+            }
+            model.isRecording -> {
+                haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                savedCapture = SavedCapture(liveSeconds)
+                model.stop()
+            }
+            else -> {
+                haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                countdown.start(countdownSeconds) { model.record() }
+            }
+        }
+    }
+    val latest = coordinator.recent.firstOrNull()
+    RecorderHome(
+        modes = modes,
+        mode = "INSTANT",
+        onMode = {},
+        phase = visualPhase,
+        readout = readout,
+        caption = caption,
+        clock = clock,
+        microphoneOn = model.microphoneOn,
+        cameraOn = cameraOn,
+        cameraVisible = false,
+        shutterEnabled = counting || phase == RecordPhase.Ready || model.isRecording,
+        screenshot = false,
+        saved = savedCapture != null,
+        onShutter = shutter,
+        onPause = model::toggleRecordingPause,
+        onMicrophone = {
+            if (model.hasMicrophone) model.toggleMicrophone() else openSettings(context)
+        },
+        onCamera = {},
+        onLibrary = { latest?.capId?.let(onOpenCap) },
+        onClose = onClose,
+        cameraPreview = cameraPreview,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GlassIconButton(
-                icon = R.drawable.ic_close,
-                label =
-                    stringResource(
-                        if (model.isRecording) R.string.recorder_discard_recording
-                        else R.string.recorder_close
-                    ),
-                size = 44,
-                enabled = !finishing,
-                onClick = onClose,
-            )
-            BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                when {
-                    phase is RecordPhase.Recording -> RecordTimer(phase.startedAt, model.limit)
-                    !finishing -> CaptureModeSwitch(compact = maxWidth < 240.dp)
-                }
-            }
-            Spacer(Modifier.size(44.dp))
-        }
-        AnimatedVisibility(
-            visible = !model.isRecording && coordinator.recent.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            RecentRecordingsList(
-                coordinator,
-                onOpenCap,
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        if (model.limit != null && !model.isRecording && !finishing) {
-            Text(
-                stringResource(R.string.recorder_free_limit),
-                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 14.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.75f),
-                textAlign = TextAlign.Center,
-            )
-        }
-        if (!model.isRecording && !finishing) {
-            ModePicker(Modifier.padding(bottom = 20.dp))
-        }
-        if (!model.hasMicrophone && phase == RecordPhase.Ready) {
-            Row(
-                Modifier.padding(bottom = 18.dp)
-                    .clip(CircleShape)
-                    .background(Glass)
-                    .clickable(
-                        onClickLabel = stringResource(R.string.recorder_open_settings),
-                        role = Role.Button,
-                    ) {
-                        openSettings(context)
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    painterResource(R.drawable.ic_mic_off),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = Color.White,
-                )
-                Text(
-                    stringResource(R.string.recorder_microphone_off),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                )
-            }
-        }
-        Row(
-            Modifier.widthIn(max = 440.dp)
-                .fillMaxWidth()
-                .padding(start = 36.dp, end = 36.dp, bottom = 24.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Spacer(Modifier.size(52.dp))
-            val cancelling = countdown.remaining != null
-            RecordButton(
-                isRecording = model.isRecording,
-                isBusy = finishing || cancelling,
-                enabled = cancelling || phase == RecordPhase.Ready || model.isRecording,
-                isCancelling = cancelling,
-            ) {
-                if (cancelling) {
-                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
-                    countdown.cancel()
-                } else if (model.isRecording) {
-                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
-                    model.stop()
-                } else {
-                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                    countdown.start(countdownSeconds) { model.record() }
-                }
-            }
+        if (open) {
             val turn by
                 animateFloatAsState(
                     if (model.facing == Facing.BACK) 180f else 0f,
@@ -420,7 +392,7 @@ private fun Controls(
                         if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
                         else R.string.recorder_flip_to_front
                     ),
-                size = 52,
+                size = 40,
                 enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
                 turn = turn,
                 onClick = model::flip,
@@ -485,156 +457,6 @@ private fun GlassIconButton(
     }
 }
 
-private enum class CaptureMode(
-    @StringRes val title: Int,
-    @StringRes val shortTitle: Int,
-    @DrawableRes val icon: Int,
-) {
-    Instant(
-        R.string.recorder_mode_instant,
-        R.string.recorder_mode_instant_short,
-        R.drawable.ic_bolt,
-    ),
-    Studio(R.string.recorder_mode_studio, R.string.recorder_mode_studio, R.drawable.ic_movie),
-    Screenshot(
-        R.string.recorder_mode_screenshot,
-        R.string.recorder_mode_screenshot,
-        R.drawable.ic_screenshot_frame,
-    ),
-}
-
-@Composable
-private fun CaptureModeSwitch(compact: Boolean) {
-    val haptics = LocalHapticFeedback.current
-    var comingSoon by remember { mutableStateOf<CaptureMode?>(null) }
-    var taps by remember { mutableIntStateOf(0) }
-    LaunchedEffect(taps) {
-        if (comingSoon == null) return@LaunchedEffect
-        delay(COMING_SOON_MILLIS)
-        comingSoon = null
-    }
-    val switchAlpha by animateFloatAsState(if (comingSoon == null) 1f else 0f, tween(200))
-    Box(
-        Modifier.clip(CircleShape).background(Glass).padding(4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.alpha(switchAlpha)
-                .then(if (comingSoon == null) Modifier else Modifier.clearAndSetSemantics {}),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val instant = stringResource(CaptureMode.Instant.title)
-            Row(
-                Modifier.height(36.dp)
-                    .clip(CircleShape)
-                    .background(Selected)
-                    .padding(horizontal = 12.dp)
-                    .clearAndSetSemantics {
-                        contentDescription = instant
-                        selected = true
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    painterResource(CaptureMode.Instant.icon),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = Color.White,
-                )
-                Text(
-                    stringResource(
-                        if (compact) CaptureMode.Instant.shortTitle else CaptureMode.Instant.title
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            for (option in listOf(CaptureMode.Studio, CaptureMode.Screenshot)) {
-                val title = stringResource(option.title)
-                val soon = stringResource(R.string.recorder_coming_soon)
-                Box(
-                    Modifier.size(width = 40.dp, height = 36.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = comingSoon == null, role = Role.Button) {
-                            comingSoon = option
-                            taps++
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        }
-                        .semantics {
-                            contentDescription = title
-                            stateDescription = soon
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(option.icon),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = Color.White.copy(alpha = 0.55f),
-                    )
-                }
-            }
-        }
-        val shown = comingSoon
-        if (shown != null) {
-            Text(
-                stringResource(R.string.recorder_mode_coming_soon, stringResource(shown.title)),
-                modifier =
-                    Modifier.padding(horizontal = 8.dp).semantics {
-                        liveRegion = LiveRegionMode.Polite
-                    },
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ModePicker(modifier: Modifier) {
-    val soon = stringResource(R.string.recorder_coming_soon)
-    Row(
-        modifier.clip(CircleShape).background(Glass).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(
-            Modifier.height(34.dp)
-                .clip(CircleShape)
-                .background(Selected)
-                .padding(horizontal = 16.dp)
-                .semantics(mergeDescendants = true) { selected = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            ModeTitle(R.string.recorder_mode_camera, Color.White)
-        }
-        Box(
-            Modifier.height(34.dp).padding(horizontal = 16.dp).semantics(mergeDescendants = true) {
-                stateDescription = soon
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            ModeTitle(R.string.recorder_mode_screen, Color.White.copy(alpha = 0.45f))
-        }
-    }
-}
-
-@Composable
-private fun ModeTitle(@StringRes title: Int, color: Color) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = color,
-    )
-}
-
 @Composable
 private fun Blocked(
     @DrawableRes icon: Int,
@@ -691,5 +513,3 @@ private fun openSettings(context: Context) {
             .setData(Uri.fromParts("package", context.packageName, null))
     )
 }
-
-private const val COMING_SOON_MILLIS = 2400L

@@ -38,7 +38,17 @@ sealed interface RecordPhase {
 
     data object Ready : RecordPhase
 
-    data class Recording(val startedAt: TimeMark) : RecordPhase
+    data class Recording(
+        val startedAt: TimeMark,
+        val pausedAt: TimeMark? = null,
+        val pausedBefore: Duration = Duration.ZERO,
+        val elapsedAtPause: Duration? = null,
+    ) : RecordPhase {
+        val paused: Boolean
+            get() = pausedAt != null
+
+        fun elapsedNow(): Duration = elapsedAtPause ?: (startedAt.elapsedNow() - pausedBefore)
+    }
 
     data object Finishing : RecordPhase
 }
@@ -55,6 +65,10 @@ sealed interface RecorderCommand {
     data class Start(val job: RecordingJob) : RecorderCommand
 
     data object Stop : RecorderCommand
+
+    data class SetPaused(val paused: Boolean) : RecorderCommand
+
+    data class SetMicrophone(val enabled: Boolean) : RecorderCommand
 
     data object Cancel : RecorderCommand
 }
@@ -81,6 +95,9 @@ class RecordModel(
         private set
 
     var hasMicrophone by mutableStateOf(false)
+        private set
+
+    var microphoneOn by mutableStateOf(defaults.microphoneOn)
         private set
 
     var isFlipping by mutableStateOf(false)
@@ -119,11 +136,14 @@ class RecordModel(
         ) {
             return
         }
+        val microphoneWasGranted = hasMicrophone
+        if (!microphoneGranted) microphoneOn = false
+        else if (!microphoneWasGranted) microphoneOn = defaults.microphoneOn
+        hasMicrophone = microphoneGranted
         if (!cameraGranted) {
             phase = RecordPhase.CameraDenied
             return
         }
-        hasMicrophone = microphoneGranted
         phase = RecordPhase.Preparing
         send(RecorderCommand.Open(facing))
     }
@@ -192,7 +212,7 @@ class RecordModel(
                 format = format,
                 organizationId = session.organizationId,
                 folderId = folderId,
-                hasAudio = hasMicrophone && defaults.microphoneOn,
+                hasAudio = hasMicrophone && microphoneOn,
             )
         jobId = job.id
         recordingRotation = rotationAtStart
@@ -212,6 +232,30 @@ class RecordModel(
             )
             stop()
         }
+    }
+
+    fun toggleRecordingPause() {
+        val recording = phase as? RecordPhase.Recording ?: return
+        val now = timeSource.markNow()
+        phase =
+            if (recording.paused) {
+                val pausedAt = checkNotNull(recording.pausedAt)
+                recording.copy(
+                    pausedAt = null,
+                    pausedBefore = recording.pausedBefore + pausedAt.elapsedNow(),
+                    elapsedAtPause = null,
+                )
+            } else {
+                val elapsed = recording.startedAt.elapsedNow() - recording.pausedBefore
+                recording.copy(pausedAt = now, elapsedAtPause = elapsed)
+            }
+        send(RecorderCommand.SetPaused(!recording.paused))
+    }
+
+    fun toggleMicrophone() {
+        if (!hasMicrophone) return
+        microphoneOn = !microphoneOn
+        if (isRecording) send(RecorderCommand.SetMicrophone(microphoneOn))
     }
 
     fun stop() {
