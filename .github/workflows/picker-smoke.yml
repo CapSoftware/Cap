@@ -184,7 +184,6 @@ jobs:
               xterm -geometry 100x30+300+200 &
               sleep 1
               scripts/picker-smoke/run.sh "$app" "$out"
-              # A click inside the Screenshot Area picker takes the window under it.
               CAP_PICKER_PROBE_AREA_WINDOW_CLICK=1 \
                 scripts/picker-smoke/run.sh "$app" "$out/area-window-click"
               ;;
@@ -318,7 +317,6 @@ jobs:
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
             "$RUNNER_TEMP/picker-smoke"
 
-      # A click inside the Screenshot Area picker takes the window under it.
       - name: Area window click probe
         shell: bash
         run: |

@@ -6398,10 +6398,8 @@ impl OverlayWindow {
         crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
     }
 
-    /// The frontmost window under `point` on this display. macOS reads the
-    /// list taken as the picker opened (or takes it now if that has not
-    /// landed); Windows and Linux ask for the window under the pointer,
-    /// during the release, the way Quick Capture follows it.
+    /// Windows and Linux have no window list taken at open, so they use the
+    /// live window under the pointer, which may extend onto another display.
     fn window_under(
         &self,
         point: (f32, f32),
@@ -6415,7 +6413,6 @@ impl OverlayWindow {
         crate::devices::topmost_foreign_window_at_cursor()
             .as_ref()
             .and_then(HoveredWindow::from_window)
-            .filter(|window| window.display_id == self.display_id)
     }
 
     /// Whether the pointer itself drew a selection big enough to take: a

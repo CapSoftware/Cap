@@ -1,8 +1,5 @@
 //! `CAP_PICKER_PROBE_AREA_WINDOW_CLICK=1`: a click inside the Screenshot
-//! Area picker takes the window under it. The workflow opens a test window
-//! (TextEdit, Notepad or xterm); the probe puts the pointer on it, presses
-//! and releases there without moving, and checks that a Window capture was
-//! written.
+//! Area picker saves a Window capture of the test window under it.
 
 use std::path::Path;
 
@@ -33,7 +30,6 @@ pub async fn run(cx: &mut AsyncApp) -> serde_json::Value {
     else {
         return serde_json::json!({ "passed": false, "error": "no display for the test window" });
     };
-    // The middle of the window, on its display and on the whole desktop.
     let local = (
         window.bounds.x + window.bounds.width / 2.,
         window.bounds.y + window.bounds.height / 2.,
@@ -57,7 +53,6 @@ pub async fn run(cx: &mut AsyncApp) -> serde_json::Value {
     let Some(overlay) = overlay else {
         return serde_json::json!({ "passed": false, "error": "no overlay on the window's display" });
     };
-    // A click: press and release on the same point.
     overlay
         .update(cx, |view, _, cx| {
             view.probe_drag(ProbeDrag::Press, local, cx);
@@ -66,25 +61,29 @@ pub async fn run(cx: &mut AsyncApp) -> serde_json::Value {
         .ok();
 
     let mut taken = Vec::new();
+    let mut size = None;
     for _ in 0..40 {
         sleep(cx, 250).await;
         taken = window_captures(&directory)
             .into_iter()
             .filter(|name| !before.contains(name))
-            .collect();
-        if !taken.is_empty() {
+            .collect::<Vec<_>>();
+        if let [name] = taken.as_slice()
+            && let Ok(decoded) = image::open(directory.join(name).join("original.png"))
+        {
+            size = Some([decoded.width(), decoded.height()]);
             break;
         }
     }
     serde_json::json!({
-        "passed": taken.len() == 1,
+        "passed": taken.len() == 1 && size.is_some(),
         "window": window.app_name,
         "click": [local.0, local.1],
         "windowCaptures": taken,
+        "image": size,
     })
 }
 
-/// The Window captures in the screenshots folder, by bundle name.
 fn window_captures(directory: &Path) -> Vec<String> {
     std::fs::read_dir(directory)
         .map(|entries| {
