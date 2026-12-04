@@ -20,7 +20,7 @@ pub fn frame_at(time: f64, fps: u32, total_frames: u32) -> u32 {
 
 impl ExporterBase {
     pub async fn render_still(
-        &self,
+        self,
         frame_number: u32,
         fps: u32,
         resolution_base: XY<u32>,
