@@ -4,9 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -170,14 +167,12 @@ class RecorderTest {
     }
 
     @Test
-    fun screenshotModeStaysUnavailableInTheStudioLayer() {
-        compose
-            .onNode(hasContentDescription("Screenshot Mode"))
-            .assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
-            )
-            .performClick()
+    fun screenshotModeIsPartOfTheDial() {
+        compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
 
+        compose.onNode(hasContentDescription("Screenshot Mode")).assertIsSelected()
+
+        compose.onNode(hasContentDescription("Instant Mode")).performClick()
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
     }
 
