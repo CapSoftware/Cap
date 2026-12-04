@@ -17,18 +17,24 @@ import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.RecordingUploadEvent
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -90,6 +96,35 @@ class RecorderTest {
         compose.onNode(hasText("Screen")).assertIsNotSelected()
         assertTrue(cameraFlipVisible())
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
+    }
+
+    @Test
+    fun leavingCapDuringTheCameraCountdownDoesNotStartRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                app.services.recordingUploads.events.first { it is RecordingUploadEvent.Created }
+            }
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        assertNull(started)
+    }
+
+    @Test
+    fun tappingTheShutterDuringTheCameraCountdownCancelsIt() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+
+        val started = runBlocking {
+            withTimeoutOrNull(4_000) {
+                app.services.recordingUploads.events.first { it is RecordingUploadEvent.Created }
+            }
+        }
+
+        assertNull(started)
     }
 
     @Test
