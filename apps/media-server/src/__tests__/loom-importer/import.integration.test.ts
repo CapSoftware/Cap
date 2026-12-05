@@ -516,7 +516,8 @@ describe("runLoomImport", () => {
 			imported,
 			uploads.get("hls-high-level/result.mp4") ?? new Uint8Array(),
 		);
-		const source = `${base}/open/hls-high-level/master.m3u8`;
+		// Read from disk: spawnSync blocks the event loop the test server runs on.
+		const source = join(root, "hls-high-level", "master.m3u8");
 		const level = (input: string) =>
 			spawnSync({
 				cmd: [
@@ -524,7 +525,7 @@ describe("runLoomImport", () => {
 					"-v",
 					"error",
 					"-protocol_whitelist",
-					"file,http,tcp",
+					"file",
 					"-select_streams",
 					"v:0",
 					"-show_entries",
@@ -543,7 +544,7 @@ describe("runLoomImport", () => {
 					"-v",
 					"error",
 					"-protocol_whitelist",
-					"file,http,tcp",
+					"file",
 					"-i",
 					input,
 					"-map",
@@ -559,7 +560,7 @@ describe("runLoomImport", () => {
 		expect(level(imported)).toBe("42");
 		expect(frames(imported)).toMatch(/^MD5=/);
 		expect(frames(imported)).toBe(frames(source));
-	}, 60_000);
+	});
 
 	test("stores VP9 DASH as the original WebM and reports it for deferred processing", async () => {
 		const job = await run(

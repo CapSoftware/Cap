@@ -298,8 +298,15 @@ describe("media decisions", () => {
 			buildRemuxArgs([], "in.m3u8", "out.mp4", "mp4", true).join(" "),
 		).not.toContain("h264_metadata");
 		expect(
-			buildRemuxArgs([], "in.m3u8", "out.webm", "webm", true, "copy", "4.2")
-				.join(" "),
+			buildRemuxArgs(
+				[],
+				"in.m3u8",
+				"out.webm",
+				"webm",
+				true,
+				"copy",
+				"4.2",
+			).join(" "),
 		).not.toContain("h264_metadata");
 	});
 
@@ -320,7 +327,9 @@ describe("media decisions", () => {
 			mobileSafeH264LevelFor({ ...stream, codec_name: "vp9", level: 61 }),
 		).toBeNull();
 		expect(mobileSafeH264LevelFor({ ...stream, level: undefined })).toBeNull();
-		expect(mobileSafeH264LevelFor({ codec_name: "h264", level: 61 })).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({ codec_name: "h264", level: 61 }),
+		).toBeNull();
 	});
 
 	test("re-encodes AAC in an audio-only source when asked to", () => {
