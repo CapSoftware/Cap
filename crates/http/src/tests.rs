@@ -289,6 +289,24 @@ async fn the_bound_ends_once_a_default_stack_connection_worked() {
 }
 
 #[tokio::test]
+async fn only_https_requests_take_the_bound() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let https = Url::parse("https://example.com/").unwrap();
+    let http = Url::parse("http://example.com/").unwrap();
+
+    assert!(client.bounded_for(&https).is_some());
+    // A plain HTTP connection can never move to the system stack, so it keeps
+    // the caller's own connect timeout.
+    assert!(client.bounded_for(&http).is_none());
+
+    DEFAULT_STACK_WORKED.store(true, Ordering::Relaxed);
+    assert!(client.bounded_for(&https).is_none());
+    reset_fallback();
+}
+
+#[tokio::test]
 async fn plain_http_failures_are_not_retried() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
