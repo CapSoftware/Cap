@@ -244,8 +244,6 @@ async function quoteDiscount(
 
 let couponsReady: Promise<void> | null = null;
 
-// Creates the two retention coupons by their fixed ids the first time they
-// are needed, in whichever Stripe mode the key belongs to.
 function ensureRetentionCoupons() {
 	couponsReady ??= Promise.all(
 		Object.values(RETENTION_COUPONS).map(async (coupon) => {
@@ -415,27 +413,18 @@ export async function pauseSubscription(
 		const window = pauseWindow(subscription.current_period_end, months);
 
 		if (subscription.pause_collection?.resumes_at === window.resumesAt) {
+			await recordPause(owned.user.id, subscription);
 			return { ok: true, ...window };
 		}
 
 		const { eligibility } = await eligibilityFor(owned);
 		if (!eligibility.canPause) throw new CancelFlowError(UNAVAILABLE);
 
-		const pause = {
-			pauseSubscriptionId: subscription.id,
-			pauseStartsAt: new Date(window.startsAt * 1000),
-			pauseResumesAt: new Date(window.resumesAt * 1000),
-			pauseReminderSentAt: null,
-		};
-		await db()
-			.insert(subscriptionRetention)
-			.values({ userId: owned.user.id, ...pause })
-			.onDuplicateKeyUpdate({ set: pause });
-
-		await stripe().subscriptions.update(subscription.id, {
+		const updated = await stripe().subscriptions.update(subscription.id, {
 			pause_collection: { behavior: "void", resumes_at: window.resumesAt },
 			metadata: { [CAP_PAUSE_STARTS_AT_METADATA]: String(window.startsAt) },
 		});
+		await recordPause(owned.user.id, updated);
 
 		revalidatePath("/dashboard/settings/organization/billing");
 		return { ok: true, ...window };
@@ -449,6 +438,30 @@ export async function pauseSubscription(
 			message: errorMessage(error, "Couldn't pause your plan."),
 		};
 	}
+}
+
+// Saved from Stripe's response rather than the request, so the stored dates
+// always match the pause Stripe actually committed, even when two requests
+// race.
+async function recordPause(
+	userId: Owned["user"]["id"],
+	subscription: Stripe.Subscription,
+) {
+	const resumesAt = subscription.pause_collection?.resumes_at;
+	const startsAt = Number(
+		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
+	);
+	if (!resumesAt || !Number.isFinite(startsAt) || startsAt <= 0) return;
+	const pause = {
+		pauseSubscriptionId: subscription.id,
+		pauseStartsAt: new Date(startsAt * 1000),
+		pauseResumesAt: new Date(resumesAt * 1000),
+		pauseReminderSentAt: null,
+	};
+	await db()
+		.insert(subscriptionRetention)
+		.values({ userId, ...pause })
+		.onDuplicateKeyUpdate({ set: pause });
 }
 
 export async function resumeSubscription(): Promise<CancelFlowResult> {
