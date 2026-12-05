@@ -51,6 +51,16 @@ pub fn menu_size(entries: &[Entry]) -> (f32, f32) {
     )
 }
 
+/// Space kept between a menu that fills the monitor's height and its edges.
+const SCREEN_MARGIN: f32 = 8.;
+
+/// The menu's size on a monitor `height` points tall: no taller than fits,
+/// its rows scrolling inside.
+pub fn fitted_size(entries: &[Entry], height: f32) -> (f32, f32) {
+    let (width, full) = menu_size(entries);
+    (width, full.min((height - 2. * SCREEN_MARGIN).max(ROW * 4.)))
+}
+
 /// Where a menu of `size` opens for the pointer at `at`: its top-left corner
 /// at the pointer, moved left or up to stay whole on `area`.
 pub fn menu_origin(at: (f32, f32), size: (f32, f32), area: (f32, f32, f32, f32)) -> (f32, f32) {
@@ -85,7 +95,7 @@ pub async fn choose(entries: Vec<Entry>, at: (f32, f32), cx: &mut AsyncApp) -> O
 }
 
 fn open(entries: Vec<Entry>, at: (f32, f32), sender: flume::Sender<Option<usize>>, cx: &mut App) {
-    let size_points = menu_size(&entries);
+    let full = menu_size(&entries);
     let area = crate::app_windows::x11_monitor_at(at, cx)
         .or_else(|| {
             cx.primary_display().map(|display| {
@@ -98,7 +108,8 @@ fn open(entries: Vec<Entry>, at: (f32, f32), sender: flume::Sender<Option<usize>
                 )
             })
         })
-        .unwrap_or((at.0, at.1, size_points.0, size_points.1));
+        .unwrap_or((at.0, at.1, full.0, full.1));
+    let size_points = fitted_size(&entries, area.3);
     let origin = menu_origin(at, size_points, area);
     let bounds = Bounds {
         origin: point(px(origin.0), px(origin.1)),
@@ -225,6 +236,7 @@ impl Render for PopupMenu {
                         checked,
                     } => div()
                         .id(("context-menu-row", index))
+                        .flex_none()
                         .h(px(ROW))
                         .px(px(8.))
                         .flex()
@@ -249,6 +261,7 @@ impl Render for PopupMenu {
                         })
                         .into_any_element(),
                     Entry::Header(label) => div()
+                        .flex_none()
                         .h(px(HEADER))
                         .px(px(8.))
                         .flex()
@@ -260,6 +273,7 @@ impl Render for PopupMenu {
                         .child(label.clone())
                         .into_any_element(),
                     Entry::Separator => div()
+                        .flex_none()
                         .h(px(SEPARATOR))
                         .flex()
                         .items_center()
@@ -275,9 +289,16 @@ impl Render for PopupMenu {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .text_size(px(13.))
-            .flex()
-            .flex_col()
-            .children(rows)
+            .child(
+                // Rows past a short monitor's height scroll.
+                div()
+                    .id("context-menu-rows")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
     }
 }
 
@@ -295,6 +316,23 @@ mod tests {
         assert_eq!(menu_origin((3100., 100.), size, area), (2860., 100.));
         assert_eq!(menu_origin((2000., 900.), size, area), (2000., 600.));
         assert_eq!(menu_origin((3190., 1020.), size, area), (2950., 720.));
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_monitor_fits_and_scrolls() {
+        let item = Entry::Item {
+            label: "Row".into(),
+            keys: None,
+            checked: false,
+        };
+        let entries = vec![item; 20];
+        let full = menu_size(&entries).1;
+        assert_eq!(fitted_size(&entries, 1080.).1, full);
+        assert_eq!(fitted_size(&entries, 450.).1, 450. - 2. * SCREEN_MARGIN);
+        // It opens whole on the monitor.
+        let size = fitted_size(&entries, 450.);
+        let (_, top) = menu_origin((100., 400.), size, (0., 0., 800., 450.));
+        assert!(top >= 0. && top + size.1 <= 450.);
     }
 
     #[test]
