@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -53,19 +57,16 @@ fun CapSwitch(
     enabled: Boolean = true,
     contentDescription: String? = null,
 ) {
-    val trackColor by
-        animateColorAsState(
-            if (checked) CapTheme.colors.blue else CapTheme.colors.switchOffTrack,
-            animationSpec = CapMotion.colour(),
-        )
-    val knobTravel by
-        animateDpAsState(if (checked) 18.dp else 0.dp, animationSpec = CapMotion.colour())
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Box(
         modifier =
             modifier
                 .size(CapTheme.touchTarget)
                 .toggleable(
                     value = checked,
+                    interactionSource = interactionSource,
+                    indication = null,
                     enabled = enabled,
                     role = Role.Switch,
                     onValueChange = onCheckedChange,
@@ -75,22 +76,47 @@ fun CapSwitch(
                 },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier =
-                Modifier.size(width = 44.dp, height = 26.dp)
-                    .background(trackColor, CircleShape)
-                    .padding(3.dp)
-        ) {
-            Box(
-                modifier =
-                    Modifier.align(Alignment.CenterStart)
-                        .offset { androidx.compose.ui.unit.IntOffset(knobTravel.roundToPx(), 0) }
-                        .size(20.dp)
-                        .background(Color.White, CircleShape)
-            )
-        }
+        CapSwitchTrack(checked, pressed = pressed)
     }
 }
+
+@Composable
+fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boolean = false) {
+    val trackColor by
+        animateColorAsState(
+            if (checked) CapTheme.colors.blue else CapTheme.colors.switchOffTrack,
+            animationSpec = CapMotion.colour(),
+        )
+    val knobWidth by
+        animateDpAsState(
+            if (pressed) SWITCH_KNOB + SWITCH_KNOB_STRETCH else SWITCH_KNOB,
+            animationSpec = CapMotion.press(),
+        )
+    val knobTravel by
+        animateDpAsState(
+            if (checked) SWITCH_TRAVEL + SWITCH_KNOB - knobWidth else 0.dp,
+            animationSpec = CapMotion.colour(),
+        )
+    Box(
+        modifier =
+            modifier
+                .size(width = 44.dp, height = 26.dp)
+                .background(trackColor, CircleShape)
+                .padding(3.dp)
+    ) {
+        Box(
+            modifier =
+                Modifier.align(Alignment.CenterStart)
+                    .offset { IntOffset(knobTravel.roundToPx(), 0) }
+                    .size(width = knobWidth, height = SWITCH_KNOB)
+                    .background(Color.White, CircleShape)
+        )
+    }
+}
+
+private val SWITCH_KNOB = 20.dp
+private val SWITCH_KNOB_STRETCH = 5.dp
+private val SWITCH_TRAVEL = 18.dp
 
 @Composable
 fun CapTickSlider(
