@@ -1,0 +1,84 @@
+name: Probe rendering on WARP
+on:
+  push:
+    branches: [ci/probe-rendering-warp2]
+jobs:
+  loop:
+    name: loop (${{ matrix.side }}, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+        shard: [1, 2, 3, 4]
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - name: Pick side
+        shell: bash
+        run: |
+          if [ "${{ matrix.side }}" = base ]; then
+            git show HEAD~2:crates/rendering/src/transition_render_tests.rs > crates/rendering/src/transition_render_tests.rs
+          fi
+          git status --short
+          grep -c one_fixture_at_a_time crates/rendering/src/transition_render_tests.rs || true
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-sync
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: Build
+        shell: bash
+        run: cargo test --locked -p cap-rendering --no-run
+      - name: Loop
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          pass=0; fail=0
+          for i in 1 2 3 4 5 6; do
+            start=$(date +%s)
+            set +e
+            cargo test --locked -p cap-rendering -- --nocapture --skip zoom_spring::tests::precompute_cost_is_bounded_for_long_projects --skip decoder::model:: > "$RUNNER_TEMP/probe/iter$i.log" 2>&1
+            code=$?
+            set -e
+            secs=$(( $(date +%s) - start ))
+            bmw=$(grep -c BufferMapWaitingFailed "$RUNNER_TEMP/probe/iter$i.log" || true)
+            failed=$(grep -E "^test .* \.\.\. FAILED" "$RUNNER_TEMP/probe/iter$i.log" | tr '\n' ' ' || true)
+            lib=$(grep -E "^test result: .* finished in" "$RUNNER_TEMP/probe/iter$i.log" | head -1 | sed 's/.*finished in //' || true)
+            echo "PROBE side=${{ matrix.side }} shard=${{ matrix.shard }} iter=$i exit=$code secs=$secs bufmapfail=$bmw results=[$lib] failed=[$failed]"
+            if [ $code -eq 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
+          done
+          echo "PROBE SUMMARY full side=${{ matrix.side }} shard=${{ matrix.shard }} pass=$pass fail=$fail"
+          pass=0; fail=0
+          for i in $(seq 1 15); do
+            start=$(date +%s)
+            set +e
+            cargo test --locked -p cap-rendering --lib transition_render_tests -- --nocapture > "$RUNNER_TEMP/probe/only$i.log" 2>&1
+            code=$?
+            set -e
+            secs=$(( $(date +%s) - start ))
+            bmw=$(grep -c BufferMapWaitingFailed "$RUNNER_TEMP/probe/only$i.log" || true)
+            failed=$(grep -E "^test .* \.\.\. FAILED" "$RUNNER_TEMP/probe/only$i.log" | tr '\n' ' ' || true)
+            echo "PROBE only side=${{ matrix.side }} shard=${{ matrix.shard }} iter=$i exit=$code secs=$secs bufmapfail=$bmw failed=[$failed]"
+            if [ $code -eq 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
+          done
+          echo "PROBE SUMMARY only side=${{ matrix.side }} shard=${{ matrix.shard }} pass=$pass fail=$fail"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ matrix.side }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/probe/*.log
+          retention-days: 5
