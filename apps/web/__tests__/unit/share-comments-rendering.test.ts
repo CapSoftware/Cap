@@ -210,6 +210,28 @@ function contents() {
 }
 
 describe("share comments rendering", () => {
+	it("counts reactors by person, not by first name", async () => {
+		const emoji = (id: string, authorId: string, authorName: string) =>
+			({
+				...comment(id),
+				type: "emoji",
+				content: "🎉",
+				authorId,
+				authorName,
+			}) as CommentType;
+		comments = [
+			emoji("a", "alex-1", "Alex Kim"),
+			emoji("b", "alex-2", "Alex Moreno"),
+			emoji("c", "alex-1", "Alex Kim"),
+		];
+		await render();
+		expect(
+			container
+				.querySelector('[aria-label$="Show all 3 reactions"]')
+				?.getAttribute("aria-label"),
+		).toBe("Alex and Alex reacted. Show all 3 reactions");
+	});
+
 	it("keeps later comment cards mounted when reactions fold in front of them", async () => {
 		const emoji = (id: string): CommentType => ({
 			...comment(id),

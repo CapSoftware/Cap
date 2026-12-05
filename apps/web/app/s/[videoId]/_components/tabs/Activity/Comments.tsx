@@ -36,14 +36,17 @@ const firstName = (name: string | null | undefined) =>
 	name?.trim().split(/\s+/)[0] || "Someone";
 
 function describeRun(reactions: CommentType[], viewerId?: string | null) {
-	const names: string[] = [];
+	const authors = new Map<string, string>();
 	for (const reaction of reactions) {
-		const name =
+		if (authors.has(reaction.authorId)) continue;
+		authors.set(
+			reaction.authorId,
 			viewerId && reaction.authorId === viewerId
 				? "You"
-				: firstName(reaction.authorName);
-		if (!names.includes(name)) names.push(name);
+				: firstName(reaction.authorName),
+		);
 	}
+	const names = [...authors.values()];
 	// Your own reaction leads, the way people scan for themselves.
 	const you = names.indexOf("You");
 	if (you > 0) names.unshift(...names.splice(you, 1));
@@ -173,9 +176,7 @@ export const Comments = Object.assign(
 			() => new Set(),
 		);
 
-		// Back-to-back reactions with no replies fold into one line, so a burst
-		// of emoji doesn't push the written comments out of view. A run opens on
-		// click, and never folds a reaction someone is replying to or linked to.
+		// Folding never hides a reaction someone is replying to or linked to.
 		const segments = useMemo(() => {
 			const pinned = commentParams ?? replyParams;
 			const out: Segment[] = [];
