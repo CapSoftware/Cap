@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -63,7 +61,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -117,7 +114,6 @@ import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
-private val Selected = Color.White.copy(alpha = 0.22f)
 
 private val OverlayFlowSaver =
     Saver<OverlayPermissionFlow?, BooleanArray>(
@@ -1147,24 +1143,13 @@ private fun Controls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (open) {
-                    ModePicker(
-                        model.mode,
-                        { mode ->
-                            onCancelCountdown()
-                            capture.setInstantMode(mode.name)
-                            model.choose(mode)
-                        },
-                        Modifier,
+                if (open && screenMode && overlay.overlayOff) {
+                    Chip(
+                        icon = R.drawable.ic_picture_in_picture_alt,
+                        label = stringResource(R.string.overlay_off),
+                        role = Role.Button,
+                        onClick = overlay.onTurnOnOverlay,
                     )
-                    if (screenMode && overlay.overlayOff) {
-                        Chip(
-                            icon = R.drawable.ic_picture_in_picture_alt,
-                            label = stringResource(R.string.overlay_off),
-                            role = Role.Button,
-                            onClick = overlay.onTurnOnOverlay,
-                        )
-                    }
                 }
                 if (cameraFlipVisible) {
                     val turn by
@@ -1280,33 +1265,6 @@ private fun GlassIconButton(
 }
 
 @Composable
-private fun ModePicker(mode: RecordMode, onChoose: (RecordMode) -> Unit, modifier: Modifier) {
-    Row(
-        modifier.clip(CircleShape).background(Glass).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for ((option, title) in
-            listOf(
-                RecordMode.CAMERA to R.string.recorder_mode_camera,
-                RecordMode.SCREEN to R.string.recorder_mode_screen,
-            )) {
-            val chosen = option == mode
-            Box(
-                Modifier.height(34.dp)
-                    .clip(CircleShape)
-                    .background(if (chosen) Selected else Color.Transparent)
-                    .clickable(role = Role.Tab) { onChoose(option) }
-                    .padding(horizontal = 16.dp)
-                    .semantics(mergeDescendants = true) { selected = chosen },
-                contentAlignment = Alignment.Center,
-            ) {
-                ModeTitle(title, if (chosen) Color.White else Color.White.copy(alpha = 0.7f))
-            }
-        }
-    }
-}
-
-@Composable
 private fun MicrophoneChip(on: Boolean, onClick: () -> Unit) {
     Chip(
         icon = if (on) R.drawable.ic_graphic_eq else R.drawable.ic_mic_off,
@@ -1343,14 +1301,4 @@ private fun Chip(@DrawableRes icon: Int, label: String, role: Role, onClick: () 
             color = Color.White,
         )
     }
-}
-
-@Composable
-private fun ModeTitle(@StringRes title: Int, color: Color) {
-    Text(
-        stringResource(title),
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = color,
-    )
 }
