@@ -120,6 +120,14 @@ pub struct LoadedSource {
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
 /// scan finds -- `create_standalone_instance`'s resolution. Shared with the
 /// crop dialog, whose cropper draws this exact file.
+/// Tests: with `Some`, Get Link records the bytes it would upload instead of
+/// uploading them.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_UPLOADS: std::cell::RefCell<Option<Vec<Vec<u8>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
     let original = bundle.join("original.png");
     if original.exists() {
@@ -1179,6 +1187,8 @@ impl ScreenshotEditorWindow {
         if std::mem::take(&mut self.canvas.close_after_reload) {
             self.close_saving_edits(window, cx);
         }
+        // Writes waiting on the reload draw with this renderer.
+        self.drain_queued_writes(window, cx);
         cx.notify();
     }
 
@@ -2227,6 +2237,8 @@ impl ScreenshotEditorWindow {
         self.toast_update(toast, ToastKind::Error, message, window, cx);
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
@@ -2250,6 +2262,8 @@ impl ScreenshotEditorWindow {
         );
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
@@ -2259,13 +2273,18 @@ impl ScreenshotEditorWindow {
     /// capture never overlap, and a link is handed out or saved only while it
     /// shows the edit the bundle holds.
     pub(crate) fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exporting || self.export_tx.is_none() {
+        // An upload still running does not drop this one: its write queues
+        // behind it, so the newest edit is the one on disk and shared next.
+        if self.export_tx.is_none() {
             return;
         }
         // Always from the project as it stands: a reopened capture has no
         // changes yet, but its saved edits (a redaction) may be newer than
         // the `edited.png` on disk, or that file may be missing.
-        self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
+        // The upload waits for an export or upload still running.
+        self.write_edit(false, window, cx, |this, _, window, cx| {
+            this.after_export(window, cx, |this, window, cx| this.share_bundle(window, cx));
+        });
     }
 
     fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2280,6 +2299,17 @@ impl ScreenshotEditorWindow {
         self.export_status = ExportStatus::Uploading;
         let toast = self.toast_loading(tr::screenshot_editor::share::uploading(), cx);
         cx.notify();
+        #[cfg(test)]
+        if TEST_UPLOADS.with(|uploads| uploads.borrow().is_some()) {
+            let bytes = std::fs::read(&shown).unwrap_or_default();
+            TEST_UPLOADS.with(|uploads| {
+                if let Some(all) = uploads.borrow_mut().as_mut() {
+                    all.push(bytes);
+                }
+            });
+            self.finish_share_superseded(toast, window, cx);
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
             if let Ok(Some(_)) = &shared {
@@ -2287,7 +2317,7 @@ impl ScreenshotEditorWindow {
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
-                Ok(None) => this.finish_share_superseded(toast, cx),
+                Ok(None) => this.finish_share_superseded(toast, window, cx),
                 Err(error) => this.finish_share_error(toast, error, window, cx),
             })
             .ok();
@@ -2296,10 +2326,13 @@ impl ScreenshotEditorWindow {
     }
 
     /// A newer Get link for the same capture took over; it hands out the link.
-    fn finish_share_superseded(&mut self, toast: u64, cx: &mut Context<Self>) {
+    /// (Tests also end a recorded upload here.)
+    fn finish_share_superseded(&mut self, toast: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.toasts.retain(|existing| existing.id != toast);
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
