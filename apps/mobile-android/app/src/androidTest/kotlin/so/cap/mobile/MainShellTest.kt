@@ -52,8 +52,7 @@ class MainShellTest {
 
     private fun accountButton() = compose.onNode(hasContentDescription("Account and settings"))
 
-    private fun libraryButton() =
-        compose.onNode(hasContentDescription("Open the library. Last Cap"))
+    private fun libraryButton() = compose.onNode(hasContentDescription("Open the library"))
 
     private fun settingsTitle() = compose.onNode(hasText("Settings") and isHeading())
 
