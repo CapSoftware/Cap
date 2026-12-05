@@ -6,12 +6,11 @@
 //! roots installed in the OS store keep working.
 //!
 //! If a connection cannot be set up on that stack, the request is retried once
-//! on the system TLS stack (native-tls), and every later request in the
-//! process goes there too. Setting `CAP_TLS_LEGACY=1` selects the system TLS
+//! on the system TLS stack (native-tls); when that works, every later request
+//! in the process goes there too. Setting `CAP_TLS_LEGACY=1` selects the system TLS
 //! stack from the start.
 
 use std::{
-    error::Error as _,
     fmt,
     net::SocketAddr,
     sync::{
@@ -32,10 +31,45 @@ use serde::Serialize;
 pub const LEGACY_TLS_ENV: &str = "CAP_TLS_LEGACY";
 
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
+/// Set after the first connect timeout has been retried on the system stack,
+/// so later timeouts (an unreachable network) are not each tried twice.
+static TIMEOUT_RETRIED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 fn reset_fallback() {
     FELL_BACK.store(false, Ordering::Relaxed);
+    TIMEOUT_RETRIED.store(false, Ordering::Relaxed);
+}
+
+fn fall_back(host: &str, error: &reqwest::Error) {
+    if !FELL_BACK.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            %host,
+            %error,
+            "connection setup failed on the default TLS stack, using the system TLS stack from now on"
+        );
+    }
+}
+
+/// The error and every error under it, including the one an `io::Error`
+/// wraps (`io::Error::source` skips it).
+fn causes<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(
+        Some(error),
+        |&cause: &&'a (dyn std::error::Error + 'static)| match cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
+            None => cause.source(),
+        },
+    )
+}
+
+fn has_rustls_error(error: &reqwest::Error) -> bool {
+    causes(error).any(|cause| cause.downcast_ref::<rustls::Error>().is_some())
 }
 
 /// Whether `CAP_TLS_LEGACY` asks for the system TLS stack.
@@ -96,35 +130,19 @@ fn is_tls_setup_failure(error: &reqwest::Error) -> bool {
     if !error.is_connect() {
         return false;
     }
-    if error.is_timeout() {
-        return true;
-    }
-    let mut source = error.source();
-    while let Some(cause) = source {
-        if cause.downcast_ref::<rustls::Error>().is_some() {
-            return true;
-        }
-        let Some(io) = cause.downcast_ref::<std::io::Error>() else {
-            source = cause.source();
-            continue;
-        };
-        if matches!(
-            io.kind(),
-            std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::UnexpectedEof
-                | std::io::ErrorKind::BrokenPipe
-        ) {
-            return true;
-        }
-        // `io::Error::source` skips the error it wraps, so look at that one
-        // directly.
-        source = match io.get_ref() {
-            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
-            None => cause.source(),
-        };
-    }
-    false
+    error.is_timeout()
+        || causes(error).any(|cause| {
+            cause.downcast_ref::<rustls::Error>().is_some()
+                || cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                    matches!(
+                        io.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::BrokenPipe
+                    )
+                })
+        })
 }
 
 type Step = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
@@ -425,11 +443,13 @@ impl RequestBuilder {
     }
 
     /// Sends the request. If the connection could not be set up on the
-    /// default stack, the process switches to the system TLS stack and the
-    /// request is sent once more there when its body can be replayed. A
-    /// streamed body cannot be, so that request returns the connect error
-    /// (nothing of it was sent) and the caller's next attempt uses the
-    /// system stack.
+    /// default stack, the request is sent once more on the system TLS stack
+    /// when its body can be replayed, and returns that result. When that
+    /// succeeds, the process uses the system stack from then on. A streamed
+    /// body cannot be replayed, so that request returns the connect error
+    /// (nothing of it was written); if rustls refused the connection, the
+    /// caller's next attempt uses the system stack. Only the first connect
+    /// timeout in a process is retried.
     pub async fn send(self) -> reqwest::Result<Response> {
         let Self {
             inner,
@@ -448,18 +468,23 @@ impl RequestBuilder {
             Err(error) if is_tls_setup_failure(&error) => error,
             result => return result,
         };
+        if error.is_timeout() && TIMEOUT_RETRIED.swap(true, Ordering::Relaxed) {
+            return Err(error);
+        }
 
-        if !FELL_BACK.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                %host,
-                %error,
-                "connection setup failed on the default TLS stack, using the system TLS stack from now on"
-            );
+        let (Some(retry), Some(system)) = (retry, client.system()) else {
+            // Nothing of the request was sent. When rustls itself refused the
+            // connection, the caller's next attempt goes to the system stack.
+            if has_rustls_error(&error) {
+                fall_back(&host, &error);
+            }
+            return Err(error);
+        };
+        let result = system.execute(retry).await;
+        if result.is_ok() {
+            fall_back(&host, &error);
         }
-        match (retry, client.system()) {
-            (Some(retry), Some(system)) => system.execute(retry).await,
-            _ => Err(error),
-        }
+        result
     }
 }
 
