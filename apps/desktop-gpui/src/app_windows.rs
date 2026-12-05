@@ -218,7 +218,7 @@ pub(crate) fn gpui_display_id(
 /// `display`'s bounds in gpui's points on an X11 screen with more than one
 /// monitor; `None` with one, where the screen is the monitor.
 #[cfg(target_os = "linux")]
-fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Option<Bounds<Pixels>> {
+pub(crate) fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Option<Bounds<Pixels>> {
     if scap_targets::Display::list().len() < 2 {
         return None;
     }

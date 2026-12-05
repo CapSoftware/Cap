@@ -1628,6 +1628,13 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             bounds.origin.y + bounds.size.height
         })
         .unwrap_or(work_area.origin.y + work_area.size.height);
+    // gpui's X11 display is the whole X screen: with more than one monitor,
+    // the stack sits above its own monitor's bottom edge.
+    #[cfg(target_os = "linux")]
+    let screen_bottom = display
+        .as_ref()
+        .and_then(|display| crate::app_windows::x11_monitor_area(display, cx))
+        .map_or(screen_bottom, |monitor| monitor.origin.y + monitor.size.height);
     let limit = layout::max_cards(work_area, screen_bottom, card_height, shape.lifted);
     model.update(cx, |stack, cx| {
         stack.limit = limit;
