@@ -2653,7 +2653,9 @@ async fn record(
                 .await??;
             case.note(format!(
                 "stop {:.2}s, remux {:.2}s",
-                stopped.saturating_duration_since(stop_started).as_secs_f64(),
+                stopped
+                    .saturating_duration_since(stop_started)
+                    .as_secs_f64(),
                 finalize.elapsed().as_secs_f64()
             ));
             path
