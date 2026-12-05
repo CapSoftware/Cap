@@ -19,7 +19,7 @@ let path = CommandLine.arguments[1]
 FileManager.default.createFile(atPath: path, contents: nil)
 guard let out = FileHandle(forWritingAtPath: path) else { exit(1) }
 let lock = NSLock()
-func log(_ line: String) {
+@Sendable func log(_ line: String) {
   lock.lock()
   out.write((line + "\n").data(using: .utf8)!)
   lock.unlock()
@@ -60,7 +60,7 @@ guard let pool else {
 var timebase = mach_timebase_info_data_t()
 mach_timebase_info(&timebase)
 let slowTicks = UInt64(50_000_000) * UInt64(timebase.denom) / UInt64(timebase.numer)
-func slow(_ submitted: UInt64, _ done: UInt64) {
+@Sendable func slow(_ submitted: UInt64, _ done: UInt64) {
   if done - submitted > slowTicks { log("slow \(submitted) \(done)") }
 }
 
