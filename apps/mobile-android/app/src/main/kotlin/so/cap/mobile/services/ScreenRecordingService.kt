@@ -99,7 +99,7 @@ class ScreenRecordingService : Service() {
     private var uploadFailure: String? = null
     private var clock = RecordingClock(0)
     private var countdown: Job? = null
-    @Volatile private var microphoneCaptureOn = true
+    private var microphoneControl: ScreenMicrophoneControl? = null
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
@@ -294,10 +294,11 @@ class ScreenRecordingService : Service() {
                 }
                 return
             }
-        microphoneCaptureOn = true
-        microphoneOn.value = true
+        val microphoneControl = ScreenMicrophoneControl(microphone)
+        this.microphoneControl = microphoneControl
+        microphoneOn.value = microphoneControl.on
         val audioSink: (ByteArray, Long) -> Unit = { pcm, timeUs ->
-            if (!microphoneCaptureOn) pcm.fill(0)
+            microphoneControl.process(pcm)
             writer.appendAudio(pcm, timeUs)
         }
         val audio =
@@ -348,8 +349,9 @@ class ScreenRecordingService : Service() {
 
     private fun toggleMicrophone() {
         if (recording == null) return
-        microphoneCaptureOn = !microphoneCaptureOn
-        microphoneOn.value = microphoneCaptureOn
+        val control = microphoneControl ?: return
+        control.toggle()
+        microphoneOn.value = control.on
     }
 
     private fun uploadFailed(intent: Intent) {
