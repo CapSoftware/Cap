@@ -242,7 +242,7 @@ async function emailAdmins({
 		.filter((request) => request.userId !== requester.id)
 		.slice(0, 3)
 		.map((request) => request.name || request.email);
-	const url = `${serverEnv().WEB_URL}/dashboard/settings/organization/members?organizationId=${encodeURIComponent(organizationId)}#seat-requests`;
+	const url = `${serverEnv().WEB_URL}/dashboard/seat-requests?organizationId=${encodeURIComponent(organizationId)}`;
 	await Promise.allSettled(
 		admins.map((admin) =>
 			sendEmail({
