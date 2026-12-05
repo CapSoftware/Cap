@@ -24,6 +24,31 @@ export type CaptionLanguage = LanguageCode | "original" | "off";
 const TRANSLATION_RETRY_WINDOW_MS = 6 * 60 * 1000;
 const TRANSLATION_RETRY_DELAY_MS = 5_000;
 const TRANSLATION_RATE_LIMITED_RETRY_DELAY_MS = 30_000;
+const CAPTION_FETCH_IDLE_TIMEOUT_MS = 2_000;
+const CAPTION_FETCH_FALLBACK_DELAY_MS = 1_000;
+
+type IdleWindow = Window & {
+	requestIdleCallback?: (
+		callback: () => void,
+		options?: { timeout?: number },
+	) => number;
+	cancelIdleCallback?: (handle: number) => void;
+};
+
+function scheduleCaptionFetches(callback: () => void) {
+	if (typeof window === "undefined") return () => {};
+
+	const idleWindow = window as IdleWindow;
+	if (idleWindow.requestIdleCallback) {
+		const handle = idleWindow.requestIdleCallback(callback, {
+			timeout: CAPTION_FETCH_IDLE_TIMEOUT_MS,
+		});
+		return () => idleWindow.cancelIdleCallback?.(handle);
+	}
+
+	const timeout = window.setTimeout(callback, CAPTION_FETCH_FALLBACK_DELAY_MS);
+	return () => window.clearTimeout(timeout);
+}
 
 interface AvailableTranslation {
 	code: LanguageCode;
@@ -39,6 +64,8 @@ interface CaptionContextValue {
 	isLoadingAvailable: boolean;
 	translatedVttContent: Map<LanguageCode, string>;
 	currentVttContent: string | null;
+	captionFetchesReady: boolean;
+	markCaptionFetchesReady: () => void;
 	setOriginalVttContent: (content: string | null) => void;
 	requestTranslation: (language: LanguageCode) => Promise<string | null>;
 }
@@ -81,6 +108,7 @@ function CaptionProviderForVideo({
 	const [originalVttContent, setOriginalVttContent] = useState<string | null>(
 		null,
 	);
+	const [captionFetchesReady, setCaptionFetchesReady] = useState(false);
 	const mounted = useRef(true);
 	const selectedLanguageRef = useRef<CaptionLanguage>("original");
 	const translations = useRef(new Map<LanguageCode, string>());
@@ -93,10 +121,19 @@ function CaptionProviderForVideo({
 		};
 	}, []);
 
+	useEffect(() => {
+		if (captionFetchesReady) return;
+		return scheduleCaptionFetches(() => setCaptionFetchesReady(true));
+	}, [captionFetchesReady]);
+
+	const markCaptionFetchesReady = useCallback(() => {
+		setCaptionFetchesReady(true);
+	}, []);
+
 	const { data: availableData, isLoading: isLoadingAvailable } = useQuery({
 		queryKey: ["availableTranslations", videoId],
 		queryFn: () => getAvailableTranslations(videoId),
-		enabled: transcriptionStatus === "COMPLETE",
+		enabled: transcriptionStatus === "COMPLETE" && captionFetchesReady,
 		staleTime: 5 * 60 * 1000,
 	});
 
@@ -207,6 +244,8 @@ function CaptionProviderForVideo({
 			isLoadingAvailable,
 			translatedVttContent,
 			currentVttContent,
+			captionFetchesReady,
+			markCaptionFetchesReady,
 			setOriginalVttContent,
 			requestTranslation,
 		}),
@@ -219,6 +258,8 @@ function CaptionProviderForVideo({
 			isLoadingAvailable,
 			translatedVttContent,
 			currentVttContent,
+			captionFetchesReady,
+			markCaptionFetchesReady,
 			requestTranslation,
 		],
 	);

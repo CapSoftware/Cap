@@ -6,6 +6,7 @@ import { getTranscript } from "@/actions/videos/get-transcript";
 export const useTranscript = (
 	videoId: Video.VideoId,
 	transcriptionStatus?: string | null,
+	{ enabled = true }: { enabled?: boolean } = {},
 ) => {
 	const queryClient = useQueryClient();
 	const previousStatus = useRef(transcriptionStatus);
@@ -33,7 +34,7 @@ export const useTranscript = (
 			}
 			throw new Error(result.message);
 		},
-		enabled: transcriptionStatus === "COMPLETE",
+		enabled: enabled && transcriptionStatus === "COMPLETE",
 		staleTime: 30 * 60 * 1000,
 		gcTime: 60 * 60 * 1000,
 		refetchOnWindowFocus: false,
