@@ -36,7 +36,13 @@ const databaseUrl = process.env.CAP_LOOM_CONCIERGE_TEST_DATABASE_URL;
 
 const fixture = vi.hoisted(() => {
 	const url = process.env.CAP_LOOM_CONCIERGE_TEST_DATABASE_URL;
-	if (url) process.env.DATABASE_URL = url;
+	if (url) {
+		process.env.DATABASE_URL = url;
+		process.env.NEXT_PUBLIC_WEB_URL ??= "http://localhost";
+		process.env.WEB_URL ??= "http://localhost";
+		process.env.NEXTAUTH_URL ??= "http://localhost";
+		process.env.NEXTAUTH_SECRET ??= "synthetic-test-secret-that-is-long-enough";
+	}
 	return {
 		currentUserId: null as string | null,
 		sendEmail: vi.fn(async (_input: unknown) => ({})),
