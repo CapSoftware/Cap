@@ -13,11 +13,14 @@ real-capture oracle already writes with CAP_VERIFY_KEEP=1:
 - dump/encoder-probe.log (probe arm): `slow <submitted> <done>` host ticks.
 
 A hole is a run of HOLE_PICTURES or more presented pictures between the
-first and last recorded one that are not in the recording (pictures on
-screen under SHORT_SECS left out, as the oracle leaves out pictures the
-capture rate cannot guarantee); its length runs from its first picture to
-the next recorded one. Losses before the first and after the last recorded
-picture are not holes (the oracle reports those as coverage failures).
+first and last recorded one that are not in the recording; its length runs
+from its first picture to the next recorded one. As in the oracle, a
+picture is left out when it stayed on screen for less than one capture
+interval plus one refresh: 60 fps capture for the 20 fps stimulus (Studio),
+30 fps for the 15 fps one (Instant, Studio with a camera). Such a picture
+inside a hole neither counts nor ends it. Losses before the first and after
+the last recorded picture are not holes (the oracle reports those as
+coverage failures).
 Cap's slow calls are counted twice: every logged one, and those of
 STALL_SECS or more, the probe's stall floor; Cap rate-limits the line, so
 both are lower bounds. Probe stalls are encodes over STALL_SECS, merged
@@ -40,7 +43,7 @@ import re
 import sys
 
 STALL_SECS = 0.2
-SHORT_SECS = 0.05
+REFRESH_SECS = 1 / 60
 HOLE_PICTURES = 3
 NEAR_BEFORE_SECS = 1.0
 NEAR_AFTER_SECS = 3.0
@@ -85,6 +88,9 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
     lo, hi = min(recorded), max(recorded)
     order = sorted(shown)
     on_screen = {a: (shown[b] - shown[a]) * ns_per_tick / 1e9 for a, b in zip(order, order[1:])}
+    periods = sorted(on_screen.values())
+    capture_fps = 60 if periods and periods[len(periods) // 2] < 0.06 else 30
+    guaranteed = 1 / capture_fps + REFRESH_SECS
     holes, run, first = [], 0, None
     for index in order:
         if index <= lo or index > hi:
@@ -93,7 +99,7 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
             if run >= HOLE_PICTURES:
                 holes.append((run, (shown[index] - shown[first]) * ns_per_tick / 1e6))
             run, first = 0, None
-        elif on_screen.get(index, 1.0) >= SHORT_SECS:
+        elif on_screen.get(index, 1.0) >= guaranteed:
             run += 1
             first = first if first is not None else index
     return holes
