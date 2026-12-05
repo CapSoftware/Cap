@@ -235,7 +235,7 @@ async fn plain_http_failures_are_not_retried() {
     assert!(error.is_timeout(), "{error:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 1);
     assert!(!fell_back_to_system_tls());
-    assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+    assert!(!TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed));
     reset_fallback();
 }
 
@@ -258,7 +258,7 @@ async fn a_streamed_body_does_not_use_up_the_timeout_retry() {
         .unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 1);
-    assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+    assert!(!TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed));
 
     let _ = client.get(format!("https://{addr}/")).send().await;
     assert_eq!(connections.load(Ordering::SeqCst), 3);
@@ -266,7 +266,7 @@ async fn a_streamed_body_does_not_use_up_the_timeout_retry() {
 }
 
 #[tokio::test]
-async fn only_the_first_connect_timeout_is_retried() {
+async fn timeouts_stop_being_retried_once_the_system_stack_times_out_too() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
     let (addr, connections) = silent_server().await;
@@ -286,6 +286,30 @@ async fn only_the_first_connect_timeout_is_retried() {
         assert_eq!(connections.load(Ordering::SeqCst), expected);
     }
     assert!(!fell_back_to_system_tls());
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn concurrent_connect_timeouts_are_each_retried() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    // Both default-stack attempts time out before either system-stack retry
+    // has finished, so each request gets its own retry.
+    let (first, second) = tokio::join!(
+        client.get(format!("https://{addr}/")).send(),
+        client.get(format!("https://{addr}/")).send(),
+    );
+    assert!(first.unwrap_err().is_timeout());
+    assert!(second.unwrap_err().is_timeout());
+    assert_eq!(connections.load(Ordering::SeqCst), 4);
+    assert!(TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed));
     reset_fallback();
 }
 

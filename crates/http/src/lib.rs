@@ -30,14 +30,15 @@ use serde::Serialize;
 pub const LEGACY_TLS_ENV: &str = "CAP_TLS_LEGACY";
 
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
-/// Set after the first connect timeout has been retried on the system stack,
-/// so later timeouts (an unreachable network) are not each tried twice.
-static TIMEOUT_RETRIED: AtomicBool = AtomicBool::new(false);
+/// Set once a connect timeout has been retried on the system stack and that
+/// failed too (an unreachable network), so later timeouts are not each tried
+/// twice.
+static TIMEOUT_RETRY_FAILED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 fn reset_fallback() {
     FELL_BACK.store(false, Ordering::Relaxed);
-    TIMEOUT_RETRIED.store(false, Ordering::Relaxed);
+    TIMEOUT_RETRY_FAILED.store(false, Ordering::Relaxed);
 }
 
 fn fall_back(host: &str, error: &reqwest::Error) {
@@ -459,8 +460,8 @@ impl RequestBuilder {
     /// succeeds, the process uses the system stack from then on. A streamed
     /// body cannot be replayed, so that request returns the connect error
     /// (nothing of it was written); if rustls refused the connection, the
-    /// caller's next attempt uses the system stack. Only the first connect
-    /// timeout in a process is retried.
+    /// caller's next attempt uses the system stack. Connect timeouts are
+    /// retried until a retry fails on the system stack too.
     pub async fn send(self) -> reqwest::Result<Response> {
         let Self {
             inner,
@@ -499,12 +500,14 @@ impl RequestBuilder {
             }
             *retry.timeout_mut() = Some(remaining);
         }
-        if error.is_timeout() && TIMEOUT_RETRIED.swap(true, Ordering::Relaxed) {
+        if error.is_timeout() && TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed) {
             return Err(error);
         }
         let result = system.execute(retry).await;
-        if result.is_ok() {
-            fall_back(&host, &error);
+        match &result {
+            Ok(_) => fall_back(&host, &error),
+            Err(_) if error.is_timeout() => TIMEOUT_RETRY_FAILED.store(true, Ordering::Relaxed),
+            Err(_) => {}
         }
         result
     }
