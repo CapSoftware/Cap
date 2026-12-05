@@ -55,7 +55,8 @@ class RecordingUploads(
     private val dirty = mutableSetOf<String>()
     private var persistScheduled = false
     private val uploadedFiles = mutableMapOf<String, MutableList<String>>()
-    private val shared = MutableSharedFlow<RecordingUploadEvent>(extraBufferCapacity = Int.MAX_VALUE)
+    private val shared =
+        MutableSharedFlow<RecordingUploadEvent>(extraBufferCapacity = Int.MAX_VALUE)
 
     private val revision = MutableStateFlow(0L)
 
