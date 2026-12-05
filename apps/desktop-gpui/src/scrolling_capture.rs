@@ -3349,6 +3349,7 @@ mod tests {
             display: id(),
             display_bounds: DISPLAY,
             local: full,
+            scale: 1.,
         };
         let (kept, _) = keep_controls_out(region(), target(), controls, true);
         assert_eq!(kept.local.height, full.height);
@@ -3385,7 +3386,7 @@ mod tests {
             ),
         };
         let controls = controls_row(DISPLAY, full, BAR);
-        let (region, target) = keep_controls_out(region, target, controls);
+        let (region, target) = keep_controls_out(region, target, controls, IN_REGION_PANELS);
         let ScreenCaptureTarget::Area { bounds, .. } = target else {
             panic!("an area stays an area");
         };
