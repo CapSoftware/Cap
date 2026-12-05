@@ -77,14 +77,27 @@ fun StudioTimeline(
     big: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier.testTag("studio-timeline")) {
+    BoxWithConstraints(modifier) {
         val width = maxWidth.value
         val shown = model.displayedTimeline
         val track = TrimTrack(shown.sourceDuration, width.toDouble())
         val timelineLabel = stringResource(R.string.editor_timeline)
         Box(
             Modifier.fillMaxSize()
-                .semantics { contentDescription = timelineLabel }
+                .testTag("studio-timeline")
+                .semantics {
+                    contentDescription = timelineLabel
+                    stateDescription = seconds(model.outputTime)
+                    progressBarRangeInfo =
+                        ProgressBarRangeInfo(
+                            model.outputTime.toFloat(),
+                            0f..model.timeline.outputDuration.toFloat(),
+                        )
+                    setProgress { target ->
+                        model.seek(target.toDouble())
+                        true
+                    }
+                }
                 .pointerInput(model, width) { studioGestures(model, track) }
         ) {
             Box(
