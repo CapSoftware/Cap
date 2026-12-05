@@ -13,10 +13,17 @@ real-capture oracle already writes with CAP_VERIFY_KEEP=1:
 - dump/encoder-probe.log (probe arm): `slow <submitted> <done>` host ticks.
 
 A hole is a run of HOLE_PICTURES or more presented pictures between the
-first and last recorded one that are not in the recording (pictures on
-screen under SHORT_SECS left out, as the oracle leaves out pictures the
-capture rate cannot guarantee); its length runs from its first picture to
-the next recorded one. Probe stalls are encodes over STALL_SECS, merged
+first and last recorded one that are not in the recording; its length runs
+from its first picture to the next recorded one. As in the oracle, a
+picture is left out when it stayed on screen for less than one capture
+interval plus one refresh: 60 fps capture for the 20 fps stimulus (Studio),
+30 fps for the 15 fps one (Instant, Studio with a camera). Such a picture
+inside a hole neither counts nor ends it. Losses before the first and after
+the last recorded picture are not holes (the oracle reports those as
+coverage failures).
+Cap's slow calls are counted twice: every logged one, and those of
+STALL_SECS or more, the probe's stall floor; Cap rate-limits the line, so
+both are lower bounds. Probe stalls are encodes over STALL_SECS, merged
 when they overlap, counted only when the probe got a hardware encoder: in a
 recording window, near one (NEAR_BEFORE_SECS before,
 NEAR_AFTER_SECS after: start-up, stop, finalize, export) or idle.
@@ -36,7 +43,7 @@ import re
 import sys
 
 STALL_SECS = 0.2
-SHORT_SECS = 0.05
+REFRESH_SECS = 1 / 60
 HOLE_PICTURES = 3
 NEAR_BEFORE_SECS = 1.0
 NEAR_AFTER_SECS = 3.0
@@ -81,6 +88,9 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
     lo, hi = min(recorded), max(recorded)
     order = sorted(shown)
     on_screen = {a: (shown[b] - shown[a]) * ns_per_tick / 1e9 for a, b in zip(order, order[1:])}
+    periods = sorted(on_screen.values())
+    capture_fps = 60 if periods and periods[len(periods) // 2] < 0.06 else 30
+    guaranteed = 1 / capture_fps + REFRESH_SECS
     holes, run, first = [], 0, None
     for index in order:
         if index <= lo or index > hi:
@@ -89,7 +99,7 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
             if run >= HOLE_PICTURES:
                 holes.append((run, (shown[index] - shown[first]) * ns_per_tick / 1e6))
             run, first = 0, None
-        elif on_screen.get(index, 1.0) >= SHORT_SECS:
+        elif on_screen.get(index, 1.0) >= guaranteed:
             run += 1
             first = first if first is not None else index
     return holes
@@ -149,6 +159,14 @@ def probe_stalls(log_path, ns_per_tick):
     return merged
 
 
+def probe_state(log_path):
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            return "ready" if any(line.strip() == "ready" for line in f) else "unavailable"
+    except OSError:
+        return "unavailable"
+
+
 def tally(values):
     return {"n": len(values), "longest_ms": round(max(values)) if values else 0}
 
@@ -201,6 +219,7 @@ def arm_report(arm, directory, meta):
                 "pictures_lost": sum(h[0] for h in holes) if holes is not None else None,
                 "cap_slow_calls": len(calls) if calls is not None else None,
                 "cap_longest_call_ms": max(calls, default=0) if calls is not None else None,
+                "cap_stall_calls": sum(1 for c in calls if c >= STALL_SECS * 1000) if calls is not None else None,
                 "windows": wins,
             }
         )
@@ -244,6 +263,7 @@ def row(arm_line, cases):
     calls = [c for c in cases if c["cap_slow_calls"] is not None]
     slow = sum(c["cap_slow_calls"] for c in calls)
     slow_ms = max((c["cap_longest_call_ms"] for c in calls), default=0)
+    stall_calls = sum(c["cap_stall_calls"] for c in calls)
     probe = arm_line["probe"]
     stalls = (
         " | ".join(f"{probe[k]['n']}, {probe[k]['longest_ms']}" for k in ("recording", "near", "idle"))
@@ -253,7 +273,7 @@ def row(arm_line, cases):
     unread = len(cases) - len(known)
     return (
         f"| {arm_line['arm']} | {arm_line['oracle_exit']} | {arm_line['case_runs']} | {arm_line['failed']} | "
-        f"{with_hole}{f' ({unread} unread)' if unread else ''} | {holes} | {longest} | {lost} | {slow}, {slow_ms} | {stalls} |"
+        f"{with_hole}{f' ({unread} unread)' if unread else ''} | {holes} | {longest} | {lost} | {slow}, {slow_ms} | {stall_calls} | {stalls} |"
     )
 
 
@@ -279,6 +299,7 @@ def main():
         "image": args.image,
         "cpu": args.cpu,
         "order": args.order,
+        "probe_state": probe_state(os.path.join(args.on_dir, "dump", "encoder-probe.log")),
     }
     lines, rows = [], {}
     for arm, directory in (("on", args.on_dir), ("off", args.off_dir)):
@@ -291,10 +312,18 @@ def main():
         for line in lines:
             f.write(json.dumps(line) + "\n")
     first = "probe first" if order[0] == "on" else "probe off first"
-    print(f"Run {args.run_number} on {args.runner}, {args.image}, {args.cpu}: {first}, both arms on this VM.")
+    print(
+        "About 21 paired runs a week on macOS 26 VMs; most VMs never stall, so few runs are informative; "
+        "'no effect shown at this sample' is a valid result."
+    )
     print("")
-    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | probe stalls in recording (n, longest ms) | near a recording | idle |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print(
+        f"Run {args.run_number} on {args.runner}, {args.image}, {args.cpu}: {first}, both arms on this VM; "
+        f"probe {base['probe_state']}. Cap logs its first five slow encode calls, then every hundredth, so its counts are a lower bound."
+    )
+    print("")
+    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | Cap calls of 200 ms or more | probe stalls in recording (n, longest ms) | near a recording | idle |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for arm in order:
         print(rows[arm])
     return 0
