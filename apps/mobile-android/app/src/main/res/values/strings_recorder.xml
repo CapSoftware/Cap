@@ -43,7 +43,6 @@
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
     <string name="recorder_camera_denied_message">Allow camera access in Settings to record. Microphone access adds your voice.</string>
-    <string name="recorder_open_settings">Open Settings</string>
     <string name="screen_panel_title">Record your screen</string>
     <string name="screen_panel_recording">Recording your screen</string>
     <string name="screen_panel_recording_hint">Use any app. To stop, tap Stop in the notification or come back here.</string>
