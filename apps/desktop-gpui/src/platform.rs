@@ -3969,7 +3969,6 @@ mod stub {
         let _ = conn.flush();
     }
     pub fn hide_native(_native: &NativeWindow) {}
-    /// X11: the file goes as a URI list (`crate::x11_drag`). False on Wayland.
     #[cfg(target_os = "linux")]
     pub fn begin_file_drag(_window: &Window, path: &std::path::Path) -> bool {
         crate::x11_drag::start(path, |_| {})

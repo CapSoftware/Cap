@@ -163,8 +163,7 @@ pub fn begin_file_drag(
     mac::begin_file_drag(window, card, file, image, size)
 }
 
-/// X11: the file goes as a URI list (`crate::x11_drag`); the card does not
-/// follow the pointer as an image.
+/// X11 does not carry the card's image along with the pointer.
 #[cfg(target_os = "linux")]
 pub fn begin_file_drag(
     _window: &gpui::Window,
@@ -221,8 +220,17 @@ pub fn scroll_inverted() -> bool {
     }
 }
 
+/// Where a card can be dragged out: X11 has an XDND sender, the Wayland
+/// portal session does not.
 pub fn drag_supported() -> bool {
-    cfg!(target_os = "macos")
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 #[cfg(target_os = "macos")]
