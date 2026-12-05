@@ -467,6 +467,7 @@ fn deliver(
         return;
     };
     if let Some(link) = offered_link(&clip, never_open_links()) {
+        log_for_automation(&clip);
         sound::play();
         toast::show(
             toast::Kind::FoundLink {
@@ -648,15 +649,22 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
     }
 }
 
-pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
-    // `CAP_GPUI_AUTO_TEXT_LOG=<file>` (debug builds): the harness reads what
-    // was recognised where it cannot read the clipboard.
+/// `CAP_GPUI_AUTO_TEXT_LOG=<file>` (debug builds): the harness reads what was
+/// recognised where it cannot read the clipboard, a link offered for Open or
+/// Copy included.
+fn log_for_automation(clip: &Clip) {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("CAP_GPUI_AUTO_TEXT_LOG")
         && let Err(error) = std::fs::write(&path, clip.text())
     {
         tracing::warn!(%error, "CAP_GPUI_AUTO_TEXT_LOG not written");
     }
+    #[cfg(not(debug_assertions))]
+    let _ = clip;
+}
+
+pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
+    log_for_automation(clip);
     #[cfg(target_os = "macos")]
     if let Clip::Link(link) | Clip::CodeLink(link) = clip {
         return write_link(link);
