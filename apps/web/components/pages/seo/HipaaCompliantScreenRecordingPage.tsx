@@ -146,7 +146,7 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 			"How to record HIPAA-compliant training videos that show patient data",
 		paragraphs: [
 			"When a training video shows screens with patient data, these steps keep only the software you are teaching in frame, blur or black out patient details before you share, and let you choose who can watch. Add the signed BAA and set up your storage first, as covered in the setup steps further down this page.",
-			"Password protected links come with <a href=\"/pricing#pro\">Cap Pro</a>, which is priced per user, with seats assigned to members of your Cap organization.",
+			"Password protected links come with <a href='/pricing#pro'>Cap Pro</a>, which is priced per user, with seats assigned to members of your Cap organization.",
 		],
 		steps: [
 			"Record in Studio Mode. It saves the recording to your computer and opens the editor when you stop, so you can edit it before you share it.",
