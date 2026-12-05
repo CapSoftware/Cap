@@ -137,7 +137,7 @@ class RecorderTest {
         compose.waitForIdle()
         assertEquals(!darkTheme(), lightStatusBarIcons())
 
-        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.onNode(hasContentDescription("Open the library. Last Cap")).performClick()
         compose.waitForIdle()
         assertEquals(!darkTheme(), lightStatusBarIcons())
     }
