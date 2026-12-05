@@ -1,10 +1,7 @@
 import { stat } from "node:fs/promises";
 import type { VideoMetadata } from "../lib/job-manager";
 import { spawn } from "../lib/media-spawn";
-import {
-	type FfmpegHlsCapabilities,
-	pickMobileSafeH264Level,
-} from "../lib/media-video";
+import type { FfmpegHlsCapabilities } from "../lib/media-video";
 import {
 	registerSubprocess,
 	terminateProcess,
@@ -86,17 +83,63 @@ export interface SourceCodecs {
 	h264Level: string | null;
 }
 
+// Phone-playable H.264 levels with their frame size and macroblock rate limits
+// (ITU-T H.264 Table A-1).
+const MOBILE_H264_LEVELS = [
+	{
+		value: 42,
+		ffmpegValue: "4.2",
+		maxFrameMbs: 8_704,
+		maxMbsPerSecond: 522_240,
+	},
+	{
+		value: 51,
+		ffmpegValue: "5.1",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 983_040,
+	},
+	{
+		value: 52,
+		ffmpegValue: "5.2",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 2_073_600,
+	},
+];
+
 export function mobileSafeH264LevelFor(
-	stream: Pick<ProbeStream, "codec_name" | "level" | "width" | "height">,
+	stream: Pick<
+		ProbeStream,
+		| "codec_name"
+		| "level"
+		| "width"
+		| "height"
+		| "avg_frame_rate"
+		| "r_frame_rate"
+	>,
 ): string | null {
 	if (stream.codec_name !== "h264" || !stream.level || stream.level <= 0)
 		return null;
 	if (!stream.width || !stream.height) return null;
-	const target = pickMobileSafeH264Level(
-		{ width: stream.width, height: stream.height } as VideoMetadata,
-		{ maxWidth: stream.width, maxHeight: stream.height },
+	// Probes of variable-rate sources can report a timebase as a rate, so the
+	// highest believable rate is used.
+	const fps = Math.max(
+		0,
+		...[stream.avg_frame_rate, stream.r_frame_rate]
+			.map(parseRate)
+			.filter((rate) => rate > 0 && rate <= 240),
 	);
-	return stream.level > target.value ? target.ffmpegValue : null;
+	if (fps === 0) return null;
+	const widthMbs = Math.ceil(stream.width / 16);
+	const heightMbs = Math.ceil(stream.height / 16);
+	const frameMbs = widthMbs * heightMbs;
+	const target = MOBILE_H264_LEVELS.find(
+		(level) =>
+			frameMbs <= level.maxFrameMbs &&
+			widthMbs ** 2 <= 8 * level.maxFrameMbs &&
+			heightMbs ** 2 <= 8 * level.maxFrameMbs &&
+			frameMbs * fps <= level.maxMbsPerSecond,
+	);
+	return target && stream.level > target.value ? target.ffmpegValue : null;
 }
 
 export async function probeCodecs(
@@ -112,7 +155,7 @@ export async function probeCodecs(
 				"error",
 				...inputArgs,
 				"-show_entries",
-				"stream=codec_type,codec_name,level,width,height:format=duration",
+				"stream=codec_type,codec_name,level,width,height,avg_frame_rate,r_frame_rate:format=duration",
 				"-of",
 				"json",
 				input,
