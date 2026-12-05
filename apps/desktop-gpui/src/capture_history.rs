@@ -1619,18 +1619,23 @@ impl HistoryView {
         .detach();
     }
 
-    /// What a drag of `item` hands over: its named copy when it is ready.
-    fn drag_file(&self, item: &HistoryItem) -> Option<PathBuf> {
+    /// What a drag of `item` hands over: its named copy. Hover and press
+    /// make it in the background; a drag that beats them makes it here,
+    /// which on APFS is a clone, not a byte copy.
+    fn drag_file(&mut self, item: &HistoryItem) -> Option<PathBuf> {
         let file = item.file()?;
         if item.kind != Kind::Screenshot {
             return Some(file);
         }
-        let ready = self
-            .drag_copies
-            .get(&drag_key(&file))
-            .filter(|copy| copy.is_file())
-            .cloned();
-        Some(ready.unwrap_or(file))
+        let key = drag_key(&file);
+        if let Some(copy) = self.drag_copies.get(&key).filter(|copy| copy.is_file()) {
+            return Some(copy.clone());
+        }
+        let Some(copy) = make_drag_copy(item) else {
+            return Some(file);
+        };
+        self.drag_copies.insert(key, copy.clone());
+        Some(copy)
     }
 
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
