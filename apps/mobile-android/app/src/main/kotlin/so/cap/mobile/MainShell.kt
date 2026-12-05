@@ -505,12 +505,19 @@ fun MainShell(
         ) {
             AfterScreen(
                 coordinator = recordings,
-                onClose = { recordings.dismissAfter() },
+                onClose = {
+                    recordings.dismissAfter()
+                    askForNotifications()
+                },
                 onOpenCap = { id ->
                     recordings.dismissAfter()
+                    askForNotifications()
                     backStack.add(Route.Cap(id))
                 },
-                onRecordAnother = { recordings.dismissAfter() },
+                onRecordAnother = {
+                    recordings.dismissAfter()
+                    askForNotifications()
+                },
             )
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
