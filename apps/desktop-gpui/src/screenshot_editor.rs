@@ -1179,6 +1179,8 @@ impl ScreenshotEditorWindow {
         if std::mem::take(&mut self.canvas.close_after_reload) {
             self.close_saving_edits(window, cx);
         }
+        // Writes waiting on the reload draw with this renderer.
+        self.drain_queued_writes(window, cx);
         cx.notify();
     }
 

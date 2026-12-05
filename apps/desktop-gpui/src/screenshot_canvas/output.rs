@@ -409,19 +409,22 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, RgbaImage, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.render_output_image(window, cx, then, |_, _, _| {});
+        self.render_output_image(false, window, cx, then, |_, _, _| {});
     }
 
     /// [`Self::with_output_image`], with `failed` run when the render fails.
     /// Writes waiting on the output start once it is free again.
+    /// `during_export`: a write of `edited.png` renders while an export or
+    /// upload runs (the upload itself may be waiting on that write).
     fn render_output_image(
         &mut self,
+        during_export: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, RgbaImage, &mut Window, &mut Context<Self>) + 'static,
         failed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.canvas.output.busy || self.exporting {
+        if self.canvas.output.busy || (self.exporting && !during_export) {
             return;
         }
         let Some(export_tx) = self.export_tx.clone() else {
@@ -457,7 +460,7 @@ impl ScreenshotEditorWindow {
     /// edit as it is now; each asker's follow-up runs once it is on disk.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let output = &self.canvas.output;
-        if output.queued_writes.is_empty() || output.writing || output.busy || self.exporting {
+        if output.queued_writes.is_empty() || output.writing || output.busy || self.canvas.reloading {
             return;
         }
         let queued = std::mem::take(&mut self.canvas.output.queued_writes);
@@ -501,9 +504,9 @@ impl ScreenshotEditorWindow {
         let nothing_written = edited_image(&self.bundle).is_none();
         if on_disk || (!self.canvas_has_changes() && nothing_written) {
             let _ = done.send(true);
-        } else if self.export_tx.is_some() && !self.canvas.reloading {
-            // A write already on its way, or a render or export: this one
-            // queues behind it and still writes the edit as it is then.
+        } else if self.export_tx.is_some() {
+            // A write, render or canvas reload on its way: this one queues
+            // behind it and still writes the edit as it is then.
             self.commit_edit(false, window, cx, move |_, _, _, _| {
                 let _ = done.send(true);
             });
@@ -548,7 +551,10 @@ impl ScreenshotEditorWindow {
         if hide && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
-        if self.canvas.output.writing || self.canvas.output.busy || self.exporting {
+        // Behind another write, a render, or a canvas reload (whose new
+        // renderer is the one to draw the edit). An export or upload does not
+        // hold it up: an upload may itself be waiting for this write.
+        if self.canvas.output.writing || self.canvas.output.busy || self.canvas.reloading {
             self.canvas.output.queued_writes.push((hide, Box::new(then)));
             return;
         }
@@ -559,7 +565,7 @@ impl ScreenshotEditorWindow {
             self.canvas.info.as_ref().map(|info| &info.edit),
         );
         self.canvas.output.writing = true;
-        self.render_output_image(window, cx, move |_this, image, window, cx| {
+        self.render_output_image(true, window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
                 let written = cx
@@ -1144,44 +1150,50 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 mod tests {
     use super::*;
 
-    /// Two saves of `edited.png` close together: the first is still
-    /// rendering when a second redaction is added and saved again. The second
-    /// waits for the first instead of racing it, then writes the newest edit,
-    /// so the file ends on both redactions whatever finishes first; both
-    /// askers hear back.
-    #[gpui::test]
-    fn a_save_during_a_save_ends_on_the_newest_edit(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
-        use std::cell::Cell;
-        use std::rc::Rc;
+    struct SaveShell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
 
-        struct Shell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
-        impl gpui::Render for Shell {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-                use gpui::{ParentElement as _, Styled as _};
-                gpui::div().size_full().child(self.0.clone())
-            }
+    impl gpui::Render for SaveShell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size_full().child(self.0.clone())
         }
-        fn mask(id: &str, x: f64) -> cap_project::Annotation {
-            cap_project::Annotation {
-                id: id.into(),
-                annotation_type: cap_project::AnnotationType::Mask,
-                x,
-                y: 10.,
-                width: 60.,
-                height: 60.,
-                stroke_color: "#000000".into(),
-                stroke_width: 0.,
-                fill_color: "transparent".into(),
-                opacity: 1.,
-                rotation: 0.,
-                text: None,
-                mask_type: Some(cap_project::MaskType::Pixelate),
-                mask_level: Some(16.),
-                points: None,
-                style: None,
-            }
+    }
+
+    struct SaveFixture {
+        editor: gpui::Entity<ScreenshotEditorWindow>,
+        bundle: PathBuf,
+        original: RgbaImage,
+        renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        release: flume::Sender<()>,
+        _store: tempfile::TempDir,
+    }
+
+    impl SaveFixture {
+        fn renders(&self) -> usize {
+            self.renders.load(std::sync::atomic::Ordering::SeqCst)
         }
+
+        /// What a write of `project` puts in `edited.png`.
+        fn expected(&self, project: &cap_project::ProjectConfiguration) -> Vec<u8> {
+            let raw = crate::screenshot_export::RawFrame {
+                rgba: self.original.clone().into_raw(),
+                width: 200,
+                height: 100,
+                base_width: 200,
+                base_height: 100,
+            };
+            crate::screenshot_export::composite(&raw, project).rgba
+        }
+    }
+
+    /// An editor on a 200 x 100 capture with a renderer stand-in answering
+    /// every render with the capture's pixels; with `hold_first`, the first
+    /// render waits for `release`.
+    fn save_fixture(
+        cx: &mut gpui::TestAppContext,
+        hold_first: bool,
+    ) -> (SaveFixture, &mut gpui::VisualTestContext) {
+        use gpui::AppContext as _;
 
         let store = tempfile::tempdir().unwrap();
         let store_path = store.path().join("store.json");
@@ -1197,12 +1209,10 @@ mod tests {
         let path = bundle.clone();
         let (shell, cx) = cx.add_window_view(move |window, cx| {
             let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
-            Shell(editor, project)
+            SaveShell(editor, project)
         });
         let editor = shell.read_with(cx, |shell, _| shell.0.clone());
 
-        // A renderer stand-in that holds the first render until released and
-        // answers every render with the capture's pixels.
         let (export_tx, mut export_rx) = tokio::sync::mpsc::channel::<ExportRequest>(4);
         let (release, held) = flume::bounded::<()>(1);
         let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1212,7 +1222,7 @@ mod tests {
             .spawn(async move {
                 while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
                     let number = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    if number == 1 {
+                    if hold_first && number == 1 {
                         let _ = held.recv_async().await;
                     }
                     let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
@@ -1226,58 +1236,114 @@ mod tests {
             })
             .detach();
 
-        let heard = Rc::new(Cell::new(0));
-        let (first, second) = (heard.clone(), heard.clone());
-        editor.update_in(cx, |editor, window, cx| {
+        let path = bundle.clone();
+        editor.update(cx, |editor, _| {
             editor.project.background.padding = 0.;
             editor.project.background.crop = None;
             editor.project.aspect_ratio = None;
             editor.image_size = Some((200, 100));
             editor.frame_size = (200., 100.);
-            editor.pending_save().borrow_mut().path = Some(bundle.clone());
+            editor.pending_save().borrow_mut().path = Some(path);
             editor.export_tx = Some(export_tx);
-            editor.project.annotations.push(mask("first", 10.));
+        });
+        let fixture = SaveFixture {
+            editor,
+            bundle,
+            original,
+            renders,
+            release,
+            _store: store,
+        };
+        (fixture, cx)
+    }
+
+    fn redaction(id: &str, x: f64) -> cap_project::Annotation {
+        cap_project::Annotation {
+            id: id.into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x,
+            y: 10.,
+            width: 60.,
+            height: 60.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(16.),
+            points: None,
+            style: None,
+        }
+    }
+
+    /// Two saves of `edited.png` close together: the first is still
+    /// rendering when a second redaction is added and saved again. The second
+    /// waits for the first instead of racing it, then writes the newest edit,
+    /// so the file ends on both redactions whatever finishes first; both
+    /// askers hear back.
+    #[gpui::test]
+    fn a_save_during_a_save_ends_on_the_newest_edit(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, true);
+        let heard = Rc::new(Cell::new(0));
+        let (first, second) = (heard.clone(), heard.clone());
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
             editor.write_edit(false, window, cx, move |_, _, _, _| first.set(first.get() + 1));
         });
         cx.run_until_parked();
-        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 1, "the first save is rendering");
+        assert_eq!(fixture.renders(), 1, "the first save is rendering");
 
-        editor.update_in(cx, |editor, window, cx| {
-            editor.project.annotations.push(mask("second", 120.));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("second", 120.));
             editor.write_edit(false, window, cx, move |_, _, _, _| second.set(second.get() + 1));
             assert!(editor.write_pending(), "the second save waits");
         });
         cx.run_until_parked();
-        assert_eq!(
-            renders.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "no second render while the first is on its way"
-        );
+        assert_eq!(fixture.renders(), 1, "no second render while the first is on its way");
 
-        release.send(()).unwrap();
+        fixture.release.send(()).unwrap();
         cx.run_until_parked();
 
-        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(fixture.renders(), 2);
         assert_eq!(heard.get(), 2, "both saves report back");
-        let newest = editor.read_with(cx, |editor, _| editor.project.clone());
+        let newest = fixture.editor.read_with(cx, |editor, _| editor.project.clone());
         assert_eq!(newest.annotations.len(), 2);
-        let raw = crate::screenshot_export::RawFrame {
-            rgba: original.clone().into_raw(),
-            width: 200,
-            height: 100,
-            base_width: 200,
-            base_height: 100,
-        };
-        let expected = crate::screenshot_export::composite(&raw, &newest);
-        let written = image::open(edited_path(&bundle)).unwrap().to_rgba8();
-        assert_eq!(written.as_raw(), &expected.rgba, "edited.png is the newest edit");
-        editor.read_with(cx, |editor, _| {
+        let written = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &fixture.expected(&newest), "edited.png is the newest edit");
+        fixture.editor.read_with(cx, |editor, _| {
             assert!(!editor.write_pending());
             assert_eq!(
                 editor.written_edit,
                 edit_key(&editor.project, editor.canvas.info.as_ref().map(|info| &info.edit))
             );
         });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// An export or upload running does not hold a save back (an upload may
+    /// be waiting on that very save): the save writes straight away.
+    #[gpui::test]
+    fn a_save_during_an_export_writes_without_waiting(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+
+        assert_eq!(fixture.renders(), 1);
+        let project = fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.write_pending());
+            editor.project.clone()
+        });
+        let written = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &fixture.expected(&project));
         crate::store::set_test_tauri_store_path(None);
     }
 
