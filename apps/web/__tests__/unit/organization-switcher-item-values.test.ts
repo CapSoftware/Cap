@@ -17,6 +17,7 @@ vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Button")),
 	...(await import("../../../../packages/ui/src/components/Cmdk")),
 	...(await import("../../../../packages/ui/src/components/Dialog")),
+	...(await import("../../../../packages/ui/src/components/Dropdown")),
 	...(await import("../../../../packages/ui/src/components/Popover")),
 }));
 vi.mock("next/navigation", () => ({

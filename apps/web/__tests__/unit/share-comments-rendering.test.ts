@@ -204,7 +204,7 @@ function contents() {
 		container.querySelectorAll('[id^="comment-"]'),
 		(element) => ({
 			id: element.id,
-			text: element.querySelector("p.mt-2")?.textContent,
+			text: element.querySelector("[data-comment-text]")?.textContent,
 		}),
 	);
 }
@@ -295,9 +295,9 @@ describe("share comments rendering", () => {
 				text: entry.content,
 			})),
 		);
-		expect(row("root-1").querySelector("p.mt-2")?.className).toContain(
-			"whitespace-pre-wrap",
-		);
+		expect(
+			row("root-1").querySelector("[data-comment-text]")?.className,
+		).toContain("whitespace-pre-wrap");
 	});
 
 	it("uses the current reply target and callbacks when submitting or cancelling", async () => {
@@ -339,7 +339,7 @@ describe("share comments rendering", () => {
 		comments = [...comments, pending];
 		await render();
 		const mounted = row("pending");
-		expect(mounted.className).toContain("opacity-20");
+		expect(mounted.className).toContain("opacity-40");
 		comments = comments.map((entry) =>
 			entry === pending
 				? {
