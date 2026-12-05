@@ -223,6 +223,12 @@ enum class LinkAccess(override val rawValue: String) : RawValue {
 }
 
 @Serializable
+data class SharingAudience(
+    val hasOrganizationRestriction: Boolean,
+    val canOpenToAnyone: Boolean,
+)
+
+@Serializable
 data class CapSummary(
     val id: String,
     val shareUrl: String,

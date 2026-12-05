@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -156,6 +157,9 @@ class SettingsTest {
         }
     }
 
+    private fun plan(upgraded: Boolean) =
+        """{"upgraded":$upgraded,"stripeSubscriptionStatus":null}"""
+
     private fun tab(title: String) = compose.onNode(hasText(title) and isSelectable())
 
     private fun row(title: String) = compose.onNode(hasText(title) and hasClickAction())
@@ -202,6 +206,40 @@ class SettingsTest {
         compose.onNode(hasText("Free")).assertIsDisplayed()
         compose.onNode(hasText("Folders")).performScrollTo()
         compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aFailedPlanReadCanBeRetried() {
+        relay.planStatus = 500
+        launch(session = empty)
+        tab("Settings").performClick()
+
+        compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
+        val retry = compose.onNode(hasText("Retry") and hasClickAction())
+        retry.performScrollTo().assertIsDisplayed()
+        relay.planStatus = null
+        relay.planBody = plan(upgraded = false)
+        retry.performClick()
+
+        compose.waitUntil(10_000) { session?.plan?.upgraded == false }
+        compose.onNode(hasText("Free")).assertIsDisplayed()
+        compose.onNode(hasText("Retry") and hasClickAction()).assertDoesNotExist()
+    }
+
+    @Test
+    fun aFreeAccountRefreshesThePlanWhenSettingsResumes() {
+        launch(session = empty)
+        tab("Settings").performClick()
+        compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Free")).assertIsDisplayed()
+
+        relay.planBody = plan(upgraded = true)
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        compose.waitUntil(10_000) { session?.plan?.upgraded == true }
+        compose.onNode(hasText("Cap Pro")).assertIsDisplayed()
+        compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
     @Test
