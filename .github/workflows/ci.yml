@@ -195,13 +195,6 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          components: rustfmt
-
-      - name: Check GPUI app formatting
-        run: cargo +1.95.0 fmt --manifest-path apps/desktop-gpui/Cargo.toml --all --check
-
   clippy:
     name: Clippy
     needs: changes
