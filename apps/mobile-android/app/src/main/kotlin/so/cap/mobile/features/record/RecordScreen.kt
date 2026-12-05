@@ -105,6 +105,7 @@ import so.cap.mobile.services.StudioRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
+
 @Composable
 fun RecordScreen(
     session: SessionModel,
