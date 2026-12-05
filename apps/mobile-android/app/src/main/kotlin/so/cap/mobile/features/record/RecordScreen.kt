@@ -169,6 +169,7 @@ fun RecordScreen(
                 activity?.moveTaskToBack(true)
             }
         }
+    val resources = LocalResources.current
     var importing by remember { mutableStateOf(false) }
     val screenshotPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -184,7 +185,7 @@ fun RecordScreen(
                     onOpenScreenshot(id)
                 } else {
                     session.toasts.show(
-                        context.getString(R.string.screenshot_import_failed),
+                        resources.getString(R.string.screenshot_import_failed),
                         R.drawable.ic_warning,
                         Toast.Style.Error,
                     )
@@ -745,7 +746,12 @@ private fun Controls(
             stringResource(
                 when (visualPhase) {
                     RecorderVisualPhase.Countdown -> R.string.recorder_countdown_caption
-                    RecorderVisualPhase.Saved -> R.string.recorder_stopped_instant_caption
+                    RecorderVisualPhase.Saved ->
+                        when (captureMode) {
+                            CaptureMode.STUDIO -> R.string.recorder_stopped_studio_caption
+                            CaptureMode.SCREENSHOT -> R.string.recorder_stopped_screenshot_caption
+                            else -> R.string.recorder_stopped_instant_caption
+                        }
                     else ->
                         when (captureMode) {
                             CaptureMode.STUDIO -> R.string.recorder_studio_caption
