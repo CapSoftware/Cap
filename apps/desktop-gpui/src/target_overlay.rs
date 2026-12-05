@@ -6400,7 +6400,10 @@ impl OverlayWindow {
             return None;
         }
         let pointer = self.pointer?;
-        let image = self.frozen_frame(cx).or_else(|| self.backdrop.image())?;
+        let image = self
+            .frozen_frame(cx)
+            .or_else(|| self.backdrop.image())
+            .or_else(|| self.opening_still(cx))?;
         crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
     }
 
