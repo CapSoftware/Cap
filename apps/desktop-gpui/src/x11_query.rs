@@ -20,6 +20,7 @@ struct Server {
     compositor: Option<x11rb::protocol::xproto::Atom>,
     escape: Option<Keycode>,
     space: Option<Keycode>,
+    enter: Option<Keycode>,
 }
 
 /// `None` inside once a connection failed: it is not retried.
@@ -27,6 +28,7 @@ static SERVER: Mutex<Option<Option<Server>>> = Mutex::new(None);
 
 const XK_ESCAPE: u32 = 0xff1b;
 const XK_SPACE: u32 = 0x0020;
+const XK_RETURN: u32 = 0xff0d;
 
 fn with_server<T>(query: impl FnOnce(&Server) -> Option<T>) -> Option<T> {
     if cap_recording::screenshot::uses_wayland_portal() {
@@ -44,6 +46,7 @@ fn connect() -> Option<Server> {
     let root = connection.setup().roots.get(screen)?.root;
     let escape = keycode_for(&connection, XK_ESCAPE);
     let space = keycode_for(&connection, XK_SPACE);
+    let enter = keycode_for(&connection, XK_RETURN);
     let compositor = connection
         .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())
         .ok()
@@ -55,6 +58,7 @@ fn connect() -> Option<Server> {
         compositor,
         escape,
         space,
+        enter,
     })
 }
 
@@ -136,6 +140,15 @@ pub fn primary_button_down() -> Option<bool> {
     query_pointer().map(|(_, _, mask)| mask.contains(KeyButMask::BUTTON1))
 }
 
+/// Whether any of the three main buttons is down, with the pointer where
+/// it is (root window pixels).
+pub fn buttons() -> Option<(bool, (f64, f64))> {
+    query_pointer().map(|(x, y, mask)| {
+        let down = mask.intersects(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3);
+        (down, (f64::from(x), f64::from(y)))
+    })
+}
+
 pub fn held() -> Option<Held> {
     query_pointer().map(|(_, _, mask)| Held::from_mask(mask))
 }
@@ -148,6 +161,11 @@ pub fn escape_held() -> bool {
 /// Whichever window has the keyboard.
 pub fn space_held() -> bool {
     held_key(|server| server.space)
+}
+
+/// Return, whichever window has the keyboard.
+pub fn enter_held() -> bool {
+    held_key(|server| server.enter)
 }
 
 fn held_key(key: impl FnOnce(&Server) -> Option<Keycode>) -> bool {
