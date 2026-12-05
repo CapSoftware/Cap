@@ -31,6 +31,13 @@ class ZoomDetector {
                 other.top - bottom <= NEAR &&
                 top - other.bottom <= NEAR
 
+        fun around(amount: Double): Region {
+            val half = 1 / amount / 2 - MARGIN / 2
+            val x = (left + right) / 2
+            val y = (top + bottom) / 2
+            return Region(x - half, y - half, x + half, y + half)
+        }
+
         fun union(other: Region) =
             Region(
                 min(left, other.left),
@@ -49,12 +56,15 @@ class ZoomDetector {
         override val from: Double,
         override val to: Double,
         val regions: List<Region>,
+        val touched: List<Region>,
     ) : Change
 
     private class Break(
         override val from: Double,
         override val to: Double,
         val settling: Boolean = false,
+        val scroll: Boolean = false,
+        val keyboard: Double? = null,
     ) : Change
 
     private class Cluster(
@@ -66,11 +76,14 @@ class ZoomDetector {
         var count = 1
     }
 
+    private class Press(val activity: Activity, val region: Region, val floor: Double)
+
     private data class Candidate(
         val count: Int,
         val region: Region,
         val start: Double,
         val end: Double,
+        val tap: Boolean = false,
     )
 
     private var previous: LumaFrame? = null
@@ -111,6 +124,32 @@ class ZoomDetector {
         val open = mutableListOf<Cluster>()
         var floor = 0.0
         var quietUntil = 0.0
+        var tapQuietUntil = 0.0
+        val touches = ArrayDeque<Activity>()
+        var press: Press? = null
+        fun pressed(change: Activity): Region? {
+            val fresh =
+                change.touched.filter { region ->
+                    val before = touches.filter { earlier -> earlier.touched.any(region::near) }
+                    before.size < REPEATS && before.none { change.from - it.from <= TICK }
+                }
+            val first = fresh.firstOrNull() ?: return null
+            val row =
+                fresh
+                    .filter { it.top < first.bottom && it.bottom > first.top }
+                    .reduce(Region::union)
+            val atEdge = row.left <= EDGE || row.right >= 1 - EDGE
+            return row.takeIf {
+                it.extent >= MIN_TAP_EXTENT && !(atEdge && it.right - it.left < EDGE_GESTURE)
+            }
+        }
+        fun tapped(press: Press, page: Break) {
+            val start = maxOf(press.floor, press.activity.to - TAP_LEAD)
+            val end = minOf(duration, maxOf(page.from + TAP_HOLD, start + MIN_LENGTH))
+            val amount = press.region.fit.coerceIn(MIN_TAP_AMOUNT, MAX_TAP_AMOUNT)
+            if (end - start >= MIN_LENGTH)
+                candidates += Candidate(1, press.region.around(amount), start, end, tap = true)
+        }
         fun close(closing: Cluster, limit: Double) {
             val active = closing.last.to - closing.first.from
             val rate = (closing.count - 1) / (closing.last.to - closing.first.to)
@@ -127,11 +166,27 @@ class ZoomDetector {
                 is Break -> {
                     open.forEach { close(it, change.from) }
                     open.clear()
+                    val pending = press?.takeIf { change.from - it.activity.to <= TAP_WINDOW }
+                    if (pending != null && !change.scroll) {
+                        if (pending.region.bottom < (change.keyboard ?: 1.0))
+                            tapped(pending, change)
+                        press = null
+                    } else if (pending == null) {
+                        press = null
+                    }
                     floor = change.to
+                    tapQuietUntil = change.to + TAP_SETTLE
                     if (change.settling) quietUntil = change.to + SETTLE
                 }
                 is Activity -> {
-                    if (change.from < quietUntil) continue
+                    while (touches.isNotEmpty() && change.from - touches.first().to > REPEAT) {
+                        touches.removeFirst()
+                    }
+                    if (change.from >= tapQuietUntil) {
+                        pressed(change)?.let { press = Press(change, it, floor) }
+                    }
+                    touches.addLast(change)
+                    if (change.from < quietUntil || change.regions.isEmpty()) continue
                     val stale = open.filter { change.from - it.last.to > MERGE_GAP }
                     stale.forEach { close(it, duration) }
                     open -= stale.toSet()
@@ -177,6 +232,8 @@ class ZoomDetector {
             if (
                 last != null &&
                     union != null &&
+                    !last.tap &&
+                    !candidate.tap &&
                     candidate.start - last.end <= MERGE_GAP &&
                     last.region.near(candidate.region) &&
                     union.fit >= MIN_AMOUNT
@@ -227,13 +284,13 @@ class ZoomDetector {
             if (!inBand) opening = keyboardTop == null
             inBand = true
             keyboardTop = if (opening) min(keyboardTop ?: band, band) else null
-            return Break(before.time, after.time)
+            return Break(before.time, after.time, keyboard = band / height.toDouble())
         }
         inBand = false
         val limit = keyboardTop ?: height
         val box = bounds(changed, width, limit) ?: return null
         if (scrolled(before, after, box)) {
-            return Break(before.time, after.time)
+            return Break(before.time, after.time, scroll = true)
         }
         val visible = (0 until limit).sumOf { rows[it] }
         val spread =
@@ -264,8 +321,9 @@ class ZoomDetector {
             return true
         }
         val regions = regionsOf(kept, width, height, limit).filterNot(::reverts)
-        if (regions.isEmpty() || regions.size > MAX_PLACES) return null
-        return Activity(before.time, after.time, regions)
+        val touched = regionsOf(changed, width, height, limit).take(MAX_PLACES)
+        if (regions.size > MAX_PLACES || touched.isEmpty()) return null
+        return Activity(before.time, after.time, regions, touched)
     }
 
     private fun bottomBand(changed: BooleanArray, rows: IntArray, width: Int, height: Int): Int? {
@@ -433,5 +491,17 @@ class ZoomDetector {
         const val MARGIN = 0.1
         const val MIN_AMOUNT = 1.25
         const val MAX_AMOUNT = 2.5
+        const val MIN_TAP_EXTENT = 0.05
+        const val EDGE = 0.03
+        const val EDGE_GESTURE = 0.15
+        const val REPEAT = 3.5
+        const val REPEATS = 2
+        const val TICK = 1.7
+        const val TAP_SETTLE = 0.4
+        const val TAP_WINDOW = 1.2
+        const val TAP_LEAD = 1.0
+        const val TAP_HOLD = 0.6
+        const val MIN_TAP_AMOUNT = 1.5
+        const val MAX_TAP_AMOUNT = 2.0
     }
 }
