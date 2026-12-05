@@ -143,8 +143,10 @@ pub fn ratio_value((width, height): (u32, u32)) -> f32 {
 pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> AreaRect {
     let value = ratio_value(ratio);
     let (center_x, center_y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
-    let mut height = rect.height.min(display.1).max(MIN_SIDE);
-    let mut width = height * value;
+    let (mut width, mut height) = at_least_min(
+        rect.height.min(display.1) * value,
+        rect.height.min(display.1),
+    );
     if width > display.0 {
         width = display.0;
         height = width / value;
@@ -253,6 +255,7 @@ pub fn resize(
             SizeField::Width => height = width / value,
             SizeField::Height => width = height * value,
         }
+        (width, height) = at_least_min(width, height);
         let scale = (display.0 / width).min(display.1 / height).min(1.);
         width *= scale;
         height *= scale;
@@ -266,6 +269,11 @@ pub fn resize(
         },
         display,
     )
+}
+
+fn at_least_min(width: f32, height: f32) -> (f32, f32) {
+    let grow = (MIN_SIDE / width.min(height).max(f32::EPSILON)).max(1.);
+    (width * grow, height * grow)
 }
 
 fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
@@ -1175,6 +1183,20 @@ mod tests {
         assert!(x + 688. <= 900. - EDGE_MARGIN);
         let tiny = rect(0., 0., 600., 700.);
         assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn a_locked_ratio_grows_both_sides_to_the_minimum() {
+        let typed = resize(
+            rect(0., 0., 400., 225.),
+            SizeField::Width,
+            6.,
+            Some((16, 9)),
+            DISPLAY,
+        );
+        assert_eq!((typed.width, typed.height), (9., 5.));
+        let shaped = apply_ratio(rect(100., 100., 5., 5.), (9, 16), DISPLAY);
+        assert_eq!((shaped.width, shaped.height), (5., 9.));
     }
 
     #[test]
