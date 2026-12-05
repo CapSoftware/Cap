@@ -126,7 +126,8 @@ class StudioPreviewTest {
                         duration = DURATION,
                         screen = StudioTrack(360, 640),
                         camera = StudioTrack(360, 360),
-                        cameraDuration = DURATION,
+                        cameraOffset = CAMERA_OFFSET,
+                        cameraDuration = DURATION - CAMERA_OFFSET,
                     ),
                 background = BackgroundConfiguration(BackgroundSource.Color(Rgb(48, 48, 48))),
             )
@@ -239,6 +240,7 @@ class StudioPreviewTest {
 
     private companion object {
         const val DURATION = 4.0
+        const val CAMERA_OFFSET = 0.04
         const val WAIT_MILLIS = 10_000L
         const val PREVIEW_MILLIS = 5_000L
         const val STRIDE = 4
