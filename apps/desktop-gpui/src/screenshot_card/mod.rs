@@ -663,8 +663,9 @@ async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), S
 
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
-/// capture took over; that one hands out the link.
-async fn share_link(
+/// capture took over; that one hands out the link. Every Get link of a
+/// screenshot goes through here: the card's, the pin's and the editor's.
+pub(crate) async fn share_link(
     bundle: PathBuf,
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
@@ -710,7 +711,7 @@ enum Shared {
 /// requests share a slot per bundle, numbered as they come.
 struct UploadSlot {
     latest: std::sync::atomic::AtomicU64,
-    turn: std::sync::Arc<futures_util::lock::Mutex<()>>,
+    turn: futures_util::lock::Mutex<()>,
     /// A record an overtaken request uploaded into without saving: the
     /// request that takes over uploads into it rather than making another.
     pending: std::sync::Mutex<Option<String>>,
@@ -720,7 +721,7 @@ impl UploadSlot {
     fn new() -> Self {
         Self {
             latest: std::sync::atomic::AtomicU64::new(0),
-            turn: std::sync::Arc::new(futures_util::lock::Mutex::new(())),
+            turn: futures_util::lock::Mutex::new(()),
             pending: std::sync::Mutex::new(None),
         }
     }
@@ -746,13 +747,6 @@ fn upload_slot(bundle: &Path) -> std::sync::Arc<UploadSlot> {
         .entry(bundle.to_path_buf())
         .or_insert_with(|| std::sync::Arc::new(UploadSlot::new()))
         .clone()
-}
-
-/// The editor's own Share of the capture at `bundle` takes its turn with
-/// the card's uploads of it, held until its link is saved: it never overlaps
-/// one, and lands after any that started first.
-pub(crate) async fn editor_share_turn(bundle: &Path) -> futures_util::lock::OwnedMutexGuard<()> {
-    upload_slot(bundle).turn.clone().lock_owned().await
 }
 
 /// The capture's state and the network, for a turn.
@@ -967,9 +961,9 @@ async fn update_link_turn(
 
 /// The capture at `bundle` has a saved link that is owed its last Done edit:
 /// the record is untrusted (an update failed, or Cap quit during one), or it
-/// was made from an earlier Done edit. A link the editor's own Share made
-/// carries a different kind of fingerprint and shows what the editor did,
-/// so it is left alone.
+/// was made from an earlier Done edit. A link the editor's Share made before
+/// it took these turns carries a different kind of fingerprint and shows what
+/// the editor did, so it is left alone.
 fn link_behind_edit(bundle: &Path) -> bool {
     let Some(sharing) = RecordingMeta::load_for_project(bundle)
         .ok()
@@ -1749,7 +1743,8 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
         return false;
     };
     if model.read(cx).preview_esc.iter().any(|key| key.id() == id) {
-        if pressed {
+        // Recent sits above the preview, so it takes Esc first.
+        if pressed && !crate::capture_history::escape(cx) {
             model.update(cx, |stack, cx| stack.close_preview(cx));
         }
         return true;
@@ -4800,6 +4795,69 @@ mod share_turn_tests {
         assert_eq!(update, Ok(LinkUpdate::Updated));
         assert_eq!(ops.uploads.lock().unwrap().len(), 1);
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&b));
+    }
+
+||||||| merged common ancestors
+    /// The image editor's Get link used to save a link with a hash of its
+    /// project config. That link never stands for an edit: the edit goes up
+    /// into the same record, and the link is saved with the edit's own
+    /// fingerprint.
+    #[tokio::test]
+    async fn a_link_the_editor_saved_from_its_config_is_not_reused_for_an_edit() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "editor".into(),
+            "https://cap.link/editor".into(),
+            Some(format!("sha256:{}", "0".repeat(64))),
+        );
+        let edited = edit(bundle, 90);
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+
+        let result = share_turn(&UploadSlot::new(), bundle, &edited, &ops).await;
+
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![(sha(&std::fs::read(&edited).unwrap()), Some("editor".into()))]
+        );
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/editor".into())));
+    }
+
+    /// What the editor's Get link hands over as the image the capture shows:
+    /// the capture itself until an edit is written, then that edit, into
+    /// the same record.
+    #[tokio::test]
+    async fn the_editor_shares_the_image_the_bundle_shows() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        let slot = UploadSlot::new();
+
+        let shown = crate::screenshot_canvas::output::display_image(bundle).unwrap();
+        assert_eq!(shown, original);
+        let first = share_turn(&slot, bundle, &shown, &ops).await;
+
+        let edited = edit(bundle, 30);
+        let shown = crate::screenshot_canvas::output::display_image(bundle).unwrap();
+        assert_eq!(shown, edited);
+        let second = share_turn(&slot, bundle, &shown, &ops).await;
+
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![
+                (sha(&std::fs::read(&original).unwrap()), None),
+                (sha(&std::fs::read(&edited).unwrap()), Some("shot1".into())),
+            ]
+        );
+        assert_eq!(first, Ok(Shared::Link("https://cap.link/shot1".into())));
+        assert_eq!(second, first);
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&edited));
     }
 
     /// A pin's upload of the capture starts, the capture is redacted and
