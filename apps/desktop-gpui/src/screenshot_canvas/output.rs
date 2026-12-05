@@ -111,7 +111,14 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
+    /// What waits for the running export or upload to end: a Get Link's
+    /// upload, a save's close. In order; one that starts another export
+    /// leaves the rest for when that one ends.
+    after_export: std::collections::VecDeque<AfterExport>,
 }
+
+type AfterExport =
+    Box<dyn FnOnce(&mut ScreenshotEditorWindow, &mut Window, &mut Context<ScreenshotEditorWindow>)>;
 
 type QueuedWrite =
     Box<dyn FnOnce(&mut ScreenshotEditorWindow, PathBuf, &mut Window, &mut Context<ScreenshotEditorWindow>)>;
@@ -456,6 +463,29 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
+    /// `action` now, or once the running export or upload ends.
+    pub(crate) fn after_export(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.exporting {
+            self.canvas.output.after_export.push_back(Box::new(action));
+        } else {
+            action(self, window, cx);
+        }
+    }
+
+    /// An export or upload ended: what waited on it runs, one at a time.
+    pub(crate) fn run_after_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !self.exporting
+            && let Some(action) = self.canvas.output.after_export.pop_front()
+        {
+            action(self, window, cx);
+        }
+    }
+
     /// The writes asked for while the output was taken, as one write of the
     /// edit as it is now; each asker's follow-up runs once it is on disk.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,7 +508,8 @@ impl ScreenshotEditorWindow {
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(true, window, cx, |this, _, window, cx| {
-            this.close_editor(window, cx)
+            // An export still running finishes before the window goes.
+            this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
         });
     }
 
@@ -861,6 +892,7 @@ impl ScreenshotEditorWindow {
     /// `export_image` finished, one way or the other.
     pub(crate) fn canvas_export_settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         if !self.canvas.output.close_after_copy {
             return;
         }
@@ -899,7 +931,7 @@ impl ScreenshotEditorWindow {
         };
         self.commit_edit(true, window, cx, move |this, path, window, cx| {
             hook(path, cx);
-            this.close_editor(window, cx);
+            this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
         });
     }
 
@@ -1344,6 +1376,35 @@ mod tests {
         });
         let written = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
         assert_eq!(written.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// During an export the save still writes at once, but what follows it
+    /// (a close, a Get Link upload) waits for the export to end.
+    #[gpui::test]
+    fn a_save_s_follow_up_waits_for_a_running_export(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        let followed = Rc::new(Cell::new(0));
+        let follow = followed.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.write_edit(false, window, cx, move |this, _, window, cx| {
+                this.after_export(window, cx, move |_, _, _| follow.set(follow.get() + 1));
+            });
+        });
+        cx.run_until_parked();
+        assert!(edited_path(&fixture.bundle).is_file(), "the save wrote");
+        assert_eq!(followed.get(), 0, "its follow-up waits for the export");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+        });
+        assert_eq!(followed.get(), 1, "and runs once it ends");
         crate::store::set_test_tauri_store_path(None);
     }
 

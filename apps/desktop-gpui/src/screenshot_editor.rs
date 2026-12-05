@@ -2230,6 +2230,7 @@ impl ScreenshotEditorWindow {
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
         self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
@@ -2254,6 +2255,7 @@ impl ScreenshotEditorWindow {
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
         self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
@@ -2271,7 +2273,10 @@ impl ScreenshotEditorWindow {
         // Always from the project as it stands: a reopened capture has no
         // changes yet, but its saved edits (a redaction) may be newer than
         // the `edited.png` on disk, or that file may be missing.
-        self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
+        // The upload waits for an export or upload still running.
+        self.write_edit(false, window, cx, |this, _, window, cx| {
+            this.after_export(window, cx, |this, window, cx| this.share_bundle(window, cx));
+        });
     }
 
     fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2307,6 +2312,7 @@ impl ScreenshotEditorWindow {
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
         self.drain_queued_writes(window, cx);
+        self.run_after_export(window, cx);
         cx.notify();
     }
 
