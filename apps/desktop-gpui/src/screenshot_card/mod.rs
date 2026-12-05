@@ -1626,6 +1626,25 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
 
 /// Puts a small window at `bounds` (screen points) without reopening it.
 fn move_window<V: 'static>(handle: WindowHandle<V>, bounds: gpui::Bounds<gpui::Pixels>, cx: &mut App) {
+    // X11: these are override-redirect windows, moved through the X server.
+    #[cfg(target_os = "linux")]
+    if handle
+        .update(cx, |_, window, _| {
+            platform::x11_window_id(window).is_some()
+                && platform::set_x11_window_frame(
+                    window,
+                    (
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ),
+                )
+        })
+        .unwrap_or(false)
+    {
+        return;
+    }
     let native = handle
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
