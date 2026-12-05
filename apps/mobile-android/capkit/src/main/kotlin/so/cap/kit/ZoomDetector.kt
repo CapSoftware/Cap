@@ -252,6 +252,7 @@ class ZoomDetector {
                 x = (it.region.left + it.region.right) / 2,
                 y = (it.region.top + it.region.bottom) / 2,
                 suggested = true,
+                cause = if (it.tap) ZoomCause.TAP else ZoomCause.ACTIVITY,
             )
         }
     }

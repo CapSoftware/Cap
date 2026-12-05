@@ -804,12 +804,12 @@ class StudioTest {
     fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
         record()
         compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
-        val suggested = app.getString(R.string.zoom_suggested_label)
-        val none = app.getString(R.string.zoom_none_found)
+        val suggested = hasContentDescription(app.getString(R.string.zoom_keep_switch, ""), true)
+        val none = hasText(app.getString(R.string.zoom_none_found))
         val failed = app.getString(R.string.zoom_analysis_failed)
         compose.waitUntil(SAVE_MILLIS) {
-            listOf(suggested, none, failed).any { text ->
-                compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+            listOf(suggested, none, hasText(failed)).any { matcher ->
+                compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
             }
         }
         assertTrue(compose.onAllNodes(hasText(failed)).fetchSemanticsNodes().isEmpty())
