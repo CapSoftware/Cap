@@ -71,6 +71,7 @@ class SignInTest {
     @Before
     fun forgetTheSession() {
         app.services.vault.clear()
+        app.services.firstRun.reset()
     }
 
     @After
@@ -79,6 +80,7 @@ class SignInTest {
         compose.unregisterIdlingResource(keyboard)
         scenario.close()
         app.services.vault.clear()
+        app.services.firstRun.reset()
     }
 
     private fun launch(session: String? = null, configure: Intent.() -> Unit = {}) {
