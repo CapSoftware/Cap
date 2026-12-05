@@ -1,56 +1,125 @@
 import { getCurrentUser } from "@cap/database/auth/session";
 import { serverEnv } from "@cap/env";
 import { stripe } from "@cap/utils";
-import { type NextRequest, NextResponse } from "next/server";
+import {
+	HttpApi,
+	HttpApiBuilder,
+	HttpApiEndpoint,
+	HttpApiGroup,
+	HttpServerRequest,
+	HttpServerResponse,
+} from "@effect/platform";
+import { Duration, Effect, Layer } from "effect";
 import {
 	BILLING_PATH,
+	CARD_UPDATE_COOKIE,
+	CARD_UPDATE_TTL_MS,
+	newCardUpdateToken,
 	paymentRecoveryEnabled,
 	recordCardFixClick,
 	UPDATE_CARD_PATH,
 } from "@/lib/billing/payment-recovery";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
+import { apiToHandler } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
 const SOURCES = new Set(["first", "reminder", "final", "banner"]);
 
-export async function GET(request: NextRequest) {
-	const webUrl = serverEnv().WEB_URL;
-	const billing = NextResponse.redirect(`${webUrl}${BILLING_PATH}`, 303);
-	if (!paymentRecoveryEnabled()) return billing;
+class Api extends HttpApi.make("CapCardUpdateApi").add(
+	HttpApiGroup.make("root").add(
+		HttpApiEndpoint.get("startCardUpdate")`/api/billing/update-card`,
+	),
+) {}
 
-	const from = request.nextUrl.searchParams.get("from") ?? "";
-	const source = SOURCES.has(from) ? from : "other";
-
-	const user = await getCurrentUser();
-	if (!user) {
-		const next = `${UPDATE_CARD_PATH}?${new URLSearchParams({ from: source })}`;
-		return NextResponse.redirect(
-			`${webUrl}/login?${new URLSearchParams({ next })}`,
-			303,
-		);
-	}
-	if (!user.stripeCustomerId) return billing;
-	if (await isRateLimited(RATE_LIMIT_IDS.CARD_UPDATE, { key: user.id })) {
-		return billing;
-	}
-
-	await recordCardFixClick(user.id, source, new Date()).catch((error) => {
-		console.error("Failed to record card update click", {
-			error: error instanceof Error ? error.message : String(error),
-		});
+const billingRedirect = () =>
+	HttpServerResponse.redirect(new URL(BILLING_PATH, serverEnv().WEB_URL), {
+		status: 303,
 	});
 
-	const session = await stripe().billingPortal.sessions.create({
-		customer: user.stripeCustomerId,
-		return_url: `${webUrl}${BILLING_PATH}`,
-		flow_data: {
-			type: "payment_method_update",
-			after_completion: {
-				type: "redirect",
-				redirect: { return_url: `${webUrl}${UPDATE_CARD_PATH}/complete` },
-			},
-		},
-	});
-	return NextResponse.redirect(session.url, 303);
-}
+const ApiLive = HttpApiBuilder.api(Api).pipe(
+	Layer.provide(
+		HttpApiBuilder.group(Api, "root", (handlers) =>
+			handlers.handle("startCardUpdate", () =>
+				Effect.gen(function* () {
+					if (!paymentRecoveryEnabled()) return billingRedirect();
+					const webUrl = serverEnv().WEB_URL;
+					const request = yield* HttpServerRequest.HttpServerRequest;
+					const from =
+						new URL(request.url, webUrl).searchParams.get("from") ?? "";
+					const source = SOURCES.has(from) ? from : "other";
+
+					const user = yield* Effect.tryPromise(() => getCurrentUser());
+					if (!user) {
+						const login = new URL("/login", webUrl);
+						login.searchParams.set(
+							"next",
+							`${UPDATE_CARD_PATH}?${new URLSearchParams({ from: source })}`,
+						);
+						return HttpServerResponse.redirect(login, { status: 303 });
+					}
+					const customerId = user.stripeCustomerId;
+					if (!customerId) return billingRedirect();
+					const limited = yield* Effect.tryPromise(() =>
+						isRateLimited(RATE_LIMIT_IDS.CARD_UPDATE, {
+							key: user.id,
+							headers: new Headers(request.headers),
+						}),
+					);
+					if (limited) return billingRedirect();
+
+					yield* Effect.tryPromise(() =>
+						recordCardFixClick(user.id, source, new Date()),
+					).pipe(
+						Effect.catchAll((error) =>
+							Effect.sync(() =>
+								console.error("Failed to record card update click", {
+									error: String(error),
+								}),
+							),
+						),
+					);
+
+					const token = newCardUpdateToken();
+					const complete = new URL(`${UPDATE_CARD_PATH}/complete`, webUrl);
+					complete.searchParams.set("state", token);
+					const session = yield* Effect.tryPromise(() =>
+						stripe().billingPortal.sessions.create({
+							customer: customerId,
+							return_url: new URL(BILLING_PATH, webUrl).toString(),
+							flow_data: {
+								type: "payment_method_update",
+								after_completion: {
+									type: "redirect",
+									redirect: { return_url: complete.toString() },
+								},
+							},
+						}),
+					);
+					return HttpServerResponse.redirect(session.url, {
+						status: 303,
+					}).pipe(
+						HttpServerResponse.unsafeSetCookie(CARD_UPDATE_COOKIE, token, {
+							httpOnly: true,
+							secure: webUrl.startsWith("https://"),
+							sameSite: "lax",
+							path: UPDATE_CARD_PATH,
+							maxAge: Duration.millis(CARD_UPDATE_TTL_MS),
+						}),
+					);
+				}).pipe(
+					Effect.catchAll((error) =>
+						Effect.sync(() => {
+							console.error("Card update could not start", {
+								error: String(error),
+							});
+							return billingRedirect();
+						}),
+					),
+				),
+			),
+		),
+	),
+);
+
+export const GET = apiToHandler(ApiLive);
