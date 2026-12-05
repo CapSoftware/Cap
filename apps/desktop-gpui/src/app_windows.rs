@@ -9174,20 +9174,10 @@ pub fn cards_gone(cx: &mut App) {
         return;
     }
     cx.remove_global::<MainAfterCards>();
-    // Once the cards' window is off the screen, not in the same turn: a window
-    // mapped again while another goes gets no configure on GNOME.
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(150))
-            .await;
-        cx.update(|cx| {
-            if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
-                tracing::info!("the cards are gone: the main window comes back");
-                show_main_window(cx);
-            }
-        });
-    })
-    .detach();
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        tracing::info!("the cards are gone: the main window comes back");
+        show_main_window(cx);
+    }
 }
 
 /// An automation's Delete local files on a screenshot: refused while a
