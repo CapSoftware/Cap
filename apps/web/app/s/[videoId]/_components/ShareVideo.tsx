@@ -768,6 +768,7 @@ export const ShareVideo = forwardRef<
 					<UpgradeModal
 						open={upgradeModalOpen}
 						onOpenChange={setUpgradeModalOpen}
+						organizationId={data.orgId ?? undefined}
 					/>
 				)}
 			</>
