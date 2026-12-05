@@ -1,0 +1,152 @@
+# Interleave row probe (scratch, never merged). Runs only on pushes to its own branch.
+name: Interleave row probe
+
+on:
+  push:
+    branches:
+      - "shots064-probe/integrator-interleave"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: interleave-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Interleave row (macOS, real app)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: interleave-probe
+
+      - name: Head test app (run 47533811106)
+        uses: actions/download-artifact@v4
+        with:
+          name: cap-screenshots-macos-aarch64-3aac13f5859ada3f66e2ebfe16acf7de28fdc949
+          path: ${{ runner.temp }}/z/head
+          run-id: 47533811106
+          github-token: ${{ github.token }}
+
+      - name: Apps
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/apps"; mkdir -p "$A/head" "$A/base" "$RUNNER_TEMP/out"
+          ls -la "$RUNNER_TEMP/z/head"
+          z=$(ls "$RUNNER_TEMP/z/head"/*.zip | head -1); ditto -x -k "$z" "$A/head"
+          # Shipped 0.6.3, Apple silicon dmg, from the cap-v0.6.3 release body's DOWNLOADS_JSON.
+          curl -fsSL -o "$RUNNER_TEMP/cap063.dmg" https://cdn.crabnebula.app/asset/01M767RNR00KBCE73YFN6Y7WQK
+          ls -l "$RUNNER_TEMP/cap063.dmg"; shasum -a 256 "$RUNNER_TEMP/cap063.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/cap063.dmg"
+          cp -R "$RUNNER_TEMP/dmg"/*.app "$A/base/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          xattr -dr com.apple.quarantine "$A" 2>/dev/null || true
+          {
+            for a in "$A"/head/*.app "$A"/base/*.app; do
+              echo "== $a"
+              /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$a/Contents/Info.plist"
+              /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$a/Contents/Info.plist"
+              ls -l "$a/Contents/MacOS"
+              codesign -dv "$a" 2>&1 | grep -E 'Authority|Signature|Identifier|TeamIdentifier' || true
+            done
+            sw_vers; system_profiler SPDisplaysDataType | grep -E 'Resolution|Retina|UI Looks like|Display Type' || true
+          } | tee "$RUNNER_TEMP/out/apps.txt"
+          echo "HEAD_APP=$(ls -d "$A"/head/*.app | head -1)" >> "$GITHUB_ENV"
+          echo "BASE_APP=$(ls -d "$A"/base/*.app | head -1)" >> "$GITHUB_ENV"
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          python3 -m pip install --quiet --user numpy pillow 2>/dev/null || python3 -m pip install --quiet --break-system-packages numpy pillow
+          T="$RUNNER_TEMP/tools"; mkdir -p "$T"
+          for t in inp pw anim; do swiftc -O "interleave-probe/tools/$t.swift" -o "$T/$t"; done
+          echo "TOOLS=$T" >> "$GITHUB_ENV"
+          ffmpeg -version | head -1
+
+      # As instant-reliability.yml: TCC rows for the capturing binaries and the runner ancestry,
+      # replayd approvals, display awake, BlackHole as the audio device. Plus Accessibility and
+      # PostEvent for the key sender and the shells it runs under.
+      - name: Capture permissions, display and audio device
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 disksleep 0
+          caffeinate -u -t 2
+          nohup caffeinate -dimsu > /dev/null 2>&1 &
+          brew install --cask blackhole-2ch
+          brew install switchaudio-osx
+          sudo killall coreaudiod || true
+          for _ in $(seq 1 30); do
+            SwitchAudioSource -a -t output | grep -qx "BlackHole 2ch" && break
+            sleep 1
+          done
+          SwitchAudioSource -s "BlackHole 2ch" -t output
+          SwitchAudioSource -s "BlackHole 2ch" -t input
+          binof() { echo "$1/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist")"; }
+          list="$RUNNER_TEMP/clients"
+          {
+            binof "$HEAD_APP"; binof "$BASE_APP"
+            ls "$HEAD_APP/Contents/MacOS"/* "$BASE_APP/Contents/MacOS"/*
+            echo "$TOOLS/inp"; echo "$TOOLS/pw"; echo "$TOOLS/anim"
+            echo /usr/sbin/screencapture; echo /bin/bash; echo /bin/zsh; echo /bin/sh
+            command -v python3
+            p=$$
+            while [ "$p" -gt 1 ]; do
+              ps -o comm= -p "$p"
+              p=$(ps -o ppid= -p "$p" | tr -d ' ')
+            done
+          } > "$list"
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+          mkdir -p "$(dirname "$approvals")"
+          now=$(date +%s)
+          until=$(date -u -v+1y '+%a %b %d %H:%M:%S GMT %Y')
+          sort -u "$list" | grep '^/' | while read -r client; do
+            for service in kTCCServiceScreenCapture kTCCServiceMicrophone kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
+              row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$service','$client',1,2,4,1,'UNUSED',0,$now);"
+              sudo sqlite3 "$db" "$row"
+              sqlite3 "$user_db" "$row" || true
+            done
+            /usr/libexec/PlistBuddy -c "Add :$client date $until" "$approvals" >/dev/null 2>&1 || true
+            echo "granted $client"
+          done
+          for app in "$HEAD_APP" "$BASE_APP"; do
+            id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+            for service in kTCCServiceScreenCapture kTCCServiceMicrophone kTCCServiceAccessibility; do
+              row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$service','$id',0,2,4,1,'UNUSED',0,$now);"
+              sudo sqlite3 "$db" "$row"
+              sqlite3 "$user_db" "$row" || true
+            done
+            /usr/libexec/PlistBuddy -c "Add :$id date $until" "$approvals" >/dev/null 2>&1 || true
+            echo "granted bundle $id"
+          done
+          killall tccd || true
+          sudo killall tccd || true
+          sleep 2
+          defaults write com.apple.dock autohide -bool true
+          killall Dock || true
+          for a in "App Store" Tips; do killall "$a" 2>/dev/null || true; done
+          sleep 2
+
+      - name: Interleave row
+        run: |
+          set -u
+          nohup "$TOOLS/pw" fixture > "$RUNNER_TEMP/out/fixture.log" 2>&1 &
+          sleep 3
+          nohup "$TOOLS/anim" > "$RUNNER_TEMP/out/anim.log" 2>&1 &
+          sleep 2
+          screencapture -x "$RUNNER_TEMP/out/desktop-before.png" || echo "screencapture failed"
+          bash interleave-probe/run.sh "$RUNNER_TEMP/out" "$HEAD_APP" "$BASE_APP" "$TOOLS" ${PROBE_SCENARIOS:-I1 I2 I3 I4 I5base I5head}
+          screencapture -x "$RUNNER_TEMP/out/desktop-after.png" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interleave-macos
+          path: ${{ runner.temp }}/out
+          retention-days: 14
