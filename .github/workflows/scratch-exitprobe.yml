@@ -29,12 +29,12 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo test -p cap-verify --profile ci-verify --test exitprobe --test audio --no-run
+        run: cargo test -p cap-verify --profile ci-verify --test exitprobe --no-run
 
       - name: Crash dumps on
         shell: pwsh
         run: |
-          $dir = "$env:RUNNER_TEMP\dumps"
+          $dir = "$env:RUNNER_TEMP\verify-report\crash-dumps"
           New-Item -ItemType Directory -Force $dir | Out-Null
           $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
           New-Item -Path $key -Force | Out-Null
@@ -48,30 +48,30 @@ jobs:
         shell: pwsh
         run: |
           $probe = (Get-ChildItem target/ci-verify/deps/exitprobe-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
-          $audio = (Get-ChildItem target/ci-verify/deps/audio-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
-          $dir = "$env:RUNNER_TEMP\dumps"
-          function Run-Variant($bin, $name, $n) {
+          $dir = "$env:RUNNER_TEMP\verify-report\crash-dumps"
+          function Run-Variant($name, $n) {
             $codes = @{}
             $dumps = 0
-            $kept = 0
             New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\keep\$name" | Out-Null
             $start = Get-Date
             for ($i = 0; $i -lt $n; $i++) {
-              $p = Start-Process -FilePath $bin -ArgumentList @('--exact', $name, '--nocapture') -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\o.txt" -RedirectStandardError "$env:RUNNER_TEMP\e.txt"
-              $c = '{0:X8}' -f $p.ExitCode
+              $p = Start-Process -FilePath $probe -ArgumentList @('--exact', $name, '--nocapture') -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\o.txt" -RedirectStandardError "$env:RUNNER_TEMP\e.txt"
+              if ($p.WaitForExit(30000)) { $c = '{0:X8}' -f $p.ExitCode } else { $p.Kill(); $c = 'HUNG' }
               $codes[$c] = 1 + [int]$codes[$c]
               foreach ($d in Get-ChildItem $dir -Filter *.dmp -ErrorAction SilentlyContinue) {
                 $dumps++
-                if ($kept -lt 2) { Move-Item $d.FullName "$env:RUNNER_TEMP\keep\$name\"; $kept++ } else { Remove-Item $d.FullName }
+                if ($dumps -le 2) { Move-Item $d.FullName "$env:RUNNER_TEMP\keep\$name\" } else { Remove-Item $d.FullName }
               }
             }
             $secs = [int]((Get-Date) - $start).TotalSeconds
             Write-Host "RESULT $name runs=$n codes=$(($codes.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ',') dumps=$dumps secs=$secs"
+            Get-Content "$env:RUNNER_TEMP\o.txt" -Tail 3
           }
-          Run-Variant $probe 'exit_plain' 300
-          Run-Variant $probe 'exit_rust_heap' 300
-          Run-Variant $probe 'exit_av_heap' 300
-          Run-Variant $audio 'studio_sound_music_is_additive' 200
+          Run-Variant 'exit_msvcrt_heap_locked' 20
+          Run-Variant 'exit_process_heap_locked' 10
+          Run-Variant 'exit_plain' 1000
+          Run-Variant 'exit_av_heap' 1000
+          Run-Variant 'exit_av_heap_joined' 1000
 
       - name: Stacks
         if: always()
@@ -86,3 +86,23 @@ jobs:
               grep -E 'Access violation|code [0-9a-f]{8} |^[^ ]+![^ ]+.*:$|^ # Child-SP|^[0-9a-f]{2} ' | head -40
             echo "::endgroup::"
           done
+
+      - name: retry.py self-test
+        if: always()
+        shell: bash
+        run: python scripts/verify/retry.py test
+
+      - name: End to end through nextest, the launcher and retry.py
+        if: always()
+        shell: bash
+        run: |
+          export CAP_VERIFY_REPORT_DIR="$RUNNER_TEMP/verify-report"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER="powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(cygpath -w "$GITHUB_WORKSPACE/scripts/verify/native-launch.ps1")"
+          rm -f "$CAP_VERIFY_REPORT_DIR"/crash-dumps/*.dmp
+          cargo nextest run --profile ci --cargo-profile ci-verify -p cap-verify --test exitprobe --no-fail-fast \
+            -E 'test(=exit_msvcrt_heap_locked) | test(=crash_in_test) | test(=exit_plain)' || echo "nextest status $?"
+          cp target/nextest/ci/junit.xml "$CAP_VERIFY_REPORT_DIR/junit.xml"
+          ls "$CAP_VERIFY_REPORT_DIR" "$CAP_VERIFY_REPORT_DIR/crash-dumps"
+          cat "$CAP_VERIFY_REPORT_DIR"/launch-*.json
+          echo "--- retry plan"
+          python scripts/verify/retry.py "$CAP_VERIFY_REPORT_DIR/junit.xml" "$CAP_VERIFY_REPORT_DIR"
