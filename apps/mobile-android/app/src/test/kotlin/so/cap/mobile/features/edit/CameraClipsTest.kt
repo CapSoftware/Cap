@@ -70,6 +70,21 @@ class CameraClipsTest {
     }
 
     @Test
+    fun aCameraThatOpenedJustAfterTheScreenShowsItsFirstFrameFromTheStart() {
+        val clip = cameraClips(EditTimeline(10.0), 0.038).single()
+
+        assertTrue(clip.showsAt(-clip.leadMs))
+        assertFalse(cameraClips(EditTimeline(10.0), 0.4).single().showsAt(-400))
+    }
+
+    @Test
+    fun aClipWithNoCameraFootageNeverHoldsTheFirstFrame() {
+        val timeline = EditTimeline(10.0, listOf(EditRange(0.0, 0.3), EditRange(1.0, 10.0)))
+
+        assertFalse(cameraClips(timeline, 0.35).first().showsAt(-50))
+    }
+
+    @Test
     fun anExportCameraSequenceFillsTheTimeAfterTheCameraEnds() {
         assertEquals(
             listOf(
