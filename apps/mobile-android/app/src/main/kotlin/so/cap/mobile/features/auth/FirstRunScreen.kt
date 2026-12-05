@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -173,7 +174,7 @@ private fun PermissionRow(
             }
             when (allowed) {
                 true -> Allowed()
-                false -> SmallAllowButton(onAllow)
+                false -> SmallAllowButton(title, onAllow)
                 null ->
                     Text(
                         stringResource(R.string.first_run_each_time),
@@ -208,10 +209,10 @@ private fun Allowed() {
 }
 
 @Composable
-private fun SmallAllowButton(onClick: () -> Unit) {
+private fun SmallAllowButton(title: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
-        modifier = Modifier.height(44.dp),
+        modifier = Modifier.height(44.dp).semantics { contentDescription = "Allow $title" },
         shape = RoundedCornerShape(CapTheme.controlRadius),
     ) {
         Text(stringResource(R.string.first_run_allow), style = CapType.metadataStrong)
