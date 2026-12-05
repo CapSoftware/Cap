@@ -80,7 +80,6 @@ import so.cap.mobile.features.settings.SettingsScreen
 
 enum class AppTab(@StringRes val title: Int, @DrawableRes val icon: Int) {
     Caps(R.string.tab_caps, R.drawable.ic_video_library),
-    Analytics(R.string.tab_analytics, R.drawable.ic_monitoring),
     Settings(R.string.tab_settings, R.drawable.ic_settings),
 }
 
@@ -104,8 +103,6 @@ sealed interface Route : NavKey {
 
     @Serializable data class CapAnalytics(val id: String, val title: String) : Route
 
-    @Serializable data object Analytics : Route
-
     @Serializable data object Settings : Route
 
     @Serializable data class SettingsPage(val destination: SettingsDestination) : Route
@@ -126,23 +123,20 @@ fun MainShell(
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     val capsStack = rememberNavBackStack(Route.Caps)
-    val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)
     val backStack =
         when (tab) {
             AppTab.Caps -> capsStack
-            AppTab.Analytics -> analyticsStack
             AppTab.Settings -> settingsStack
         }
 
     LaunchedEffect(uploads, session) { uploads.attach(session) }
 
     LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { (capsStack + analyticsStack).filterIsInstance<Route.Cap>() }
-            .collect(capModels::keep)
+        snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
     }
     LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { (capsStack + analyticsStack).filterIsInstance<Route.Edit>().map { it.id } }
+        snapshotFlow { capsStack.filterIsInstance<Route.Edit>().map { it.id } }
             .collect(capModels::keepEditors)
     }
 
@@ -245,9 +239,6 @@ fun MainShell(
                         },
                         label = { Text(stringResource(R.string.tab_record)) },
                     )
-                    TabItem(AppTab.Analytics, selected = tab == AppTab.Analytics) {
-                        tab = AppTab.Analytics
-                    }
                     TabItem(AppTab.Settings, selected = tab == AppTab.Settings) {
                         tab = AppTab.Settings
                     }
@@ -380,18 +371,6 @@ fun MainShell(
                                     onOpenCap = {},
                                 )
                             }
-                        }
-                        entry<Route.Analytics> {
-                            AnalyticsScreen(
-                                model = session.analytics,
-                                session = session,
-                                onBack = null,
-                                onOpenCap = { id ->
-                                    if (analyticsStack.lastOrNull() == Route.Analytics) {
-                                        analyticsStack.add(Route.Cap(id))
-                                    }
-                                },
-                            )
                         }
                         entry<Route.Settings> {
                             SettingsScreen(
