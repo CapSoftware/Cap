@@ -4926,6 +4926,7 @@ nothing_to_restore = "没有可找回的内容"
 nothing_to_restore_body = "Cap 没有找到最近关闭的截图。"
 sign_in_to_upload = "登录后即可上传截图"
 editor_busy = "请等编辑器处理完成后再试一次。"
+link_update_failed = "无法更新共享链接。Cap 会重试。"
 
 [screenshot_card.menu]
 close = "关闭"

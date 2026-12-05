@@ -4926,6 +4926,7 @@ nothing_to_restore = "Nada que recuperar"
 nothing_to_restore_body = "Cap no encontró ninguna captura cerrada recientemente para restaurar."
 sign_in_to_upload = "Inicia sesión para subir capturas de pantalla"
 editor_busy = "Espera a que el editor termine y vuelve a intentarlo."
+link_update_failed = "No se pudo actualizar el enlace compartido. Cap lo volverá a intentar."
 
 [screenshot_card.menu]
 close = "Cerrar"
