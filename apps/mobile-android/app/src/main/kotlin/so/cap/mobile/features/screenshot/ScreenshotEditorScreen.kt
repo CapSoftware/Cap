@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -132,9 +133,12 @@ fun ScreenshotEditorScreen(
                 .testTag("screenshot-editor")
         ) {
             val panelOpen = sharing || model.panel != null
+            val largeText = (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f)
+            val openPreviewScale = PANEL_PREVIEW_SCALE * (1f - largeText / 2f)
+            val panelTop = PANEL_TOP_FRACTION - (120f / 915f) * largeText
             val motionScale by
                 animateFloatAsState(
-                    targetValue = if (panelOpen) PANEL_PREVIEW_SCALE else ROOT_PREVIEW_SCALE,
+                    targetValue = if (panelOpen) openPreviewScale else ROOT_PREVIEW_SCALE,
                     animationSpec = CapMotion.panel(),
                     label = "screenshot preview panel scale",
                 )
@@ -166,9 +170,9 @@ fun ScreenshotEditorScreen(
             if (panelOpen) {
                 Box(
                     Modifier.align(Alignment.TopCenter)
-                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .offset(y = maxHeight * panelTop)
                         .fillMaxWidth()
-                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .height(maxHeight * (1f - panelTop))
                         .verticalScroll(rememberScrollState())
                         .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
                         .testTag("screenshot-panel")
@@ -651,12 +655,8 @@ private fun StylePanel(model: ScreenshotEditorModel) {
         onDone = model::closePanel,
         doneLabel = stringResource(R.string.screenshot_done),
     ) {
-        val scrollState = rememberScrollState()
-        Row(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
-                    .horizontalScroll(scrollState),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             StyleSource.entries.forEach { mode ->
