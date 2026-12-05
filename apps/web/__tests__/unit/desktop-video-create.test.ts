@@ -26,7 +26,7 @@ const schema = {
 	videos: { table: "videos" },
 	videoUploads: { table: "videoUploads" },
 	importedVideos: { table: "importedVideos" },
-	authApiKeys: { table: "authApiKeys" },
+	authApiKeys: { table: "authApiKeys", id: { name: "id" } },
 };
 
 const mockDb = {

@@ -9,10 +9,7 @@ const STORED_ID_LENGTH = 36;
 const STORED_ID_PATTERN = /^[0-9a-f]{36}$/;
 
 export const authApiKeyStoredId = (token: string) =>
-	createHash("sha256")
-		.update(token)
-		.digest("hex")
-		.slice(0, STORED_ID_LENGTH);
+	createHash("sha256").update(token).digest("hex").slice(0, STORED_ID_LENGTH);
 
 export const authApiKeyRowIds = (token: string) =>
 	STORED_ID_PATTERN.test(token)

@@ -1,8 +1,5 @@
 import crypto from "node:crypto";
-import {
-	authApiKeyRowFor,
-	newAuthApiKey,
-} from "@cap/database/auth/api-keys";
+import { authApiKeyRowFor, newAuthApiKey } from "@cap/database/auth/api-keys";
 import { authOptions } from "@cap/database/auth/auth-options";
 import { isDisposableEmailSignup } from "@cap/database/auth/disposable-signup";
 import {

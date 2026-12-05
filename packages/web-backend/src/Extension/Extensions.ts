@@ -1,7 +1,4 @@
-import {
-	authApiKeyRowFor,
-	newAuthApiKey,
-} from "@cap/database/auth/api-keys";
+import { authApiKeyRowFor, newAuthApiKey } from "@cap/database/auth/api-keys";
 import { resolveOrCreateActiveOrganization } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
 import { userIsPro } from "@cap/utils";
