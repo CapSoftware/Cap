@@ -6,9 +6,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +40,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -535,12 +547,70 @@ private fun Controls(
         preparing = cameraMode && phase == RecordPhase.Preparing,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
-        RecorderCameraFlipButton(
-            visible = cameraMode && cameraOn && (open || model.isRecording),
-            facingBack = model.facing == Facing.BACK,
-            enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
-            onClick = model::flip,
-        )
+        val cameraFlipVisible = cameraMode && cameraOn && (open || model.isRecording)
+        if (open || cameraFlipVisible) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (open) {
+                    ModePicker(
+                        model.mode,
+                        { mode ->
+                            onCancelCountdown()
+                            model.choose(mode)
+                        },
+                    )
+                }
+                RecorderCameraFlipButton(
+                    visible = cameraFlipVisible,
+                    facingBack = model.facing == Facing.BACK,
+                    enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                    onClick = model::flip,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModePicker(
+    mode: RecordMode,
+    onChoose: (RecordMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CapTheme.colors
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(colors.quietFill)
+            .border(1.dp, colors.hairline, CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for ((option, title) in
+            listOf(
+                RecordMode.CAMERA to R.string.recorder_mode_camera,
+                RecordMode.SCREEN to R.string.recorder_mode_screen,
+            )) {
+            val chosen = option == mode
+            Box(
+                Modifier.height(34.dp)
+                    .clip(CircleShape)
+                    .background(if (chosen) colors.text else Color.Transparent)
+                    .clickable(role = Role.Tab) { onChoose(option) }
+                    .padding(horizontal = 12.dp)
+                    .semantics(mergeDescendants = true) { selected = chosen },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (chosen) colors.background else colors.text,
+                )
+            }
+        }
     }
 }
 
