@@ -139,7 +139,7 @@ jobs:
 
       # The whole web unit suite, about a minute on this runner.
       - name: Test web
-        run: bun run --cwd apps/web test __tests__/unit
+        run: bun run --cwd apps/web test __tests__/unit __tests__/integration/live-transcribe-workflow.test.ts
 
   ios:
     name: iOS
