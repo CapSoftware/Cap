@@ -1211,7 +1211,7 @@ impl ScreenshotEditorWindow {
                     .ml(px(2.))
                     .text_size(px(11.))
                     .text_color(theme.gray_10)
-                    .child(tr::screenshot_canvas::crop::snap_hint()),
+                    .child(super::editor_hints(cfg!(target_os = "macos")).snap),
             )
             .into_any_element();
         let revert = (!mode.is_original()).then(|| {

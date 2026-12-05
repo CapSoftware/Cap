@@ -38,6 +38,31 @@ pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
 }
 
 /// The image the canvas edit starts from: a flattened base, else the capture.
+/// The editor's keyboard hints, with the Mac's key glyphs on macOS and key
+/// names (Ctrl, Shift) elsewhere.
+pub(crate) struct EditorHints {
+    /// Crop mode: the key that turns snapping off while held.
+    pub(crate) snap: &'static str,
+    pub(crate) done: &'static str,
+    pub(crate) export: &'static str,
+}
+
+pub(crate) fn editor_hints(mac: bool) -> EditorHints {
+    if mac {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint_mac(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip_mac(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip_mac(),
+        }
+    } else {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip(),
+        }
+    }
+}
+
 pub fn source_image_path(bundle: &Path) -> Option<std::path::PathBuf> {
     CanvasEdit::load(bundle)
         .base

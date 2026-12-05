@@ -441,7 +441,7 @@ impl ScreenshotEditorWindow {
                     .height(px(28.))
                     .disabled(busy)
                     .when(!hide_tips, |button| {
-                        button.tooltip(&theme, tr::screenshot_canvas::save::save_as_tooltip())
+                        button.tooltip(&theme, super::editor_hints(cfg!(target_os = "macos")).export)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -457,7 +457,7 @@ impl ScreenshotEditorWindow {
                 .id("screenshot-canvas-done-tip")
                 .when(!hide_tips, |tip| {
                     tip.tooltip(move |_window, cx| {
-                        ui::Tooltip::new(&theme, tr::screenshot_canvas::save::done_tooltip()).view(cx)
+                        ui::Tooltip::new(&theme, super::editor_hints(cfg!(target_os = "macos")).done).view(cx)
                     })
                 })
                 .child(
