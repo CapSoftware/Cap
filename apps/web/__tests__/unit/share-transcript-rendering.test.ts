@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
 	language: "original",
 	edit: vi.fn(),
 	invalidate: vi.fn(),
+	renameSpeaker: vi.fn(),
+	speakers: null as {
+		speakers: string[];
+		turns: { speaker: string; startMs: number; endMs: number }[];
+		names: Record<string, string>;
+	} | null,
 }));
 
 vi.mock("@cap/ui", () => ({ Button: () => null }));
@@ -30,6 +36,13 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("hooks/use-transcript", () => ({
 	useTranscript: () => ({ data: mocks.content, isLoading: false }),
 	useInvalidateTranscript: () => mocks.invalidate,
+}));
+vi.mock("hooks/use-transcript-speakers", () => ({
+	useTranscriptSpeakers: () => ({ data: mocks.speakers }),
+	useInvalidateTranscriptSpeakers: () => vi.fn(),
+}));
+vi.mock("@/actions/videos/update-speaker-name", () => ({
+	updateSpeakerName: mocks.renameSpeaker,
 }));
 vi.mock("hooks/use-live-transcript", () => ({
 	useLiveTranscript: () => ({ data: null }),
@@ -115,6 +128,7 @@ beforeEach(() => {
 	mocks.userId = "owner";
 	mocks.language = "original";
 	mocks.rowRenders = 0;
+	mocks.speakers = null;
 	mocks.edit.mockResolvedValue({ success: true });
 	durations = [];
 	container = document.createElement("div");
@@ -181,6 +195,43 @@ async function type(text: string) {
 }
 
 describe("share transcript rendering", () => {
+	it("labels speaker turns and lets only the owner rename them", async () => {
+		mocks.content = transcript(4);
+		mocks.speakers = {
+			speakers: ["A", "B"],
+			turns: [
+				{ speaker: "A", startMs: 0, endMs: 6_000 },
+				{ speaker: "B", startMs: 6_000, endMs: 12_000 },
+			],
+			names: { B: "Grace" },
+		};
+		await render();
+
+		const headings = () =>
+			Array.from(container.querySelectorAll("span.font-semibold")).map(
+				(span) => span.textContent,
+			);
+		expect(headings()).toEqual(["Speaker 1", "Grace"]);
+		expect(
+			container.querySelector('button[aria-label="Rename Speaker 1"]'),
+		).not.toBeNull();
+
+		mocks.userId = "viewer";
+		await render();
+		expect(headings()).toEqual(["Speaker 1", "Grace"]);
+		expect(
+			container.querySelector('button[aria-label="Rename Speaker 1"]'),
+		).toBeNull();
+	});
+
+	it("shows no speaker labels for transcripts without speakers", async () => {
+		mocks.content = transcript(4);
+		await render();
+
+		expect(container.querySelector('button[aria-label^="Rename"]')).toBeNull();
+		expect(container.textContent).not.toContain("Speaker 1");
+	});
+
 	it.each(["original", "ja"])(
 		"preserves cue timing and text in the %s caption download",
 		async (language) => {

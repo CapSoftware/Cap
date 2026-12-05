@@ -5,7 +5,10 @@ import {
 	parseAiGenerationLanguage,
 } from "@cap/web-domain";
 import { describe, expect, it } from "vitest";
-import { getAssemblyAITranscriptionOptions } from "@/lib/assemblyai";
+import {
+	ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS,
+	getAssemblyAITranscriptionOptions,
+} from "@/lib/assemblyai";
 
 describe("AI generation language support", () => {
 	it("exposes Romanian for AI generation", () => {
@@ -46,5 +49,17 @@ describe("AI generation language support", () => {
 			speech_models: ["universal-3-5-pro", "universal-2"],
 			language_code: "zh",
 		});
+	});
+
+	it("requests speaker labels only for whole-recording transcription", () => {
+		expect(ASSEMBLYAI_RECORDING_SPEAKER_OPTIONS).toEqual({
+			speaker_labels: true,
+		});
+		expect(getAssemblyAITranscriptionOptions("auto")).not.toHaveProperty(
+			"speaker_labels",
+		);
+		expect(getAssemblyAITranscriptionOptions("en")).not.toHaveProperty(
+			"speaker_labels",
+		);
 	});
 });
