@@ -850,8 +850,10 @@ fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar
     Some(handle)
 }
 
-/// How long the pins' hover controls stay off screen for a capture grab.
-const CAPTURE_HOLD: Duration = Duration::from_millis(1000);
+/// The longest the pins' hover controls stay off screen for a capture: the
+/// capture ends the hold itself ([`release_chrome_after_capture`]); this is
+/// only for one that never reports back.
+const CAPTURE_HOLD: Duration = Duration::from_secs(5);
 
 /// Before a capture grab. The zoom label, Drag me and the corner marks are
 /// drawn in the pin's own window, which captures keep (the image belongs in
@@ -869,6 +871,25 @@ pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
             .unwrap_or(false);
     }
     showing
+}
+
+/// The capture that [`hide_chrome_for_capture`] made room for has its pixels:
+/// the hover controls may come back.
+pub fn release_chrome_after_capture(cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    for handle in handles {
+        handle
+            .update(cx, |view, _, cx| {
+                if view.capture_hold.take().is_some() {
+                    view.sync_transitions(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+    }
 }
 
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
@@ -2033,10 +2054,13 @@ impl PinView {
         cx.notify();
     }
 
-    /// See [`hide_chrome_for_capture`]. The controls go at once, not with
-    /// their fade, and come back after [`CAPTURE_HOLD`] if still hovered.
+    /// See [`hide_chrome_for_capture`]. The controls and a click-through
+    /// pin's lock badge go at once, not with their fade, and come back when
+    /// the capture is done (at the latest after [`CAPTURE_HOLD`]).
     fn hold_chrome_for_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let showing = self.chrome_now > 0.001 || self.corner_drag.is_some();
+        let showing = self.chrome_now > 0.001
+            || self.corner_drag.is_some()
+            || (self.locked && self.controls_fit.buttons);
         self.capture_hold = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CAPTURE_HOLD).await;
             this.update(cx, |this, cx| {
@@ -2914,7 +2938,7 @@ impl Render for PinView {
                         .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
                 )
             })
-            .when(locked && chrome < 0.999 && fit.buttons, |this| {
+            .when(locked && chrome < 0.999 && fit.buttons && self.capture_hold.is_none(), |this| {
                 this.child(
                     div()
                         .absolute()
