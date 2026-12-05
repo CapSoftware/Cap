@@ -16,7 +16,8 @@
     <string name="recorder_open_last_cap">Open the library. Last Cap</string>
     <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
-    <string name="recorder_stopped_instant_caption">Stopped. The link is already copied.</string>
+    <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
+    <string name="recorder_stopped_instant_caption">Stopped. Saving your recording.</string>
     <string name="recorder_start">Start recording</string>
     <string name="recorder_stop">Stop recording</string>
     <string name="recorder_flip_to_back">Switch to back camera</string>
