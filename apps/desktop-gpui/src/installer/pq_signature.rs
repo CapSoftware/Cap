@@ -56,7 +56,6 @@ impl Outcome {
             _ => "",
         };
         tracing::info!(
-            target: "cap::updater",
             version,
             outcome = self.label(),
             detail,
