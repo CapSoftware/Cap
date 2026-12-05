@@ -1700,9 +1700,9 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// The main window's "Keyboard shortcuts" row lands here. The
-    /// Screenshots group leads the page, so the page opens at the top, and
-    /// nothing records until a slot is clicked.
+    /// The main window's "Keyboard shortcuts" row lands here: the page
+    /// scrolls to its Screenshots group, and nothing records until a slot is
+    /// clicked.
     pub(crate) fn show_screenshot_shortcuts(
         &mut self,
         window: &mut Window,
@@ -1712,7 +1712,8 @@ impl SettingsWindow {
             self.set_page(Page::Shortcuts, window, cx);
         }
         self.shortcuts_cancel(cx);
-        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.screenshot_shortcuts_scroll_request = true;
+        cx.notify();
     }
 
     pub(crate) fn shortcut_listening(&self) -> bool {
@@ -2075,17 +2076,20 @@ impl SettingsWindow {
                 vec![card("shortcuts-general", general, cx)],
             )
             .into_any_element(),
-            self.section(
-                tr::settings::shortcuts::screenshots_title(),
-                Some(tr::settings::shortcuts::screenshots_description()),
-                None,
-                vec![
-                    card("shortcuts-screenshots", screenshots, cx),
-                    card("shortcuts-screenshot-combos", screenshot_combos, cx),
-                    card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
-                ],
-            )
-            .into_any_element(),
+            div()
+                .id("shortcuts-screenshots-section")
+                .anchor_scroll(Some(self.screenshot_shortcuts_anchor.clone()))
+                .child(self.section(
+                    tr::settings::shortcuts::screenshots_title(),
+                    Some(tr::settings::shortcuts::screenshots_description()),
+                    None,
+                    vec![
+                        card("shortcuts-screenshots", screenshots, cx),
+                        card("shortcuts-screenshot-combos", screenshot_combos, cx),
+                        card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
+                    ],
+                ))
+                .into_any_element(),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),
