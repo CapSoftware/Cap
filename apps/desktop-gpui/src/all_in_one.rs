@@ -869,7 +869,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         if settle {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let image = cap_recording::screenshot::capture_screenshot(target).await?;
+        let image = crate::screenshot::capture_screen(target).await?;
         tokio::task::spawn_blocking(move || {
             image
                 .save_with_format(&written, image::ImageFormat::Png)

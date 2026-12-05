@@ -294,7 +294,10 @@ fn first_frame(region: &Region, cx: &mut App) -> Option<Frame> {
         .update(cx, |_, window, _| platform::window_number(window))
         .ok()
         .flatten()?;
-    mac::grab_below(region.global(), u32::try_from(number).ok()?, &[])
+    let excluded: Vec<u32> = crate::overlay_backdrop::controls_window()
+        .into_iter()
+        .collect();
+    mac::grab_below(region.global(), u32::try_from(number).ok()?, &excluded)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1121,7 +1124,21 @@ impl Grabber {
         panels: &[u32],
     ) -> Option<Frame> {
         if below != 0 {
-            return mac::grab_below(region.global(), below, panels);
+            let mut excluded = panels.to_vec();
+            excluded.extend(crate::overlay_backdrop::controls_window());
+            return mac::grab_below(region.global(), below, &excluded);
+        }
+        let local = region.local;
+        if let Some(image) = crate::overlay_backdrop::grab_without_controls(
+            &region.display,
+            Some((local.x, local.y, local.width, local.height)),
+        ) {
+            let (width, height) = image.dimensions();
+            let mut bytes = image.into_raw();
+            for pixel in bytes.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            return Frame::new(width, height, bytes);
         }
         mac::grab(&region.display, region.local)
     }
@@ -1165,9 +1182,7 @@ impl Grabber {
         }
         let image = self
             .runtime
-            .block_on(cap_recording::screenshot::capture_screenshot(
-                target.clone(),
-            ))
+            .block_on(crate::screenshot::capture_screen(target.clone()))
             .inspect_err(|error| tracing::debug!("scrolling capture grab failed: {error:#}"))
             .ok()?
             .to_rgba8();
