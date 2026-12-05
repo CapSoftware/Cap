@@ -614,18 +614,22 @@ pub fn restore(item: &HistoryItem, cx: &mut App) {
     }
 }
 
-/// L: a link for a screenshot or a recording. A link it already has goes
-/// straight to the clipboard; otherwise the card stack uploads it.
+/// L: a link for a screenshot or a recording. A recording's saved link goes
+/// straight to the clipboard. A screenshot always goes to the card stack,
+/// which reuses a saved link only when it was made from the current edit,
+/// so a link made before a redaction is never handed out.
 fn get_link(item: &HistoryItem, cx: &mut App) {
     tracing::info!(path = %item.bundle.display(), kind = ?item.kind, "capture history get link");
-    let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
-        .ok()
-        .and_then(|meta| meta.sharing)
-        .map(|sharing| sharing.link);
-    if let Some(link) = existing {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-        crate::app_sounds::play_notification();
-        return;
+    if item.kind != Kind::Screenshot {
+        let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+            .map(|sharing| sharing.link);
+        if let Some(link) = existing {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            crate::app_sounds::play_notification();
+            return;
+        }
     }
     if let Some(handler) = cx.try_global::<LinkHook>().map(|hook| hook.0.clone()) {
         handler(item, cx);
@@ -3426,6 +3430,45 @@ mod tests {
             Keep::ThreeDays
         );
         assert_eq!(Prefs::from_section(&Map::new()), Prefs::default());
+    }
+
+    #[gpui::test]
+    fn get_link_never_hands_out_a_screenshot_link_by_itself(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        // Shared before a redaction: the saved link shows the original.
+        std::fs::write(
+            bundle.join("recording-meta.json"),
+            r#"{"platform":"MacOS","pretty_name":"Shot","sharing":{"id":"old","link":"https://cap.link/old"},"display":{"path":"original.png","fps":0,"start_time":0.0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle: bundle.clone(),
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Shot".into(),
+        };
+        let handed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let handed = handed.clone();
+            set_link_handler(
+                move |item, _| handed.borrow_mut().push(item.bundle.clone()),
+                cx,
+            );
+            get_link(&shot, cx);
+        });
+        assert_eq!(*handed.borrow(), vec![bundle]);
+        assert!(cx.read_from_clipboard().is_none());
     }
 
     #[test]
