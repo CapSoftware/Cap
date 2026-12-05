@@ -14,6 +14,7 @@ import { nanoId, nanoIdLong } from "@cap/database/helpers";
 import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { STRIPE_PLAN_IDS, stripe, userIsPro } from "@cap/utils";
 import {
@@ -1422,7 +1423,10 @@ const createAgentGoogleDriveState = (
 			agent: true,
 		}),
 	).toString("base64url");
-	const signature = createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	const signature = createHmac(
+		"sha256",
+		serverSecrets("google-drive-state").sign,
+	)
 		.update(payload)
 		.digest("base64url");
 	return `${payload}.${signature}`;

@@ -50,7 +50,10 @@ vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_WEB_URL: "https://cap.so" },
 	serverEnv: () => ({ WEB_URL: "https://cap.so" }),
 }));
-vi.mock("@/lib/developer-key-hash", () => ({ hashKey: async () => "hash" }));
+vi.mock("@/lib/developer-key-hash", () => ({
+	hashKey: async () => "hash",
+	keyHashCandidates: async () => ["hash"],
+}));
 vi.mock("@/lib/infra-access", () => ({ canUseInfra: () => mocks.allowed }));
 vi.mock("@/lib/infra-ledger-store", () => ({
 	readAppLedger: async function* (appId: string) {

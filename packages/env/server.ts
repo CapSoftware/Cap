@@ -138,6 +138,9 @@ function createServerEnv() {
 			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
 				"Email workspace admins when someone asks to join through discovery",
 			),
+			CAP_DERIVED_SERVER_SECRETS: boolString(false).describe(
+				"Sign and encrypt new tokens with per-purpose keys derived from NEXTAUTH_SECRET",
+			),
 			CAP_SEAT_REQUESTS: boolString(false).describe(
 				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
 			),

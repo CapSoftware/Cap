@@ -10,7 +10,7 @@ import {
 	users,
 } from "@cap/database/schema";
 import { buildEnv } from "@cap/env";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { createMiddleware } from "hono/factory";
@@ -21,7 +21,7 @@ import {
 	apiMethodNotAllowedBody,
 	apiNotFoundBody,
 } from "@/lib/api-errors";
-import { hashKey } from "@/lib/developer-key-hash";
+import { keyHashCandidates } from "@/lib/developer-key-hash";
 import {
 	DEVELOPER_KEY_REQUESTS_PER_MINUTE,
 	DEVELOPER_OWNER_REQUESTS_PER_MINUTE,
@@ -323,11 +323,12 @@ type DeveloperSecretKey = { appId: string; keyId: string; ownerId: string };
 async function findDeveloperSecretKey(
 	credential: string,
 ): Promise<DeveloperSecretKey | null> {
-	const keyHash = await hashKey(credential);
+	const keyHashes = await keyHashCandidates(credential);
 	const [row] = await db()
 		.select({
 			appId: developerApps.id,
 			keyId: developerApiKeys.id,
+			keyHash: developerApiKeys.keyHash,
 			ownerId: developerApps.ownerId,
 			ownerEmail: users.email,
 		})
@@ -342,14 +343,14 @@ async function findDeveloperSecretKey(
 		.innerJoin(users, eq(developerApps.ownerId, users.id))
 		.where(
 			and(
-				eq(developerApiKeys.keyHash, keyHash),
+				inArray(developerApiKeys.keyHash, keyHashes),
 				eq(developerApiKeys.keyType, "secret"),
 				isNull(developerApiKeys.revokedAt),
 			),
 		)
 		.limit(1);
 	if (!row || isBlockedAccountEmail(row.ownerEmail)) return null;
-	debouncedLastUsedUpdate(keyHash);
+	debouncedLastUsedUpdate(row.keyHash);
 	return { appId: row.appId, keyId: row.keyId, ownerId: row.ownerId };
 }
 

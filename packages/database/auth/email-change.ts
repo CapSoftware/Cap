@@ -3,6 +3,7 @@ import { domainToUnicode } from "node:url";
 import { buildEnv, serverEnv } from "@cap/env";
 import { STRIPE_AVAILABLE, stripe } from "@cap/utils";
 import type { User } from "@cap/web-domain";
+import { type ServerSecret, serverSecrets } from "../server-secrets.ts";
 import {
 	and,
 	desc,
@@ -70,9 +71,14 @@ function storedSpellings(email: string) {
 	return unicodeEmail === email ? [email] : [email, unicodeEmail];
 }
 
-function hashCode(requestId: string, newEmail: string, code: string) {
+function hashCode(
+	requestId: string,
+	newEmail: string,
+	code: string,
+	secret: ServerSecret = serverSecrets("email-change-code").sign,
+) {
 	return crypto
-		.createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+		.createHmac("sha256", secret)
 		.update(`email-change:${requestId}:${newEmail}:${code}`)
 		.digest("hex");
 }
@@ -406,9 +412,11 @@ export async function confirmEmailChange(
 		);
 	if (getAffectedRows(counted) !== 1) return { status: "invalid" };
 	if (
-		!sameHash(
-			request.codeHash,
-			hashCode(request.id, request.newEmail, normalizedCode),
+		!serverSecrets("email-change-code").verify.some((secret) =>
+			sameHash(
+				request.codeHash,
+				hashCode(request.id, request.newEmail, normalizedCode, secret),
+			),
 		)
 	) {
 		return { status: "invalid" };
