@@ -1952,8 +1952,8 @@ impl OverlayWindow {
             .relative()
             .font_family(crate::theme::UI_FONT)
             .children(center.map(|center| {
-            crate::capture_overlay::countdown_ring_view(center, countdown.seconds, elapsed)
-        }))
+                crate::capture_overlay::countdown_ring_view(center, countdown.seconds, elapsed)
+            }))
     }
 
     pub fn commit_area_for_recording(&mut self, cx: &mut Context<Self>) -> bool {

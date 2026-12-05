@@ -514,7 +514,10 @@ fn a_ring_beside_the_area_leaves_it_clear() {
     assert_eq!(ring_center_beside(region, display), (600. - reach, 540.));
     // The whole display: in the middle, as the composited ring.
     let region = (0., 0., 1920., 1080.);
-    assert_eq!(ring_center_beside(region, display), ring_center(region, display));
+    assert_eq!(
+        ring_center_beside(region, display),
+        ring_center(region, display)
+    );
     // Whole on the display under an area at the left edge.
     let center = ring_center_beside((0., 0., 20., 20.), display);
     assert!(center.0 - half >= 0. && clear((0., 0., 20., 20.), center));
