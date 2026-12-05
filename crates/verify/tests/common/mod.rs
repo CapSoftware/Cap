@@ -75,6 +75,12 @@ pub fn recorded(spec: &cap_verify::pipeline::RecordedSpec) -> Project {
     load(&format!("rec-{}", spec.name), path)
 }
 
+/// Whether libx264 wrote the video in `path`. libx264 stamps its version
+/// into an SEI message of the first frame; hardware encoders do not.
+pub fn written_by_x264(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| bytes.windows(11).any(|w| w == b"x264 - core"))
+}
+
 impl Project {
     pub fn config(&self) -> ProjectConfiguration {
         self.meta.project_config()
