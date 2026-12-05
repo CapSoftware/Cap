@@ -220,9 +220,7 @@ fun RecorderHome(
             imageUrl = accountImageUrl,
             onClick = onSettings,
             modifier =
-                Modifier.align(Alignment.TopEnd)
-                    .padding(end = 14.dp, top = 34.dp)
-                    .alpha(dialAlpha),
+                Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 34.dp).alpha(dialAlpha),
         )
 
         val cameraTop = centerY - 358.dp
@@ -472,7 +470,12 @@ private fun DialLabels(
 }
 
 @Composable
-private fun AccountButton(name: String, imageUrl: String?, onClick: () -> Unit, modifier: Modifier) {
+private fun AccountButton(
+    name: String,
+    imageUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     Box(
         modifier
             .size(44.dp)
