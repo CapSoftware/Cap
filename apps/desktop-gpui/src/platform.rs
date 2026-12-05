@@ -3969,6 +3969,11 @@ mod stub {
         let _ = conn.flush();
     }
     pub fn hide_native(_native: &NativeWindow) {}
+    #[cfg(target_os = "linux")]
+    pub fn begin_file_drag(_window: &Window, path: &std::path::Path) -> bool {
+        crate::x11_drag::start(path, |_| {})
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
         false
     }
