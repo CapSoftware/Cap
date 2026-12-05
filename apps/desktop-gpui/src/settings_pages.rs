@@ -1712,6 +1712,11 @@ impl SettingsWindow {
             self.set_page(Page::Shortcuts, window, cx);
         }
         self.shortcuts_cancel(cx);
+        // A search left from earlier would list matches in place of the group.
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.pages.shortcut_query.clear();
         self.screenshot_shortcuts_scroll_request = true;
         cx.notify();
     }
