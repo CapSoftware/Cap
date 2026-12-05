@@ -1,13 +1,18 @@
 //! Runs the hover analysis the editor starts in the background on one
 //! recording segment, at the same background priority, and reports wall time,
-//! CPU time and peak memory. The segment's cached result is ignored.
+//! CPU time and peak memory. The segment's cached result is ignored, but a
+//! run interrupted earlier is continued from where it stopped, as in the
+//! editor. `--stop-at 0.4` interrupts this run once it is that far through,
+//! and `--normal-priority` skips the background priority for runs that only
+//! check the result.
 //!
 //! cargo run -p cap-editor --release --example hover-analysis-benchmark -- \
-//!   --display <segment>/display.mp4 --cursor <segment>/cursor.json [--offset-ms 0]
+//!   --display <segment>/display.mp4 --cursor <segment>/cursor.json [--offset-ms 0] \
+//!   [--stop-at <0..1>] [--normal-priority]
 
 use std::{
     path::PathBuf,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -51,27 +56,40 @@ fn main() -> Result<(), String> {
     let offset_ms: f64 = arg("--offset-ms")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
+    let stop_at: Option<f32> = arg("--stop-at").and_then(|v| v.parse().ok());
+    let background = !args.iter().any(|a| a == "--normal-priority");
 
     ffmpeg::init().map_err(|e| e.to_string())?;
     let cursor = CursorEvents::load_from_file(&cursor_path)?;
+    let duration_secs = ffmpeg::format::input(&display)
+        .map(|input| input.duration() as f64 / 1_000_000.0)
+        .map_err(|e| e.to_string())?;
     let cancel = AtomicBool::new(false);
     let (cpu_before, _) = usage();
     let started = Instant::now();
     let analysis = std::thread::spawn(move || {
-        cap_editor::hover_analysis::lower_thread_priority();
-        cap_editor::hover_analysis::analyze(
+        if background {
+            cap_editor::hover_analysis::lower_thread_priority();
+        }
+        let mut frames = 0u64;
+        let changes = cap_editor::hover_analysis::analyze(
             &display,
             &cursor,
             offset_ms,
             &cancel,
             &|| false,
-            &mut |_| {},
-        )
+            &mut |progress| {
+                frames += 1;
+                if stop_at.is_some_and(|stop| progress >= stop) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )?;
+        Ok::<_, String>((changes, frames))
     });
-    let changes = analysis
+    let (changes, frames) = analysis
         .join()
-        .map_err(|_| "analysis panicked".to_string())??
-        .unwrap_or_default();
+        .map_err(|_| "analysis panicked".to_string())??;
     let wall = started.elapsed();
     let (cpu_after, peak) = usage();
     println!(
@@ -80,7 +98,10 @@ fn main() -> Result<(), String> {
             "wallSecs": wall.as_secs_f64(),
             "cpuSecs": cpu_after.saturating_sub(cpu_before).as_secs_f64(),
             "peakRssMb": peak as f64 / 1_048_576.0,
-            "changes": changes.len(),
+            "durationSecs": duration_secs,
+            "frames": frames,
+            "finished": changes.is_some(),
+            "changes": changes.unwrap_or_default().len(),
         })
     );
     Ok(())
