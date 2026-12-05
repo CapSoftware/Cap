@@ -2018,6 +2018,25 @@ pub fn open_teleprompter(cx: &mut App) {
     let Some((native, alpha)) = opened else {
         return;
     };
+    // The opacity effect's first run on X11, once the window manager has
+    // taken the window: a property set before then does not survive it.
+    #[cfg(target_os = "linux")]
+    cx.spawn(async move |cx| {
+        for _ in 0..30 {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let framed = handle
+                .update(cx, |_, window, _| {
+                    teleprompter_window::set_x11_opacity(window, alpha)
+                })
+                .unwrap_or(true);
+            if framed {
+                break;
+            }
+        }
+    })
+    .detach();
 
     cx.spawn(async move |cx| {
         if let Some(native) = &native {
