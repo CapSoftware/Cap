@@ -48,7 +48,7 @@ Investigate a failed cron in the production logs. This signal does not itself se
 
 ## Regression and deployment gates
 
-`Recording Reliability` runs the web recording, source commitment, publication, recovery, and webhook tests on relevant pull requests and main changes. Railway's Docker build must pass the full decode, worker, route, cancellation, and long-recording performance suites before it can deploy. The Docker workflow also runs these tests inside the release image on AMD64 and ARM64 before publishing the release tag, with two CPUs and a 2 GiB container limit for the performance workload. Superseded workflows are cancelled, and `latest` promotion checks that its commit is still current main. All media fixtures are synthetic.
+The `Web tests` job in CI runs the web recording, source commitment, publication, recovery, and webhook tests on every pull request and main change. Railway's Docker build must pass the full decode, worker, route, cancellation, and long-recording performance suites before it can deploy. The Docker workflow also runs these tests inside the release image on AMD64 and ARM64 before publishing the release tag, with two CPUs and a 2 GiB container limit for the performance workload. Superseded workflows are cancelled, and `latest` promotion checks that its commit is still current main. All media fixtures are synthetic.
 
 The matrix must cover missing and changed source objects, required audio, silent audio, video-only recordings, repeated and tied timestamps, damaged tails, changed interior media, output replacement, cancellation, descriptor reuse, failed claims, multiple replicas, delayed callbacks, lost acknowledgements, and long silent processing stages.
 
