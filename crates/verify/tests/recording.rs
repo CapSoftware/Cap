@@ -553,8 +553,6 @@ fn init() {
     platform::declare_dpi_awareness();
     media::init();
     use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
-    // The recorder's own log goes to the repetition's file (see `CapLog`),
-    // never to the console; `RUST_LOG` still adds the console output.
     let cap_log = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(|| CapLogWriter)
@@ -591,9 +589,8 @@ fn init() {
     }
 }
 
-/// Where the recorder's log lines go while a repetition records: to that
-/// repetition's writer thread, so a recorder thread that logs never waits on
-/// the disk.
+/// Lines go to a writer thread so a recorder thread that logs never waits on
+/// the disk while a repetition is being measured.
 static CAP_LOG: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>> =
     std::sync::Mutex::new(None);
 
@@ -618,10 +615,9 @@ impl std::io::Write for CapLogWriter {
     }
 }
 
-/// One repetition's recorder log (`cap_recording` and `cap_enc_ffmpeg` at
-/// info; the screen capture source and the fragmented muxer at debug, for
-/// their per-gap and slow encoder call lines): a file under
-/// `CAP_VERIFY_DUMP`, removed again unless the repetition fails.
+/// The capture source and the fragmented muxer are logged at debug because
+/// their per-gap and slow encoder call lines exist only there. The file is
+/// removed again unless the repetition fails.
 struct CapLog {
     path: PathBuf,
     writer: std::thread::JoinHandle<()>,
@@ -654,7 +650,6 @@ impl CapLog {
     }
 }
 
-/// The recorder's own count of the screen frames of one recording.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FrameTotals {
     displayed: u64,
@@ -668,9 +663,7 @@ struct FrameTotals {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CapFrames {
-    /// Totals over the whole recording, from start to stop.
     Totals(FrameTotals),
-    /// The recorder returned no totals: why.
     Unavailable(&'static str),
 }
 
@@ -691,12 +684,10 @@ impl CapFrames {
         }
     }
 
-    /// Whether the recorder's loss counters count enough frames for
-    /// `missing` pictures absent from the recording, and which ones. The
-    /// totals cover the whole recording, so this compares counts and does
-    /// not place a loss in time. Every missing picture is at least one frame
-    /// that was never written, so counters that sum to fewer frames than
-    /// that leave the rest as frames the recorder never counted.
+    /// The totals cover the whole recording, so this compares counts and
+    /// does not place a loss in time. The counters count frames, not what a
+    /// frame shows: pictures they do not cover were either never counted or
+    /// were absent from frames the recorder did write.
     fn covering(&self, missing: usize) -> String {
         let totals = match self {
             CapFrames::Totals(totals) => totals,
@@ -717,14 +708,14 @@ impl CapFrames {
             .collect::<Vec<_>>()
             .join(", ");
         if lost == 0 {
-            "none of Cap's counters: not delivered to Cap".to_string()
+            "none of Cap's counters explain them: Cap counted no lost frame".to_string()
         } else if lost >= missing as u64 {
             format!(
                 "Cap counted enough lost frames to cover them: {named} (whole-recording totals)"
             )
         } else {
             format!(
-                "Cap counted {lost} lost frames, fewer than the missing pictures: {named} (whole-recording totals); the rest not delivered to Cap"
+                "Cap counted {lost} lost frames, fewer than the missing pictures: {named} (whole-recording totals); the counters do not explain the rest"
             )
         }
     }
@@ -743,7 +734,7 @@ fn missing_pictures_name_the_recorder_counters_that_cover_them() {
     };
     assert_eq!(
         totals(0, 0, 0).covering(12),
-        "none of Cap's counters: not delivered to Cap"
+        "none of Cap's counters explain them: Cap counted no lost frame"
     );
     assert_eq!(
         totals(36, 0, 0).covering(12),
@@ -755,7 +746,7 @@ fn missing_pictures_name_the_recorder_counters_that_cover_them() {
     );
     assert_eq!(
         totals(0, 2, 0).covering(12),
-        "Cap counted 2 lost frames, fewer than the missing pictures: lost before the encoder 2 (whole-recording totals); the rest not delivered to Cap"
+        "Cap counted 2 lost frames, fewer than the missing pictures: lost before the encoder 2 (whole-recording totals); the counters do not explain the rest"
     );
     assert_eq!(
         CapFrames::Unavailable("the Instant recorder returns none").covering(3),
@@ -1562,7 +1553,6 @@ struct Recorded {
     loss_budget: Option<f64>,
     /// A Focus case: the screen track must be the stimulus window alone.
     focus: bool,
-    /// The recorder's own screen frame totals for this recording.
     cap_frames: CapFrames,
 }
 
@@ -2746,14 +2736,12 @@ async fn record(
     })
 }
 
-/// A display track larger than this is not copied (a soak recording).
+/// A soak recording's display track is too large to copy.
 const KEPT_FRAGMENTS_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Copies the display track's fragments as the recorder wrote them (init
-/// segment, media segments, manifests) to `display-fragments` in the
-/// attempt's scratch directory, before the remux replaces them with one
-/// file. The scratch directory, and the copy with it, is removed unless the
-/// case fails. Returns how many segments' fragments were copied.
+/// The remux replaces the fragments with one file, so they are copied first.
+/// The copy lives in the attempt's scratch directory, which is removed unless
+/// the case fails.
 fn keep_display_fragments(project: &Path, scratch: &Path) -> anyhow::Result<usize> {
     let Ok(segments) = std::fs::read_dir(project.join("content/segments")) else {
         return Ok(0);
@@ -3389,7 +3377,6 @@ struct VideoCheck<'a> {
     /// Frame times (truth seconds, sorted) of the stimulus's own,
     /// independent ScreenCaptureKit stream (screen only; empty otherwise).
     observed: Vec<f64>,
-    /// The recorder's own frame totals for this track (screen only).
     cap_frames: Option<CapFrames>,
 }
 
