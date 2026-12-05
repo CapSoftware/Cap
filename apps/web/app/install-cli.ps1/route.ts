@@ -16,7 +16,9 @@ function Assert-CapInstallerSignature($path) {
 const windowsSignatureCheckCall = String.raw`
 		Assert-CapInstallerSignature $installerPath`;
 
-const buildScript = (verifySignature: boolean) => String.raw`$ErrorActionPreference = "Stop"
+const buildScript = (
+	verifySignature: boolean,
+) => String.raw`$ErrorActionPreference = "Stop"
 
 function Find-CapAppPath {
 	$candidates = @(
