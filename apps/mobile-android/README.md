@@ -1,0 +1,78 @@
+# Cap for Android
+
+Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app that is still an empty shell. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
+
+## Layout
+
+- `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. It holds the server environment and its URL rules, the share-link, deep-link and sign-in callback parsers, the JSON models with their lenient decoding, the error model, the API client with every mobile endpoint, and the text formatting helpers. It has no UI and stores nothing.
+- `app/` is the Android application, `so.cap.mobile`. For now it is one Compose activity that shows a blank screen titled "Cap".
+- `gradle/libs.versions.toml` is the one place versions are pinned. The Gradle wrapper is checked in with its distribution checksum.
+
+The directory has no `package.json`, so it is not a Bun workspace member and has no Turbo task. Gradle is the only build tool here.
+
+## Develop
+
+You need JDK 17 and an Android SDK with the API 37.2 platform (`platforms;android-37.2`). The Android Gradle plugin downloads its default Build Tools, 36.0.0, into the SDK on the first build if the SDK licences have been accepted.
+
+```sh
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=$HOME/Library/Android/sdk
+```
+
+Run the checks from this directory. This is also what CI runs, apart from the debug build:
+
+```sh
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+```
+
+- `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
+- Kotlin warnings fail the build in both modules.
+- Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
+
+## capkit tests
+
+`./gradlew :capkit:test` runs on the JVM, with no emulator and no network beyond loopback.
+
+- The client tests send real requests with OkHttp to an HTTP server from the JDK bound to 127.0.0.1, and check the method, path, query, headers and body that arrive. There are no mocks and no sleeps.
+- The decoding tests read the five JSON fixtures of the iOS tests in place, from `apps/mobile-ios/CapKit/Tests/CapKitTests/Fixtures`, which `capkit/build.gradle.kts` adds as a test resource directory. The files are not copied, so a change to a fixture reaches both clients, and CI runs the Android job when that directory changes.
+- `capkit/src/test/resources/relative-dates.txt` is relative-date text recorded from Swift's formatter for the en_US locale. The formatting tests compare against it, because the JVM has no formatter that produces the same wording.
+
+Any decision about where an HTTP request may go, or which URL may carry the API key, is made with OkHttp's own URL parser, the one that sends the request. Load a URL with OkHttp, or load the form `SafeUrl.media` returns, so that the loader and the check read the same host.
+
+## Run on an emulator
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n so.cap.mobile.debug/so.cap.mobile.MainActivity
+```
+
+## Debug and release builds
+
+- Debug builds install as `so.cap.mobile.debug`, so a debug and a release build can sit on one device.
+- Only debug builds allow HTTP, and only to `localhost` and `127.0.0.1`, through `app/src/debug/res/xml/network_security_config.xml`. Release builds carry no network security config.
+- Release builds are unsigned and not shrunk yet.
+- minSdk is 29 and targetSdk is 37. compileSdk is 37.2 because Compose 1.13.0 only compiles against API 37.1 or later.
+- Backup is switched off (`allowBackup="false"`) and both backup rule files exclude every domain, until the app has data to decide about.
+
+## Dependencies and licences
+
+Read from each artefact's published POM on 30 November 2026.
+
+| Scope | Dependency | Licence |
+|---|---|---|
+| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0 and what they bring in: 100 artefacts on the release runtime classpath, all AndroidX, Kotlin and kotlinx libraries apart from JSpecify, JetBrains annotations and Guava's ListenableFuture | Apache 2.0 for all 100. 99 state it in their own POM; `com.google.guava:listenablefuture:1.0` states none and inherits it from `guava-parent` |
+| `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
+| `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
+| `capkit` | kotlinx.coroutines core 1.11.0 and the JetBrains annotations 23.0.0 it brings in | Apache 2.0 |
+| Tests only | kotlinx.coroutines test 1.11.0 | Apache 2.0 |
+| Tests only | JUnit 4.13.2 | Eclipse Public License 1.0 |
+| Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
+| Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
+| Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
+| Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
+
+The build plugins' own dependencies were not surveyed; they run on the build machine and are not part of the app. To list what ships:
+
+```sh
+./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath
+```
