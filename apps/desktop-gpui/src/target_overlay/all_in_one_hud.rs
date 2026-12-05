@@ -110,7 +110,7 @@ impl OverlayWindow {
         self.crop = all_in_one::last_selection()
             .filter(|saved| screen_owns(&self.area_screen, saved))
             .map(|saved| saved.bounds.clamped(self.display_size))
-            .filter(|bounds| bounds.is_valid_for(SCREENSHOT_MIN_SIZE));
+            .and_then(all_in_one::usable_selection);
         self.area_camera_pending = false;
         self.hints.set_native(Some(all_in_one::HINT_DELAY));
     }
@@ -287,7 +287,7 @@ impl OverlayWindow {
     }
 
     fn hud_remember(&self) {
-        if let Some(crop) = self.crop {
+        if let Some(crop) = self.crop.and_then(all_in_one::usable_selection) {
             all_in_one::save_selection(&RememberedArea {
                 screen_id: self.area_screen.id.clone(),
                 screen_uuid: self.area_screen.uuid.clone(),
@@ -322,6 +322,7 @@ impl OverlayWindow {
                 self.capture_screenshot(target, modifiers, cx);
             }
             HudMode::Window => cx.defer(all_in_one::open_window_picker),
+            HudMode::Scrolling if area.is_none() => return,
             HudMode::Scrolling | HudMode::Timer | HudMode::Text => {
                 let Some(hook) = all_in_one::hook(mode, cx) else {
                     return;
@@ -725,7 +726,7 @@ impl OverlayWindow {
                 bar = bar.child(Self::hud_divider());
             }
             let enabled = self.hud_mode_enabled(mode, cx);
-            let ready = enabled && (mode != HudMode::Area || has_area);
+            let ready = enabled && (!mode.needs_area() || has_area);
             let id = mode_id(mode);
             let hint = if enabled {
                 Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below)

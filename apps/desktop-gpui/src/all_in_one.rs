@@ -64,6 +64,10 @@ impl HudMode {
         matches!(self, Self::Text | Self::Record)
     }
 
+    pub fn needs_area(self) -> bool {
+        matches!(self, Self::Area | Self::Scrolling)
+    }
+
     pub fn uses_hook(self) -> bool {
         matches!(self, Self::Scrolling | Self::Timer | Self::Text)
     }
@@ -342,6 +346,12 @@ pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
 pub const SIZE_LABEL_GAP: f32 = 8.;
 
 /// Wide enough for the label's text at 12 pt with 8 pt either side.
+/// A selection Quick Capture keeps: one big enough to take. A collapsed one
+/// falls back to no selection.
+pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
+    crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
+}
+
 pub fn size_label_width(label: &str) -> f32 {
     16. + 7. * label.chars().count() as f32
 }
@@ -1166,6 +1176,37 @@ mod tests {
         assert!(x + 688. <= 900. - EDGE_MARGIN);
         let tiny = rect(0., 0., 600., 700.);
         assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn a_collapsed_selection_is_never_kept() {
+        assert_eq!(usable_selection(rect(10., 10., 0., 300.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 600., 0.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 4.4, 300.)), None);
+        assert_eq!(
+            usable_selection(rect(10., 10., 5., 5.)),
+            Some(rect(10., 10., 5., 5.))
+        );
+        assert_eq!(
+            usable_selection(rect(0., 30., 600., 300.)),
+            Some(rect(0., 30., 600., 300.))
+        );
+    }
+
+    #[test]
+    fn a_zero_size_remembered_selection_restores_as_none() {
+        let mut section = Map::new();
+        write_remembered(
+            &mut section,
+            &RememberedArea {
+                screen_id: "1".into(),
+                screen_uuid: None,
+                bounds: rect(300., 300., 3., 300.),
+            },
+        );
+        let restored = remembered_in(&section).map(|saved| saved.bounds);
+        assert_eq!(restored, Some(rect(300., 300., 3., 300.)));
+        assert_eq!(restored.and_then(usable_selection), None);
     }
 
     #[test]
