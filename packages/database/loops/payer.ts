@@ -82,21 +82,40 @@ export function payerCacheFresh(
 const paidSince = (users: number) =>
 	`CASE v.ownerId ${Array.from({ length: users }, () => "WHEN ? THEN ?").join(" ")} END`;
 
+const recentRecording = `v.isScreenshot = 0 AND v.createdAt >= ? AND ${completedVideo}`;
+
+// Only the owner and updatedAt bounds sit in WHERE, so the owner_updated_id_idx
+// range is the only usable plan. With the screenshot and createdAt filters
+// there, the optimizer could pick screenshot_transcription_created_idx and scan
+// every recent video on the platform.
 export const batchPayerUsageQuery = (users: number) => `
 	SELECT v.ownerId AS userId,
-		MAX(v.createdAt) AS lastRecordingAt,
-		SUM(v.createdAt >= ${paidSince(users)}) AS recordingsSincePaid,
-		SUM(v.createdAt >= ${paidSince(users)} AND v.firstViewEmailSentAt IS NOT NULL) AS viewedSincePaid
+		MAX(CASE WHEN ${recentRecording} THEN v.createdAt END) AS lastRecordingAt,
+		SUM(${recentRecording} AND v.createdAt >= ${paidSince(users)}) AS recordingsSincePaid,
+		SUM(${recentRecording} AND v.createdAt >= ${paidSince(users)} AND v.firstViewEmailSentAt IS NOT NULL) AS viewedSincePaid
 	FROM videos v
 	LEFT JOIN video_uploads u ON u.video_id = v.id
 	LEFT JOIN video_processing_jobs j ON j.video_id = v.id
 	WHERE v.ownerId IN (${placeholders(users)})
 		AND v.updatedAt >= ?
-		AND v.createdAt >= ?
-		AND v.isScreenshot = 0
-		AND ${completedVideo}
 	GROUP BY v.ownerId
 `;
+
+export const payerUsageValues = (
+	owners: { id: string; paidAt: Date }[],
+	lookback: Date,
+) => {
+	const pairs = owners.flatMap(({ id, paidAt }) => [id, paidAt]);
+	return [
+		lookback,
+		lookback,
+		...pairs,
+		lookback,
+		...pairs,
+		...owners.map(({ id }) => id),
+		lookback,
+	];
+};
 
 type PayerUsage = {
 	userId: string;
@@ -128,11 +147,12 @@ export async function readPayerStates(
 			fresh.push({ id: user.id, paidAt: isoDate(cache.payerPaidAt) });
 	}
 	if (!fresh.length) return states;
-	const pairs = fresh.flatMap(({ id, paidAt }) => [id, new Date(paidAt)]);
-	const lookback = new Date(now.getTime() - payerUsageLookback);
 	const [rows] = await database.execute<(RowDataPacket & PayerUsage)[]>(
 		batchPayerUsageQuery(fresh.length),
-		[...pairs, ...pairs, ...fresh.map(({ id }) => id), lookback, lookback],
+		payerUsageValues(
+			fresh.map(({ id, paidAt }) => ({ id, paidAt: new Date(paidAt) })),
+			new Date(now.getTime() - payerUsageLookback),
+		),
 	);
 	const usage = new Map(rows.map((row) => [idKey(row.userId), row]));
 	for (const { id, paidAt } of fresh) {
