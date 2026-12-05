@@ -152,6 +152,19 @@ def render(records, title, junit, flaky, text, retries=None):
     ]
     if second:
         head += f"; {len(second)} real-capture case(s) settled on a second attempt after a proven input fault"
+    reclassified = 0
+    pictures = 0
+    for r in records:
+        for n in r.get("notes") or []:
+            n = str(n)
+            if n.startswith("reclassified as environment: "):
+                reclassified += 1
+                try:
+                    pictures += int(n.split(": ", 1)[1].split(" ")[0])
+                except (IndexError, ValueError):
+                    pass
+    if reclassified:
+        head += f"; excused by the encoder probe: {reclassified} cases, {pictures} pictures"
     service = 0
     for r in records:
         for n in r.get("notes") or []:
