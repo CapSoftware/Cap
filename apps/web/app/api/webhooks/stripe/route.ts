@@ -28,9 +28,15 @@ import {
 	isSignedBaaSubscription,
 } from "@/lib/baa/billing";
 import {
+	CAP_FRIDAY_METADATA,
+	grantCapFridayCredit,
+	reverseCapFridayCredit,
+} from "@/lib/checkout/cap-friday";
+import {
 	syncCustomerUsEin,
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
+import { parseCheckoutSource } from "@/lib/checkout/plans";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -52,6 +58,7 @@ import {
 const relevantEvents = new Set([
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
+	"checkout.session.expired",
 	"customer.subscription.created",
 	"customer.subscription.updated",
 	"customer.subscription.deleted",
@@ -61,6 +68,8 @@ const relevantEvents = new Set([
 	"payment_intent.payment_failed",
 	"charge.refunded",
 	"charge.dispute.created",
+	"charge.refund.updated",
+	"refund.failed",
 ]);
 
 async function grantDeveloperCredits(
@@ -493,6 +502,19 @@ export const POST = async (req: Request) => {
 
 	if (relevantEvents.has(event.type)) {
 		try {
+			if (event.type === "checkout.session.expired") {
+				const session = event.data.object as Stripe.Checkout.Session;
+				const { recoverExpiredCheckout } = await import(
+					"@/lib/checkout/recovery"
+				);
+				const outcome = await recoverExpiredCheckout(session);
+				console.log("Checkout recovery:", {
+					sessionId: session.id,
+					sent: outcome.sent,
+					reason: outcome.sent ? undefined : outcome.reason,
+				});
+				return NextResponse.json({ received: true });
+			}
 			if (
 				event.type === "payment_intent.succeeded" ||
 				event.type === "payment_intent.payment_failed"
@@ -504,9 +526,35 @@ export const POST = async (req: Request) => {
 				return NextResponse.json({ received: true });
 			}
 			if (
+				event.type === "charge.refund.updated" ||
+				(event.type as string) === "refund.failed"
+			) {
+				const refund = event.data.object as Stripe.Refund;
+				if (
+					refund.status === "failed" &&
+					(await reverseCapFridayCredit(refund)) === "awaiting_grant"
+				) {
+					return new Response("Cap Friday credit not granted yet, retry", {
+						status: 503,
+					});
+				}
+				return NextResponse.json({ received: true });
+			}
+			if (
 				event.type === "charge.refunded" ||
 				event.type === "charge.dispute.created"
 			) {
+				const capFriday = await reverseCapFridayCredit(
+					event.data.object as Stripe.Charge | Stripe.Dispute,
+				);
+				if (capFriday === "awaiting_grant") {
+					return new Response("Cap Friday credit not granted yet, retry", {
+						status: 503,
+					});
+				}
+				if (capFriday === "reversed") {
+					return NextResponse.json({ received: true });
+				}
 				const reversed =
 					event.type === "charge.refunded"
 						? await reverseRefundedCharge(event.data.object as Stripe.Charge)
@@ -540,6 +588,12 @@ export const POST = async (req: Request) => {
 				event.type === "invoice.payment_failed"
 			) {
 				const invoice = event.data.object as Stripe.Invoice;
+				if (invoice.metadata?.[CAP_FRIDAY_METADATA] === "prepay") {
+					if (event.type === "invoice.paid") {
+						await grantCapFridayCredit(invoice);
+					}
+					return NextResponse.json({ received: true });
+				}
 				const subscriptionId =
 					typeof invoice.subscription === "string"
 						? invoice.subscription
@@ -775,6 +829,9 @@ export const POST = async (req: Request) => {
 
 				const isFirstPurchase = !dbUser.stripeSubscriptionId;
 				const isGuestCheckout = session.metadata?.guestCheckout === "true";
+				const checkoutSource = parseCheckoutSource(
+					session.metadata?.checkoutSource,
+				);
 				trackServerEvent(dbUser.id, "purchase_completed", {
 					subscription_id: subscription.id,
 					subscription_status: subscription.status,
@@ -790,6 +847,7 @@ export const POST = async (req: Request) => {
 							: "unknown",
 					is_first_purchase: isFirstPurchase,
 					is_guest_checkout: isGuestCheckout,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 					// Joins guest funnels: guest_checkout_started fires on a throwaway
 					// guest-<session id> profile, so this is the only shared key.
 					session_id: session.id,
@@ -950,6 +1008,24 @@ export const POST = async (req: Request) => {
 					invoice.billing_reason !== "subscription_update"
 				) {
 					return NextResponse.json({ received: true });
+				}
+
+				// A plan change made with pending_if_incomplete leaves the
+				// subscription unchanged when its charge fails, and the decline is
+				// shown where the change was made, so nothing is overdue.
+				if (invoice.billing_reason === "subscription_update") {
+					const changedSubscriptionId =
+						typeof invoice.subscription === "string"
+							? invoice.subscription
+							: invoice.subscription?.id;
+					if (changedSubscriptionId) {
+						const changedSubscription = await stripe().subscriptions.retrieve(
+							changedSubscriptionId,
+						);
+						if (changedSubscription.pending_update) {
+							return NextResponse.json({ received: true });
+						}
+					}
 				}
 
 				// Signed BAA renewals must not trigger the Cap Pro dunning email;

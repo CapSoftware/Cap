@@ -1,10 +1,9 @@
 use cap_project::XY;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 use crate::{
     CompositeVideoFrameUniforms, DecodedFrame, PixelFormat,
-    composite_frame::CompositeVideoFramePipeline,
+    composite_frame::{CompositeUniformsBuffer, CompositeVideoFramePipeline},
     decoder::DecodedFrameStorageIdentity,
     yuv_converter::{YuvConverterPipelines, YuvToRgbaConverter},
 };
@@ -16,7 +15,7 @@ pub struct CameraLayer {
     frame_textures: [wgpu::Texture; 2],
     frame_texture_views: [wgpu::TextureView; 2],
     current_texture: usize,
-    uniforms_buffer: wgpu::Buffer,
+    uniforms_buffer: CompositeUniformsBuffer,
     bind_groups: [Option<wgpu::BindGroup>; 2],
     pipeline: Arc<CompositeVideoFramePipeline>,
     hidden: bool,
@@ -66,18 +65,18 @@ impl CameraLayer {
         let frame_texture_view_0 = frame_texture_0.create_view(&Default::default());
         let frame_texture_view_1 = frame_texture_1.create_view(&Default::default());
 
-        let uniforms_buffer = device.create_buffer_init(
-            &(wgpu::util::BufferInitDescriptor {
-                label: Some("CameraLayer Uniforms Buffer"),
-                contents: bytemuck::cast_slice(&[CompositeVideoFrameUniforms::default()]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            }),
-        );
+        let uniforms_buffer = CompositeUniformsBuffer::new(device);
 
-        let bind_group_0 =
-            Some(composite_pipeline.bind_group(device, &uniforms_buffer, &frame_texture_view_0));
-        let bind_group_1 =
-            Some(composite_pipeline.bind_group(device, &uniforms_buffer, &frame_texture_view_1));
+        let bind_group_0 = Some(composite_pipeline.bind_group(
+            device,
+            uniforms_buffer.buffer(),
+            &frame_texture_view_0,
+        ));
+        let bind_group_1 = Some(composite_pipeline.bind_group(
+            device,
+            uniforms_buffer.buffer(),
+            &frame_texture_view_1,
+        ));
 
         let yuv_converter = YuvToRgbaConverter::new_with_shared_pipelines(device, yuv_pipelines);
 
@@ -117,7 +116,7 @@ impl CameraLayer {
         let has_previous_frame = self.last_recording_time.is_some();
         self.hidden = frame_data.is_none() && !has_previous_frame;
 
-        queue.write_buffer(&self.uniforms_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+        self.uniforms_buffer.write(queue, &uniforms);
 
         let Some((frame_size, camera_frame, recording_time)) = frame_data else {
             return;
@@ -386,7 +385,7 @@ impl CameraLayer {
         let has_previous_frame = self.last_recording_time.is_some();
         self.hidden = frame_data.is_none() && !has_previous_frame;
 
-        queue.write_buffer(&self.uniforms_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+        self.uniforms_buffer.write(queue, &uniforms);
 
         let Some((frame_size, camera_frame, recording_time)) = frame_data else {
             return;
@@ -594,7 +593,7 @@ impl CameraLayer {
 
         self.blur_bind_group = Some(self.pipeline.bind_group(
             device,
-            &self.uniforms_buffer,
+            self.uniforms_buffer.buffer(),
             output_view,
         ));
         self.blur_cache = Some(BlurCacheEntry {
@@ -622,7 +621,7 @@ impl CameraLayer {
         };
 
         if let Some(bind_group) = bind_group {
-            pass.set_pipeline(&self.pipeline.render_pipeline);
+            pass.set_pipeline(self.uniforms_buffer.pipeline(&self.pipeline));
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -646,7 +645,7 @@ impl CameraLayer {
             self.frame_textures[index].create_view(&Default::default());
         self.bind_groups[index] = Some(self.pipeline.bind_group(
             device,
-            &self.uniforms_buffer,
+            self.uniforms_buffer.buffer(),
             &self.frame_texture_views[index],
         ));
         true
@@ -731,7 +730,7 @@ mod tests {
                     camera.frame_textures[index].create_view(&Default::default());
                 camera.bind_groups[index] = Some(camera.pipeline.bind_group(
                     &constants.device,
-                    &camera.uniforms_buffer,
+                    camera.uniforms_buffer.buffer(),
                     &camera.frame_texture_views[index],
                 ));
             }

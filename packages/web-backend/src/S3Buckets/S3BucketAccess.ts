@@ -515,6 +515,40 @@ export const createS3BucketAccess = Effect.gen(function* () {
 						),
 					),
 				),
+			getPresignedReadPartUrl: (
+				key: string,
+				uploadId: string,
+				partNumber: number,
+				signingArgs: RequestPresigningArguments,
+			) =>
+				wrapS3Promise(
+					provider.getInternal.pipe(
+						Effect.map((client) => {
+							// The installed SDK predates GetPart, so the request is a GetObject
+							// for the part with GetPart's two query parameters added before it
+							// is signed.
+							const command = new S3.GetObjectCommand({
+								Bucket: provider.bucket,
+								Key: key,
+								PartNumber: partNumber,
+							});
+							command.middlewareStack.add(
+								(next) => (args) => {
+									const request = args.request as {
+										query?: Record<string, string | string[] | null>;
+									};
+									if (request.query) {
+										request.query.part = "";
+										request.query.uploadId = uploadId;
+									}
+									return next(args);
+								},
+								{ step: "build", name: "capGetPartQuery" },
+							);
+							return S3Presigner.getSignedUrl(client, command, signingArgs);
+						}),
+					),
+				).pipe(Effect.withSpan("getPresignedReadPartUrl")),
 			getPresignedUploadPartUrl: (
 				key: string,
 				uploadId: string,

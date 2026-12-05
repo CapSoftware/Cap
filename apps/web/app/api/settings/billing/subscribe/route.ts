@@ -7,7 +7,12 @@ import type { NextRequest } from "next/server";
 import { ensureStripeCustomerId } from "@/lib/checkout/customer";
 import { customCheckoutEnabled } from "@/lib/checkout/enabled";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
-import { checkoutPath, planForPriceId } from "@/lib/checkout/plans";
+import {
+	checkoutPath,
+	parseCheckoutSource,
+	planForPriceId,
+	promotionForPlan,
+} from "@/lib/checkout/plans";
 import {
 	createWithPromotion,
 	findPromotionCodeId,
@@ -25,8 +30,9 @@ import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	const user = isCrossSiteCookieWrite(request) ? null : await getCurrentUser();
-	const { priceId, quantity, isOnBoarding, hosted, promo } =
+	const { priceId, quantity, isOnBoarding, hosted, promo, source } =
 		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 
 	const environment =
 		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
@@ -79,6 +85,7 @@ export async function POST(request: NextRequest) {
 					seats: safeQuantity,
 					onboarding: Boolean(isOnBoarding),
 					promo,
+					source: checkoutSource,
 				}),
 			},
 			{ status: 200 },
@@ -106,7 +113,7 @@ export async function POST(request: NextRequest) {
 					user,
 					request.cookies.get(DUB_CLICK_ID_COOKIE)?.value,
 				),
-				findPromotionCodeId(promo),
+				findPromotionCodeId(promotionForPlan(plan, promo)),
 			]);
 		if (alreadySubscribed) {
 			return Response.json(
@@ -137,6 +144,7 @@ export async function POST(request: NextRequest) {
 							platform: "web",
 							dubCustomerId: user.id,
 							isOnBoarding: isOnBoarding ? "true" : "false",
+							...(checkoutSource ? { checkoutSource } : {}),
 							...referralDiscountMetadata(discount),
 						},
 					}),

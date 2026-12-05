@@ -9,6 +9,9 @@ const boolString = (_default = false) =>
 		.transform((v) => v === "true")
 		.pipe(z.boolean());
 
+const mergeCommaLists = (...lists: Array<string | undefined>) =>
+	lists.filter((list) => list?.trim()).join(",") || undefined;
+
 function createServerEnv() {
 	return createEnv({
 		server: {
@@ -41,6 +44,9 @@ function createServerEnv() {
 			CAP_INFRA_BILLING_EMAILS: boolString(false).describe(
 				"Sends the Cap Infra out of credit and failed auto top-up emails when set to 'true'",
 			),
+			CHECKOUT_RECOVERY_EMAILS: boolString(false).describe(
+				"Sends the Loops checkout recovery event after an expired Cap Pro checkout when set to 'true'",
+			),
 
 			/// S3 configuration
 			// Though they are prefixed with `CAP_AWS`, these don't have to be
@@ -71,6 +77,7 @@ function createServerEnv() {
 				.optional()
 				.describe("Public URL of the S3 bucket"),
 			CAP_CLOUDFRONT_DISTRIBUTION_ID: z.string().optional(),
+			CAP_FREE_PLAN_DESKTOP_LIMIT_FROM: z.string().datetime().optional(),
 			CLOUDFRONT_KEYPAIR_ID: z.string().optional(),
 			CLOUDFRONT_KEYPAIR_PRIVATE_KEY: z.string().optional(),
 
@@ -122,6 +129,24 @@ function createServerEnv() {
 			CAP_VIDEOS_DEFAULT_PUBLIC: boolString(true).describe(
 				"Should videos be public or private by default",
 			),
+			CAP_TEAM_PATH_CARD: boolString(false).describe(
+				"Show the shared workspace card to people whose work domain already has other Cap users",
+			),
+			CAP_WORKSPACE_DISCOVERY: boolString(false).describe(
+				"Let admins make a workspace findable by people with a verified email on its domain",
+			),
+			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
+				"Email workspace admins when someone asks to join through discovery",
+			),
+			CAP_SEAT_REQUESTS: boolString(false).describe(
+				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
+			),
+			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
+				.string()
+				.optional()
+				.describe(
+					"Comma-separated email domains that never get team suggestions or workspace discovery",
+				),
 			CAP_CHROME_EXTENSION_ID: z
 				.string()
 				.optional()
@@ -135,6 +160,24 @@ function createServerEnv() {
 				.optional()
 				.describe(
 					"Comma-separated domains or full email addresses refused at sign-in",
+				),
+			CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA: z
+				.string()
+				.optional()
+				.describe(
+					"More entries for CAP_BLOCKED_SIGNUP_DOMAINS, merged with it",
+				),
+			CAP_TOR_EXIT_GATE: z
+				.string()
+				.optional()
+				.describe(
+					"off, log or deny: how sign-in and key creation treat Tor exit addresses. Defaults to log on cap.so and off elsewhere",
+				),
+			CAP_IP_REPUTATION_LOG: z
+				.string()
+				.optional()
+				.describe(
+					"off or log: whether new accounts from listed datacenter or VPN ranges are logged. Defaults to log on cap.so and off elsewhere",
 				),
 
 			/// AI providers
@@ -196,6 +239,22 @@ function createServerEnv() {
 				.string()
 				.optional()
 				.describe("API key for the 'openai-compatible' provider"),
+			AI_GATEWAY_API_KEY: z
+				.string()
+				.optional()
+				.describe(
+					"Vercel AI Gateway key. Not needed on Vercel deployments, which authenticate to the gateway with their OIDC token.",
+				),
+			MEETINGS_AI_CONFIG: z
+				.string()
+				.optional()
+				.describe(
+					"JSON overrides for desktop meeting AI (models, limits, kill switches). An Edge Config item named meetingsAi, when EDGE_CONFIG is set, takes precedence and applies without a redeploy.",
+				),
+			EDGE_CONFIG: z
+				.string()
+				.optional()
+				.describe("Vercel Edge Config connection string"),
 			REPLICATE_API_TOKEN: z
 				.string()
 				.optional()
@@ -250,6 +309,12 @@ function createServerEnv() {
 				.string()
 				.optional()
 				.describe("Secret for authenticating media server webhook callbacks"),
+			CAP_PROGRESSIVE_PROCESSING_PERCENT: z
+				.string()
+				.optional()
+				.describe(
+					"Percent of browser recordings the media server encodes while they upload",
+				),
 			MEDIA_SERVER_WEBHOOK_URL: z
 				.string()
 				.optional()
@@ -282,6 +347,10 @@ function createServerEnv() {
 			S3_PUBLIC_ENDPOINT: process.env.CAP_AWS_ENDPOINT,
 			S3_INTERNAL_ENDPOINT: process.env.CAP_AWS_ENDPOINT,
 			...process.env,
+			CAP_BLOCKED_SIGNUP_DOMAINS: mergeCommaLists(
+				process.env.CAP_BLOCKED_SIGNUP_DOMAINS,
+				process.env.CAP_BLOCKED_SIGNUP_DOMAINS_EXTRA,
+			),
 			NODE_ENV: process.env.NODE_ENV ?? "production",
 			VERCEL_URL_HOST: process.env.VERCEL_URL,
 			VERCEL_BRANCH_URL_HOST: process.env.VERCEL_BRANCH_URL,

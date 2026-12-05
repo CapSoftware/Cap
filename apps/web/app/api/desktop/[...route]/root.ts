@@ -26,6 +26,7 @@ import { type Context, Hono } from "hono";
 import type Stripe from "stripe";
 import { z } from "zod";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
+import { planPriceId } from "@/lib/checkout/plans";
 import {
 	createWithReferralDiscount,
 	referralDiscountForCheckout,
@@ -36,6 +37,7 @@ import {
 	confirmedDesktopLogWebhookUrl,
 	createDesktopLogUpload,
 } from "@/lib/desktop-log-upload";
+import { recordingLimitStillApplies } from "@/lib/free-plan-duration";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { runPromise } from "@/lib/server";
@@ -278,7 +280,20 @@ app.post(
 	),
 	async (c) => {
 		const { feedback, os, version } = c.req.valid("form");
-		const userEmail = c.get("user").email;
+		const user = c.get("user");
+		const userEmail = user.email;
+
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.DESKTOP_FEEDBACK, {
+				headers: c.req.raw.headers,
+				key: `desktop-feedback:${user.id}`,
+			})
+		) {
+			return c.json(
+				{ error: "Too many feedback submissions" },
+				{ status: 429 },
+			);
+		}
 
 		try {
 			await sendEmail({
@@ -365,9 +380,20 @@ app.get("/plan", withAuth, async (c) => {
 		}
 	}
 
+	const videoId = c.req.query("videoId");
+	const recordingLimitApplies = videoId
+		? await recordingLimitStillApplies(user.id, videoId).catch((error) => {
+				console.error("[GET] Error reading the recording limit:", error);
+				return true;
+			})
+		: undefined;
+
 	return c.json({
 		upgraded: isSubscribed,
 		stripeSubscriptionStatus: user.stripeSubscriptionStatus,
+		...(recordingLimitApplies === undefined
+			? {}
+			: { recording_limit_applies: recordingLimitApplies }),
 	});
 });
 
@@ -577,12 +603,20 @@ app.post(
 					{
 						message: "Invalid priceId",
 					},
-				),
+				)
+				.optional(),
 			platform: z.literal("mobile").optional(),
 		}),
 	),
 	async (c) => {
-		const { priceId, platform } = c.req.valid("json");
+		const body = c.req.valid("json");
+		const { platform } = body;
+		const priceId =
+			body.priceId ??
+			planPriceId(
+				"monthly",
+				serverEnv().VERCEL_ENV === "production" ? "production" : "development",
+			);
 		const user = c.get("user");
 		const checkoutPlatform = platform ?? "desktop";
 

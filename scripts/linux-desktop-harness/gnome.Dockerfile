@@ -5,7 +5,8 @@
 # where the portal reads a host app's id from.
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY apt-install.sh /usr/local/bin/apt-install.sh
+RUN sh /usr/local/bin/apt-install.sh --no-install-recommends \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd \
       gnome-shell mutter xdg-desktop-portal xdg-desktop-portal-gnome \
       ubuntu-session yaru-theme-gnome-shell yaru-theme-icon yaru-theme-gtk \

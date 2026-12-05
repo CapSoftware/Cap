@@ -36,12 +36,38 @@ describe("public share video eligibility", () => {
 		{ hasPassword: true },
 		{ hasInheritedPassword: true },
 		{ allowedEmailDomain: "@cap.so" },
-		{ isScreenshot: true },
 		{ hasActiveUpload: true },
-	])("rejects restricted or non-video candidates", (override) => {
+	])("rejects restricted candidates", (override) => {
 		expect(isPublicShareVideoCandidateEligible(candidate(override))).toBe(
 			false,
 		);
+	});
+
+	it("accepts an unrestricted public screenshot", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(candidate({ isScreenshot: true })),
+		).toBe(true);
+	});
+
+	it.each([
+		{ public: false },
+		{ hasPassword: true },
+		{ hasInheritedPassword: true },
+		{ allowedEmailDomain: "@cap.so" },
+	])("keeps a screenshot behind %j", (override) => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ isScreenshot: true, ...override }),
+			),
+		).toBe(false);
+	});
+
+	it("accepts a screenshot whose web upload row was never completed", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ isScreenshot: true, hasActiveUpload: true }),
+			),
+		).toBe(true);
 	});
 
 	it("accepts a restricted organization's recording once its link is opened to anyone", () => {

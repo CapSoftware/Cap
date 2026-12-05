@@ -622,7 +622,7 @@ jobs:
     # connects a capture stream through the real launchers, with the AppDir as
     # 0.6.1 shipped it and as scripts/finalize-linux-appimage.mjs lays it out.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -632,9 +632,23 @@ jobs:
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/Cap.AppImage" "$CAP_APPIMAGE_URL"
           echo "$CAP_APPIMAGE_SHA256  $RUNNER_TEMP/Cap.AppImage" | sha256sum --check
 
-      - name: Connect a capture stream in NixOS appimage-run
+      - name: apt-install.sh falls back when the Ubuntu archive is unreachable
         run: |
-          sudo bash scripts/linux-desktop-harness/appimage-pipewire/run.sh \
+          log="$RUNNER_TEMP/apt-install-self-test.log"
+          status=0
+          docker run --rm --add-host archive.ubuntu.com:127.0.0.1 --add-host security.ubuntu.com:127.0.0.1 \
+            -v "$PWD/scripts/linux-desktop-harness/apt-install.sh":/apt-install.sh:ro ubuntu:24.04 \
+            sh -c 'sh /apt-install.sh -qq hello >/dev/null && hello' 2>"$log" || status=$?
+          cat "$log"
+          [ "$status" = 0 ]
+          grep -q "falling back to http://azure.archive.ubuntu.com/ubuntu" "$log"
+
+      - name: Connect a capture stream in NixOS appimage-run
+        timeout-minutes: 30
+        env:
+          NIX_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo --preserve-env=NIX_GITHUB_TOKEN bash scripts/linux-desktop-harness/appimage-pipewire/run.sh \
             "$RUNNER_TEMP/Cap.AppImage" "$RUNNER_TEMP/out/appimage-nixos"
 
       - name: Check results
