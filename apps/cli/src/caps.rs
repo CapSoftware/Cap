@@ -663,7 +663,7 @@ impl AgentApiError {
 
 #[derive(Clone)]
 pub struct AgentClient {
-    http: reqwest::Client,
+    http: cap_http::Client,
     access_token: String,
     server: String,
     access_grants: Arc<RwLock<HashMap<String, credentials::AgentAccessGrant>>>,
@@ -695,7 +695,7 @@ impl AgentClient {
                 "Cap server URL must use HTTP or HTTPS",
             ));
         }
-        let http = reqwest::Client::builder()
+        let http = cap_http::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
             .user_agent(concat!("cap-cli/", env!("CARGO_PKG_VERSION")))

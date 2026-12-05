@@ -8880,7 +8880,7 @@ async fn http_json(
     body: HttpBody,
     timeout: Option<Duration>,
 ) -> Result<(u16, Value), HttpError> {
-    let mut request = reqwest::Client::new().request(method, &url);
+    let mut request = cap_http::Client::new().request(method, &url);
     if !query.is_empty() {
         request = request.query(&query);
     }
