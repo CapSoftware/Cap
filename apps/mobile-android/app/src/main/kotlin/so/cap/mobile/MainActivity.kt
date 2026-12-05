@@ -48,10 +48,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import so.cap.kit.AuthCallback
+import so.cap.kit.DeepLink
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
@@ -178,6 +181,8 @@ class MainActivity : ComponentActivity() {
                             capModels,
                             services.uploadCenter,
                             services.recordingCoordinator,
+                            services.capture,
+                            services.recorderSurfaces,
                             services.version,
                             services.settings,
                             services.firstRun,
@@ -204,7 +209,12 @@ class MainActivity : ComponentActivity() {
         if (intent.component?.className == STOP_SCREEN_RECORDING) {
             ScreenRecordingService.stop(this)
         }
-        intent.dataString?.let(model::open)
+        intent.dataString?.let { url ->
+            if (DeepLink.parse(url) == DeepLink.StopScreenRecording) {
+                ScreenRecordingService.stop(this)
+            }
+            model.open(url)
+        }
     }
 
     // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
@@ -280,6 +290,8 @@ private fun Root(
     capModels: CapDetailModels,
     uploads: UploadCenter,
     recordings: RecordingCoordinator,
+    capture: CapturePreferences,
+    surfaces: RecorderSurfaceCenter,
     version: AppVersion,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
@@ -312,6 +324,10 @@ private fun Root(
                                 recordings = recordings,
                                 shareLink = model.pendingShareLink,
                                 onShareLinkOpened = { model.pendingShareLink = null },
+                                recorderLaunch = model.pendingRecorderLaunch,
+                                onRecorderLaunchOpened = { model.pendingRecorderLaunch = null },
+                                capture = capture,
+                                surfaces = surfaces,
                                 version = version,
                                 settings = settings,
                                 firstRun = firstRun,

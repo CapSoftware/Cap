@@ -50,10 +50,13 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import kotlinx.serialization.Serializable
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
+import so.cap.kit.DeepLink
 import so.cap.kit.ShareTarget
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
@@ -132,6 +135,10 @@ fun MainShell(
     recordings: RecordingCoordinator,
     shareLink: ShareTarget?,
     onShareLinkOpened: () -> Unit,
+    recorderLaunch: DeepLink.OpenRecorder?,
+    onRecorderLaunchOpened: () -> Unit,
+    capture: CapturePreferences,
+    surfaces: RecorderSurfaceCenter,
     version: AppVersion,
     settings: SettingsPreferences,
     firstRun: FirstRunPreferences,
@@ -141,6 +148,7 @@ fun MainShell(
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     var recorderFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recorderLaunchRequest by remember { mutableStateOf<DeepLink.OpenRecorder?>(null) }
     val capsStack = rememberNavBackStack(Route.Caps)
     val analyticsStack = rememberNavBackStack(Route.Analytics)
     val settingsStack = rememberNavBackStack(Route.Settings)
@@ -172,6 +180,15 @@ fun MainShell(
         capsStack.add(Route.Cap(link.id.rawValue, link.startTime, link.commentId))
     }
 
+    LaunchedEffect(recorderLaunch) {
+        val launch = recorderLaunch ?: return@LaunchedEffect
+        onRecorderLaunchOpened()
+        tab = AppTab.Caps
+        recorderFolderId = null
+        recorderLaunchRequest = launch
+        recorderOpen = true
+    }
+
     val largeWindow = isLargeWindow()
     var linkSheetOpen by rememberSaveable { mutableStateOf(false) }
     var loomSheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -184,6 +201,7 @@ fun MainShell(
     }
     val leaveRecorder = {
         recorderOpen = false
+        recorderLaunchRequest = null
         if (recordings.recent.isNotEmpty()) askForNotifications()
     }
     if (loomSheetOpen) {
@@ -501,6 +519,9 @@ fun MainShell(
                 folderId = recorderFolderId,
                 settings = settings,
                 firstRun = firstRun,
+                launch = recorderLaunchRequest,
+                capture = capture,
+                surfaces = surfaces,
                 onClose = leaveRecorder,
                 onOpenCap = { id ->
                     leaveRecorder()
