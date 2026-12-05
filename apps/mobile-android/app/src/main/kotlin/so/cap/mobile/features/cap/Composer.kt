@@ -54,6 +54,7 @@ internal fun CommentComposer(
     model: CapDetailModel,
     player: CapPlayer?,
     ownerName: String?,
+    onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -124,6 +125,7 @@ internal fun CommentComposer(
                             player?.player?.pause()
                         }
                         focused = state.isFocused
+                        onFocusChange(state.isFocused)
                     },
                 placeholder = { Text(placeholder) },
                 leadingIcon =
