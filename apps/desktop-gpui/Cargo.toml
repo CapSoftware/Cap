@@ -267,6 +267,9 @@ wayland-client = "0.31"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
+# XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
+# and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
+# parts out of X11 overlays.
 x11rb = { version = "0.13", features = ["shape", "xtest"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
