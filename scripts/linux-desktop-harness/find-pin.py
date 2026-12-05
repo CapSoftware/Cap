@@ -19,16 +19,20 @@ read_png = namespace["read_png"]
 
 screen_width, screen_height, screen = read_png(sys.argv[1])
 pin_width, pin_height, pin = read_png(sys.argv[2])
-middle = pin_height // 2
-needle = pin[middle][EDGE * 3 : (pin_width - EDGE) * 3]
 found = None
-for y in range(middle, screen_height - (pin_height - middle) + 1):
-    x = screen[y].find(needle)
-    while x != -1 and found is None:
-        if x % 3 == 0:
-            found = (x // 3 - EDGE, y - middle)
-        else:
-            x = screen[y].find(needle, x + 1)
+# Any row of the picture finds it: the pin may draw its controls or a badge
+# across one of them.
+for middle in (pin_height // 2, pin_height // 4, pin_height * 3 // 4, EDGE + 2, pin_height - EDGE - 3):
+    needle = pin[middle][EDGE * 3 : (pin_width - EDGE) * 3]
+    for y in range(middle, screen_height - (pin_height - middle) + 1):
+        x = screen[y].find(needle)
+        while x != -1 and found is None:
+            if x % 3 == 0:
+                found = (x // 3 - EDGE, y - middle)
+            else:
+                x = screen[y].find(needle, x + 1)
+        if found:
+            break
     if found:
         break
 if not found or found[0] < 0:
