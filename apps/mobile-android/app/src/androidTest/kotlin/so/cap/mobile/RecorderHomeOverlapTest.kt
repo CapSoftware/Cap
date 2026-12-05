@@ -2,6 +2,8 @@ package so.cap.mobile
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import so.cap.mobile.designsystem.CapTheme
@@ -51,7 +54,7 @@ class RecorderHomeOverlapTest {
                 LocalDensity provides Density(density.density, fontScale = fontScale)
             ) {
                 CapTheme(darkTheme = true) {
-                    Box(Modifier.width(width.dp).height(915.dp)) {
+                    Box(Modifier.requiredWidth(width.dp).requiredHeight(915.dp)) {
                         RecorderHome(
                             modes =
                                 listOf(
@@ -129,6 +132,11 @@ class RecorderHomeOverlapTest {
 
     private fun assertClearOfDial(subjectTag: String) {
         val subject = bounds(subjectTag)
+        val dialClearance = bounds("recorder-dial-clearance")
+        assertTrue(
+            "$subjectTag $subject crosses the dial clearance $dialClearance",
+            subject.bottom <= dialClearance.top + 0.5f,
+        )
         val obstacles =
             listOf(
                 "recorder-dial-label-INSTANT",
