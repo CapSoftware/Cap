@@ -86,8 +86,6 @@ class ScreenshotEditorTest {
                 down(Offset(width * 0.1f, height * 0.1f))
                 moveTo(Offset(width * 0.15f, height * 0.1f))
                 moveTo(Offset(width * 0.5f, height * 0.3f))
-            }
-            canvas.performTouchInput {
                 moveTo(Offset(width * 0.9f, height * 0.9f))
                 up()
             }
