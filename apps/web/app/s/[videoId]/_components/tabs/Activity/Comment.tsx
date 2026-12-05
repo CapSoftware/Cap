@@ -2,7 +2,7 @@ import type { Comment } from "@cap/web-domain";
 import { faReply } from "@fortawesome/free-solid-svg-icons/faReply";
 import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
-import { X } from "lucide-react";
+import { Reply, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
@@ -73,7 +73,7 @@ const CommentComponent: React.FC<{
 
 	const highlighted = (commentParams || replyParams) === comment.id;
 
-	if (comment.type === "emoji" && replies.length === 0) {
+	if (comment.type === "emoji" && replies.length === 0 && !isReplying) {
 		return (
 			<div
 				id={`comment-${comment.id}`}
@@ -111,6 +111,18 @@ const CommentComponent: React.FC<{
 						</button>
 					)}
 				</p>
+				{user && canReply && !comment.sending && (
+					<Tooltip content="Reply">
+						<button
+							type="button"
+							aria-label="Reply"
+							onClick={() => onReply(comment.id)}
+							className="flex justify-center items-center rounded-md opacity-0 transition-opacity size-6 text-fg-3 hover:bg-app-hover hover:text-fg-1 group-hover/comment:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-app-ring [@media(hover:none)]:opacity-100"
+						>
+							<Icon icon={Reply} size={14} />
+						</button>
+					</Tooltip>
+				)}
 				{isOwnComment && !comment.sending ? (
 					<Tooltip content="Remove reaction">
 						<button

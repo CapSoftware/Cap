@@ -223,7 +223,6 @@ interface ShareProps {
 	 * view is active.
 	 */
 	header?: React.ReactNode;
-	/** Title, owner and meta, shown under the player in the classic view. */
 	titleBlock?: React.ReactNode;
 	dashboardDestination?: ShareDashboardDestination | null;
 }
