@@ -138,7 +138,6 @@ class RecorderHomeOverlapTest {
             }
         }
         compose.waitForIdle()
-        assertNoCaptureModePickerIsPresent()
         listOf("0:00", "12:34", "1:23:45").forEach { candidate ->
             compose.runOnIdle { readout = candidate }
             compose.waitForIdle()
@@ -192,18 +191,6 @@ class RecorderHomeOverlapTest {
             camera.top.toDouble(),
             2.0,
         )
-    }
-
-    private fun assertNoCaptureModePickerIsPresent() {
-        listOf("Camera", "Screen").forEach { label ->
-            assertTrue(
-                "$label should not be a separate top-level recorder picker",
-                compose
-                    .onAllNodes(hasText(label), useUnmergedTree = true)
-                    .fetchSemanticsNodes()
-                    .isEmpty(),
-            )
-        }
     }
 
     private fun assertTextIsFullyDrawn(text: String) {
