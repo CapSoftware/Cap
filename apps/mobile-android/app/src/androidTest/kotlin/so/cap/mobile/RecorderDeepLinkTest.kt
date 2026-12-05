@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.DeepLink
 import so.cap.kit.RecorderLaunchMode
+import so.cap.mobile.app.RecorderSurfaceCenter
 
 @RunWith(AndroidJUnit4::class)
 class RecorderDeepLinkTest {
@@ -52,6 +53,10 @@ class RecorderDeepLinkTest {
                         DeepLink.recorderUrl(RecorderLaunchMode.INSTANT, start = true).toUri(),
                         app,
                         MainActivity::class.java,
+                    )
+                    .putExtra(
+                        RecorderSurfaceCenter.EXTRA_START_TOKEN,
+                        app.services.recorderSurfaces.prepareStart(RecorderLaunchMode.INSTANT),
                     )
                     .putExtra(LaunchArguments.API_BASE_URL, fixture)
                     .putExtra(
