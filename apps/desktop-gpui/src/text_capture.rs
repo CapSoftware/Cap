@@ -323,7 +323,8 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
     if !is_warm() {
         toast::show(toast::Kind::Initializing, anchor, cx);
     }
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let settle = app_windows::prepare_for_screenshot_capture(cx)
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {

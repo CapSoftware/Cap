@@ -2316,7 +2316,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         request.recording_mode,
         move |cx| {
             (
-                hide_main_for_picker(cx) | prepared.cleared,
+                hide_main_for_picker(cx)
+                    | prepared.cleared
+                    | crate::pinned_screenshots::hide_chrome_for_picker(cx),
                 prepared.icons_painted,
             )
         },
@@ -2420,6 +2422,7 @@ fn exclude_captures_from_grab(cx: &mut App) {
 /// The picker is up (or could not open): it now keeps the icons hidden on
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
+    crate::pinned_screenshots::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
@@ -2476,6 +2479,7 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
 /// A picker capture that another feature finishes itself (Capture Text) puts
 /// back what the picker cleared, as `screenshot_finished` does.
 pub fn restore_captures_after_capture(cx: &mut App) {
+    crate::pinned_screenshots::release_chrome_after_capture(cx);
     crate::recordings_overlay::screenshot_captured(None, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
@@ -8692,6 +8696,7 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
+    crate::pinned_screenshots::release_chrome_after_capture(cx);
     captures_taken_over(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);

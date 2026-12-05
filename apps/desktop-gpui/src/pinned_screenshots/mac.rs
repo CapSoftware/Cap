@@ -322,6 +322,113 @@ pub fn set_levels(windows: &[PinWindow], level: isize) {
     }
 }
 
+/// Brings Cap in front with `pin` as its key window, just before a modal
+/// save panel: AppKit then opens the panel in front of the user's app, on
+/// the pin's display (the key window's screen), with the keys, so Esc
+/// cancels it. Returns the app that was in front, when it was another one.
+pub fn front_for_panel(pin: &PinWindow) -> Option<i32> {
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        let previous = if front.is_null() {
+            None
+        } else {
+            let pid: i32 = msg_send![front, processIdentifier];
+            (u32::try_from(pid).ok() != Some(std::process::id())).then_some(pid)
+        };
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+        let _: () = msg_send![&**pin, makeKeyWindow];
+        previous
+    }
+}
+
+/// Whether Cap is active with `pin` as its key window: activation lands a
+/// runloop turn or two after [`front_for_panel`], and until then AppKit would
+/// open the panel on another display.
+pub fn ready_for_panel(pin: &PinWindow) -> bool {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let active: bool = msg_send![app, isActive];
+        let key: bool = msg_send![&**pin, isKeyWindow];
+        active && key
+    }
+}
+
+/// The save panel about to run modally goes onto `pin`'s display, at the
+/// same place relative to that display's centre, when AppKit opens it on
+/// another one. It runs on the modal loop's first turn; a panel already on
+/// the pin's display is left where AppKit put it.
+pub fn put_next_panel_on_pin_display(pin: &PinWindow) {
+    use objc2_foundation::{NSRunLoop, NSTimer};
+    use std::ptr::NonNull;
+
+    let target: Option<NSRect> = unsafe {
+        let screen: *mut AnyObject = msg_send![&**pin, screen];
+        if screen.is_null() {
+            None
+        } else {
+            Some(msg_send![screen, visibleFrame])
+        }
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let panel: *mut AnyObject = msg_send![app, modalWindow];
+        // Only ever a save panel: should none open, the next modal window
+        // this timer meets is someone else's.
+        if panel.is_null() {
+            return;
+        }
+        let save_panel: bool = msg_send![panel, isKindOfClass: class!(NSSavePanel)];
+        if !save_panel {
+            return;
+        }
+        let screen: *mut AnyObject = msg_send![panel, screen];
+        if screen.is_null() {
+            return;
+        }
+        let current: NSRect = msg_send![screen, visibleFrame];
+        if current.origin.x == target.origin.x && current.origin.y == target.origin.y {
+            return;
+        }
+        let frame: NSRect = msg_send![panel, frame];
+        let from_centre = (
+            frame.origin.x - (current.origin.x + current.size.width / 2.),
+            frame.origin.y - (current.origin.y + current.size.height / 2.),
+        );
+        let origin = NSPoint::new(
+            target.origin.x + target.size.width / 2. + from_centre.0,
+            target.origin.y + target.size.height / 2. + from_centre.1,
+        );
+        let _: () = msg_send![panel, setFrameOrigin: origin];
+    });
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0., false, &block) };
+    let mode = NSString::from_str("NSModalPanelRunLoopMode");
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, &mode) };
+}
+
+/// After the panel: the keys go back to the app [`front_for_panel`] took
+/// them from.
+pub fn hand_back(previous: Option<i32>) {
+    /// `NSApplicationActivateIgnoringOtherApps`, an `NSUInteger`.
+    const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+    let Some(pid) = previous else {
+        return;
+    };
+    unsafe {
+        let running: *mut AnyObject = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: pid
+        ];
+        if !running.is_null() {
+            let _: bool = msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
+        }
+    }
+}
+
 /// The number of the frontmost window that would take a click at the pointer.
 pub fn window_number_under_pointer() -> Option<isize> {
     unsafe {
