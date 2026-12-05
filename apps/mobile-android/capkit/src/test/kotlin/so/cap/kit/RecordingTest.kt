@@ -1,0 +1,1304 @@
+package so.cap.kit
+
+import java.io.File
+import java.time.Instant
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class RecordingTest {
+    private fun job(
+        phase: RecordingJob.Phase = RecordingJob.Phase.RECORDING,
+        hasAudio: Boolean = true,
+        segments: List<RecordedSegment> = emptyList(),
+    ) =
+        RecordingJob(
+            userId = testCredentials.userId,
+            title = "Cap Recording",
+            format = RecordingJob.Format(width = 1080, height = 1920, fps = 30),
+            organizationId = null,
+            folderId = null,
+            hasAudio = hasAudio,
+            phase = phase,
+            segments = segments,
+        )
+
+    private fun segment(
+        track: RecordingTrack,
+        index: Int,
+        state: RecordedSegment.State = RecordedSegment.State.PENDING,
+        duration: Double = 2.0,
+    ) = RecordedSegment(track, index, if (index == 0) 0.0 else duration, bytes = 100, state = state)
+
+    @Test
+    fun subpathsMatchTheServerPattern() {
+        val pattern = Regex("^segments/(?:video|audio)/(?:init\\.mp4|segment_[0-9]{3,6}\\.m4s)$")
+        val cases =
+            listOf(
+                RecordingTrack.VIDEO to 0,
+                RecordingTrack.AUDIO to 1,
+                RecordingTrack.VIDEO to 42,
+                RecordingTrack.AUDIO to 999,
+                RecordingTrack.VIDEO to 1000,
+                RecordingTrack.VIDEO to 18_000,
+            )
+        for ((track, index) in cases) {
+            assertTrue(pattern.matches(RecordedSegment.subpath(track, index)))
+        }
+        assertEquals(
+            "segments/video/segment_007.m4s",
+            RecordedSegment.subpath(RecordingTrack.VIDEO, 7),
+        )
+        assertEquals(
+            "audio_init.mp4",
+            RecordedSegment(RecordingTrack.AUDIO, 0, duration = 0.0, bytes = 1).fileName,
+        )
+    }
+
+    @Test
+    fun plannerPrefetchesTheFirstSegmentsOfEachTrack() {
+        val batch = RecordingTargetPlanner.subpathsToRequest(job(), emptySet())
+        assertEquals(2 * RecordingTargetPlanner.LOOKAHEAD, batch.size)
+        assertTrue("segments/video/init.mp4" in batch)
+        assertTrue("segments/audio/init.mp4" in batch)
+        assertTrue("segments/audio/segment_004.m4s" in batch)
+    }
+
+    @Test
+    fun plannerWaitsWhileThereIsRunwayAndRefillsWhenLow() {
+        val known = RecordingTargetPlanner.subpathsToRequest(job(), emptySet()).toSet()
+        val early =
+            job(
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.AUDIO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1),
+                        segment(RecordingTrack.AUDIO, 1),
+                    )
+            )
+        assertTrue(RecordingTargetPlanner.subpathsToRequest(early, known).isEmpty())
+
+        val filled = RecordingTargetPlanner.LOOKAHEAD - RecordingTargetPlanner.RUNWAY + 1
+        val later =
+            job(
+                segments =
+                    (0 until filled).flatMap {
+                        listOf(
+                            segment(RecordingTrack.VIDEO, it, RecordedSegment.State.UPLOADED),
+                            segment(RecordingTrack.AUDIO, it, RecordedSegment.State.UPLOADED),
+                        )
+                    }
+            )
+        val refill = RecordingTargetPlanner.subpathsToRequest(later, known)
+        assertEquals(
+            RecordedSegment.subpath(RecordingTrack.VIDEO, RecordingTargetPlanner.LOOKAHEAD),
+            refill.first(),
+        )
+        val furthest = filled + RecordingTargetPlanner.LOOKAHEAD - 1
+        assertTrue(RecordedSegment.subpath(RecordingTrack.AUDIO, furthest) in refill)
+        assertFalse(refill.any { it in known })
+    }
+
+    @Test
+    fun plannerOnlyAsksForWhatIsLeftOnceStopped() {
+        val stopped =
+            job(
+                phase = RecordingJob.Phase.UPLOADING,
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1),
+                        segment(RecordingTrack.AUDIO, 0),
+                    ),
+            )
+        val left = setOf("segments/video/segment_001.m4s", "segments/audio/init.mp4")
+        assertEquals(left, RecordingTargetPlanner.subpathsToRequest(stopped, emptySet()).toSet())
+        assertTrue(RecordingTargetPlanner.subpathsToRequest(stopped, left).isEmpty())
+    }
+
+    @Test
+    fun plannerNeverExceedsTheServerBatchLimit() {
+        val backlog =
+            job(
+                phase = RecordingJob.Phase.UPLOADING,
+                segments = (1..60).map { segment(RecordingTrack.VIDEO, it) },
+            )
+        assertEquals(
+            RecordingTargetPlanner.MAX_BATCH,
+            RecordingTargetPlanner.subpathsToRequest(backlog, emptySet()).size,
+        )
+    }
+
+    @Test
+    fun plannerSkipsAudioWithoutAMicrophone() {
+        val batch = RecordingTargetPlanner.subpathsToRequest(job(hasAudio = false), emptySet())
+        assertFalse(batch.any { "audio" in it })
+    }
+
+    @Test
+    fun plannerAsksForUnfinishedSegmentsBeforeTheOnesAhead() {
+        val recording =
+            job(
+                segments =
+                    listOf(
+                        segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                        segment(RecordingTrack.VIDEO, 1, RecordedSegment.State.UPLOADING),
+                        segment(RecordingTrack.VIDEO, 2),
+                    ),
+                hasAudio = false,
+            )
+        val batch = RecordingTargetPlanner.subpathsToRequest(recording, emptySet())
+        assertEquals(
+            (1..10).map { RecordedSegment.subpath(RecordingTrack.VIDEO, it) },
+            batch,
+        )
+        assertEquals(batch.size, batch.toSet().size)
+    }
+
+    @Test
+    fun completionListsContiguousSegments() {
+        val recorded =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            segment(RecordingTrack.VIDEO, 0),
+                            segment(RecordingTrack.VIDEO, 2, duration = 0.4),
+                            segment(RecordingTrack.VIDEO, 1),
+                            segment(RecordingTrack.AUDIO, 0),
+                            segment(RecordingTrack.AUDIO, 1, duration = 0.0),
+                        ),
+                )
+                .copy(durationSeconds = 2.4)
+        val completion = recorded.completion()
+        assertEquals(listOf(1, 2), completion.videoSegments.map { it.index })
+        assertEquals(0.4, completion.videoSegments.last().duration, 0.0)
+        assertEquals(
+            "zero-length tails are clamped so the server accepts them",
+            0.001,
+            completion.audioSegments.first().duration,
+            0.0,
+        )
+        assertEquals(500L, completion.totalBytes)
+    }
+
+    @Test
+    fun completionRejectsGapsAndMissingInits() {
+        val gap =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            segment(RecordingTrack.VIDEO, 0),
+                            segment(RecordingTrack.VIDEO, 1),
+                            segment(RecordingTrack.VIDEO, 3),
+                        ),
+                )
+                .copy(durationSeconds = 6.0)
+        assertEquals(RecordingError.MissingSegments, recordingFailure { gap.completion() })
+
+        val noInit =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments = listOf(segment(RecordingTrack.VIDEO, 1)),
+                )
+                .copy(durationSeconds = 2.0)
+        assertEquals(RecordingError.MissingSegments, recordingFailure { noInit.completion() })
+
+        val empty =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments = listOf(segment(RecordingTrack.VIDEO, 0)),
+                )
+                .copy(durationSeconds = 1.0)
+        assertEquals(RecordingError.Empty, recordingFailure { empty.completion() })
+    }
+
+    @Test
+    fun completionOnlySendsWhatTheServerAccepts() {
+        val video =
+            listOf(
+                segment(RecordingTrack.VIDEO, 0),
+                segment(RecordingTrack.VIDEO, 1, duration = 12.0),
+                segment(RecordingTrack.VIDEO, 2, duration = -1.0),
+                segment(RecordingTrack.VIDEO, 3, duration = Double.NaN),
+                segment(RecordingTrack.VIDEO, 4, duration = Double.POSITIVE_INFINITY),
+                segment(RecordingTrack.VIDEO, 5, duration = 0.0005),
+                segment(RecordingTrack.VIDEO, 6, duration = 10.0),
+            )
+        val recorded = job(RecordingJob.Phase.UPLOADING, segments = video)
+        val completion = recorded.copy(durationSeconds = 20.0).completion()
+        assertEquals(
+            listOf(10.0, 0.001, 0.001, 10.0, 0.001, 10.0),
+            completion.videoSegments.map { it.duration },
+        )
+        assertEquals((1..6).toList(), completion.videoSegments.map { it.index })
+        assertTrue(completion.audioSegments.isEmpty())
+
+        for (duration in listOf(null, 0.0, -2.0, Double.NaN)) {
+            val unfinished = recorded.copy(durationSeconds = duration)
+            assertEquals(RecordingError.Empty, recordingFailure { unfinished.completion() })
+        }
+
+        val audioInitOnly =
+            recorded.copy(
+                durationSeconds = 20.0,
+                segments = video + segment(RecordingTrack.AUDIO, 0),
+            )
+        assertTrue(audioInitOnly.completion().audioSegments.isEmpty())
+        val broken =
+            listOf(
+                listOf(segment(RecordingTrack.AUDIO, 1)),
+                listOf(segment(RecordingTrack.AUDIO, 0), segment(RecordingTrack.AUDIO, 2)),
+                listOf(
+                    segment(RecordingTrack.AUDIO, 0),
+                    segment(RecordingTrack.AUDIO, 1),
+                    segment(RecordingTrack.AUDIO, 1),
+                ),
+            )
+        for (audio in broken) {
+            val damaged = recorded.copy(durationSeconds = 20.0, segments = video + audio)
+            assertEquals(
+                RecordingError.MissingSegments,
+                recordingFailure { damaged.completion() },
+            )
+        }
+    }
+
+    @Test
+    fun aJobIsReadyToCompleteOnceStoppedAndFullyUploaded() {
+        val uploaded =
+            listOf(
+                segment(RecordingTrack.VIDEO, 0, RecordedSegment.State.UPLOADED),
+                segment(RecordingTrack.VIDEO, 1, RecordedSegment.State.UPLOADED),
+            )
+        val ready =
+            job(RecordingJob.Phase.UPLOADING, segments = uploaded)
+                .copy(capId = "cap_rec", durationSeconds = 2.0)
+        assertTrue(ready.isReadyToComplete)
+        val notReady =
+            listOf(
+                ready.copy(phase = RecordingJob.Phase.RECORDING),
+                ready.copy(phase = RecordingJob.Phase.COMPLETING),
+                ready.copy(phase = RecordingJob.Phase.FAILED),
+                ready.copy(capId = null),
+                ready.copy(durationSeconds = null),
+                ready.copy(segments = emptyList()),
+                ready.copy(segments = uploaded + segment(RecordingTrack.VIDEO, 2)),
+                ready.copy(
+                    segments =
+                        uploaded + segment(RecordingTrack.VIDEO, 2, RecordedSegment.State.UPLOADING)
+                ),
+            )
+        for (job in notReady) assertFalse(job.toString(), job.isReadyToComplete)
+    }
+
+    @Test
+    fun segmentNamesAreTheOnesTheServerAndTheWriterUse() {
+        val names =
+            mapOf(
+                segment(RecordingTrack.VIDEO, 0) to ("segments/video/init.mp4" to "video_init.mp4"),
+                segment(RecordingTrack.AUDIO, 0) to ("segments/audio/init.mp4" to "audio_init.mp4"),
+                segment(RecordingTrack.VIDEO, 1) to
+                    ("segments/video/segment_001.m4s" to "video_000001.m4s"),
+                segment(RecordingTrack.AUDIO, 999) to
+                    ("segments/audio/segment_999.m4s" to "audio_000999.m4s"),
+                segment(RecordingTrack.VIDEO, 1000) to
+                    ("segments/video/segment_1000.m4s" to "video_001000.m4s"),
+                segment(RecordingTrack.AUDIO, 18_000) to
+                    ("segments/audio/segment_18000.m4s" to "audio_018000.m4s"),
+            )
+        for ((segment, expected) in names) {
+            assertEquals(expected, segment.subpath to segment.fileName)
+            assertEquals(segment.index == 0, segment.isInitialization)
+        }
+    }
+
+    @Test
+    fun segmentNamesUseTheSameDigitsInEveryLocale() {
+        val saved = Locale.getDefault()
+        try {
+            for (tag in listOf("ar-EG", "fa-IR", "hi-IN-u-nu-deva", "th-TH-u-nu-thai")) {
+                Locale.setDefault(Locale.forLanguageTag(tag))
+                val segment = segment(RecordingTrack.VIDEO, 42)
+                assertEquals(tag, "segments/video/segment_042.m4s", segment.subpath)
+                assertEquals(tag, "video_000042.m4s", segment.fileName)
+            }
+        } finally {
+            Locale.setDefault(saved)
+        }
+    }
+
+    @Test
+    fun aJobReadsBackFromItsSavedForm() {
+        val saved =
+            """
+            {"id":"job_1","userId":"user_123","title":"Cap Recording",
+            "format":{"width":1080,"height":1920,"fps":30},"hasAudio":true,
+            "createdAt":"2026-12-01T10:00:00Z","capId":"cap_rec",
+            "shareUrl":"https://cap.so/s/cap_rec","phase":"uploading",
+            "segments":[
+            {"track":"video","index":0,"duration":0.0,"bytes":650,"state":"uploaded","attempts":0},
+            {"track":"audio","index":1,"duration":2.005333,"bytes":24000,"state":"pending","attempts":3}
+            ],"durationSeconds":2.4}
+            """
+                .trimIndent()
+                .replace("\n", "")
+        val job =
+            job(
+                    phase = RecordingJob.Phase.UPLOADING,
+                    segments =
+                        listOf(
+                            RecordedSegment(
+                                RecordingTrack.VIDEO,
+                                index = 0,
+                                duration = 0.0,
+                                bytes = 650,
+                                state = RecordedSegment.State.UPLOADED,
+                            ),
+                            RecordedSegment(
+                                RecordingTrack.AUDIO,
+                                index = 1,
+                                duration = 2.005333,
+                                bytes = 24_000,
+                                attempts = 3,
+                            ),
+                        ),
+                )
+                .copy(
+                    id = "job_1",
+                    createdAt = Instant.parse("2026-12-01T10:00:00Z"),
+                    capId = "cap_rec",
+                    shareUrl = "https://cap.so/s/cap_rec",
+                    durationSeconds = 2.4,
+                )
+        assertEquals(job, CapJson.json.decodeFromString<RecordingJob>(saved))
+        assertEquals(saved, CapJson.json.encodeToString(job))
+        assertEquals(24_650L, job.totalBytes)
+        assertEquals(650L, job.uploadedBytes)
+        assertEquals(listOf(RecordingTrack.VIDEO, RecordingTrack.AUDIO), job.tracks)
+        assertEquals(listOf(RecordingTrack.VIDEO), job(hasAudio = false).tracks)
+        assertFalse(job.isFinished)
+        assertTrue(job.copy(phase = RecordingJob.Phase.FAILED).isFinished)
+        assertTrue(job.copy(phase = RecordingJob.Phase.COMPLETED).isFinished)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RecordingUploadTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun recording(hasAudio: Boolean, userId: String = testCredentials.userId) =
+        RecordingJob(
+            userId = userId,
+            title = "Cap Recording",
+            format = RecordingJob.Format(width = 1080, height = 1920, fps = 30),
+            organizationId = null,
+            folderId = null,
+            hasAudio = hasAudio,
+        )
+
+    private fun video(index: Int, bytes: Long = 32) =
+        RecordedSegment(RecordingTrack.VIDEO, index, if (index == 0) 0.0 else 2.0, bytes)
+
+    private fun audio(index: Int, bytes: Long = 16) =
+        RecordedSegment(RecordingTrack.AUDIO, index, if (index == 0) 0.0 else 2.0, bytes)
+
+    private fun write(uploads: RecordingUploads, jobId: String, segment: RecordedSegment) {
+        File(uploads.directory(jobId), segment.fileName)
+            .writeBytes(ByteArray(segment.bytes.toInt()) { 7 })
+        uploads.add(segment, jobId)
+    }
+
+    private suspend fun RecordingUploads.awaitJob(id: String, reached: (RecordingJob) -> Boolean) {
+        if (job(id)?.let(reached) == true) return
+        events.first { job(id)?.let(reached) == true }
+    }
+
+    private suspend fun RecordingUploads.awaitUploaded(id: String, bytes: Long) =
+        awaitJob(id) { it.uploadedBytes == bytes }
+
+    private fun TestScope.world() = World(this, folder.newFolder())
+
+    @Test
+    fun uploadsWhileRecordingAndCompletesOnStop() = runTest {
+        world().use { world ->
+            world.refuseOnce += "/segments/video/segment_002.m4s"
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            for (index in 0..3) {
+                write(uploads, recording.id, video(index, bytes = 64))
+                write(uploads, recording.id, audio(index, bytes = 16))
+            }
+            uploads.awaitUploaded(recording.id, 4 * 80)
+            assertEquals(RecordingJob.Phase.RECORDING, uploads.job(recording.id)?.phase)
+            assertTrue("nothing completes while still recording", world.completed.isEmpty())
+
+            uploads.finish(recording.id, durationSeconds = 6.0)
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(listOf(1, 2, 3), completion.videoSegments.map { it.index })
+            assertEquals(listOf(1, 2, 3), completion.audioSegments.map { it.index })
+            assertEquals(4 * 80L, completion.totalBytes)
+            assertNull(uploads.job(recording.id))
+            assertFalse(
+                "the recording's files are deleted once Cap has it",
+                File(world.root, recording.id).exists(),
+            )
+
+            assertTrue("PUT /segments/video/segment_002.m4s 403" in world.storageLog)
+            assertEquals(
+                "a refused segment is retried with a fresh link",
+                1,
+                world.storageLog.count { it == "PUT /segments/video/segment_002.m4s" },
+            )
+            assertTrue(
+                "links are fetched in batches, not per segment",
+                world.targetCalls.size < 4,
+            )
+
+            assertEquals(9, world.storage.requests.size)
+            for (request in world.storage.requests) {
+                assertEquals(listOf("video/mp4"), request.headers["content-type"])
+                assertFalse("authorization" in request.headers)
+                assertFalse("cookie" in request.headers)
+                assertTrue(request.body.all { it == '\u0007' })
+            }
+            assertTrue(
+                world.api.requests.all {
+                    it.header("Authorization") == "Bearer ${testCredentials.apiKey}"
+                }
+            )
+            val created = world.api.requests.first()
+            assertEquals("POST /api/mobile/recordings", "${created.method} ${created.path}")
+            assertEquals(
+                json("""{"fileName":"Cap Recording.mp4","width":1080,"height":1920,"fps":30}"""),
+                created.json,
+            )
+        }
+    }
+
+    @Test
+    fun anUploadedSegmentIsOnlyDeletedOnceItsStateIsSaved() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            val segments = (0..2).map(::video)
+            for (segment in segments) write(uploads, recording.id, segment)
+            val directory = uploads.directory(recording.id)
+
+            fun checkInvariant() {
+                val saved = world.savedJob(recording.id)
+                for (segment in segments) {
+                    if (File(directory, segment.fileName).exists()) continue
+                    assertEquals(
+                        "${segment.fileName} was deleted before its upload was saved",
+                        RecordedSegment.State.UPLOADED,
+                        saved?.segments?.firstOrNull { it.subpath == segment.subpath }?.state,
+                    )
+                }
+            }
+            var uploaded = 0L
+            while (uploaded < 96) {
+                val event = uploads.events.first { it is RecordingUploadEvent.Progress }
+                uploaded = (event as RecordingUploadEvent.Progress).uploaded
+                checkInvariant()
+            }
+            delay(5.seconds)
+            checkInvariant()
+            assertTrue(
+                "files still go once their uploads are saved",
+                segments.none { File(directory, it.fileName).exists() },
+            )
+        }
+    }
+
+    @Test
+    fun anUploadedSegmentStaysWhileItsStateCannotBeSaved() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            val directory = uploads.directory(recording.id)
+            val record = File(directory, "job.json")
+            assertTrue(record.delete())
+            File(record, "in the way").apply { parentFile.mkdirs() }.writeText("x")
+
+            val segments = (0..2).map(::video)
+            for (segment in segments) write(uploads, recording.id, segment)
+            uploads.awaitUploaded(recording.id, 96)
+            delay(10.seconds)
+            assertEquals(
+                segments.map { it.fileName },
+                segments.map { it.fileName }.filter { File(directory, it).exists() },
+            )
+
+            assertTrue(record.deleteRecursively())
+            uploads.finish(recording.id, durationSeconds = 4.0)
+            assertTrue(
+                segments.none { File(directory, it.fileName).exists() } ||
+                    uploads.job(recording.id) == null
+            )
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(3, world.storage.requests.size)
+        }
+    }
+
+    @Test
+    fun anotherAccountsRecordingIsDiscarded() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val foreign = recording(hasAudio = true, userId = "someone_else")
+            uploads.begin(foreign)
+            assertNull(uploads.job(foreign.id))
+            assertFalse(File(world.root, foreign.id).exists())
+
+            val signedOut = world.uploads(backgroundScope, userId = null)
+            val waiting = recording(hasAudio = true)
+            signedOut.begin(waiting)
+            write(signedOut, waiting.id, video(0))
+            testScheduler.advanceUntilIdle()
+            assertEquals(RecordingJob.Phase.RECORDING, signedOut.job(waiting.id)?.phase)
+            assertTrue(File(signedOut.directory(waiting.id), "video_init.mp4").exists())
+            assertTrue(world.api.requests.isEmpty())
+            assertTrue(world.storage.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun uploadsThreeSegmentsAtATimeInitialisationFirst() = runTest {
+        world().use { world ->
+            val third = CompletableDeferred<Unit>()
+            val gate = CountDownLatch(1)
+            val inside = AtomicInteger()
+            val most = AtomicInteger()
+            world.storageReply = {
+                val current = inside.incrementAndGet()
+                most.accumulateAndGet(current, ::maxOf)
+                if (current == 3) third.complete(Unit)
+                gate.await()
+                inside.decrementAndGet()
+                Reply(200)
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            for (index in 0..4) write(uploads, recording.id, video(index))
+            for (index in 0..4) write(uploads, recording.id, audio(index))
+            third.await()
+            val uploading = RecordedSegment.State.UPLOADING
+            assertEquals(
+                setOf(
+                    "segments/video/init.mp4",
+                    "segments/audio/init.mp4",
+                    "segments/video/segment_001.m4s",
+                ),
+                uploads
+                    .job(recording.id)
+                    ?.segments
+                    .orEmpty()
+                    .filter { it.state == uploading }
+                    .map { it.subpath }
+                    .toSet(),
+            )
+            assertEquals(3, world.storage.requests.size)
+            gate.countDown()
+            uploads.awaitUploaded(recording.id, 5 * 48)
+            assertEquals(3, most.get())
+            assertEquals(10, world.storage.requests.size)
+        }
+    }
+
+    @Test
+    fun retriesWaitLongerEachTimeUpToThirtySeconds() = runTest {
+        assertEquals(
+            listOf(0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0).map { it.seconds },
+            (1..9).map(RecordingUploads::retryDelay),
+        )
+        world().use { world ->
+            val createdAt = CopyOnWriteArrayList<Long>()
+            val linksAt = CopyOnWriteArrayList<Long>()
+            world.apiReply = { request ->
+                when {
+                    request.path == "/api/mobile/recordings" -> {
+                        createdAt += testScheduler.currentTime
+                        if (createdAt.size <= 7) Reply(503) else null
+                    }
+                    request.path.endsWith("/segments/targets") -> {
+                        linksAt += testScheduler.currentTime
+                        if (linksAt.size == 1) Reply(503) else null
+                    }
+                    else -> null
+                }
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            assertEquals(
+                listOf(0L, 500, 1_500, 3_500, 7_500, 15_500, 31_500, 61_500),
+                createdAt.toList(),
+            )
+
+            write(uploads, recording.id, video(0))
+            uploads.awaitUploaded(recording.id, 32)
+            assertEquals(2, linksAt.size)
+            assertTrue("a success starts the waits again", linksAt[1] - createdAt.last() < 30_000)
+        }
+    }
+
+    @Test
+    fun aLinkOlderThanTwentyFiveMinutesIsFetchedAgain() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            uploads.awaitUploaded(recording.id, 32)
+            assertEquals(1, world.targetCalls.size)
+            assertTrue("segments/video/segment_002.m4s" in world.targetCalls[0])
+
+            delay(24.minutes)
+            write(uploads, recording.id, video(1))
+            uploads.awaitUploaded(recording.id, 64)
+            assertEquals(1, world.targetCalls.size)
+
+            delay(2.minutes)
+            write(uploads, recording.id, video(2))
+            uploads.awaitUploaded(recording.id, 96)
+            assertEquals(2, world.targetCalls.size)
+            assertTrue("segments/video/segment_002.m4s" in world.targetCalls[1])
+            assertEquals(3, world.storage.requests.size)
+        }
+    }
+
+    @Test
+    fun storageRefusingASegmentTwentyTimesFailsTheRecording() = runTest {
+        for ((status, linkRequests) in listOf(403 to 20, 500 to 1)) {
+            world().use { world ->
+                world.storageReply = { Reply(status) }
+                val uploads = world.uploads(backgroundScope)
+                val recording = recording(hasAudio = false)
+                uploads.begin(recording)
+                write(uploads, recording.id, video(0))
+                val failed = uploads.events.first { it is RecordingUploadEvent.Failed }
+                val message = "Storage kept refusing part of the recording. Try again later."
+                assertEquals(message, (failed as RecordingUploadEvent.Failed).message)
+                assertEquals(20, world.storage.requests.size)
+                assertEquals(linkRequests, world.targetCalls.size)
+                val job = uploads.job(recording.id)
+                assertEquals(RecordingJob.Phase.FAILED, job?.phase)
+                assertEquals(listOf(20), job?.segments?.map { it.attempts })
+                assertEquals(RecordingJob.Phase.FAILED, world.savedJob(recording.id)?.phase)
+                assertEquals(message, world.savedJob(recording.id)?.failure)
+                assertTrue(File(uploads.directory(recording.id), "video_init.mp4").exists())
+            }
+        }
+    }
+
+    @Test
+    fun losingTheNetworkNeverFailsTheRecording() = runTest {
+        world().use { world ->
+            val online = AtomicBoolean(false)
+            val dropped = AtomicInteger()
+            val longEnough = CompletableDeferred<Unit>()
+            world.storageReply = {
+                if (online.get()) {
+                    Reply(200)
+                } else {
+                    if (dropped.incrementAndGet() == 3 * 25) longEnough.complete(Unit)
+                    null
+                }
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            for (index in 0..2) write(uploads, recording.id, video(index))
+            longEnough.await()
+            val waiting = uploads.job(recording.id)
+            assertEquals(RecordingJob.Phase.RECORDING, waiting?.phase)
+            assertEquals(listOf(0, 0, 0), waiting?.segments?.map { it.attempts })
+            assertTrue(testScheduler.currentTime >= 60_000)
+
+            online.set(true)
+            uploads.awaitUploaded(recording.id, 96)
+            uploads.finish(recording.id, durationSeconds = 4.0)
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(1, world.completed.size)
+        }
+    }
+
+    @Test
+    fun aRecordingOverTheFreeLimitFailsWithTheUpgradeMessage() = runTest {
+        world().use { world ->
+            world.apiReply = { if (it.path.endsWith("/complete")) Reply(403) else null }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            uploads.dismissFailed(recording.id)
+            assertEquals(RecordingJob.Phase.RECORDING, uploads.job(recording.id)?.phase)
+
+            uploads.finish(recording.id, durationSeconds = 400.0)
+            val failed = uploads.events.first { it is RecordingUploadEvent.Failed }
+            assertEquals(
+                "Recordings on the free plan can be up to 5 minutes. " +
+                    "Upgrade to Cap Pro for longer ones.",
+                (failed as RecordingUploadEvent.Failed).message,
+            )
+            assertEquals(RecordingJob.Phase.FAILED, failed.job.phase)
+            assertEquals(1, world.api.requests.count { it.path.endsWith("/complete") })
+            assertEquals(listOf(recording.id), uploads.jobs.map { it.id })
+
+            uploads.dismissFailed(recording.id)
+            assertNull(uploads.job(recording.id))
+            assertFalse(File(world.root, recording.id).exists())
+        }
+    }
+
+    @Test
+    fun completionIsTriedAgainWhenCapIsUnavailable() = runTest {
+        world().use { world ->
+            val attempts = AtomicInteger()
+            world.apiReply = {
+                if (it.path.endsWith("/complete") && attempts.incrementAndGet() <= 2) Reply(503)
+                else null
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            uploads.finish(recording.id, durationSeconds = 2.0)
+            val done = uploads.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(
+                RecordingJob.Phase.COMPLETED,
+                (done as RecordingUploadEvent.Completed).job.phase,
+            )
+            assertEquals(3, attempts.get())
+            assertEquals(1, world.completed.size)
+            assertEquals(2, world.storage.requests.size)
+        }
+    }
+
+    @Test
+    fun aMissingSegmentFileFailsTheRecording() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            uploads.add(video(0), recording.id)
+            val failed = uploads.events.first { it is RecordingUploadEvent.Failed }
+            assertEquals(
+                "Part of the recording is missing, so it can't be finished.",
+                (failed as RecordingUploadEvent.Failed).message,
+            )
+            assertTrue(world.storage.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun discardingWhileTheCapIsBeingCreatedDeletesIt() = runTest {
+        world().use { world ->
+            val arrived = CompletableDeferred<Unit>()
+            val gate = CountDownLatch(1)
+            val deleted = CompletableDeferred<String>()
+            world.apiReply = { request ->
+                if (request.path == "/api/mobile/recordings") {
+                    arrived.complete(Unit)
+                    gate.await()
+                } else if (request.method == "DELETE") {
+                    deleted.complete(request.path)
+                }
+                null
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            arrived.await()
+            assertNull(uploads.discard(recording.id))
+            gate.countDown()
+            assertEquals("/api/mobile/caps/cap_rec", deleted.await())
+            assertNull(uploads.job(recording.id))
+            assertFalse(File(world.root, recording.id).exists())
+            assertEquals(2, world.api.requests.size)
+        }
+    }
+
+    @Test
+    fun aPumpHoldingTheJobFromBeforeTheCapWasCreatedDoesNotCreateAnother() = runTest {
+        world().use { world ->
+            val arrived = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            world.apiReply = { request ->
+                if (request.path == "/api/mobile/recordings") {
+                    arrived.complete(Unit)
+                    runBlocking { answer.await() }
+                }
+                null
+            }
+            val stalePump = "stale pump"
+            val staleJobRead = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val process = world.process(backgroundScope)
+            val uploads =
+                world.uploads(process) {
+                    if (Thread.currentThread().name == stalePump) {
+                        staleJobRead.complete(Unit)
+                        runBlocking { resume.await() }
+                    }
+                    testCredentials.userId
+                }
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            arrived.await()
+            val finishing =
+                thread(name = stalePump) { uploads.finish(recording.id, durationSeconds = 2.0) }
+            staleJobRead.await()
+            answer.complete(Unit)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            resume.complete(Unit)
+            finishing.join()
+            assertTrue(process.coroutineContext.job.children.none())
+
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+            assertEquals(1, world.api.requests.count { it.path == "/api/mobile/recordings" })
+            assertEquals(1, world.completed.size)
+        }
+    }
+
+    @Test
+    fun anIncompleteAnswerForLinksIsAskedAgainAfterAWait() = runTest {
+        world().use { world ->
+            val askedAt = CopyOnWriteArrayList<Long>()
+            val askedTwice = CompletableDeferred<Unit>()
+            world.apiReply = { request ->
+                if (request.path.endsWith("/segments/targets")) {
+                    askedAt += testScheduler.currentTime
+                    if (askedAt.size == 2) askedTwice.complete(Unit)
+                    if (askedAt.size == 1) Reply(200, """{"uploads":{}}""") else null
+                } else {
+                    null
+                }
+            }
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            askedTwice.await()
+            assertEquals(listOf(0L, 500), askedAt.toList())
+            write(uploads, recording.id, video(0))
+            uploads.awaitUploaded(recording.id, 32)
+            assertEquals(2, askedAt.size)
+        }
+    }
+
+    @Test
+    fun aRecordingCutShortByACrashIsFinishedOnRelaunch() = runTest {
+        world().use { world ->
+            val recording = recording(hasAudio = false)
+            val process = world.process(backgroundScope)
+            val uploads = world.uploads(process)
+            RecordingUploads.markActive(recording.id, true)
+            uploads.begin(recording)
+            for (index in 0..2) write(uploads, recording.id, video(index))
+            uploads.awaitUploaded(recording.id, 96)
+            delay(1200.milliseconds)
+            process.cancel()
+            RecordingUploads.markActive(recording.id, false)
+
+            val relaunched = world.uploads(backgroundScope)
+            assertEquals(3, relaunched.job(recording.id)?.segments?.size)
+            relaunched.resumeAll()
+            relaunched.events.first { it is RecordingUploadEvent.Completed }
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(4.0, completion.durationSeconds, 0.0)
+            assertEquals(2, completion.videoSegments.size)
+            assertTrue(completion.audioSegments.isEmpty())
+            assertEquals(3, world.storage.requests.size)
+            assertEquals(1, world.api.requests.count { it.path == "/api/mobile/recordings" })
+        }
+    }
+
+    @Test
+    fun discardingTheLastUnfinishedJobEndsTheWaitForUnfinishedJobs() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope, userId = null)
+            val recording = recording(hasAudio = true)
+            uploads.begin(recording)
+            val waiting = async { uploads.awaitNoUnfinishedJobs() }
+            testScheduler.advanceUntilIdle()
+            assertFalse(waiting.isCompleted)
+
+            uploads.discard(recording.id)
+            waiting.await()
+
+            assertEquals(emptyList<RecordingJob>(), uploads.jobs)
+            uploads.discard(recording.id)
+            uploads.awaitNoUnfinishedJobs()
+        }
+    }
+
+    @Test
+    fun aCrashedRecordingWithNothingSavedIsDiscardedWithItsCap() = runTest {
+        world().use { world ->
+            val recording = recording(hasAudio = false)
+            val process = world.process(backgroundScope)
+            val uploads = world.uploads(process)
+            uploads.begin(recording)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            write(uploads, recording.id, video(0))
+            process.cancel()
+
+            val relaunched = world.uploads(backgroundScope)
+            assertEquals("cap_rec", relaunched.job(recording.id)?.capId)
+            assertEquals(listOf(0), relaunched.job(recording.id)?.segments?.map { it.index })
+            relaunched.resumeAll()
+            assertNull(relaunched.job(recording.id))
+            assertFalse(File(world.root, recording.id).exists())
+            assertEquals(
+                listOf("/api/mobile/caps/cap_rec"),
+                world.api.requests.filter { it.method == "DELETE" }.map { it.path },
+            )
+            assertTrue(world.completed.isEmpty())
+        }
+    }
+
+    @Test
+    fun aSegmentFinishedJustBeforeACrashIsKept() = runTest {
+        world().use { world ->
+            val recording = recording(hasAudio = false)
+            val process = world.process(backgroundScope)
+            val uploads = world.uploads(process)
+            uploads.begin(recording)
+            uploads.events.first { it is RecordingUploadEvent.Created }
+            for (index in 0..1) write(uploads, recording.id, video(index))
+            process.cancel()
+
+            val relaunched = world.uploads(backgroundScope)
+            assertEquals(listOf(0, 1), relaunched.job(recording.id)?.segments?.map { it.index })
+            relaunched.resumeAll()
+            relaunched.events.first { it is RecordingUploadEvent.Completed }
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(2.0, completion.durationSeconds, 0.0)
+            assertEquals(listOf(1), completion.videoSegments.map { it.index })
+            assertTrue(world.api.requests.none { it.method == "DELETE" })
+        }
+    }
+
+    @Test
+    fun aRecordingStillBeingCapturedIsLeftAlone() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = true)
+            RecordingUploads.markActive(recording.id, true)
+            try {
+                uploads.begin(recording)
+                for (index in 0..1) {
+                    write(uploads, recording.id, video(index))
+                    write(uploads, recording.id, audio(index))
+                }
+                uploads.awaitUploaded(recording.id, 96)
+                uploads.resumeAll()
+                assertEquals(RecordingJob.Phase.RECORDING, uploads.job(recording.id)?.phase)
+            } finally {
+                RecordingUploads.markActive(recording.id, false)
+            }
+            uploads.resumeAll()
+            uploads.events.first { it is RecordingUploadEvent.Completed }
+            val completion: RecordingCompletion =
+                CapJson.json.decodeFromJsonElement(world.completed.single())
+            assertEquals(2.0, completion.durationSeconds, 0.0)
+            assertEquals(listOf(1), completion.videoSegments.map { it.index })
+            assertEquals(listOf(1), completion.audioSegments.map { it.index })
+        }
+    }
+
+    @Test
+    fun aRelaunchPicksUpWhereTheUploadStopped() = runTest {
+        world().use { world ->
+            val midUpload =
+                listOf(
+                    video(0).copy(state = RecordedSegment.State.UPLOADED),
+                    video(1).copy(state = RecordedSegment.State.UPLOADING),
+                    video(2),
+                )
+            val uploading =
+                recording(hasAudio = false)
+                    .copy(
+                        capId = "cap_a",
+                        phase = RecordingJob.Phase.UPLOADING,
+                        segments = midUpload,
+                        durationSeconds = 4.0,
+                    )
+            val completing =
+                recording(hasAudio = false)
+                    .copy(
+                        capId = "cap_b",
+                        phase = RecordingJob.Phase.COMPLETING,
+                        segments =
+                            (0..1).map { video(it).copy(state = RecordedSegment.State.UPLOADED) },
+                        durationSeconds = 2.0,
+                    )
+            world.save(uploading, midUpload[1], midUpload[2])
+            world.save(completing)
+
+            val uploads = world.uploads(backgroundScope)
+            assertEquals(RecordingJob.Phase.COMPLETING, uploads.job(completing.id)?.phase)
+            assertTrue(world.api.requests.isEmpty())
+            uploads.resumeAll()
+            uploads.events.first { uploads.jobs.isEmpty() }
+            assertEquals(
+                listOf("/segments/video/segment_001.m4s", "/segments/video/segment_002.m4s"),
+                world.storage.requests.map { it.path }.sorted(),
+            )
+            assertEquals(
+                listOf(
+                    "/api/mobile/recordings/cap_a/complete",
+                    "/api/mobile/recordings/cap_b/complete",
+                ),
+                world.api.requests.map { it.path }.filter { it.endsWith("/complete") }.sorted(),
+            )
+            assertTrue(world.api.requests.none { it.path == "/api/mobile/recordings" })
+            assertFalse(File(world.root, uploading.id).exists())
+            assertFalse(File(world.root, completing.id).exists())
+        }
+    }
+
+    @Test
+    fun aRecoveredRecordingWaitsForItsAccountToSignIn() = runTest {
+        world().use { world ->
+            val segments = (0..2).map(::video)
+            val crashed = recording(hasAudio = false).copy(capId = "cap_rec", segments = segments)
+            world.save(crashed, *segments.toTypedArray())
+            val signedOut = world.uploads(backgroundScope, userId = null)
+            signedOut.resumeAll()
+            val saved = world.savedJob(crashed.id)
+            assertEquals(RecordingJob.Phase.UPLOADING, saved?.phase)
+            assertEquals(4.0, saved?.durationSeconds)
+            assertTrue(world.api.requests.isEmpty())
+            assertTrue(world.storage.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun aFailedRecordingIsStillThereAfterARelaunch() = runTest {
+        world().use { world ->
+            val failed =
+                recording(hasAudio = false)
+                    .copy(
+                        capId = "cap_rec",
+                        phase = RecordingJob.Phase.FAILED,
+                        failure = "Nothing was recorded.",
+                    )
+            world.save(failed)
+            val uploads = world.uploads(backgroundScope)
+            uploads.resumeAll()
+            assertEquals(listOf(failed.id), uploads.jobs.map { it.id })
+            assertEquals(RecordingJob.Phase.FAILED, uploads.job(failed.id)?.phase)
+            assertEquals("Nothing was recorded.", uploads.job(failed.id)?.failure)
+            assertTrue(world.api.requests.isEmpty())
+
+            uploads.dismissFailed(failed.id)
+            assertNull(uploads.job(failed.id))
+            assertFalse(File(world.root, failed.id).exists())
+        }
+    }
+
+    @Test
+    fun aFolderWithoutAReadableRecordIsRemovedOnceItIsStale() = runTest {
+        world().use { world ->
+            fun folder(name: String, record: String?, secondsOld: Long): File {
+                val directory = File(world.root, name).apply { mkdirs() }
+                val files =
+                    mutableListOf(File(directory, "video_init.mp4").apply { writeText("x") })
+                if (record != null) files += File(directory, "job.json").apply { writeText(record) }
+                val modified = world.start.minusSeconds(secondsOld).toEpochMilli()
+                for (file in files + directory) assertTrue(file.setLastModified(modified))
+                return directory
+            }
+            val waiting = recording(hasAudio = false)
+            val record = CapJson.json.encodeToString(waiting)
+            val stale = folder("stale", record = null, secondsOld = 31)
+            val fresh = folder("fresh", record = null, secondsOld = 29)
+            val unreadable = folder("unreadable", record = "{", secondsOld = 31)
+            val misplaced = folder("misplaced", record, secondsOld = 31)
+            val kept = folder(waiting.id, record, secondsOld = 3600)
+
+            val uploads = world.uploads(backgroundScope)
+            assertFalse(stale.exists())
+            assertTrue(fresh.exists())
+            assertFalse(unreadable.exists())
+            assertFalse(misplaced.exists())
+            assertTrue(kept.exists())
+            assertEquals(listOf(waiting.id), uploads.jobs.map { it.id })
+        }
+    }
+
+    @Test
+    fun uploadsALongRecordingOnRealThreads() = runTest {
+        world().use { world ->
+            val inside = AtomicInteger()
+            val most = AtomicInteger()
+            world.storageReply = {
+                most.accumulateAndGet(inside.incrementAndGet(), ::maxOf)
+                inside.decrementAndGet()
+                Reply(200)
+            }
+            val threads = CoroutineScope(Dispatchers.IO + Job())
+            try {
+                val uploads = world.uploads(threads)
+                val recording = recording(hasAudio = true)
+                uploads.begin(recording)
+                for (index in 0..40) {
+                    write(uploads, recording.id, video(index))
+                    write(uploads, recording.id, audio(index))
+                }
+                uploads.finish(recording.id, durationSeconds = 80.0)
+                uploads.events.first { it is RecordingUploadEvent.Completed }
+                val completion: RecordingCompletion =
+                    CapJson.json.decodeFromJsonElement(world.completed.single())
+                assertEquals((1..40).toList(), completion.videoSegments.map { it.index })
+                assertEquals((1..40).toList(), completion.audioSegments.map { it.index })
+                assertEquals(41 * 48L, completion.totalBytes)
+                assertEquals(82, world.storage.requests.size)
+                assertTrue(most.get() <= 3)
+                assertFalse(File(world.root, recording.id).exists())
+            } finally {
+                threads.cancel()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private class World(private val test: TestScope, val root: File) : AutoCloseable {
+    val start: Instant = Instant.parse("2026-12-01T10:00:00Z")
+
+    val refuseOnce: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val storageLog = CopyOnWriteArrayList<String>()
+    val completed = CopyOnWriteArrayList<JsonObject>()
+    val targetCalls = CopyOnWriteArrayList<List<String>>()
+
+    @Volatile var storageReply: (StoredRequest) -> Reply? = { Reply(200) }
+
+    @Volatile var apiReply: (RecordedRequest) -> Reply? = { null }
+
+    val storage = StorageServer { request ->
+        val refused = refuseOnce.remove(request.path)
+        storageLog += "${request.method} ${request.path}" + if (refused) " 403" else ""
+        if (refused) Reply(403) else storageReply(request)
+    }
+
+    val api = LoopbackServer { request -> apiReply(request) ?: answer(request) }
+
+    private fun answer(request: RecordedRequest): Reply =
+        when {
+            request.path == "/api/mobile/recordings" ->
+                Reply(200, """{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
+            request.path.endsWith("/segments/targets") -> {
+                val subpaths =
+                    request.json.getValue("subpaths").jsonArray.map { it.jsonPrimitive.content }
+                targetCalls += subpaths
+                val uploads = buildJsonObject {
+                    putJsonObject("uploads") {
+                        for (subpath in subpaths) {
+                            putJsonObject(subpath) {
+                                put("type", "put")
+                                put("url", "${storage.origin}/$subpath")
+                                putJsonObject("headers") { put("Content-Type", "video/mp4") }
+                            }
+                        }
+                    }
+                }
+                Reply(200, uploads.toString())
+            }
+            request.path.endsWith("/complete") -> {
+                completed += request.json
+                Reply(200, """{"success":true}""")
+            }
+            request.method == "DELETE" -> Reply(200, """{"success":true}""")
+            else -> Reply(404)
+        }
+
+    fun uploads(
+        scope: CoroutineScope,
+        userId: String? = testCredentials.userId,
+        currentUserId: () -> String? = { userId },
+    ) =
+        RecordingUploads(root, api.api(), UploadEngine(api.environment), currentUserId, scope) {
+            start.plusMillis(test.testScheduler.currentTime)
+        }
+
+    fun process(parent: CoroutineScope): CoroutineScope =
+        CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
+
+    fun save(job: RecordingJob, vararg files: RecordedSegment) {
+        val directory = File(root, job.id).apply { mkdirs() }
+        File(directory, "job.json").writeText(CapJson.json.encodeToString(job))
+        for (segment in files) {
+            File(directory, segment.fileName).writeBytes(ByteArray(segment.bytes.toInt()) { 7 })
+        }
+    }
+
+    fun savedJob(id: String): RecordingJob? =
+        File(root, "$id/job.json")
+            .takeIf { it.isFile }
+            ?.let {
+                CapJson.json.decodeFromString(it.readText())
+            }
+
+    override fun close() {
+        api.close()
+        storage.close()
+    }
+}
+
+internal fun recordingFailure(block: () -> Unit): RecordingError {
+    try {
+        block()
+    } catch (exception: RecordingException) {
+        return exception.error
+    }
+    throw AssertionError("Expected a RecordingException")
+}
