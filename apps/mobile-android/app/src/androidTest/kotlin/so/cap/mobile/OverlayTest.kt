@@ -26,6 +26,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -338,7 +339,12 @@ class OverlayTest {
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         scenario.close()
 
-        startInstant()
+        openRecorderScreen()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasTestTag("afterRecordAnother")).performClick()
+        beginInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         await { frame(BUBBLE_WINDOW) == snapped }
@@ -793,6 +799,10 @@ class OverlayTest {
 
     private fun startInstant() {
         openRecorderScreen()
+        beginInstant()
+    }
+
+    private fun beginInstant() {
         compose.onNode(hasText("Screen")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
