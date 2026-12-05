@@ -1,7 +1,10 @@
 import { stat } from "node:fs/promises";
 import type { VideoMetadata } from "../lib/job-manager";
 import { spawn } from "../lib/media-spawn";
-import type { FfmpegHlsCapabilities } from "../lib/media-video";
+import {
+	type FfmpegHlsCapabilities,
+	pickMobileSafeH264Level,
+} from "../lib/media-video";
 import {
 	registerSubprocess,
 	terminateProcess,
@@ -66,6 +69,7 @@ interface ProbeStream {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	level?: number;
 }
 
 interface ProbeOutput {
@@ -77,6 +81,22 @@ export interface SourceCodecs {
 	video: string | null;
 	audio: string | null;
 	duration: number | null;
+	// The H.264 level to write into the copied stream when the source claims a
+	// level phones refuse to play. The frames are unchanged.
+	h264Level: string | null;
+}
+
+export function mobileSafeH264LevelFor(
+	stream: Pick<ProbeStream, "codec_name" | "level" | "width" | "height">,
+): string | null {
+	if (stream.codec_name !== "h264" || !stream.level || stream.level <= 0)
+		return null;
+	if (!stream.width || !stream.height) return null;
+	const target = pickMobileSafeH264Level(
+		{ width: stream.width, height: stream.height } as VideoMetadata,
+		{ maxWidth: stream.width, maxHeight: stream.height },
+	);
+	return stream.level > target.value ? target.ffmpegValue : null;
 }
 
 export async function probeCodecs(
@@ -92,7 +112,7 @@ export async function probeCodecs(
 				"error",
 				...inputArgs,
 				"-show_entries",
-				"stream=codec_type,codec_name:format=duration",
+				"stream=codec_type,codec_name,level,width,height:format=duration",
 				"-of",
 				"json",
 				input,
@@ -103,14 +123,14 @@ export async function probeCodecs(
 	) as ProbeOutput;
 	const streams = output.streams ?? [];
 	const duration = Number(output.format?.duration);
+	const video = streams.find((stream) => stream.codec_type === "video");
 	return {
-		video:
-			streams.find((stream) => stream.codec_type === "video")?.codec_name ??
-			null,
+		video: video?.codec_name ?? null,
 		audio:
 			streams.find((stream) => stream.codec_type === "audio")?.codec_name ??
 			null,
 		duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+		h264Level: video ? mobileSafeH264LevelFor(video) : null,
 	};
 }
 
@@ -227,6 +247,7 @@ export function buildRemuxArgs(
 	container: ImportContainer,
 	hasAudio: boolean,
 	audio: AudioHandling = "copy",
+	h264Level: string | null = null,
 ): string[] {
 	return [
 		"ffmpeg",
@@ -245,6 +266,9 @@ export function buildRemuxArgs(
 		...(hasAudio && audio === "encode"
 			? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
 			: ["-c", "copy"]),
+		...(container === "mp4" && h264Level
+			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
+			: []),
 		...(container === "mp4"
 			? ["-movflags", "+faststart", "-f", "mp4"]
 			: ["-f", "webm"]),
