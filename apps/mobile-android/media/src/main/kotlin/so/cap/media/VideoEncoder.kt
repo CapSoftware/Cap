@@ -104,6 +104,9 @@ internal class VideoEncoder(
 
     fun release() {
         released = true
+        try {
+            codec.stop()
+        } catch (_: IllegalStateException) {}
         codec.release()
         inputSurface.release()
     }
