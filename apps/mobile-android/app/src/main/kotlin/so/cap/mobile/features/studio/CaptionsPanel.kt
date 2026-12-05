@@ -395,7 +395,7 @@ private fun SpeechModelRows(
             )
         else ->
             SpeechModelRow(
-                title = stringResource(R.string.captions_model_download),
+                title = stringResource(R.string.settings_captions_model),
                 subtitle = stringResource(R.string.captions_model_needed, size),
                 action = stringResource(R.string.captions_model_download),
                 onClick = onDownload,
@@ -413,23 +413,27 @@ private fun SpeechModelRow(
     warning: Boolean,
 ) {
     val hairline = CapTheme.colors.editorHairline
-    Row(
+    Column(
         Modifier.fillMaxWidth()
-            .heightIn(min = 68.dp)
             .drawBehind { drawLine(hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(top = 12.dp, bottom = if (action == null) 12.dp else 0.dp)
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = if (warning) CapTheme.colors.warning else CapTheme.colors.editorText,
-                style = CapType.rowTitle,
-            )
-            Text(subtitle, color = CapTheme.colors.textSecondary, style = CapType.metadata)
+        Text(
+            title,
+            color = if (warning) CapTheme.colors.warning else CapTheme.colors.editorText,
+            style = CapType.rowTitle,
+        )
+        Text(
+            subtitle,
+            color = CapTheme.colors.textSecondary,
+            style = CapType.metadata,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        if (action != null) {
+            Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                PanelTextButton(action, onClick, tag = "studio-speech-model-action")
+            }
         }
-        if (action != null) PanelTextButton(action, onClick, tag = "studio-speech-model-action")
     }
 }
 
