@@ -218,7 +218,6 @@ private fun StudioSession(
     }
     StudioEditorScreen(
         model = model,
-        filmstrip = preview.filmstrip,
         onClose = onClose,
         onSuggestZooms = suggest,
         onExport = exports::open,

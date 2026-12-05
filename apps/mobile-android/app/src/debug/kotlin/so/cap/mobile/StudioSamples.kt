@@ -106,7 +106,6 @@ fun StudioEditorSample(
     val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
     StudioEditorScreen(
         model = model,
-        filmstrip = null,
         onClose = {},
         onSuggestZooms = {},
         onExport = exports::open,
