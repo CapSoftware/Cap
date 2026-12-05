@@ -112,6 +112,7 @@ if wait_log "overlays opened" 30; then
     # Esc with the card and pin up: the topmost thing goes first.
     press_key Escape
     still s2-after-escape 1
+    result s2_windows_after_escape "$(cap_window_dump)"
   fi
 fi
 result s2_area_captured "$(count "screenshot captured")"
@@ -242,6 +243,81 @@ if scenario 4 && [[ $input == yes ]]; then
   press_key Escape
   still s4-quick-after-escape 1
   stop
+fi
+
+# 8. The pin's hover bar: a popup of the pin, nothing of its own in the
+# taskbar or in captures, and every control on it working.
+if scenario 8 && [[ $input == yes ]]; then
+  python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
+  bar_at() { # bar_at <still> <control>: where to click it, or "none"
+    python3 "$here/pin-bar.py" "$1" "$px" "$py" 300 200 "$2"
+  }
+  for run in controls edit; do
+    pointer_before_launch
+    launch "s8-$run" CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000
+    px=""
+    if wait_log "screenshot pinned" 30; then
+      sleep 1.5
+      minimize_cap_main
+      sleep 1
+      reference "$sweep/s8-$run-pin.png"
+      read -r px py < <(python3 "$here/find-pin.py" "$sweep/s8-$run-pin.png" "$HOME/pin.png" | sed -n 's/^at=\([0-9]*\),\([0-9]*\).*/\1 \2/p')
+    fi
+    if [[ -z $px ]]; then
+      result "s8_$run" no-pin
+      stop
+      continue
+    fi
+    pointer "move-to $((px + 150)) $((py + 100))"
+    wait_log "pin bar shown as a popup" 5
+    still "s8-$run-bar" 1
+    result "s8_${run}_bar" "$(bar_at "$sweep/s8-$run-bar.png" bar)"
+    result "s8_${run}_windows" "$(cap_window_dump)"
+    if [[ $run == controls ]]; then
+      # Opacity: the slider near its low end fades the pin.
+      read -r ox oy < <(bar_at "$sweep/s8-$run-bar.png" opacity)
+      if [[ $ox =~ ^[0-9]+$ ]]; then
+        pointer "click-at $ox $oy"
+        still s8-after-opacity 1
+        result s8_opacity "$(python3 -c 'import sys
+from PIL import Image, ImageChops, ImageStat
+x, y = int(sys.argv[3]), int(sys.argv[4])
+box = (x + 40, y + 40, x + 260, y + 160)
+a, b = (Image.open(p).convert("L").crop(box) for p in sys.argv[1:3])
+print("pin changed by %.1f" % ImageStat.Stat(ImageChops.difference(a, b)).mean[0])' "$sweep/s8-controls-bar.png" "$sweep/s8-after-opacity.png" "$px" "$py")"
+      else
+        result s8_opacity "no slider: $ox $oy"
+      fi
+      # Copy, through the clipboard the harness can read.
+      clip_placeholder
+      read -r cx1 cy1 < <(bar_at "$sweep/s8-$run-bar.png" copy)
+      if [[ $cx1 =~ ^[0-9]+$ ]]; then
+        pointer "click-at $cx1 $cy1"
+        sleep 1.5
+        result s8_copy "$(clip_types | tr '\n' ' ')"
+      else
+        result s8_copy "no button: $cx1 $cy1"
+      fi
+      # Close: the pin and its bar both go.
+      pointer "move-to $((px + 150)) $((py + 100))"
+      sleep 1
+      read -r kx ky < <(bar_at "$sweep/s8-$run-bar.png" close)
+      pointer "click-at $kx $ky"
+      sleep 1.5
+      still s8-after-close 0.5
+      result s8_closed "$(python3 "$here/find-pin.py" "$sweep/s8-after-close.png" "$HOME/pin.png" | cut -d' ' -f1); windows $(cap_window_dump)"
+    else
+      read -r ex ey < <(bar_at "$sweep/s8-$run-bar.png" edit)
+      if [[ $ex =~ ^[0-9]+$ ]]; then
+        pointer "click-at $ex $ey"
+        result s8_edit "$(wait_log "screenshot editor window opened\|image editor" 15 && echo opened || echo no)"
+        still s8-after-edit 1.5
+      else
+        result s8_edit "no button: $ex $ey"
+      fi
+    fi
+    stop
+  done
 fi
 
 # 5. Interruptions: a second picker while one is open.
