@@ -543,7 +543,6 @@ pub fn unplugged_displays(open: &[DisplayId], connected: &[DisplayId]) -> Vec<Di
         .collect()
 }
 
-/// A display left while the picker was open: its stills go with its overlay.
 pub fn display_unplugged(display: &DisplayId, cx: &mut App) {
     if !cx.has_global::<CaptureState>() {
         return;
@@ -556,13 +555,10 @@ pub fn display_unplugged(display: &DisplayId, cx: &mut App) {
     current.window_stacks.remove(&key);
 }
 
-/// The display the running countdown will capture, when it reads one.
 pub fn countdown_screen(cx: &App) -> Option<DisplayId> {
     countdown(cx)?.screen
 }
 
-/// The countdown's display was unplugged: nothing can be taken, so the
-/// picker closes and says why.
 pub fn cancel_countdown_for_unplugged_display(cx: &mut App) {
     tracing::info!("self-timer cancelled: its display was unplugged");
     crate::app_windows::dismiss_target_overlays(cx);
@@ -570,7 +566,11 @@ pub fn cancel_countdown_for_unplugged_display(cx: &mut App) {
 }
 
 fn display_connected(display: &DisplayId) -> bool {
-    scap_targets::Display::from_id(display).is_some()
+    let connected: Vec<DisplayId> = scap_targets::Display::list()
+        .iter()
+        .map(|display| display.id())
+        .collect();
+    unplugged_displays(std::slice::from_ref(display), &connected).is_empty()
 }
 
 /// The picker closed (cancelled, or handed its capture off): what it froze,

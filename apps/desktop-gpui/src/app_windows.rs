@@ -2519,15 +2519,50 @@ fn hide_main_for_picker(cx: &mut App) -> bool {
     visible && !already_hidden
 }
 
+/// Captures with no picker before them that are still being taken while the
+/// main window is away for them: it comes back after the last one.
+#[derive(Default)]
+struct PickerlessCaptures(u32);
+impl Global for PickerlessCaptures {}
+
 /// A capture with no picker before it (Display from a shortcut or the menu,
 /// Previous Area): the main window leaves the screen as a picker would have
 /// taken it away, and [`screenshot_finished`] puts it back. True when it was
 /// on screen, so the capture settles for it as it does for the overlays.
 fn hide_main_for_pickerless_capture(cx: &mut App) -> bool {
-    if cx.global::<AppWindows>().main_hidden_for_picker || !main_on_screen(cx) {
+    let main_away = cx.global::<AppWindows>().main_hidden_for_picker;
+    if cx
+        .try_global::<PickerlessCaptures>()
+        .is_some_and(|pending| pending.0 > 0)
+    {
+        if main_away {
+            cx.global_mut::<PickerlessCaptures>().0 += 1;
+            return true;
+        }
+        cx.global_mut::<PickerlessCaptures>().0 = 0;
+    }
+    if main_away || !main_on_screen(cx) {
         return false;
     }
-    hide_main_for_picker(cx)
+    let hidden = hide_main_for_picker(cx);
+    if hidden {
+        cx.default_global::<PickerlessCaptures>().0 = 1;
+    }
+    hidden
+}
+
+/// One capture is done: true while another that keeps the main window away
+/// is still being taken.
+fn pickerless_capture_finished(cx: &mut App) -> bool {
+    let Some(pending) = cx
+        .try_global::<PickerlessCaptures>()
+        .map(|pending| pending.0)
+    else {
+        return false;
+    };
+    let left = pending.saturating_sub(1);
+    cx.global_mut::<PickerlessCaptures>().0 = left;
+    left > 0
 }
 
 /// Whether the main window is showing, asked of the window system on every
@@ -8743,11 +8778,15 @@ pub fn screenshot_finished(
     captures_taken_over(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
+    let main_still_away = pickerless_capture_finished(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         return;
     }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
+        if main_still_away {
+            return;
+        }
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
         if hidden && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
             show_main_window(cx);
@@ -8819,6 +8858,9 @@ pub fn screenshot_finished(
     // Copy or save only: put the main window back only if it was actually on
     // screen before the picker hid it, so a shortcut pressed from another app
     // leaves that app in front.
+    if main_still_away {
+        return;
+    }
     let windows = cx.global_mut::<AppWindows>();
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
