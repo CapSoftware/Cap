@@ -153,7 +153,15 @@ type Step = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send 
 #[must_use]
 pub struct ClientBuilder {
     steps: Vec<Step>,
+    timeout: Option<Duration>,
+    connect_timeout: Option<Duration>,
 }
+
+/// The longest the default stack waits to set up a connection when the
+/// caller set no shorter limit. A network path that silently drops the
+/// larger post-quantum ClientHello then ends in a connect timeout, which is
+/// retried on the system stack, instead of using up the whole request.
+const DEFAULT_STACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl ClientBuilder {
     pub fn new() -> Self {
@@ -168,12 +176,25 @@ impl ClientBuilder {
         self
     }
 
-    pub fn timeout(self, timeout: Duration) -> Self {
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
         self.step(move |builder| builder.timeout(timeout))
     }
 
-    pub fn connect_timeout(self, timeout: Duration) -> Self {
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
         self.step(move |builder| builder.connect_timeout(timeout))
+    }
+
+    /// The caller's connect timeout, or else half the request timeout, at
+    /// most [`DEFAULT_STACK_CONNECT_TIMEOUT`].
+    fn default_stack_connect_timeout(&self) -> Duration {
+        self.connect_timeout.unwrap_or_else(|| {
+            self.timeout
+                .map_or(DEFAULT_STACK_CONNECT_TIMEOUT, |timeout| {
+                    (timeout / 2).min(DEFAULT_STACK_CONNECT_TIMEOUT)
+                })
+        })
     }
 
     pub fn read_timeout(self, timeout: Duration) -> Self {
@@ -232,6 +253,7 @@ impl ClientBuilder {
                     &self.steps,
                     reqwest::Client::builder().use_preconfigured_tls(config),
                 )
+                .connect_timeout(self.default_stack_connect_timeout())
                 .build()?,
                 true,
             ),
