@@ -144,7 +144,8 @@ fn capture_without_overlays(
     window_shot: Option<WindowShotPlan>,
     cx: &mut App,
 ) {
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let settle = app_windows::prepare_for_screenshot_capture(cx)
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below.
     crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);

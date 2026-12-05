@@ -6411,7 +6411,9 @@ impl OverlayWindow {
         if let Some(crop) = self.crop {
             // A click with no drag is not a selection: it fits the area to
             // the window under it instead.
-            if clicked || crop.width < 2. || crop.height < 2. {
+            let collapsed = self.all_in_one_shown(cx)
+                && crate::all_in_one::usable_selection(crop).is_none();
+            if clicked || collapsed || crop.width < 2. || crop.height < 2. {
                 self.crop = None;
                 self.area_snapped = None;
                 if clicked {

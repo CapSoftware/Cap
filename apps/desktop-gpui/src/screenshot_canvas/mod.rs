@@ -38,6 +38,31 @@ pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
 }
 
 /// The image the canvas edit starts from: a flattened base, else the capture.
+/// The editor's keyboard hints, with the Mac's key glyphs on macOS and key
+/// names (Ctrl, Shift) elsewhere.
+pub(crate) struct EditorHints {
+    /// Crop mode: the key that turns snapping off while held.
+    pub(crate) snap: &'static str,
+    pub(crate) done: &'static str,
+    pub(crate) export: &'static str,
+}
+
+pub(crate) fn editor_hints(mac: bool) -> EditorHints {
+    if mac {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint_mac(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip_mac(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip_mac(),
+        }
+    } else {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip(),
+        }
+    }
+}
+
 pub fn source_image_path(bundle: &Path) -> Option<std::path::PathBuf> {
     CanvasEdit::load(bundle)
         .base
@@ -232,6 +257,9 @@ pub struct CanvasUi {
     pub(crate) close_after_reload: bool,
     /// What the bottom bar's ⋯ menu offered when it opened.
     pub(crate) more_actions: Vec<bottom_bar::MoreAction>,
+    /// The bottom-bar tooltip showing above the bar, and its hover delay.
+    pub(crate) bar_tip: Option<(bottom_bar::BarTip, gpui::AnyView)>,
+    pub(crate) bar_tip_task: Option<gpui::Task<()>>,
     /// Where a file being dragged over the window is, for the drop zones.
     pub(crate) file_drag: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) reveal_scheduled: bool,
@@ -275,6 +303,8 @@ impl CanvasUi {
             flatten_after_restart: false,
             close_after_reload: false,
             more_actions: Vec::new(),
+            bar_tip: None,
+            bar_tip_task: None,
             file_drag: None,
             reveal_scheduled: false,
         }
