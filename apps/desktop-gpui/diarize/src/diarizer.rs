@@ -27,6 +27,12 @@ const LEAK_LAG_FRAMES: (i64, i64) = (-5, 20);
 /// microphone stretch this much louder (dB, relative to the microphone's
 /// usual level) than the call is (relative to the call's) is the original.
 const LEAK_LOUDER_DB: f32 = 3.0;
+/// The microphone keeping pace with the call or ahead of it, this much
+/// louder (dB) than the call at the same moments, is the original: the
+/// person's own voice played back into the computer's sound (a monitored
+/// microphone), never the speakers' copy of the call, which is quieter
+/// than the call itself.
+const LEAK_ORIGIN_DB: f32 = 5.0;
 const LEAK_MIN_FRAMES: u64 = 10;
 /// Share of a microphone stretch the call must be speaking through for the
 /// stretch to be compared with it.
@@ -325,6 +331,9 @@ pub struct MeetingDiarizer {
     /// Where a whole window of the microphone followed the call (ms), the
     /// first in each stretch: the speakers are playing the call there.
     heard_live: Vec<u64>,
+    /// Call segments labelled before the microphone showed them to be its
+    /// own sound played back, for `take_mic_copies`.
+    mic_copies: Vec<u64>,
 }
 
 /// Nemotron hearing a finished meeting after Stop (`Schedule::AfterStop`): the
@@ -371,6 +380,7 @@ impl MeetingDiarizer {
             late: None,
             echo_stretches: Vec::new(),
             heard_live: Vec::new(),
+            mic_copies: Vec::new(),
         }
     }
 
@@ -399,6 +409,13 @@ impl MeetingDiarizer {
     /// a headset is two different rooms.
     pub fn set_echo_stretches(&mut self, stretches: &[(u64, bool)]) {
         self.echo_stretches = stretches.to_vec();
+    }
+
+    /// The call segments (keys) labelled as someone before the microphone
+    /// showed them to be its own sound played back: every stretch of them is
+    /// now the person's echo, so their lines repeat the microphone's.
+    pub fn take_mic_copies(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.mic_copies)
     }
 
     /// The stretch between device changes that holds `ms`, as `[from, until)`
@@ -803,6 +820,9 @@ impl MeetingDiarizer {
             self.embeddings_kept += 1;
             run_start = i + 1;
         }
+        if track == Track::Mic {
+            self.mark_mic_copies(segment.start_ms, end_ms);
+        }
         self.review_leaks();
         if track == Track::Mic {
             self.follow_loudest_user();
@@ -881,6 +901,15 @@ impl MeetingDiarizer {
     }
 
     fn decide(&self, track: Track, embedding: &[f32], start_ms: u64, end_ms: u64) -> Decision {
+        // The call carrying the microphone's own sound played back is the
+        // person, echoed: the microphone holds the original.
+        if track == Track::System
+            && self.call_copies_mic(start_ms, end_ms)
+            && let Some(id) = self.speaker_over(Track::Mic, start_ms, end_ms)
+            && self.sounds_like(id, embedding)
+        {
+            return Decision::Echo(id);
+        }
         // The microphone can only echo the call where it hears it.
         let mic_hears_call = || track == Track::Mic && self.mic_hears_call_at(start_ms);
         if mic_hears_call()
@@ -1383,6 +1412,7 @@ impl MeetingDiarizer {
             return None;
         }
         let floor = call.iter().flatten().copied().fold(f32::MAX, f32::min);
+        let spoken = call.clone();
         let call: Vec<f32> = call.into_iter().map(|v| v.unwrap_or(floor)).collect();
         let at_lag = |lag: i64| {
             let begin = at as i64 - lag;
@@ -1391,7 +1421,22 @@ impl MeetingDiarizer {
             }
             correlation(&mic, &call[begin as usize..begin as usize + mic.len()])
         };
-        let follows = (early..=late).filter_map(at_lag).max_by(f32::total_cmp)?;
+        let (lag, follows) = (early..=late)
+            .filter_map(|lag| at_lag(lag).map(|c| (lag, c)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        // The call keeping pace or trailing, clearly quieter side by side,
+        // is the microphone's copy: the microphone holds the original.
+        if lag <= 0 {
+            let begin = (at as i64 - lag) as usize;
+            let gaps: Vec<f32> = mic
+                .iter()
+                .zip(&spoken[begin..begin + mic.len()])
+                .filter_map(|(m, c)| c.map(|c| m - c))
+                .collect();
+            if !gaps.is_empty() && mean(&gaps) >= LEAK_ORIGIN_DB {
+                return None;
+            }
+        }
         // The call following the microphone instead (the user's voice sent
         // back by the far end) beats the other way round: not a leak.
         let leads = (early - late..early)
@@ -1424,6 +1469,120 @@ impl MeetingDiarizer {
         self.follows_call(a * LEVEL_MS, b * LEVEL_MS, false)
     }
 
+    /// Whether the call over a stretch is the microphone's own sound played
+    /// back into the computer (a monitored microphone): over the longest run
+    /// of the microphone's speech in it, the call follows the microphone's
+    /// loudness at the same moment or after it, clearly quieter side by side.
+    /// The speakers' copy of the call is the other way round: quieter than
+    /// the call.
+    fn call_copies_mic(&self, start_ms: u64, end_ms: u64) -> bool {
+        let from = start_ms.div_ceil(LEVEL_MS);
+        let levels = self.levels(Track::Mic, from, end_ms / LEVEL_MS);
+        let (mut best, mut run_start) = ((0, 0), None);
+        for (i, level) in levels.iter().chain([&None]).enumerate() {
+            match (level, run_start) {
+                (Some(_), None) => run_start = Some(i),
+                (None, Some(a)) => {
+                    if i - a > best.1 - best.0 {
+                        best = (a, i);
+                    }
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if ((best.1 - best.0) as u64) < LEAK_MIN_FRAMES {
+            return false;
+        }
+        let mic: Vec<f32> = levels[best.0..best.1].iter().flatten().copied().collect();
+        let a = from + best.0 as u64;
+        let (early, late) = LEAK_LAG_FRAMES;
+        let trail = (late - early) as usize;
+        let spoken = self.levels(Track::System, a, a + (mic.len() + trail) as u64);
+        let covered = spoken[..mic.len()].iter().flatten().count();
+        if (covered as f64) < mic.len() as f64 * LEAK_MIN_COVER {
+            return false;
+        }
+        let floor = spoken.iter().flatten().copied().fold(f32::MAX, f32::min);
+        let call: Vec<f32> = spoken.iter().map(|v| v.unwrap_or(floor)).collect();
+        let Some((lag, follows)) = (0..=trail)
+            .filter_map(|lag| correlation(&mic, &call[lag..lag + mic.len()]).map(|c| (lag, c)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            return false;
+        };
+        let gaps: Vec<f32> = mic
+            .iter()
+            .zip(&spoken[lag..lag + mic.len()])
+            .filter_map(|(m, c)| c.map(|c| m - c))
+            .collect();
+        follows >= self.config.leak
+            && !gaps.is_empty()
+            && gaps.iter().sum::<f32>() / gaps.len() as f32 >= LEAK_ORIGIN_DB
+    }
+
+    /// Whether a stretch sounds like microphone voice `id`: a copy of the
+    /// person is them, while the call a loud speaker plays into the
+    /// microphone is someone else.
+    fn sounds_like(&self, id: SpeakerId, embedding: &[f32]) -> bool {
+        self.clusters
+            .iter()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.centroid.similarity(embedding) >= self.config.mic_new_speaker)
+    }
+
+    /// Stretches of the call labelled before this microphone segment came in
+    /// that turn out to be its own sound played back become the person's
+    /// echo. A call segment left with nothing else is kept for
+    /// `take_mic_copies`.
+    fn mark_mic_copies(&mut self, start_ms: u64, end_ms: u64) {
+        let (early, late) = LEAK_LAG_FRAMES;
+        let trail = (late - early) as u64 * LEVEL_MS;
+        let mut keys: Vec<u64> = Vec::new();
+        for i in (0..self.pieces.len()).rev() {
+            let p = &self.pieces[i];
+            if p.end_ms + 60_000 < start_ms {
+                break;
+            }
+            if p.track != Track::System
+                || p.echo
+                || p.end_ms <= start_ms
+                || p.start_ms >= end_ms + trail
+                || !self.call_copies_mic(p.start_ms, p.end_ms)
+            {
+                continue;
+            }
+            let Some(id) = self.speaker_over(Track::Mic, p.start_ms, p.end_ms) else {
+                continue;
+            };
+            if !p.embedding.as_deref().is_some_and(|e| self.sounds_like(id, e)) {
+                continue;
+            }
+            let (ms, power, cluster, key) = (p.ms(), p.power, p.cluster, p.key);
+            if let Some(c) = cluster.and_then(|c| self.clusters.iter_mut().find(|x| x.id == c)) {
+                c.speech_ms = c.speech_ms.saturating_sub(ms);
+                c.power_ms = (c.power_ms - f64::from(power) * ms as f64).max(0.0);
+            }
+            let p = &mut self.pieces[i];
+            p.cluster = Some(id);
+            p.speaker = Some(id);
+            p.echo = true;
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            let whole = self
+                .pieces
+                .iter()
+                .filter(|p| p.track == Track::System && p.key == key)
+                .all(|p| p.echo);
+            if whole && !self.mic_copies.contains(&key) {
+                self.mic_copies.push(key);
+            }
+        }
+    }
+
     /// Whether the call says (almost) nothing through a stretch, counting the
     /// speakers' delay either side: its levels there are known.
     fn call_silent(&self, start_ms: u64, end_ms: u64) -> bool {
@@ -1437,9 +1596,14 @@ impl MeetingDiarizer {
 
     /// The call's voice speaking most during a stretch.
     fn call_speaker(&self, start_ms: u64, end_ms: u64) -> Option<SpeakerId> {
+        self.speaker_over(Track::System, start_ms, end_ms)
+    }
+
+    /// The track's voice speaking most during a stretch.
+    fn speaker_over(&self, track: Track, start_ms: u64, end_ms: u64) -> Option<SpeakerId> {
         let mut totals: Vec<(SpeakerId, u64)> = Vec::new();
         for piece in self.pieces.iter().rev() {
-            if piece.track != Track::System || piece.echo {
+            if piece.track != track || piece.echo {
                 continue;
             }
             if piece.end_ms + 60_000 < start_ms {
@@ -1449,7 +1613,12 @@ impl MeetingDiarizer {
                 .end_ms
                 .min(end_ms)
                 .saturating_sub(piece.start_ms.max(start_ms));
-            if let (Some(id), true) = (piece.speaker, overlap > 0) {
+            // A microphone voice still being learnt is the person too.
+            let who = match track {
+                Track::Mic => piece.speaker.or(piece.cluster),
+                Track::System => piece.speaker,
+            };
+            if let (Some(id), true) = (who, overlap > 0) {
                 match totals.iter_mut().find(|t| t.0 == id) {
                     Some(t) => t.1 += overlap,
                     None => totals.push((id, overlap)),
