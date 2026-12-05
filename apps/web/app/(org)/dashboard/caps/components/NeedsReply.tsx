@@ -44,7 +44,6 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 		});
 	};
 
-
 	if (open.length === 0) return null;
 
 	return (
