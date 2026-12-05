@@ -84,6 +84,12 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
         } catch (_: IOException) {}
     }
 
+    private fun PendingUpload.liveState(
+        phase: LivePhase,
+        fraction: Double = 0.0,
+        message: String? = null,
+    ) = LiveState(phase, fraction, message, capId, shareUrl, linkCopied)
+
     private suspend fun upload(capId: String, record: PendingUpload): Result {
         val id = CapId.parse(capId)
         if (services.vault.credentials?.userId != record.userId || id == null) {
@@ -91,13 +97,13 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             return failure(record, SIGNED_OUT)
         }
         if (record.state == PendingUpload.State.UPLOADING) {
-            live?.update(LiveState(LivePhase.Uploading, capId = capId), force = true)
+            live?.update(record.liveState(LivePhase.Uploading), force = true)
             transfer(id, record)?.let {
                 return it
             }
         }
         setProgress(workDataOf(FRACTION to 1.0, FINISHING to true))
-        live?.update(LiveState(LivePhase.Finishing, 1.0, capId = capId), force = true)
+        live?.update(record.liveState(LivePhase.Finishing, 1.0), force = true)
         try {
             services.api.completeUpload(id, record.rawFileKey, record.contentLength)
         } catch (error: CapApiException) {
@@ -108,7 +114,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             return failure(record, error.error.description)
         }
         forget(capId)
-        finish(record, LiveState(LivePhase.Done, 1.0, capId = capId))
+        finish(record, record.liveState(LivePhase.Done, 1.0))
         return Result.success()
     }
 
@@ -176,7 +182,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             lastFraction = fraction
             setProgress(workDataOf(FRACTION to fraction))
         }
-        live?.update(LiveState(LivePhase.Uploading, fraction, capId = record.capId))
+        live?.update(record.liveState(LivePhase.Uploading, fraction))
         if (record.isImage || !serverReports.shouldReport(finished = sent >= total)) return
         val capId = CapId.parse(record.capId) ?: return
         try {
@@ -198,7 +204,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
     }
 
     private fun failure(record: PendingUpload, message: String): Result {
-        finish(record, LiveState(LivePhase.Failed, message = message, capId = record.capId))
+        finish(record, record.liveState(LivePhase.Failed, message = message))
         return Result.failure(workDataOf(MESSAGE to message))
     }
 
