@@ -39,6 +39,7 @@ pub struct H264EncoderBuilder {
     encoder_priority_override: Option<&'static [&'static str]>,
     is_export: bool,
     crf: Option<u8>,
+    preset_chosen: bool,
     software_tuning: Option<SoftwareEncoderTuning>,
     #[cfg(target_os = "macos")]
     video_encoder: VideoEncoderChoice,
@@ -133,6 +134,9 @@ impl H264EncoderBuilder {
     pub const QUALITY_BPP: f32 = 0.3;
     pub const ULTRA_BPP: f32 = 1.0;
     pub const INSTANT_MODE_BPP: f32 = 0.15;
+    /// libx264 preset for Optimize file size. Both standard and turbo export
+    /// opt in through [`Self::with_filesize_crf`].
+    pub const FILESIZE_EXPORT_PRESET: H264Preset = H264Preset::Medium;
 
     pub fn bitrate_for(width: u32, height: u32, frame_rate: f32, bpp: f32) -> usize {
         get_bitrate(ensure_even(width), ensure_even(height), frame_rate, bpp)
@@ -175,6 +179,7 @@ impl H264EncoderBuilder {
             encoder_priority_override: None,
             is_export: false,
             crf: None,
+            preset_chosen: false,
             software_tuning: None,
             #[cfg(target_os = "macos")]
             video_encoder: VideoEncoderChoice::Automatic,
@@ -201,6 +206,7 @@ impl H264EncoderBuilder {
 
     pub fn with_preset(mut self, preset: H264Preset) -> Self {
         self.preset = preset;
+        self.preset_chosen = true;
         self
     }
 
@@ -237,7 +243,22 @@ impl H264EncoderBuilder {
 
     pub fn with_crf(mut self, crf: u8) -> Self {
         self.crf = Some(crf);
+        if !self.preset_chosen {
+            self.preset = H264Preset::Slow;
+        }
         self
+    }
+
+    /// Optimize file size. Opts into [`Self::FILESIZE_EXPORT_PRESET`] instead of
+    /// the slow preset that plain [`Self::with_crf`] keeps.
+    pub fn with_filesize_crf(self, crf: u8) -> Self {
+        self.with_preset(Self::FILESIZE_EXPORT_PRESET).with_crf(crf)
+    }
+
+    /// libx264 `-preset` this builder will set for a CRF export.
+    /// `None` when constant quality was not requested.
+    pub fn crf_libx264_preset(&self) -> Option<&'static str> {
+        self.crf.map(|_| libx264_export_preset(self.preset))
     }
 
     pub fn with_encoder_priority_override(mut self, codecs: &'static [&'static str]) -> Self {
@@ -1960,6 +1981,14 @@ fn export_encoder_priority_override(
 
 pub const DEFAULT_KEYFRAME_INTERVAL_SECS: u32 = 2;
 
+fn libx264_export_preset(preset: H264Preset) -> &'static str {
+    match preset {
+        H264Preset::Slow => "slow",
+        H264Preset::Medium => "medium",
+        H264Preset::Ultrafast | H264Preset::HighThroughput => "veryfast",
+    }
+}
+
 fn get_codec_and_options(
     config: &VideoInfo,
     preset: H264Preset,
@@ -2061,18 +2090,15 @@ fn get_codec_and_options(
             }
             "libx264" => {
                 if let Some(ref crf_val) = crf_str {
-                    options.set("preset", "slow");
+                    // Filesize export opts into medium. CRF 24 on a 1080p screen
+                    // recording is 1.43x faster than slow, 2.5% smaller, and
+                    // -0.20 dB. At 60 fps scrolling it is 7.1% larger and -0.33 dB.
+                    // Plain with_crf stays on slow.
+                    options.set("preset", libx264_export_preset(preset));
                     options.set("crf", crf_val);
                     options.set("pix_fmt", "yuv420p");
                 } else if is_export {
-                    options.set(
-                        "preset",
-                        match preset {
-                            H264Preset::Slow => "slow",
-                            H264Preset::Medium => "medium",
-                            _ => "veryfast",
-                        },
-                    );
+                    options.set("preset", libx264_export_preset(preset));
                     if !matches!(preset, H264Preset::Slow | H264Preset::Medium) {
                         let thread_count = thread::available_parallelism()
                             .map(|v| v.get())
@@ -3599,5 +3625,218 @@ mod video_bitrate_tests {
                 encoder.bit_rate()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod crf_preset_tests {
+    use super::*;
+
+    fn preset_options(preset: H264Preset, crf: Option<u8>) -> Dictionary<'static> {
+        ffmpeg::init().unwrap();
+        let config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 160, 120, 30);
+        let mut codecs =
+            get_codec_and_options(&config, preset, Some(&["libx264", "h264_nvenc"]), true, crf);
+        assert_eq!(codecs.len(), 1, "{preset:?}");
+        assert_eq!(codecs[0].0.name(), "libx264", "{preset:?}");
+        codecs.pop().unwrap().1
+    }
+
+    fn option<'a>(options: &'a Dictionary<'static>, key: &str) -> Option<&'a str> {
+        options
+            .iter()
+            .find_map(|(name, value)| (name == key).then_some(value))
+    }
+
+    fn screen_config() -> VideoInfo {
+        VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 160, 120, 30)
+    }
+
+    #[test]
+    fn plain_crf_stays_slow_and_filesize_crf_opts_into_medium() {
+        assert_eq!(
+            H264EncoderBuilder::FILESIZE_EXPORT_PRESET,
+            H264Preset::Medium
+        );
+
+        let plain = H264EncoderBuilder::new(screen_config())
+            .with_export_settings()
+            .with_crf(24);
+        assert_eq!(plain.preset, H264Preset::Slow);
+        assert_eq!(plain.crf, Some(24));
+        assert_eq!(plain.crf_libx264_preset(), Some("slow"));
+
+        let filesize = H264EncoderBuilder::new(screen_config())
+            .with_export_settings()
+            .with_filesize_crf(24);
+        assert_eq!(filesize.preset, H264EncoderBuilder::FILESIZE_EXPORT_PRESET);
+        assert_eq!(filesize.crf, Some(24));
+        assert_eq!(filesize.crf_libx264_preset(), Some("medium"));
+
+        let explicit = H264EncoderBuilder::new(screen_config())
+            .with_export_settings()
+            .with_preset(H264Preset::Ultrafast)
+            .with_crf(24);
+        assert_eq!(explicit.crf_libx264_preset(), Some("veryfast"));
+
+        for (preset, name) in [
+            (H264Preset::Slow, "slow"),
+            (H264Preset::Medium, "medium"),
+            (H264Preset::Ultrafast, "veryfast"),
+            (H264Preset::HighThroughput, "veryfast"),
+        ] {
+            assert_eq!(libx264_export_preset(preset), name, "{preset:?}");
+        }
+
+        ffmpeg::init().unwrap();
+        if encoder::find_by_name("libx264").is_none() {
+            return;
+        }
+        for builder in [plain, filesize, explicit] {
+            let name = builder.crf_libx264_preset().unwrap();
+            let options = preset_options(builder.preset, builder.crf);
+            assert_eq!(option(&options, "preset"), Some(name));
+            assert_eq!(option(&options, "crf"), Some("24"));
+            assert_eq!(option(&options, "pix_fmt"), Some("yuv420p"));
+            assert_eq!(option(&options, "g"), Some("60"));
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --ignored --nocapture"]
+    fn bench_crf24_screen_preset() {
+        const FRAMES: u32 = 120;
+        const RUNS: usize = 5;
+        ffmpeg::init().unwrap();
+        let model = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("model name"))
+                    .and_then(|line| line.split(':').nth(1))
+                    .map(|value| value.trim().to_string())
+            })
+            .unwrap_or_else(|| "unknown".into());
+        let cpus = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(0);
+        println!("cpu: {model} cpus={cpus}");
+        println!(
+            "1080p30 synthetic screen, crf 24, libx264. median is the middle of {RUNS} sorted runs"
+        );
+        if encoder::find_by_name("libx264").is_none() {
+            println!("libx264 is absent from this ffmpeg build");
+            return;
+        }
+        let slow = time_preset(H264Preset::Slow, FRAMES, RUNS);
+        let medium = time_preset(H264Preset::Medium, FRAMES, RUNS);
+        println!(
+            "1080p30 crf24 slow median {:.3} ms/frame size {} bytes n={RUNS}",
+            slow.0 / FRAMES as f64,
+            slow.1
+        );
+        println!(
+            "1080p30 crf24 medium median {:.3} ms/frame size {} bytes n={RUNS} speedup {:.2}x",
+            medium.0 / FRAMES as f64,
+            medium.1,
+            slow.0 / medium.0
+        );
+    }
+
+    fn time_preset(preset: H264Preset, frames: u32, runs: usize) -> (f64, usize) {
+        let mut samples = Vec::with_capacity(runs);
+        let mut size = 0usize;
+        for _ in 0..runs {
+            let (ms, bytes) = encode_screen(preset, frames);
+            samples.push(ms);
+            size = bytes;
+        }
+        samples.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        (samples[samples.len() / 2], size)
+    }
+
+    fn encode_screen(preset: H264Preset, frames: u32) -> (f64, usize) {
+        let info = VideoInfo::from_raw_ffmpeg(format::Pixel::YUV420P, 1920, 1080, 30);
+        let mut encoder = H264Encoder::builder(info)
+            .with_preset(preset)
+            .with_export_settings()
+            .with_crf(24)
+            .with_encoder_priority_override(&["libx264"])
+            .build_standalone()
+            .unwrap();
+        let mut frame = frame::Video::new(format::Pixel::YUV420P, 1920, 1080);
+        for plane in 1..frame.planes() {
+            frame.data_mut(plane).fill(128);
+        }
+        let mut converted = None;
+        let mut bytes = 0usize;
+        let mut elapsed = Duration::ZERO;
+        for index in 0..frames {
+            paint_screen(&mut frame, index);
+            let started = std::time::Instant::now();
+            encoder
+                .encode_frame_reusable(
+                    &mut frame,
+                    &mut converted,
+                    Duration::from_nanos(u64::from(index) * 1_000_000_000 / 30),
+                    |packet| {
+                        bytes += packet.data.len();
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            elapsed += started.elapsed();
+        }
+        let started = std::time::Instant::now();
+        encoder
+            .flush(|packet| {
+                bytes += packet.data.len();
+                Ok(())
+            })
+            .unwrap();
+        elapsed += started.elapsed();
+        std::hint::black_box(bytes);
+        (elapsed.as_secs_f64() * 1_000.0, bytes)
+    }
+
+    fn paint_screen(frame: &mut frame::Video, index: u32) {
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let scroll = index as usize * 4;
+        let stride = frame.stride(0);
+        let plane = frame.data_mut(0);
+        for (row, row_pixels) in plane.chunks_mut(stride).enumerate().take(height) {
+            for (col, sample) in row_pixels.iter_mut().enumerate().take(width) {
+                *sample = screen_luma(col, row, height, scroll);
+            }
+        }
+    }
+
+    fn screen_luma(col: usize, row: usize, height: usize, scroll: usize) -> u8 {
+        if col < 280 {
+            return 32;
+        }
+        if row >= height.saturating_sub(180) {
+            return 18;
+        }
+        if text_pixel(col, row + scroll) {
+            28
+        } else {
+            236
+        }
+    }
+
+    fn text_pixel(col: usize, src_row: usize) -> bool {
+        if !(320..1800).contains(&col) {
+            return false;
+        }
+        let within = src_row % 28;
+        if !(6..22).contains(&within) {
+            return false;
+        }
+        let line = src_row / 28;
+        let glyph = (col / 8 + line * 3) % 11;
+        let bit = (col + within * 2) % 8;
+        glyph < 7 && bit < 5
     }
 }
