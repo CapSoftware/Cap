@@ -686,7 +686,9 @@ async fn share_link(
             cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
             Err(tr::editor::export::upgrade_message().to_string())
         }
-        Shared::Gone => Err("The screenshot's record no longer exists.".to_string()),
+        Shared::Gone | Shared::NoLink => {
+            Err("The screenshot's record no longer exists.".to_string())
+        }
     }
 }
 
@@ -700,6 +702,8 @@ enum Shared {
     Upgrade,
     /// The saved record was deleted on the web (a link update only).
     Gone,
+    /// No saved record to update (a link update only).
+    NoLink,
 }
 
 /// Get link requests for one capture take turns, and the newest one wins:
@@ -879,6 +883,11 @@ async fn share_turn_as(
             return Ok(Shared::Superseded);
         }
         let source = ops.source(bundle, shown).await;
+        // Read again now the turn is this update's: an update before it may
+        // have found the record deleted and forgotten it.
+        if !take_over && source.saved_id.is_none() && record.is_none() {
+            return Ok(Shared::NoLink);
+        }
         if let Some(link) = source.link
             && (record.is_none() || record != source.saved_id)
         {
@@ -950,6 +959,7 @@ async fn update_link_turn(
     match share_turn_as(slot, bundle, shown, ops, false).await? {
         Shared::Link(_) | Shared::Superseded => Ok(LinkUpdate::Updated),
         Shared::Gone => Ok(LinkUpdate::Gone),
+        Shared::NoLink => Ok(LinkUpdate::NoLink),
         Shared::SignIn => Err(tr::editor::export::sign_in_required().to_string()),
         Shared::Upgrade => Err(tr::editor::export::upgrade_message().to_string()),
     }
@@ -4720,6 +4730,12 @@ mod share_turn_tests {
         );
         assert_eq!(*slot.pending(), None);
         assert!(!link_behind_edit(bundle));
+
+        // A second update queued behind the first (it saw the record before
+        // the first forgot it) uploads nothing either.
+        let result = share_turn_as(&slot, bundle, &original, &ops, false).await;
+        assert_eq!(result, Ok(Shared::NoLink));
+        assert!(ops.uploads.lock().unwrap().is_empty());
 
         ops.release.notify_one();
         let result = share_turn(&slot, bundle, &original, &ops).await;
