@@ -253,6 +253,7 @@
     <string name="reaction_hint">add your reaction at the current moment</string>
     <string name="reaction_label">React with %1$s</string>
     <string name="recorder_close">Close</string>
+    <string name="recorder_open_settings">Account and settings</string>
     <string name="settings_account_fallback">Your account</string>
     <string name="settings_cancel">Cancel</string>
     <string name="settings_dashboard">View the Cap dashboard</string>
