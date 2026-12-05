@@ -840,7 +840,7 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
         .context("ask PipeWire for DMA-BUF screen capture buffers")
 }
 
-/// A DMA-BUF the producer did not map, mapped for reading one frame. LINEAR
+/// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
 /// buffers are plain rows a CPU can read once the kernel syncs the buffer.
 struct DmaBufMapping {
     fd: std::os::fd::RawFd,
@@ -1056,15 +1056,25 @@ fn frame_from_pipewire_data(
     };
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
-    let offset = chunk_offset as usize;
+    let mut offset = chunk_offset as usize;
     let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd() as i32);
+    let fd = matches!(
+        data.type_(),
+        spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
+    )
+    .then(|| data.fd() as i32);
+    // xdg-desktop-portal-wlr shares memfds without SPA_DATA_FLAG_READABLE, so
+    // PipeWire maps them PROT_NONE and reading `data()` segfaults (#4560).
+    let readable = fd.is_none() || data.flags().contains(spa::buffer::DataFlags::READABLE);
+    let map_offset = data.as_raw().mapoffset as usize;
     let mapping;
-    let source: &[u8] = match data.data() {
+    let source: &[u8] = match data.data().filter(|_| readable) {
         Some(source) => source,
         None => {
-            let Some(fd) = dmabuf_fd else {
+            let Some(fd) = fd else {
                 bail!("PipeWire screen capture buffer was not memory-mapped");
             };
+            offset += map_offset;
             mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
             mapping.bytes()
         }
@@ -5047,6 +5057,65 @@ mod pipewire_frame_tests {
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
         assert_eq!(frame.format(), ffmpeg::format::Pixel::BGRZ);
+        for y in 0..height {
+            let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
+            assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
+        }
+    }
+
+    /// xdg-desktop-portal-wlr shares memfds with no data flags, so PipeWire
+    /// maps them PROT_NONE for the consumer (#4560).
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_file_descriptor() {
+        let (width, height, stride) = (4usize, 3usize, 16usize);
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, 0x80, 0xff]);
+            }
+        }
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: bytes.len() as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = 0;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.maxsize = bytes.len() as u32;
+        raw.data = unreadable;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
         for y in 0..height {
             let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
             assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
