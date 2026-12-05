@@ -37,6 +37,18 @@ describe("account tokens", () => {
 		await expect(openAccountToken(sealed)).resolves.toBe(refreshToken);
 	});
 
+	it("reads encrypted tokens after the flag is turned off", async () => {
+		env.CAP_ENCRYPT_ACCOUNT_TOKENS = true;
+		const sealed = await sealAccountToken(refreshToken);
+		env.CAP_ENCRYPT_ACCOUNT_TOKENS = false;
+		await expect(openAccountToken(sealed)).resolves.toBe(refreshToken);
+	});
+
+	it("reads plain tokens while the flag is on", async () => {
+		env.CAP_ENCRYPT_ACCOUNT_TOKENS = true;
+		await expect(openAccountToken(refreshToken)).resolves.toBe(refreshToken);
+	});
+
 	it("reads tokens stored before encryption", async () => {
 		await expect(openAccountToken(refreshToken)).resolves.toBe(refreshToken);
 		await expect(openAccountToken(null)).resolves.toBeNull();
