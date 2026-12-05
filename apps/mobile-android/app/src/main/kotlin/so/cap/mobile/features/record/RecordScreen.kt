@@ -343,6 +343,7 @@ fun RecordScreen(
 private data class SavedCapture(val seconds: Long)
 
 private const val SAVED_HOME_MILLIS = 6_000L
+private const val FREE_LIMIT_WARNING_SECONDS = 30L
 
 @Composable
 private fun Controls(
@@ -370,10 +371,17 @@ private fun Controls(
     val cameraMode = model.mode == RecordMode.CAMERA
     val screenMode = model.mode == RecordMode.SCREEN
     var savedCapture by remember { mutableStateOf<SavedCapture?>(null) }
+    val afterItem = coordinator.afterItem()
     LaunchedEffect(savedCapture) {
         val shown = savedCapture ?: return@LaunchedEffect
         delay(SAVED_HOME_MILLIS)
         if (savedCapture == shown) savedCapture = null
+    }
+    LaunchedEffect(phase, model.screen, afterItem) {
+        val settled = phase == RecordPhase.Ready && model.screen == ScreenRecordingState.Idle
+        if (savedCapture != null && settled && afterItem == null) {
+            savedCapture = null
+        }
     }
     val visualPhase =
         when {
@@ -401,21 +409,36 @@ private fun Controls(
         }
     }
     val clock = recordingClock(liveSeconds)
+    val limitSeconds =
+        if (cameraRecording != null || screenRecording != null) model.limit?.inWholeSeconds
+        else null
+    val remainingSeconds = limitSeconds?.let { (it - liveSeconds).coerceAtLeast(0) }
     val readout =
         when (visualPhase) {
             RecorderVisualPhase.Countdown ->
                 (countdown.remaining ?: screenCountdownRemaining ?: countdownSeconds).toString()
             RecorderVisualPhase.Saved -> recordingClock(savedCapture?.seconds ?: liveSeconds)
+            RecorderVisualPhase.Live,
+            RecorderVisualPhase.Paused ->
+                if (limitSeconds != null) "$clock/${recordingClock(limitSeconds)}" else clock
             else -> recordingClock(0)
         }
+    val readoutWarning =
+        remainingSeconds != null &&
+            remainingSeconds <= FREE_LIMIT_WARNING_SECONDS &&
+            (visualPhase == RecorderVisualPhase.Live || visualPhase == RecorderVisualPhase.Paused)
     val caption =
-        stringResource(
-            when (visualPhase) {
-                RecorderVisualPhase.Countdown -> R.string.recorder_countdown_caption
-                RecorderVisualPhase.Saved -> R.string.recorder_stopped_instant_caption
-                else -> R.string.recorder_instant_caption
-            }
-        )
+        if (readoutWarning) {
+            stringResource(R.string.recorder_free_limit_caption)
+        } else {
+            stringResource(
+                when (visualPhase) {
+                    RecorderVisualPhase.Countdown -> R.string.recorder_countdown_caption
+                    RecorderVisualPhase.Saved -> R.string.recorder_stopped_instant_caption
+                    else -> R.string.recorder_instant_caption
+                }
+            )
+        }
     val modes =
         listOf(
             RecorderDialMode(
@@ -493,6 +516,8 @@ private fun Controls(
         cameraOn = cameraOn,
         cameraVisible = cameraMode,
         cameraInteractive = false,
+        readoutWarning = readoutWarning,
+        accessoryVisible = open || (cameraMode && model.isRecording),
         shutterEnabled =
             counting ||
                 model.screen is ScreenRecordingState.Counting ||
@@ -528,36 +553,41 @@ private fun Controls(
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
-        if (open) {
+        val cameraFlipVisible = cameraMode && (open || model.isRecording)
+        if (open || cameraFlipVisible) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ModePicker(
-                    model.mode,
-                    { mode ->
-                        onCancelCountdown()
-                        model.choose(mode)
-                    },
-                )
-                val turn by
-                    animateFloatAsState(
-                        if (model.facing == Facing.BACK) 180f else 0f,
-                        spring(stiffness = 300f),
+                if (open) {
+                    ModePicker(
+                        model.mode,
+                        { mode ->
+                            onCancelCountdown()
+                            model.choose(mode)
+                        },
                     )
-                GlassIconButton(
-                    icon = R.drawable.ic_cameraswitch,
-                    label =
-                        stringResource(
-                            if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
-                            else R.string.recorder_flip_to_front
-                        ),
-                    size = 40,
-                    enabled =
-                        !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
-                    turn = turn,
-                    onClick = model::flip,
-                )
+                }
+                if (cameraFlipVisible) {
+                    val turn by
+                        animateFloatAsState(
+                            if (model.facing == Facing.BACK) 180f else 0f,
+                            spring(stiffness = 300f),
+                        )
+                    GlassIconButton(
+                        icon = R.drawable.ic_cameraswitch,
+                        label =
+                            stringResource(
+                                if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
+                                else R.string.recorder_flip_to_front
+                            ),
+                        size = 40,
+                        enabled =
+                            !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                        turn = turn,
+                        onClick = model::flip,
+                    )
+                }
             }
         }
     }
