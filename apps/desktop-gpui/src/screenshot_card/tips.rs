@@ -215,20 +215,27 @@ fn note_kind(
     if let Some((parent, placed)) = stack
         && cap_recording::screenshot::uses_wayland_portal()
     {
+        // From the stack window's corner; GNOME closes a popup that does not
+        // touch its parent, so the note keeps at least an edge on it.
+        let offset = point(
+            (bounds.origin.x - placed.origin.x)
+                .max(-bounds.size.width)
+                .min(placed.size.width),
+            (bounds.origin.y - placed.origin.y)
+                .max(-bounds.size.height)
+                .min(placed.size.height),
+        );
         return WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
             parent,
             anchor_rect: Bounds {
-                origin: point(
-                    bounds.origin.x - placed.origin.x,
-                    bounds.origin.y - placed.origin.y,
-                ),
+                origin: point(px(0.), px(0.)),
                 size: size(px(1.), px(1.)),
             },
             anchor: gpui::popup::PopupAnchor::TopLeft,
             gravity: gpui::popup::PopupGravity::BottomRight,
             constraint_adjustment: gpui::popup::PopupConstraintAdjustment::SLIDE_X
                 | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
-            offset: point(px(0.), px(0.)),
+            offset,
             grab: false,
         });
     }

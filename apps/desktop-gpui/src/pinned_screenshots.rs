@@ -861,7 +861,9 @@ fn start_hover_events(cx: &mut App) {
     .detach();
 }
 
-/// The pin's hover bar as a popup of the pin (Wayland), `width` wide.
+/// The pin's hover bar as a popup of the pin (Wayland), `width` wide. GNOME
+/// closes a popup that does not touch its parent, so the bar's gap is inside
+/// the popup, which is that much taller, the row centred in it.
 #[cfg(target_os = "linux")]
 fn open_wayland_bar(
     pin: WindowHandle<PinView>,
@@ -875,7 +877,7 @@ fn open_wayland_bar(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: point(px(0.), px(0.)),
-                size: size(px(width), px(bar::BAR_HEIGHT)),
+                size: size(px(width), px(bar::BAR_HEIGHT + bar::BAR_GAP)),
             })),
             app_id: Some(crate::app_windows::app_id().into()),
             titlebar: None,
@@ -890,7 +892,7 @@ fn open_wayland_bar(
                 constraint_adjustment: gpui::popup::PopupConstraintAdjustment::FLIP_Y
                     | gpui::popup::PopupConstraintAdjustment::SLIDE_X
                     | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
-                offset: point(px(0.), px(-bar::BAR_GAP)),
+                offset: point(px(0.), px(0.)),
                 grab: false,
             }),
             focus: false,
@@ -2659,7 +2661,7 @@ impl PinView {
                 self.wayland_bar_width = width;
                 cx.defer(move |cx| {
                     bar.update(cx, |_, window, _| {
-                        window.resize(size(px(width), px(bar::BAR_HEIGHT)))
+                        window.resize(size(px(width), px(bar::BAR_HEIGHT + bar::BAR_GAP)))
                     })
                     .ok();
                 });
