@@ -47,6 +47,9 @@ function createServerEnv() {
 			CHECKOUT_RECOVERY_EMAILS: boolString(false).describe(
 				"Sends the Loops checkout recovery event after an expired Cap Pro checkout when set to 'true'",
 			),
+			CAP_PAYMENT_RECOVERY: boolString(false).describe(
+				"Sends the failed payment email sequence with a one-click card update and shows the past due banner when set to 'true'",
+			),
 
 			/// S3 configuration
 			// Though they are prefixed with `CAP_AWS`, these don't have to be
