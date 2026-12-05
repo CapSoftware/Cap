@@ -69,6 +69,7 @@ import so.cap.mobile.features.home.FolderScreen
 import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.record.AfterScreen
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
@@ -489,6 +490,29 @@ fun MainShell(
                     leaveRecorder()
                     tab = AppTab.Caps
                     capsStack.add(Route.Cap(id))
+                },
+            )
+        }
+        val afterItem = recordings.afterItem()
+        LaunchedEffect(afterItem != null) {
+            if (afterItem != null) recorderOpen = false
+        }
+        AnimatedVisibility(
+            visible = afterItem != null,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            AfterScreen(
+                coordinator = recordings,
+                onClose = { recordings.dismissAfter() },
+                onOpenCap = { id ->
+                    recordings.dismissAfter()
+                    tab = AppTab.Caps
+                    capsStack.add(Route.Cap(id))
+                },
+                onRecordAnother = {
+                    recordings.dismissAfter()
+                    recorderOpen = true
                 },
             )
         }
