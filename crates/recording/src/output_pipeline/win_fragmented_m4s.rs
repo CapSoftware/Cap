@@ -4,7 +4,6 @@ use super::core::{
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
-use super::win::reference_video_frame;
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
@@ -32,6 +31,23 @@ use std::{
 use tracing::*;
 
 const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
+
+#[derive(Debug)]
+struct EncoderMutexPoisoned;
+
+impl std::fmt::Display for EncoderMutexPoisoned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Encoder mutex poisoned - all subsequent frames would be lost")
+    }
+}
+
+impl std::error::Error for EncoderMutexPoisoned {}
+
+fn is_encoder_mutex_poisoned(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|source| source.downcast_ref::<EncoderMutexPoisoned>().is_some())
+}
 
 fn get_muxer_buffer_size() -> usize {
     std::env::var("CAP_MUXER_BUFFER_SIZE")
@@ -519,6 +535,7 @@ impl WindowsFragmentedM4SMuxer {
             encoder.set_segment_callback(tx);
         }
         let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
+        let overlap_readback = scap_direct3d::codec_uses_overlapped_readback(&encoder.codec_name());
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -537,7 +554,8 @@ impl WindowsFragmentedM4SMuxer {
                 }
 
                 let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
-                let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
+                let mut readback =
+                    super::win_readback::SoftwareFrameReadback::new(overlap_readback, true);
                 let mut first_timestamp: Option<Duration> = None;
 
                 let mut slow_convert_count = 0u32;
@@ -586,11 +604,7 @@ impl WindowsFragmentedM4SMuxer {
                                 "screen",
                             )
                         }
-                        Err(_) => {
-                            return Err(anyhow!(
-                                "Encoder mutex poisoned - all subsequent frames would be lost"
-                            ));
-                        }
+                        Err(_) => return Err(EncoderMutexPoisoned.into()),
                     };
 
                     let encode_elapsed_ms = encode_start.elapsed().as_millis();
@@ -622,31 +636,65 @@ impl WindowsFragmentedM4SMuxer {
                         disk_exhausted = true;
                     }
                     if disk_exhausted {
+                        let batch = readback.finish();
+                        let mut submit = |delivered: super::win_readback::DeliveredFrame| {
+                            let normalized_ts =
+                                normalize_timestamp(delivered.timestamp, &mut first_timestamp);
+                            encode_frame_fn(
+                                delivered.frame,
+                                normalized_ts,
+                                &mut slow_encode_count,
+                                &mut total_frames,
+                                &encoder_clone,
+                            )
+                        };
+                        if let Err(e) =
+                            super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                        {
+                            let discarded = readback.discarded_total();
+                            warn!(discarded, "Failed to encode flushed frame: {e}");
+                        }
                         break;
                     }
 
                     let convert_start = std::time::Instant::now();
 
-                    let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
-                        Paced::Frame(frame, ts) => match frame.as_ffmpeg() {
-                            Ok(f) => {
-                                last_ffmpeg_frame = Some(reference_video_frame(&f));
-                                (Some(f), ts)
-                            }
-                            Err(e) => {
-                                warn!("Failed to convert D3D11 frame: {e:?}");
-                                duplicated_frames += 1;
-                                (last_ffmpeg_frame.as_ref().map(reference_video_frame), ts)
-                            }
-                        },
-                        Paced::Repeat(ts) => {
-                            let Some(f) = &last_ffmpeg_frame else {
-                                continue;
-                            };
+                    let mut submit = |delivered: super::win_readback::DeliveredFrame| {
+                        if delivered.duplicated {
                             duplicated_frames += 1;
-                            (Some(reference_video_frame(f)), ts)
                         }
+                        let normalized_ts =
+                            normalize_timestamp(delivered.timestamp, &mut first_timestamp);
+                        encode_frame_fn(
+                            delivered.frame,
+                            normalized_ts,
+                            &mut slow_encode_count,
+                            &mut total_frames,
+                            &encoder_clone,
+                        )
+                    };
+                    let paced = pacer.next(&video_rx, &pause_flag);
+                    let release_after =
+                        matches!(paced, Paced::Frame(_, _)) && pause_flag.load(Ordering::Acquire);
+                    let batch = match paced {
+                        Paced::Paused => readback.flush_for_pause(),
+                        Paced::Frame(frame, ts) => readback.on_frame(frame, ts),
+                        Paced::Repeat(ts) => readback.on_repeat(ts),
                         Paced::End => {
+                            let batch = readback.finish();
+                            if let Err(e) =
+                                super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                            {
+                                let discarded = readback.discarded_total();
+                                if is_encoder_mutex_poisoned(&e) {
+                                    error!(
+                                        discarded,
+                                        "Encoder mutex poisoned - encoder thread likely panicked, stopping"
+                                    );
+                                    return Err(e);
+                                }
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
+                            }
                             let mut drained = 0u64;
                             let drain_start = std::time::Instant::now();
                             let drain_timeout = Duration::from_millis(500);
@@ -654,21 +702,16 @@ impl WindowsFragmentedM4SMuxer {
                             loop {
                                 match video_rx.recv_timeout(Duration::from_millis(10)) {
                                     Ok(Some((frame, ts))) => {
-                                        if let Ok(f) = frame.as_ffmpeg() {
-                                            let normalized_ts =
-                                                normalize_timestamp(ts, &mut first_timestamp);
-                                            if let Err(e) = encode_frame_fn(
-                                                f,
-                                                normalized_ts,
-                                                &mut slow_encode_count,
-                                                &mut total_frames,
-                                                &encoder_clone,
-                                            ) {
-                                                warn!("Failed to encode drained frame: {e}");
-                                                break;
-                                            }
-                                            drained += 1;
+                                        let batch = readback.on_frame(frame, ts);
+                                        if let Err(e) = super::win_readback::submit_batch(
+                                            &mut readback,
+                                            batch,
+                                            &mut submit,
+                                        ) {
+                                            warn!("Failed to encode drained frame: {e}");
+                                            break;
                                         }
+                                        drained += 1;
                                     }
                                     Ok(None) => break,
                                     Err(RecvTimeoutError::Timeout) => {
@@ -679,6 +722,13 @@ impl WindowsFragmentedM4SMuxer {
                                     Err(RecvTimeoutError::Disconnected) => break,
                                 }
                             }
+                            let batch = readback.finish();
+                            if let Err(e) =
+                                super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                            {
+                                let discarded = readback.discarded_total();
+                                warn!(discarded, "Failed to encode flushed frame: {e}");
+                            }
 
                             if drained > 0 {
                                 debug!(drained = drained, "Drained remaining frames before exit");
@@ -688,11 +738,6 @@ impl WindowsFragmentedM4SMuxer {
                     };
 
                     let convert_elapsed_ms = convert_start.elapsed().as_millis();
-
-                    let Some(ffmpeg_frame) = ffmpeg_frame else {
-                        continue;
-                    };
-
                     if convert_elapsed_ms > SLOW_THRESHOLD_MS {
                         slow_convert_count += 1;
                         if slow_convert_count <= 5 || slow_convert_count.is_multiple_of(100) {
@@ -705,13 +750,16 @@ impl WindowsFragmentedM4SMuxer {
                         }
                     }
 
-                    let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
-                    if let Err(e) = encode_frame_fn(
-                        ffmpeg_frame,
-                        normalized_ts,
-                        &mut slow_encode_count,
-                        &mut total_frames,
-                        &encoder_clone,
+                    if let Err(e) =
+                        super::win_readback::submit_batch(&mut readback, batch, &mut submit)
+                    {
+                        error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
+                        return Err(e);
+                    }
+                    if let Err(e) = super::win_readback::release_while_paused(
+                        &mut readback,
+                        release_after,
+                        &mut submit,
                     ) {
                         error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
                         return Err(e);
@@ -1143,6 +1191,7 @@ impl WindowsFragmentedM4SCameraMuxer {
                     }
 
                     let (camera_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                        Paced::Paused => continue,
                         Paced::Frame(frame, ts) => {
                             last_frame = Some(frame.clone());
                             (frame, ts)
@@ -1292,9 +1341,10 @@ impl AudioMuxer for WindowsFragmentedM4SCameraMuxer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::win::reference_video_frame;
     use super::{
         EncoderFinishWait, FinishableEncoderState, SharedHealthSender,
-        finish_segmented_encoder_impl, reference_video_frame,
+        finish_segmented_encoder_impl,
     };
     use std::{thread::JoinHandle, time::Duration};
 
