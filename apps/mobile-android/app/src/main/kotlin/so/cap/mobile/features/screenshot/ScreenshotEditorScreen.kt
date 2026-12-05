@@ -525,8 +525,7 @@ private fun AnnotationColours(model: ScreenshotEditorModel) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fittedSize =
             ((maxWidth - spacing * (Screenshots.COLORS.size - 1)) /
-                        Screenshots.COLORS.size.toFloat() -
-                        4.dp)
+                    Screenshots.COLORS.size.toFloat() - 4.dp)
                 .value
                 .toInt()
                 .coerceAtMost(40)
@@ -834,8 +833,7 @@ private fun ColourSwatches(model: ScreenshotEditorModel) {
     val spacing = 8.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fittedSize =
-            ((maxWidth - spacing * (Studio.COLORS.size - 1)) / Studio.COLORS.size.toFloat() -
-                        4.dp)
+            ((maxWidth - spacing * (Studio.COLORS.size - 1)) / Studio.COLORS.size.toFloat() - 4.dp)
                 .value
                 .toInt()
                 .coerceAtMost(48)
