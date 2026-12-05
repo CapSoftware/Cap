@@ -3980,6 +3980,26 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 							}),
 						).pipe(withMobileVideoAccess(request, path.id)),
 					)
+					.handle("getCapSharingAudience", ({ path }) =>
+						withMappedErrors(
+							Effect.gen(function* () {
+								yield* assertMobileVideoOwner(path.id);
+								const state = yield* getLinkAccessState(path.id);
+								if (!state)
+									return yield* Effect.fail(new HttpApiError.NotFound());
+								const hasOrganizationRestriction = Boolean(
+									state.allowedEmailDomain?.trim(),
+								);
+								return {
+									hasOrganizationRestriction,
+									canOpenToAnyone:
+										hasOrganizationRestriction &&
+										state.organizationSettings?.allowPublicLinkOverride ===
+											true,
+								};
+							}),
+						),
+					)
 					.handle("updateCapSharing", ({ path, payload, request }) =>
 						withMappedErrors(
 							Effect.gen(function* () {

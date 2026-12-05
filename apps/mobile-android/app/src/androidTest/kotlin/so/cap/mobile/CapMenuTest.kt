@@ -152,10 +152,8 @@ class CapMenuTest {
 
     private fun body(request: String) = relay.bodies[request]
 
-    private fun organizationSettings(domain: String?, allowOverride: Boolean): String {
-        val encodedDomain = domain?.let { "\"$it\"" } ?: "null"
-        return """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":$encodedDomain,"allowPublicLinkOverride":$allowOverride,"customDomain":"videos.cap.so","domainVerified":true}"""
-    }
+    private fun sharingAudience(restricted: Boolean, canOpenToAnyone: Boolean) =
+        """{"hasOrganizationRestriction":$restricted,"canOpenToAnyone":$canOpenToAnyone}"""
 
     private val passwordFooter =
         "Viewers will need this password to watch. " +
@@ -183,7 +181,7 @@ class CapMenuTest {
 
     @Test
     fun withoutAnEmailRestrictionTheOrganisationChoiceIsHidden() {
-        relay.organizationSettingsBody = organizationSettings(null, allowOverride = false)
+        relay.sharingAudienceBody = sharingAudience(restricted = false, canOpenToAnyone = false)
         open("cap_monaco")
 
         openShareSheet()
@@ -196,7 +194,7 @@ class CapMenuTest {
 
     @Test
     fun withoutPublicLinkOverrideTheAnyoneChoiceIsHidden() {
-        relay.organizationSettingsBody = organizationSettings("cap.so", allowOverride = false)
+        relay.sharingAudienceBody = sharingAudience(restricted = true, canOpenToAnyone = false)
         val model = open("cap_link")
 
         openShareSheet()
@@ -209,6 +207,34 @@ class CapMenuTest {
         assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
         assertTrue(model.cap.isPublic)
         assertTrue(model.cap.linkRestricted == true)
+    }
+
+    @Test
+    fun aFailedAudienceReadKeepsPrivateAvailableAndRetries() {
+        relay.sharingAudienceStatus = 500
+        open("cap_link")
+
+        openShareSheet()
+
+        compose.onNode(hasText("Only you and your team") and hasClickAction()).assertIsDisplayed()
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasText("Sharing choices couldn't be loaded."))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
+
+        relay.sharingAudienceStatus = null
+        choose("Retry")
+
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasText("Only people in your organization") and hasClickAction())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Sharing choices couldn't be loaded.")).assertDoesNotExist()
     }
 
     @Test
