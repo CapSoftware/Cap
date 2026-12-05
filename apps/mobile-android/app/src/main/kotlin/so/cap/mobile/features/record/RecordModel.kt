@@ -1,0 +1,402 @@
+package so.cap.mobile.features.record
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import so.cap.kit.RecordingJob
+import so.cap.kit.RecordingUploads
+import so.cap.media.CameraCapture.Facing
+import so.cap.media.SegmentWriterException
+import so.cap.mobile.R
+import so.cap.mobile.app.RecordingCoordinator
+import so.cap.mobile.app.RecordingDefaults
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
+
+sealed interface RecordPhase {
+    data object Preparing : RecordPhase
+
+    data object CameraDenied : RecordPhase
+
+    data class Unavailable(val message: String) : RecordPhase
+
+    data object Ready : RecordPhase
+
+    data class Recording(
+        val startedAt: TimeMark,
+        val pausedAt: TimeMark? = null,
+        val pausedBefore: Duration = Duration.ZERO,
+        val elapsedAtPause: Duration? = null,
+    ) : RecordPhase {
+        val paused: Boolean
+            get() = pausedAt != null
+
+        fun elapsedNow(): Duration = elapsedAtPause ?: (startedAt.elapsedNow() - pausedBefore)
+    }
+
+    data object Finishing : RecordPhase
+}
+
+sealed interface RecorderCommand {
+    data class Open(val facing: Facing) : RecorderCommand
+
+    data object Flip : RecorderCommand
+
+    data object Close : RecorderCommand
+
+    data class Rotate(val degrees: Int) : RecorderCommand
+
+    data class Start(val job: RecordingJob, val microphoneOn: Boolean) : RecorderCommand
+
+    data object Stop : RecorderCommand
+
+    data class SetPaused(val paused: Boolean) : RecorderCommand
+
+    data class SetMicrophone(val enabled: Boolean) : RecorderCommand
+
+    data object Cancel : RecorderCommand
+}
+
+class RecordModel(
+    private val session: SessionModel,
+    private val recordings: RecordingUploads,
+    private val coordinator: RecordingCoordinator,
+    private val folderId: String?,
+    private val scope: CoroutineScope,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val now: () -> LocalDateTime = LocalDateTime::now,
+    private val defaults: RecordingDefaults = RecordingDefaults(),
+    private val capVideoFrameRate: (Int, Int, Int) -> Int? = { _, _, fps -> fps },
+) {
+    private val channel = Channel<RecorderCommand>(Channel.UNLIMITED)
+
+    val commands: Flow<RecorderCommand> = channel.receiveAsFlow()
+
+    var phase: RecordPhase by mutableStateOf(RecordPhase.Preparing)
+        private set
+
+    var facing by mutableStateOf(Facing.FRONT)
+        private set
+
+    var hasMicrophone by mutableStateOf(false)
+        private set
+
+    var microphoneOn by mutableStateOf(defaults.microphoneOn)
+        private set
+
+    var isFlipping by mutableStateOf(false)
+        private set
+
+    private var jobId: String? = null
+    private var limitJob: Job? = null
+    private var stopping = false
+    private var wantsCamera = false
+    private var cameraRunning = false
+    private var rotation = 0
+    private var recordingRotation: Int? = null
+    private var starting = false
+    private var stateVersion = 0
+
+    val recordingQuality: Int
+        get() = defaults.quality
+
+    val recordingFramesPerSecond: Int
+        get() = defaults.framesPerSecond
+
+    val isRecording: Boolean
+        get() = phase is RecordPhase.Recording
+
+    val limit: Duration?
+        get() = if (session.isPro) null else FREE_LIMIT
+
+    fun updateMicrophonePermission(granted: Boolean) {
+        hasMicrophone = granted
+    }
+
+    fun prepare(cameraGranted: Boolean, microphoneGranted: Boolean) {
+        wantsCamera = true
+        if (session.plan == null) session.refreshPlan()
+        val current = phase
+        if (
+            current != RecordPhase.Preparing &&
+                current != RecordPhase.CameraDenied &&
+                current !is RecordPhase.Unavailable
+        ) {
+            return
+        }
+        updateMicrophonePermission(microphoneGranted)
+        if (!cameraGranted) {
+            phase = RecordPhase.CameraDenied
+            return
+        }
+        phase = RecordPhase.Preparing
+        send(RecorderCommand.Open(facing))
+    }
+
+    fun pause() {
+        stateVersion++
+        wantsCamera = false
+        stop()
+        cameraRunning = false
+        isFlipping = false
+        send(RecorderCommand.Close)
+        if (phase == RecordPhase.Ready || phase is RecordPhase.Unavailable) {
+            phase = RecordPhase.Preparing
+        }
+    }
+
+    fun teardown() {
+        stateVersion++
+        if (isRecording) discard()
+        wantsCamera = false
+        cameraRunning = false
+        send(RecorderCommand.Close)
+    }
+
+    fun flip() {
+        if (isFlipping || !(phase == RecordPhase.Ready || isRecording)) return
+        isFlipping = true
+        send(RecorderCommand.Flip)
+    }
+
+    fun setDisplayRotation(degrees: Int) {
+        rotation = degrees
+        val recording = recordingRotation
+        if (recording != null) {
+            if ((degrees - recording) % 180 != 0) return
+            recordingRotation = degrees
+        }
+        send(RecorderCommand.Rotate(degrees))
+    }
+
+    suspend fun record() {
+        if (phase != RecordPhase.Ready || starting) return
+        starting = true
+        val version = stateVersion
+        val rotationAtStart = rotation
+        val format =
+            try {
+                withContext(Dispatchers.Default) {
+                    RecordingVideoFormats.camera(
+                        defaults.quality,
+                        defaults.framesPerSecond,
+                        rotationAtStart % 180 != 0,
+                        capVideoFrameRate,
+                    )
+                }
+            } finally {
+                starting = false
+            }
+        if (phase != RecordPhase.Ready || version != stateVersion || rotationAtStart != rotation) {
+            return
+        }
+        val job =
+            RecordingJob(
+                userId = session.credentials.userId,
+                title = title(now()),
+                format = format,
+                organizationId = session.organizationId,
+                folderId = folderId,
+                hasAudio = hasMicrophone,
+            )
+        jobId = job.id
+        recordingRotation = rotationAtStart
+        stopping = false
+        RecordingUploads.markActive(job.id, true)
+        coordinator.activeModel = this
+        recordings.begin(job)
+        send(RecorderCommand.Start(job, microphoneOn))
+        phase = RecordPhase.Recording(timeSource.markNow())
+        armLimit(phase as RecordPhase.Recording)
+    }
+
+    fun toggleRecordingPause() {
+        val recording = phase as? RecordPhase.Recording ?: return
+        val now = timeSource.markNow()
+        val updated =
+            if (recording.paused) {
+                val pausedAt = checkNotNull(recording.pausedAt)
+                recording.copy(
+                    pausedAt = null,
+                    pausedBefore = recording.pausedBefore + pausedAt.elapsedNow(),
+                    elapsedAtPause = null,
+                )
+            } else {
+                val elapsed = recording.startedAt.elapsedNow() - recording.pausedBefore
+                recording.copy(pausedAt = now, elapsedAtPause = elapsed)
+            }
+        phase = updated
+        armLimit(updated)
+        send(RecorderCommand.SetPaused(!recording.paused))
+    }
+
+    private fun armLimit(recording: RecordPhase.Recording) {
+        limitJob?.cancel()
+        if (recording.paused) return
+        val remaining = FREE_LIMIT - recording.elapsedNow()
+        limitJob = scope.launch {
+            delay(if (remaining < Duration.ZERO) Duration.ZERO else remaining)
+            if (session.isPro) return@launch
+            session.toasts.show(
+                "Stopped at 5 minutes, the free plan limit. Cap Pro has no limit.",
+                R.drawable.ic_schedule,
+                Toast.Style.Info,
+            )
+            stop()
+        }
+    }
+
+    fun toggleMicrophone() {
+        if (!hasMicrophone) return
+        microphoneOn = !microphoneOn
+        if (isRecording) send(RecorderCommand.SetMicrophone(microphoneOn))
+    }
+
+    fun stop() {
+        if (!isRecording || stopping || jobId == null) return
+        stopping = true
+        limitJob?.cancel()
+        phase = RecordPhase.Finishing
+        send(RecorderCommand.Stop)
+    }
+
+    fun discard() {
+        val jobId = jobId ?: return
+        if (!isRecording && phase != RecordPhase.Finishing) return
+        limitJob?.cancel()
+        send(RecorderCommand.Cancel)
+        RecordingUploads.markActive(jobId, false)
+        throwAway(jobId)
+        becomeReady()
+    }
+
+    fun uploadFailed(jobId: String) {
+        if (jobId == this.jobId && isRecording) discard()
+    }
+
+    fun recordingFinished(result: Result<Double>) {
+        val jobId = jobId ?: return
+        if (phase != RecordPhase.Finishing) return
+        val duration = result.getOrElse { recordings.job(jobId)?.recordedDuration ?: 0.0 }
+        if (duration < MINIMUM_DURATION) {
+            RecordingUploads.markActive(jobId, false)
+            session.toasts.show(
+                "Recording was too short",
+                R.drawable.ic_radio_button_checked,
+                Toast.Style.Info,
+            )
+            throwAway(jobId)
+            becomeReady()
+            return
+        }
+        val failure = result.exceptionOrNull() as? SegmentWriterException
+        if (failure?.reason == SegmentWriterException.Reason.UNFINISHED) {
+            session.toasts.show(
+                "Couldn't finish saving, ${duration.toInt()} s kept",
+                R.drawable.ic_warning,
+                Toast.Style.Error,
+            )
+        }
+        recordings.finish(jobId, duration)
+        RecordingUploads.markActive(jobId, false)
+        this.jobId = null
+        coordinator.cameraRecordingStopped(jobId)
+        becomeReady()
+    }
+
+    fun recordingFailed(message: String) {
+        if (jobId == null) return
+        session.toasts.show(message, R.drawable.ic_warning, Toast.Style.Error)
+        stop()
+    }
+
+    fun recordingCouldNotStart(message: String) {
+        val jobId = jobId ?: return
+        session.toasts.show(message, R.drawable.ic_warning, Toast.Style.Error)
+        limitJob?.cancel()
+        RecordingUploads.markActive(jobId, false)
+        throwAway(jobId)
+        becomeReady()
+    }
+
+    fun cameraRunning(running: Facing) {
+        isFlipping = false
+        if (!wantsCamera) return
+        facing = running
+        cameraRunning = true
+        if (phase == RecordPhase.Preparing) phase = RecordPhase.Ready
+    }
+
+    fun cameraInterrupted() {
+        cameraRunning = false
+        isFlipping = false
+        if (isRecording) {
+            stop()
+        } else if (phase == RecordPhase.Ready) {
+            reopen()
+        }
+    }
+
+    fun cameraFailed(message: String) {
+        cameraRunning = false
+        if (isFlipping) {
+            isFlipping = false
+            if (wantsCamera) send(RecorderCommand.Open(facing))
+            return
+        }
+        if (isRecording) {
+            stop()
+            return
+        }
+        if (phase == RecordPhase.Ready || phase == RecordPhase.Preparing) {
+            phase = RecordPhase.Unavailable(message)
+        }
+    }
+
+    private fun becomeReady() {
+        stopping = false
+        recordingRotation = null
+        send(RecorderCommand.Rotate(rotation))
+        if (cameraRunning) phase = RecordPhase.Ready else reopen()
+    }
+
+    private fun reopen() {
+        phase = RecordPhase.Preparing
+        if (wantsCamera) send(RecorderCommand.Open(facing))
+    }
+
+    private fun throwAway(jobId: String) {
+        this.jobId = null
+        recordings.discard(jobId)?.let(coordinator::deleteCap)
+    }
+
+    private fun send(command: RecorderCommand) {
+        channel.trySend(command)
+    }
+
+    companion object {
+        val FREE_LIMIT: Duration = 300.seconds
+        const val MINIMUM_DURATION = 1.0
+
+        fun title(date: LocalDateTime): String =
+            "Cap Recording " +
+                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                    .format(date)
+    }
+}
