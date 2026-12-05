@@ -392,24 +392,46 @@ fn recognise(
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            if picker_held {
-                if let Ok(found) = &result
-                    && let Some(clip) = found.clip()
-                    && let Err(error) = write_clip(&clip, cx)
-                {
-                    tracing::warn!(%error, "capture text could not reach the clipboard");
-                }
+            let written = if picker_held {
+                let written = write_while_focused(&result, cx);
                 app_windows::prepare_for_screenshot_capture(cx);
-            }
-            finished(result, anchor, cx)
+                written
+            } else {
+                None
+            };
+            finished(result, anchor, written, cx)
         });
     })
     .detach();
 }
 
-fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
+/// The clip written while Cap still had the keyboard (Wayland's held picker),
+/// with what the clipboard held before it.
+struct Written {
+    before: Option<gpui::ClipboardItem>,
+    result: Result<(), String>,
+}
+
+/// Wayland lets only a focused app set the clipboard, so the clip goes there
+/// while the picker is still up; a link from a code is left for Open or Copy.
+fn write_while_focused(result: &anyhow::Result<Found>, cx: &mut App) -> Option<Written> {
+    let clip = result.as_ref().ok()?.clip()?;
+    if offered_link(&clip, never_open_links()).is_some() {
+        return None;
+    }
+    let before = cx.read_from_clipboard();
+    let result = write_clip(&clip, cx);
+    Some(Written { before, result })
+}
+
+fn finished(
+    result: anyhow::Result<Found>,
+    anchor: Option<toast::Anchor>,
+    written: Option<Written>,
+    cx: &mut App,
+) {
     app_windows::restore_captures_after_capture(cx);
-    deliver(result, anchor, cx);
+    deliver(result, anchor, written, cx);
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
@@ -425,7 +447,12 @@ fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &m
 /// and a bubble at the selection saying what was copied or that nothing was
 /// found there. A link from a code is offered (Open, Copy) rather than copied,
 /// unless "Ask before opening links" is off.
-fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
+fn deliver(
+    result: anyhow::Result<Found>,
+    anchor: Option<toast::Anchor>,
+    written: Option<Written>,
+    cx: &mut App,
+) {
     let found = match result {
         Ok(found) => found,
         Err(error) => {
@@ -450,8 +477,11 @@ fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mu
         );
         return;
     }
-    let before = cx.read_from_clipboard();
-    if let Err(error) = write_clip(&clip, cx) {
+    let Written { before, result } = written.unwrap_or_else(|| Written {
+        before: cx.read_from_clipboard(),
+        result: write_clip(&clip, cx),
+    });
+    if let Err(error) = result {
         tracing::error!("copying the recognised text failed: {error}");
         toast::show(toast::Kind::ClipboardFailed, anchor, cx);
         return;
@@ -499,7 +529,7 @@ pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let result = task.await.map_err(anyhow::Error::msg);
-        cx.update(|cx| deliver(result, None, cx));
+        cx.update(|cx| deliver(result, None, None, cx));
     })
     .detach();
 }
