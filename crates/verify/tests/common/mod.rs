@@ -323,13 +323,28 @@ pub async fn export(
         )
         .await;
     }
-    let base = cap_export::ExporterBase::builder(project.path.clone())
+    let letter = |var: &str| {
+        std::env::var(var).ok().is_some_and(|l| {
+            out.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&l))
+        })
+    };
+    let mut config = config;
+    if letter("CAP_VERIFY_SCRATCH_PERTURB") {
+        config.background.padding += 2.0;
+    }
+    let mut base = cap_export::ExporterBase::builder(project.path.clone())
         .with_config(config)
         .with_force_ffmpeg_decoder(force)
         .with_output_path(out.to_path_buf())
         .build()
         .await
         .map_err(|e| format!("exporter build: {e}"))?;
+    if letter("CAP_VERIFY_SCRATCH_FAIL_EXPORT") {
+        eprintln!("[scratch] injecting a hardware encoder failure into {out:?}");
+        base.fail_video_encoder_at(30);
+    }
     match run.format {
         Format::Mp4 | Format::Mp4Turbo { .. } => {
             cap_export::mp4::Mp4ExportSettings {
