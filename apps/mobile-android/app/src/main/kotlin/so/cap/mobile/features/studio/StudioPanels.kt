@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,6 +50,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -59,6 +62,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -105,7 +109,7 @@ fun BackgroundPanel(
     onAspectRatio: (AspectRatio) -> Unit = {},
 ) {
     var kind by rememberSaveable(background.source) { mutableStateOf(background.source.kind()) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PanelTextChoices(
             options = SourceKind.entries.map { it to stringResource(it.label) },
             selected = kind,
@@ -501,7 +505,59 @@ internal fun PanelTickSlider(
     val currentValue by rememberUpdatedState(value)
     val currentOnAdjust by rememberUpdatedState(onAdjust)
     val currentOnFinished by rememberUpdatedState(onFinished)
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val direction =
+                    when (event.key) {
+                        Key.DirectionLeft,
+                        Key.DirectionDown -> -1.0
+                        Key.DirectionRight,
+                        Key.DirectionUp -> 1.0
+                        else -> return@onKeyEvent false
+                    }
+                currentOnAdjust(
+                    (currentValue + direction * step).coerceIn(
+                        range.start.toDouble(),
+                        range.endInclusive.toDouble(),
+                    )
+                )
+                currentOnFinished()
+                true
+            }
+            .focusable()
+            .semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
+                stateDescription = format(value)
+                setProgress { target ->
+                    currentOnAdjust(
+                        target
+                            .toDouble()
+                            .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                    )
+                    currentOnFinished()
+                    true
+                }
+            }
+            .pointerInput(range) {
+                detectTapGestures {
+                    currentOnAdjust(tickValue(it.x, size.width, range))
+                    currentOnFinished()
+                }
+            }
+            .pointerInput(range) {
+                detectHorizontalDragGestures(
+                    onDragEnd = currentOnFinished,
+                    onDragCancel = currentOnFinished,
+                ) { change, _ ->
+                    change.consume()
+                    currentOnAdjust(tickValue(change.position.x, size.width, range))
+                }
+            }
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -514,61 +570,7 @@ internal fun PanelTickSlider(
                 style = CapType.sliderValue.monospacedDigit(),
             )
         }
-        Box(
-            Modifier.fillMaxWidth()
-                .height(44.dp)
-                .onKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    val direction =
-                        when (event.key) {
-                            Key.DirectionLeft,
-                            Key.DirectionDown -> -1.0
-                            Key.DirectionRight,
-                            Key.DirectionUp -> 1.0
-                            else -> return@onKeyEvent false
-                        }
-                    currentOnAdjust(
-                        (currentValue + direction * step).coerceIn(
-                            range.start.toDouble(),
-                            range.endInclusive.toDouble(),
-                        )
-                    )
-                    currentOnFinished()
-                    true
-                }
-                .focusable()
-                .semantics {
-                    contentDescription = label
-                    progressBarRangeInfo =
-                        ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
-                    stateDescription = format(value)
-                    setProgress { target ->
-                        currentOnAdjust(
-                            target
-                                .toDouble()
-                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
-                        )
-                        currentOnFinished()
-                        true
-                    }
-                }
-                .pointerInput(range) {
-                    detectTapGestures {
-                        currentOnAdjust(tickValue(it.x, size.width, range))
-                        currentOnFinished()
-                    }
-                }
-                .pointerInput(range) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = currentOnFinished,
-                        onDragCancel = currentOnFinished,
-                    ) { change, _ ->
-                        change.consume()
-                        currentOnAdjust(tickValue(change.position.x, size.width, range))
-                    }
-                },
-            contentAlignment = Alignment.BottomStart,
-        ) {
+        Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.BottomStart) {
             PanelTickStrip(
                 fraction =
                     ((value - range.start.toDouble()) / (range.endInclusive - range.start))
@@ -692,31 +694,47 @@ fun FramePanel(
 @Composable
 fun ReframePanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 64.dp),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SocialAspect.entries.forEach { aspect ->
-                val selected = model.reframe == aspect
-                val label = aspect.label
-                Text(
-                    label,
-                    color =
-                        if (selected) CapTheme.colors.editorText else CapTheme.colors.mutedControl,
-                    style = CapType.bigOption.monospacedDigit(),
-                    maxLines = 1,
-                    modifier =
-                        Modifier.selectable(
-                                selected = selected,
-                                onClick = {
-                                    model.showReframe(aspect)
-                                    model.exportAll(false)
-                                },
-                                role = Role.RadioButton,
-                            )
-                            .testTag("studio-reframe-" + aspect.name.lowercase(Locale.ROOT)),
-                )
+        val labels = SocialAspect.entries.map { stringResource(ExportFormat.of(it).label) }
+        val measurer = rememberTextMeasurer()
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            val style = CapType.bigOption.monospacedDigit()
+            val gap = with(LocalDensity.current) { REFRAME_GAP.toPx() }
+            val scale =
+                remember(labels, constraints.maxWidth, style) {
+                    val natural =
+                        labels.sumOf { measurer.measure(it, style).size.width } +
+                            gap * (labels.size - 1)
+                    (constraints.maxWidth / natural).coerceAtMost(1f)
+                }
+            val fitted =
+                style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                horizontalArrangement = Arrangement.spacedBy(REFRAME_GAP * scale),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SocialAspect.entries.forEachIndexed { index, aspect ->
+                    val selected = model.reframe == aspect
+                    Text(
+                        labels[index],
+                        color =
+                            if (selected) CapTheme.colors.editorText
+                            else CapTheme.colors.mutedControl,
+                        style = fitted,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier =
+                            Modifier.selectable(
+                                    selected = selected,
+                                    onClick = {
+                                        model.showReframe(aspect)
+                                        model.exportAll(false)
+                                    },
+                                    role = Role.RadioButton,
+                                )
+                                .testTag("studio-reframe-" + aspect.name.lowercase(Locale.ROOT)),
+                    )
+                }
             }
         }
         Text(
@@ -748,6 +766,8 @@ fun ReframePanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
         }
     }
 }
+
+private val REFRAME_GAP = 28.dp
 
 @Composable
 fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifier = Modifier) {
@@ -806,10 +826,9 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                 modifier = Modifier.testTag("studio-zoom-amount"),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 52.dp),
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(26.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             PanelTextButton(
                 text = stringResource(R.string.zoom_keep_all),
@@ -900,13 +919,7 @@ internal fun ZoomRow(
     onKeep: (Boolean) -> Unit,
 ) {
     val hairline = CapTheme.colors.editorHairline
-    val active = !zoom.suggested
-    val foreground =
-        when {
-            selected -> CapTheme.colors.editorText
-            active -> CapTheme.colors.editorText
-            else -> CapTheme.colors.textSecondary
-        }
+    val foreground = CapTheme.colors.editorText
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 52.dp)
@@ -918,7 +931,7 @@ internal fun ZoomRow(
     ) {
         Text(
             so.cap.kit.CapFormat.timestamp(zoom.start),
-            color = foreground,
+            color = if (selected) CapTheme.colors.blue else foreground,
             style = CapType.bodyStrong.monospacedDigit(),
         )
         Text(
@@ -936,7 +949,7 @@ internal fun ZoomRow(
             style = CapType.bodyStrong.monospacedDigit(),
         )
         CapSwitch(
-            checked = active,
+            checked = true,
             onCheckedChange = onKeep,
             contentDescription =
                 stringResource(
