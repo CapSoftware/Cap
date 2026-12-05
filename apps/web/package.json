@@ -171,8 +171,8 @@
 		"@types/react-responsive-masonry": "^2.6.0",
 		"@types/ua-parser-js": "^0.7.39",
 		"@types/uuid": "^9.0.8",
-		"@vitest/coverage-v8": "^3.2.0",
-		"@vitest/ui": "^3.2.0",
+		"@vitest/coverage-v8": "^4.1.11",
+		"@vitest/ui": "^4.1.11",
 		"autoprefixer": "^10.4.14",
 		"cross-env": "^7.0.3",
 		"esbuild": "0.25.12",
@@ -182,7 +182,7 @@
 		"postcss": "^8.4.23",
 		"tailwindcss": "^3",
 		"typescript": "^5.8.3",
-		"vitest": "^3.2.0"
+		"vitest": "^4.1.11"
 	},
 	"engines": {
 		"node": "24.x"
