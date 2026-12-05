@@ -2368,6 +2368,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             clear_captures_for_picker(cx);
         }
         picker_screen_ready(cx);
+    } else if opened {
+        crate::capture_history::close_now(cx);
     }
     if !opened {
         reject_unavailable_window(cx);
@@ -6103,6 +6105,25 @@ fn editor_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The screenshot editor open on `bundle` writes the edits it shows into the
+/// capture, staying open (see `save_edits_in_place`). `None` when no editor
+/// is open on it.
+pub fn save_open_screenshot_edits(
+    bundle: &Path,
+    cx: &mut App,
+) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    let key = editor_key(bundle);
+    let handle = cx
+        .try_global::<AppWindows>()?
+        .screenshot_editors
+        .iter()
+        .find(|(existing, _)| existing == &key)
+        .map(|(_, handle)| *handle)?;
+    handle
+        .update(cx, |view, window, cx| view.save_edits_in_place(window, cx))
+        .ok()
+}
+
 /// Open (or focus) the editor for a `.cap` bundle.
 ///
 /// `ShowCapWindow::Editor` looks the path up in `EditorWindowIds` and reuses
@@ -8576,8 +8597,11 @@ fn open_controls(
 /// an overlay still on screen would be in the shot. Returns whether anything
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
+    // Recent closes when a new capture starts, so it is never in the shot.
+    let history_was_open = crate::capture_history::close_now(cx);
     let overlay_was_visible =
-        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx)
+            || history_was_open;
     // Where captures leave the cards out on their own they stay up: nothing
     // to take down and nothing to wait for.
     let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {

@@ -1393,6 +1393,30 @@ pub(crate) async fn share_screenshot(
     content_hash: Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
+    Ok(match upload_screenshot_file(png, video_id, cx).await? {
+        ScreenshotUpload::Uploaded { id, link } => {
+            save_share_link(&bundle, id, link.clone(), content_hash);
+            ShareOutcome::Link(link)
+        }
+        ScreenshotUpload::SignIn => ShareOutcome::SignIn,
+        ScreenshotUpload::Upgrade => ShareOutcome::Upgrade,
+    })
+}
+
+/// A screenshot file's upload, before its link is saved on the bundle.
+pub(crate) enum ScreenshotUpload {
+    Uploaded { id: String, link: String },
+    SignIn,
+    Upgrade,
+}
+
+/// Uploads `png` (into the saved record `video_id`, when given) without
+/// saving the link: the caller decides whether it is still current.
+pub(crate) async fn upload_screenshot_file(
+    png: PathBuf,
+    video_id: Option<String>,
+    cx: &mut AsyncApp,
+) -> Result<ScreenshotUpload, String> {
     let bytes = cx
         .background_executor()
         .spawn(async move { std::fs::read(&png) })
@@ -1401,22 +1425,57 @@ pub(crate) async fn share_screenshot(
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
         crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None).await
     });
-    let item = match upload.await {
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => item,
+    match upload.await {
+        Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => {
+            Ok(ScreenshotUpload::Uploaded {
+                id: item.id,
+                link: item.link,
+            })
+        }
         Ok(Ok(crate::upload::ScreenshotShareOutcome::NotAuthenticated)) => {
-            return Ok(ShareOutcome::SignIn);
+            Ok(ScreenshotUpload::SignIn)
         }
         Ok(Ok(crate::upload::ScreenshotShareOutcome::UpgradeRequired)) => {
-            return Ok(ShareOutcome::Upgrade);
+            Ok(ScreenshotUpload::Upgrade)
         }
-        Ok(Err(error)) => return Err(error),
-        Err(error) => return Err(format!("Upload task failed: {error}")),
-    };
-    match RecordingMeta::load_for_project(&bundle) {
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("Upload task failed: {error}")),
+    }
+}
+
+/// Before an upload into the saved record `id`: its link stops counting as
+/// showing any particular edit (the fingerprint goes) until an upload of the
+/// capture's current edit lands and is saved. A failed or overtaken upload
+/// leaves it so, and the next Get link uploads again. An error means the
+/// record could not be marked, so nothing may be uploaded into it.
+pub(crate) fn distrust_share_link(bundle: &Path, id: &str) -> Result<(), String> {
+    let mut meta = RecordingMeta::load_for_project(bundle).map_err(|error| error.to_string())?;
+    if let Some(sharing) = meta.sharing.as_mut()
+        && sharing.id == id
+        && sharing.content_hash.is_some()
+    {
+        sharing.content_hash = None;
+        meta.save_for_project().map_err(|error| {
+            tracing::warn!(?error, "marking the screenshot share link as stale failed");
+            "Cap could not update this capture's link.".to_string()
+        })?;
+    }
+    Ok(())
+}
+
+/// Saves the link of an upload on the bundle, with the fingerprint of the
+/// image it carries.
+pub(crate) fn save_share_link(
+    bundle: &Path,
+    id: String,
+    link: String,
+    content_hash: Option<String>,
+) {
+    match RecordingMeta::load_for_project(bundle) {
         Ok(mut meta) => {
             meta.sharing = Some(SharingMeta {
-                id: item.id,
-                link: item.link.clone(),
+                id,
+                link,
                 content_hash,
             });
             if let Err(error) = meta.save_for_project() {
@@ -1425,7 +1484,6 @@ pub(crate) async fn share_screenshot(
         }
         Err(error) => tracing::warn!(%error, "screenshot meta unavailable for its share link"),
     }
-    Ok(ShareOutcome::Link(item.link))
 }
 
 fn load_details(project: &Path) -> Details {

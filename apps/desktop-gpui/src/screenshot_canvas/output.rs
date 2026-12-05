@@ -48,6 +48,20 @@ fn card_hook(cx: &App) -> Option<CardHook> {
 }
 
 /// Where Done writes the finished image inside the bundle.
+/// An edit as a number that changes whenever anything the output shows does.
+/// The canvas geometry (crop, rotation, flip, size) counts as well as the
+/// project.
+pub fn edit_key(
+    project: &cap_project::ProjectConfiguration,
+    canvas: Option<&super::model::CanvasEdit>,
+) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(project).ok()?.hash(&mut hasher);
+    serde_json::to_vec(&canvas).ok()?.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 pub fn edited_path(bundle: &Path) -> PathBuf {
     bundle.join("edited.png")
 }
@@ -421,11 +435,49 @@ impl ScreenshotEditorWindow {
     /// editable project), the card is told, and the window closes in the
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(window, cx, |this, _, window, cx| this.close_editor(window, cx));
+        self.commit_edit(true, window, cx, |this, _, window, cx| {
+            this.close_editor(window, cx)
+        });
     }
 
+    /// A card about to hand the capture on (Get link, Copy, Save, a drag):
+    /// the edits on screen go into the capture as Done writes them, and the
+    /// editor stays open. `true` once they are on disk or when there is
+    /// nothing to write; `false` while a render or export holds the output.
+    pub(crate) fn save_edits_in_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (done, written) = tokio::sync::oneshot::channel();
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
+        let on_disk = edit.is_some() && edit == self.written_edit;
+        // Undone back to the capture after an earlier write: the capture
+        // is written again, as shown, rather than keeping the undone edit.
+        let nothing_written = edited_image(&self.bundle).is_none();
+        if on_disk || (!self.canvas_has_changes() && nothing_written) {
+            let _ = done.send(true);
+        } else if self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting
+            && !self.canvas.reloading
+        {
+            self.commit_edit(false, window, cx, move |_, _, _, _| {
+                let _ = done.send(true);
+            });
+        } else {
+            let _ = done.send(false);
+        }
+        written
+    }
+
+    /// `closing`: the window fades out as the save starts (Done, Pin).
     fn commit_edit(
         &mut self,
+        closing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
@@ -433,11 +485,15 @@ impl ScreenshotEditorWindow {
         if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
             return;
         }
-        if let Some(native) = super::window::fade_handle(window) {
+        if closing && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
         self.pending_save().borrow_mut().flush();
         let bundle = self.bundle.clone();
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
@@ -447,6 +503,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
                     Ok(path) => {
+                        this.written_edit = edit;
                         if let (Some(hook), Some(original)) = (
                             card_hook(cx),
                             crate::screenshot_editor::bundle_image_path(&bundle),
@@ -760,7 +817,7 @@ impl ScreenshotEditorWindow {
         let Some(hook) = pin_hook(cx) else {
             return;
         };
-        self.commit_edit(window, cx, move |this, path, window, cx| {
+        self.commit_edit(true, window, cx, move |this, path, window, cx| {
             hook(path, cx);
             this.close_editor(window, cx);
         });

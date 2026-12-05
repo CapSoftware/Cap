@@ -614,18 +614,22 @@ pub fn restore(item: &HistoryItem, cx: &mut App) {
     }
 }
 
-/// L: a link for a screenshot or a recording. A link it already has goes
-/// straight to the clipboard; otherwise the card stack uploads it.
+/// L: a link for a screenshot or a recording. A recording's saved link goes
+/// straight to the clipboard. A screenshot always goes to the card stack,
+/// which reuses a saved link only when it was made from the current edit,
+/// so a link made before a redaction is never handed out.
 fn get_link(item: &HistoryItem, cx: &mut App) {
     tracing::info!(path = %item.bundle.display(), kind = ?item.kind, "capture history get link");
-    let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
-        .ok()
-        .and_then(|meta| meta.sharing)
-        .map(|sharing| sharing.link);
-    if let Some(link) = existing {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-        crate::app_sounds::play_notification();
-        return;
+    if item.kind != Kind::Screenshot {
+        let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+            .map(|sharing| sharing.link);
+        if let Some(link) = existing {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            crate::app_sounds::play_notification();
+            return;
+        }
     }
     if let Some(handler) = cx.try_global::<LinkHook>().map(|hook| hook.0.clone()) {
         handler(item, cx);
@@ -718,6 +722,19 @@ fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
 
 pub fn is_open(cx: &App) -> bool {
     band_window(cx).is_some()
+}
+
+/// Esc that reached Cap as a global shortcut (the card preview holds Esc
+/// while it is open): Recent is on top, so it takes the key as if it had been
+/// pressed in the band. True when the band was open.
+pub fn escape(cx: &mut App) -> bool {
+    let Some(band) = band_window(cx) else {
+        return false;
+    };
+    band.update(cx, |view, _, cx| {
+        view.press_key("escape", false, false, cx);
+    })
+    .is_ok()
 }
 
 pub fn toggle(cx: &mut App) {
@@ -832,12 +849,98 @@ const BAND_HEIGHT: f64 = 240.;
 const PREVIEW_SHARE: f64 = 0.8;
 
 /// Inset from the left, top and right of the display, a fixed height.
+/// The widest the band gets, so on an ultrawide display a short list stays
+/// near the middle rather than spread across the whole width.
+const BAND_MAX_WIDTH: f64 = 1840.;
+
 pub fn band_frame(display: Frame) -> Frame {
+    let width = (display.width - BAND_INSET * 2.).clamp(320., BAND_MAX_WIDTH);
     Frame {
-        x: display.x + BAND_INSET,
+        x: display.x + ((display.width - width) / 2.).max(0.),
         y: display.y + BAND_INSET,
-        width: (display.width - BAND_INSET * 2.).max(320.),
+        width,
         height: BAND_HEIGHT,
+    }
+}
+
+/// What a drag out of the band is named: the name Save gives the capture.
+fn drag_name(pretty_name: &str) -> String {
+    crate::editor_export::export_file_name(
+        if pretty_name.trim().is_empty() {
+            "Screenshot"
+        } else {
+            pretty_name
+        },
+        "png",
+    )
+}
+
+/// Where named drag copies live; each is kept long enough for a drop.
+fn drag_dir() -> PathBuf {
+    std::env::temp_dir().join("cap-recent-drag")
+}
+
+const DRAG_COPY_KEEP: Duration = Duration::from_secs(60 * 60);
+
+/// Drops named drag copies older than [`DRAG_COPY_KEEP`]. Blocking.
+fn sweep_drag_copies() {
+    let Ok(entries) = std::fs::read_dir(drag_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > DRAG_COPY_KEEP);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Which copy a drag would hand out: the file and when it last changed, so a
+/// later edit gets a fresh copy.
+type DragKey = (PathBuf, Option<SystemTime>);
+
+fn drag_key(file: &Path) -> DragKey {
+    let modified = std::fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .ok();
+    (file.to_path_buf(), modified)
+}
+
+/// A screenshot's named copy, made ahead of a drag: a drag hands over a file
+/// under the capture's own name, like a card's, not the library's
+/// `original.png` or `edited.png`. Blocking: copies the image.
+fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
+    let file = item.file()?;
+    let bundle_key = item
+        .bundle
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = drag_dir().join(bundle_key);
+    let named = dir.join(drag_name(&item.name));
+    // Each writer copies to its own file and renames it into place, so the
+    // named path only ever holds a whole image, even when a drag and the
+    // background copy race.
+    static WRITER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let writer = WRITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
+    let copied = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::copy(&file, &part))
+        .and_then(|_| std::fs::rename(&part, &named));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    match copied {
+        Ok(_) => Some(named),
+        Err(error) => {
+            tracing::warn!(%error, "capture history: naming the dragged file failed");
+            None
+        }
     }
 }
 
@@ -1025,6 +1128,9 @@ pub fn open(cx: &mut App) {
     // The screenshot cards step under the band while it is up.
     crate::screenshot_card::set_history_open(true, cx);
     tracing::info!("capture history opened");
+    cx.background_executor()
+        .spawn(async { sweep_drag_copies() })
+        .detach();
     cx.spawn(async move |cx| {
         handle
             .update(cx, |view, window, cx| {
@@ -1341,6 +1447,9 @@ pub struct HistoryView {
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
+    /// Named copies made for a drag out, ready before the drag starts.
+    drag_copies: HashMap<DragKey, PathBuf>,
+    drag_preparing: HashSet<DragKey>,
     preview: bool,
     popup: Option<Popup>,
     press: Option<Press>,
@@ -1398,6 +1507,8 @@ impl HistoryView {
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
             durations: HashMap::new(),
+            drag_copies: HashMap::new(),
+            drag_preparing: HashSet::new(),
             preview: false,
             popup: None,
             press: None,
@@ -1431,6 +1542,7 @@ impl HistoryView {
                 view.now = now;
                 view.in_window = items;
                 view.apply_prefs(cx);
+                view.prepare_drag(cx);
             })
             .ok();
         })
@@ -1471,7 +1583,71 @@ impl HistoryView {
         if self.preview {
             self.show_preview(cx);
         }
+        self.prepare_drag(cx);
         cx.notify();
+    }
+
+    /// Makes the selected screenshot's named copy in the background, so a
+    /// drag out never waits on a copy.
+    fn prepare_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if item.kind != Kind::Screenshot {
+            return;
+        }
+        let Some(file) = item.file() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let key = cx
+                .background_executor()
+                .spawn(async move { drag_key(&file) })
+                .await;
+            let start = this
+                .update(cx, |view, _| {
+                    let ready = view
+                        .drag_copies
+                        .get(&key)
+                        .is_some_and(|copy| copy.is_file());
+                    !ready && view.drag_preparing.insert(key.clone())
+                })
+                .unwrap_or(false);
+            if !start {
+                return;
+            }
+            let copy = cx
+                .background_executor()
+                .spawn(async move { make_drag_copy(&item) })
+                .await;
+            this.update(cx, |view, _| {
+                view.drag_preparing.remove(&key);
+                if let Some(copy) = copy {
+                    view.drag_copies.insert(key, copy);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What a drag of `item` hands over: its named copy. Hover and press
+    /// make it in the background; a drag that beats them makes it here,
+    /// which on APFS is a clone, not a byte copy.
+    fn drag_file(&mut self, item: &HistoryItem) -> Option<PathBuf> {
+        let file = item.file()?;
+        if item.kind != Kind::Screenshot {
+            return Some(file);
+        }
+        let key = drag_key(&file);
+        if let Some(copy) = self.drag_copies.get(&key).filter(|copy| copy.is_file()) {
+            return Some(copy.clone());
+        }
+        let Some(copy) = make_drag_copy(item) else {
+            return Some(file);
+        };
+        self.drag_copies.insert(key, copy.clone());
+        Some(copy)
     }
 
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -1832,7 +2008,7 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| item.file()) else {
+        let Some(file) = self.item_at(slot).and_then(|item| self.drag_file(&item)) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -1998,6 +2174,7 @@ impl HistoryView {
                 if self.preview {
                     self.show_preview(cx);
                 }
+                self.prepare_drag(cx);
                 true
             }
             _ => false,
@@ -3387,6 +3564,101 @@ mod tests {
     }
 
     #[test]
+    fn the_band_stays_centred_and_capped_on_an_ultrawide() {
+        let display = Frame {
+            x: 0.,
+            y: 0.,
+            width: 5120.,
+            height: 1440.,
+        };
+        assert_eq!(
+            band_frame(display),
+            Frame {
+                x: 1640.,
+                y: 40.,
+                width: 1840.,
+                height: 240.,
+            }
+        );
+        let full_hd = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+        };
+        assert_eq!(band_frame(full_hd).x, 40.);
+        assert_eq!(band_frame(full_hd).width, 1840.);
+    }
+
+    #[test]
+    fn a_dragged_screenshot_goes_out_under_its_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Mi TV (Area) 2026-12-04 11.28 PM.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Mi TV (Area) 2026-12-04 11.28 PM".into(),
+        };
+        let file = make_drag_copy(&shot).unwrap();
+        assert_eq!(
+            file.file_name().unwrap().to_string_lossy(),
+            drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
+        );
+        assert_ne!(file.file_name().unwrap(), "edited.png");
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn racing_drag_copies_only_ever_show_a_whole_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join(format!("race-{}.cap", std::process::id()));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        let image = vec![7u8; 4 << 20];
+        std::fs::write(&original, &image).unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Race".into(),
+        };
+        let named = make_drag_copy(&shot).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let shot = shot.clone();
+                std::thread::spawn(move || make_drag_copy(&shot).unwrap())
+            })
+            .collect();
+        for _ in 0..50 {
+            assert_eq!(std::fs::metadata(&named).unwrap().len(), image.len() as u64);
+        }
+        for writer in writers {
+            assert_eq!(writer.join().unwrap(), named);
+        }
+        assert_eq!(std::fs::read(&named).unwrap(), image);
+        let left: Vec<_> = std::fs::read_dir(named.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, vec![named.file_name().unwrap().to_owned()]);
+        std::fs::remove_dir_all(named.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn the_preview_keeps_the_image_shape_and_centres_it() {
         let display = Frame {
             x: 0.,
@@ -3426,6 +3698,45 @@ mod tests {
             Keep::ThreeDays
         );
         assert_eq!(Prefs::from_section(&Map::new()), Prefs::default());
+    }
+
+    #[gpui::test]
+    fn get_link_never_hands_out_a_screenshot_link_by_itself(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        // Shared before a redaction: the saved link shows the original.
+        std::fs::write(
+            bundle.join("recording-meta.json"),
+            r#"{"platform":"MacOS","pretty_name":"Shot","sharing":{"id":"old","link":"https://cap.link/old"},"display":{"path":"original.png","fps":0,"start_time":0.0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle: bundle.clone(),
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Shot".into(),
+        };
+        let handed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let handed = handed.clone();
+            set_link_handler(
+                move |item, _| handed.borrow_mut().push(item.bundle.clone()),
+                cx,
+            );
+            get_link(&shot, cx);
+        });
+        assert_eq!(*handed.borrow(), vec![bundle]);
+        assert!(cx.read_from_clipboard().is_none());
     }
 
     #[test]
