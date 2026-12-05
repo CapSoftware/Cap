@@ -1773,12 +1773,7 @@ impl ScreenshotEditorWindow {
         if self.tool == Tool::Select {
             return self.begin_select_gesture(point, event.click_count, window, cx);
         }
-        let locked = self.annotation_state.tools.lock_canvas
-            && matches!(self.tool, Tool::Draw | Tool::Highlighter);
-        if !locked
-            && (self.press_on_selection(point, window)
-                || self.hit_test_measured(point, self.handle_size(), window).is_some())
-        {
+        if self.drawing_press_grabs(point, window) {
             return self.begin_select_gesture(point, event.click_count, window, cx);
         }
         // Redact and Text spend the first press on empty canvas deselecting.
@@ -1791,6 +1786,35 @@ impl ScreenshotEditorWindow {
         }
         self.begin_create(self.tool, point, cx);
         true
+    }
+
+    /// A drawing tool grabs an object only by a grip of the selection or by an edge; anywhere
+    /// else it starts a new annotation, even over a filled shape or inside a spotlight. Text
+    /// still grabs existing text, so a click on it edits it.
+    fn drawing_press_grabs(&self, point: (f64, f64), window: &Window) -> bool {
+        let locked = self.annotation_state.tools.lock_canvas
+            && matches!(self.tool, Tool::Draw | Tool::Highlighter);
+        if locked {
+            return false;
+        }
+        let handle_size = self.handle_size();
+        if self
+            .selected()
+            .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some())
+        {
+            return true;
+        }
+        crate::screenshot_tools::hit_order(&self.project.annotations)
+            .into_iter()
+            .any(|index| {
+                let annotation = &self.project.annotations[index];
+                if annotation.annotation_type == AnnotationType::Text {
+                    self.tool == Tool::Text
+                        && self.hit_annotation_measured(annotation, point, handle_size, window)
+                } else {
+                    crate::screenshot_tools::edge_hit(annotation, point, handle_size)
+                }
+            })
     }
 
     fn press_on_selection(&self, point: (f64, f64), window: &Window) -> bool {
@@ -2551,15 +2575,16 @@ impl ScreenshotEditorWindow {
             return;
         };
         let handle_size = self.handle_size();
-        let locked = self.annotation_state.tools.lock_canvas
-            && matches!(self.tool, Tool::Draw | Tool::Highlighter);
         let on_grip = self
             .selected()
             .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some());
         let on_object = !on_grip
-            && !locked
-            && (self.press_on_selection(point, window)
-                || self.hit_test_measured(point, handle_size, window).is_some());
+            && if self.tool == Tool::Select {
+                self.press_on_selection(point, window)
+                    || self.hit_test_measured(point, handle_size, window).is_some()
+            } else {
+                self.drawing_press_grabs(point, window)
+            };
         // On macOS the grip keeps gpui's own style, so gpui never resets the
         // badge cursor set over it; elsewhere the nearest system cursor is the arrow.
         let cursor = if on_object {
@@ -6730,6 +6755,53 @@ mod tests {
                     }
                 });
             }
+        }
+
+        #[gpui::test]
+        fn drawing_tools_draw_over_filled_shapes_and_spotlights(cx: &mut gpui::TestAppContext) {
+            let make = |tool: Tool, id: &str, x: f64| {
+                let mut annotation = crate::screenshot_tools::new_annotation(
+                    tool,
+                    &crate::screenshot_tools::ToolSettings::default(),
+                    (x, 100.),
+                    id.into(),
+                )
+                .unwrap();
+                annotation.x = x;
+                annotation.y = 100.;
+                annotation.width = 200.;
+                annotation.height = 100.;
+                annotation
+            };
+            let (editor, cx) = fixture(
+                cx,
+                vec![
+                    make(Tool::FilledRectangle, "box", 100.),
+                    make(Tool::Spotlight, "spot", 400.),
+                ],
+            );
+            editor.update_in(cx, |editor, window, cx| {
+                for tool in [Tool::Text, Tool::Arrow, Tool::Rectangle, Tool::Mask] {
+                    editor.select_tool(tool, cx);
+                    assert!(
+                        !editor.drawing_press_grabs((200., 150.), window),
+                        "{tool:?} in the box"
+                    );
+                    assert!(
+                        !editor.drawing_press_grabs((500., 150.), window),
+                        "{tool:?} in the hole"
+                    );
+                    assert!(
+                        !editor.drawing_press_grabs((400., 150.), window),
+                        "{tool:?} on the hole's edge"
+                    );
+                }
+                editor.select_tool(Tool::Arrow, cx);
+                assert!(
+                    editor.drawing_press_grabs((100., 150.), window),
+                    "the box's edge grabs it"
+                );
+            });
         }
 
         #[gpui::test]

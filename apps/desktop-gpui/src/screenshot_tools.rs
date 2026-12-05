@@ -492,8 +492,17 @@ pub mod keys {
 
 type PendingSave = (Map<String, Value>, Vec<FavoriteOp>);
 static SAVE_PENDING: Mutex<Option<PendingSave>> = Mutex::new(None);
-// Saved-colour changes the writer has taken but not yet written; only touched under SAVE_PENDING.
-static SAVE_IN_FLIGHT: Mutex<Vec<FavoriteOp>> = Mutex::new(Vec::new());
+// The saved colours once every queued change is written. Reads come from here: replaying queued
+// changes over a file the writer has already updated can swap colours (two chained replacements).
+static FAVORITES_AFTER_SAVES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+fn record_favorite_ops(
+    favorites: &mut Option<Vec<String>>,
+    stored: impl FnOnce() -> Vec<String>,
+    ops: &[FavoriteOp],
+) {
+    apply_favorite_ops(favorites.get_or_insert_with(stored), ops);
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FavoriteOp {
@@ -584,9 +593,6 @@ fn drain_saves() {
                 SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
                 return None;
             };
-            if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
-                in_flight.clone_from(&taken.1);
-            }
             Some(taken)
         }) else {
             return;
@@ -606,9 +612,6 @@ fn drain_saves() {
             SAVE_WRITER_RUNNING.store(false, Ordering::SeqCst);
             return;
         };
-        if let Ok(mut in_flight) = SAVE_IN_FLIGHT.lock() {
-            in_flight.clear();
-        }
         // A failed write goes back ahead of newer changes; the next save retries it.
         if !written {
             let (mut map, mut ops) = (map, ops);
@@ -803,6 +806,11 @@ impl ToolSettings {
             for (key, value) in map {
                 queued.insert(key, value);
             }
+            if !ops.is_empty()
+                && let Ok(mut favorites) = FAVORITES_AFTER_SAVES.lock()
+            {
+                record_favorite_ops(&mut favorites, || Self::load().favorites, &ops);
+            }
             queued_ops.extend(ops);
             // Under the queue lock, so the writer cannot stop between this and its last look.
             if !SAVE_WRITER_RUNNING.swap(true, Ordering::SeqCst) {
@@ -815,20 +823,12 @@ impl ToolSettings {
     /// The stored saved colours with this app's unwritten changes on top, so a
     /// reload never undoes a change still on its way to disk.
     pub fn stored_favorites() -> Vec<String> {
-        // Changes are snapshotted before the file is read; each applies cleanly twice, so one
-        // the writer lands in between is harmless. No wait on the writer's disk work.
-        let mut ops = Vec::new();
-        if let Ok(pending) = SAVE_PENDING.lock() {
-            if let Ok(in_flight) = SAVE_IN_FLIGHT.lock() {
-                ops.extend(in_flight.iter().cloned());
-            }
-            if let Some((_, queued)) = pending.as_ref() {
-                ops.extend(queued.iter().cloned());
-            }
+        if let Ok(favorites) = FAVORITES_AFTER_SAVES.lock()
+            && let Some(list) = favorites.as_ref()
+        {
+            return list.clone();
         }
-        let mut list = Self::load().favorites;
-        apply_favorite_ops(&mut list, &ops);
-        list
+        Self::load().favorites
     }
 
     pub fn refresh_settings(&mut self) {
@@ -1748,6 +1748,26 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
 }
 
 pub const STROKE_REACH: f64 = 3.;
+
+/// What a press with a drawing tool grabs instead of drawing: an outline, an arrow, a line or a
+/// pen stroke. Filled bodies, redaction regions, spotlight holes and highlighter bands take new
+/// annotations on top; moving them by their inside is the Move tool's job.
+pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
+    if matches!(
+        kind_of(annotation),
+        Some(AnnotationKind::Spotlight | AnnotationKind::Highlighter)
+    ) {
+        return false;
+    }
+    match annotation.annotation_type {
+        AnnotationType::Rectangle | AnnotationType::Circle | AnnotationType::Mask => {
+            outline_distance(annotation, point)
+                <= (annotation.stroke_width / 2.).max(0.) + STROKE_REACH
+        }
+        AnnotationType::Text => false,
+        _ => crate::screenshot_annotations::hit_annotation(annotation, point, handle_size),
+    }
+}
 
 pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) -> Option<bool> {
     annotation.style.as_ref()?;
