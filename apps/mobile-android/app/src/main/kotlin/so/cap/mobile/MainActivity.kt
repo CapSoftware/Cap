@@ -222,10 +222,17 @@ class MainActivity : ComponentActivity() {
         }
         intent.getStringExtra(OPEN_SCREENSHOT)?.let(ScreenshotService::reopen)
         intent.dataString?.let { url ->
-            if (DeepLink.parse(url) == DeepLink.StopScreenRecording) {
+            val link = DeepLink.parse(url)
+            if (link == DeepLink.StopScreenRecording) {
                 ScreenRecordingService.stop(this)
             }
-            model.open(url)
+            if (link is DeepLink.OpenRecorder) {
+                val token = intent.getStringExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN)
+                val trusted = services.recorderSurfaces.claimStart(token, link.mode)
+                model.openRecorder(link.copy(start = trusted))
+            } else {
+                model.open(url)
+            }
         }
     }
 

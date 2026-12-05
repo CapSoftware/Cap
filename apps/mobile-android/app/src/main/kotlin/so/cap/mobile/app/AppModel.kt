@@ -2,6 +2,7 @@ package so.cap.mobile.app
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -56,7 +57,8 @@ class AppModel(
 
     var pendingShareLink: ShareTarget? by mutableStateOf(null)
 
-    var pendingRecorderLaunch: DeepLink.OpenRecorder? by mutableStateOf(null)
+    var pendingRecorderLaunch: DeepLink.OpenRecorder? by
+        mutableStateOf(null, policy = referentialEqualityPolicy())
 
     private var removingLocalData: Job? = null
 
@@ -135,6 +137,10 @@ class AppModel(
                 finishSignOut(notice = null)
             }
         }
+    }
+
+    fun openRecorder(launch: DeepLink.OpenRecorder) {
+        pendingRecorderLaunch = launch
     }
 
     fun open(url: String): Job? {
