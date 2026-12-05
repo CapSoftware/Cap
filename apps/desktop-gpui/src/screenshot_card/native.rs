@@ -163,7 +163,26 @@ pub fn begin_file_drag(
     mac::begin_file_drag(window, card, file, image, size)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// X11: the file goes as a URI list (`crate::x11_drag`); the card does not
+/// follow the pointer as an image.
+#[cfg(target_os = "linux")]
+pub fn begin_file_drag(
+    _window: &gpui::Window,
+    card: u64,
+    file: &Path,
+    _image: &Path,
+    _size: (f64, f64),
+) -> bool {
+    crate::x11_drag::start(file, move |outcome| {
+        let _ = drag_channel().0.send(DragEnded {
+            card,
+            dropped: outcome.dropped,
+            keep: outcome.keep,
+        });
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn begin_file_drag(
     _window: &gpui::Window,
     _card: u64,
