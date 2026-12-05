@@ -135,7 +135,7 @@ class CameraCaptureTest {
         grant(Manifest.permission.CAMERA)
         grant(Manifest.permission.RECORD_AUDIO)
         renderer = GlFrameRenderer()
-        capture = CameraCapture(instrumentation.targetContext, renderer, events::put)
+        capture = CameraCapture(instrumentation.targetContext, renderer, onEvent = events::put)
     }
 
     @After
