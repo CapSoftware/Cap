@@ -134,22 +134,29 @@ fn tap_uv(target_uv: vec2<f32>, path_uv: vec2<f32>, i: i32, phase: f32, taps: f3
 // How far from the card edge a tap's anti-aliasing can matter for a pixel
 // at `target_uv`. A partner's tap is at most a pixel plus its phase's share
 // of the path away per axis, so beyond this the coverage is 0 or 1 whatever
-// the width. On a card whose corners have different radii the distance
-// jumps across the centre lines, so a pixel whose taps can come near one
-// gets no shortcut at all.
+// the width. Where the distance jumps across a centre line, a pixel whose
+// taps can come near that line gets no shortcut at all.
 fn tap_band(target_uv: vec2<f32>, path_uv: vec2<f32>, taps: f32) -> f32 {
     let reach = length(path_uv * uniforms.target_size);
     let band = 4.0 + 2.0 * reach / taps;
     let centered = abs((target_uv - vec2<f32>(0.5)) * uniforms.target_size);
-    if corners_differ() && any(centered < vec2<f32>(reach + 2.0 * band)) {
+    if any(centre_line_jumps() & (centered < vec2<f32>(reach + 2.0 * band))) {
         return 3.0e38;
     }
     return band;
 }
 
-fn corners_differ() -> bool {
-    let radii = uniforms.corner_radii;
-    return uniforms.rounding_px > 0.0 && any(radii.xyz != radii.yzw);
+// Whether the card's distance jumps across its vertical (x) and horizontal
+// (y) centre lines. A corner's radius only changes the distance inside its
+// own corner square, so it jumps only where two corners meeting at a line
+// have different radii and the larger reaches past the half size across it.
+fn centre_line_jumps() -> vec2<bool> {
+    let r = uniforms.rounding_px * uniforms.corner_radii;
+    let half = uniforms.target_size * 0.5 + vec2<f32>(0.5);
+    return vec2<bool>(
+        (r.x != r.y && max(r.x, r.y) > half.x) || (r.z != r.w && max(r.z, r.w) > half.x),
+        (r.x != r.z && max(r.x, r.z) > half.y) || (r.y != r.w && max(r.y, r.w) > half.y)
+    );
 }
 
 // The path kernel's code sits in its own layer filter region, so the plain
