@@ -65,52 +65,55 @@ html {
 	color: #000000;
 	background-color: #f2f2f2;
 }
-:root {
+:root,
+body {
 	--app-bg: var(--gray-2);
 	--app-surface: #ffffff;
 	--app-raised: #ffffff;
-	--app-sunken: var(--gray-2);
+	--app-sunken: var(--gray-3);
 	--app-hover: var(--gray-a3);
 	--app-press: var(--gray-a4);
-	--app-line: var(--gray-a4);
-	--app-line-strong: var(--gray-a6);
+	--app-line: var(--gray-a5);
+	--app-line-strong: var(--gray-a7);
 	--app-fg: var(--gray-12);
 	--app-fg-muted: var(--gray-11);
-	--app-fg-subtle: var(--gray-10);
+	--app-fg-subtle: var(--gray-9);
 	--app-accent: var(--blue-9);
 	--app-accent-hover: var(--blue-10);
 	--app-accent-soft: var(--blue-3);
 	--app-accent-text: var(--blue-11);
 	--app-record: #e5484d;
 	--app-shadow-xs: 0 1px 2px rgba(17, 20, 28, 0.06);
-	--app-shadow-sm: 0 0 0 1px var(--gray-a3), 0 1px 2px rgba(17, 20, 28, 0.05);
+	--app-shadow-sm: 0 0 0 1px var(--gray-a4), 0 1px 2px rgba(17, 20, 28, 0.05);
 	--app-shadow-md:
-		0 0 0 1px var(--gray-a3), 0 2px 4px -2px rgba(17, 20, 28, 0.05), 0 6px 16px
-		-4px rgba(17, 20, 28, 0.08);
+		0 0 0 1px var(--gray-a4), 0 1px 3px rgba(0, 0, 0, 0.06), 0 4px 16px -4px
+		rgba(0, 0, 0, 0.12);
 	--app-shadow-pop:
-		0 0 0 1px var(--gray-a4), 0 4px 8px -4px rgba(17, 20, 28, 0.08), 0 16px 40px
-		-8px rgba(17, 20, 28, 0.18);
-	--app-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+		0 0 0 1px var(--gray-a5), 0 1px 3px rgba(0, 0, 0, 0.06), 0 8px 24px -6px
+		rgba(0, 0, 0, 0.16);
+	--app-shadow-ring: 0 0 0 2px var(--app-surface), 0 0 0 4px var(--blue-9);
+	--app-ease: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .dark {
 	--app-bg: var(--gray-1);
 	--app-surface: var(--gray-2);
 	--app-raised: var(--gray-3);
-	--app-sunken: var(--gray-1);
+	--app-sunken: var(--gray-3);
 	--app-hover: rgba(255, 255, 255, 0.05);
 	--app-press: rgba(255, 255, 255, 0.08);
 	--app-line: rgba(255, 255, 255, 0.08);
-	--app-line-strong: rgba(255, 255, 255, 0.14);
+	--app-line-strong: rgba(255, 255, 255, 0.16);
 	--app-accent-soft: rgba(0, 144, 255, 0.16);
 	--app-accent-text: #70b8ff;
 	--app-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
 	--app-shadow-sm:
 		0 0 0 1px rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3);
 	--app-shadow-md:
-		0 0 0 1px rgba(255, 255, 255, 0.07), 0 6px 16px -4px rgba(0, 0, 0, 0.5);
+		0 0 0 1px rgba(255, 255, 255, 0.07), 0 4px 16px -4px rgba(0, 0, 0, 0.5);
 	--app-shadow-pop:
-		0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 40px -8px rgba(0, 0, 0, 0.6);
+		0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.04),
+		0 8px 24px -6px rgba(0, 0, 0, 0.6);
 }
 
 .dashboard-grid {

@@ -71,14 +71,39 @@ module.exports = (__app, _options) => {
 						},
 					},
 				},
+				fontSize: {
+					micro: ["11px", { lineHeight: "14px", letterSpacing: "0.02em" }],
+					caption: ["12px", { lineHeight: "16px", letterSpacing: "0.01em" }],
+					ui: ["13px", { lineHeight: "18px", letterSpacing: "0" }],
+					body: ["14px", { lineHeight: "20px", letterSpacing: "0" }],
+					"body-lg": [
+						"16px",
+						{ lineHeight: "24px", letterSpacing: "-0.005em" },
+					],
+					"title-sm": [
+						"16px",
+						{ lineHeight: "22px", letterSpacing: "-0.01em" },
+					],
+					title: ["20px", { lineHeight: "26px", letterSpacing: "-0.015em" }],
+					"title-lg": [
+						"24px",
+						{ lineHeight: "30px", letterSpacing: "-0.02em" },
+					],
+					display: ["32px", { lineHeight: "36px", letterSpacing: "-0.025em" }],
+				},
 				boxShadow: {
 					"app-xs": "var(--app-shadow-xs)",
 					"app-sm": "var(--app-shadow-sm)",
 					"app-md": "var(--app-shadow-md)",
 					"app-pop": "var(--app-shadow-pop)",
+					"app-ring": "var(--app-shadow-ring)",
+					"app-inset": "inset 0 0 0 1px var(--app-line)",
 				},
 				transitionTimingFunction: {
 					app: "var(--app-ease)",
+					snap: "cubic-bezier(0.23, 1, 0.32, 1)",
+					glide: "cubic-bezier(0.77, 0, 0.175, 1)",
+					drawer: "cubic-bezier(0.32, 0.72, 0, 1)",
 				},
 				colors: {
 					app: {
@@ -98,6 +123,11 @@ module.exports = (__app, _options) => {
 						"accent-soft": "var(--app-accent-soft)",
 						"accent-text": "var(--app-accent-text)",
 						record: "var(--app-record)",
+					},
+					fg: {
+						1: "var(--app-fg)",
+						2: "var(--app-fg-muted)",
+						3: "var(--app-fg-subtle)",
 					},
 					gray: getColorScale("gray"),
 					"gray-a": getColorScale("gray-a", true),
