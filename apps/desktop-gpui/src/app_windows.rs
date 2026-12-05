@@ -2335,6 +2335,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             clear_captures_for_picker(cx);
         }
         picker_screen_ready(cx);
+    } else if opened {
+        crate::capture_history::close_now(cx);
     }
     if !opened {
         reject_unavailable_window(cx);
@@ -8543,8 +8545,11 @@ fn open_controls(
 /// an overlay still on screen would be in the shot. Returns whether anything
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
+    // Recent closes when a new capture starts, so it is never in the shot.
+    let history_was_open = crate::capture_history::close_now(cx);
     let overlay_was_visible =
-        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx)
+            || history_was_open;
     // Where captures leave the cards out on their own they stay up: nothing
     // to take down and nothing to wait for.
     let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
