@@ -142,19 +142,19 @@ const Top = () => {
 				<span
 					ref={titleMeasureRef}
 					aria-hidden
-					className="absolute invisible whitespace-nowrap pointer-events-none text-[15px] font-medium tracking-tight"
+					className="absolute invisible font-medium whitespace-nowrap pointer-events-none text-title-sm lg:text-title"
 				>
 					{measuredTitle}
 				</span>
 				{activeSpace && (
 					<span className="text-xs text-gray-11 lg:hidden">Space</span>
 				)}
-				<div className="flex items-center w-full min-w-0 text-lg font-medium tracking-tight leading-6 lg:text-[15px]">
+				<div className="flex items-center w-full min-w-0 font-medium text-title-sm text-fg-1 lg:text-title">
 					<div
 						id={TOP_BAR_TITLE_SLOT_ID}
 						className="flex flex-1 items-center min-w-0 peer empty:hidden"
 					/>
-					<h1 className="flex items-center min-w-0 text-lg font-medium tracking-tight leading-6 lg:text-[15px] peer-[:not(:empty)]:hidden">
+					<h1 className="flex items-center min-w-0 font-medium text-title-sm lg:text-title peer-[:not(:empty)]:hidden">
 						{activeSpace ? (
 							<>
 								<Link

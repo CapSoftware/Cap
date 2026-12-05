@@ -1,11 +1,10 @@
 "use client";
-import { Button, Logo } from "@cap/ui";
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import { useDetectPlatform } from "hooks/useDetectPlatform";
-import { ChevronRight } from "lucide-react";
-import Link from "next/link";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useEffect } from "react";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { useDashboardContext } from "../../Contexts";
 import AdminNavItems from "./Items";
@@ -46,42 +45,31 @@ export const DesktopNav = () => {
 			)}
 		>
 			<div className="flex flex-col mx-auto w-full h-full">
-				<div className="flex justify-between items-center px-4 pt-4 mb-3 w-full truncate shrink-0 min-h-8">
-					<Link href="/dashboard">
-						<Logo
-							hideLogoName={sidebarCollapsed}
-							viewBoxDimensions={sidebarCollapsed ? "0 0 40 40" : "0 0 120 40"}
-							className={clsx(
-								"w-[96px] h-8",
-								sidebarCollapsed ? "mx-auto" : "",
-							)}
-						/>
-					</Link>
-					<Tooltip
-						kbd={[cmdSymbol, "Shift", "S"]}
-						position="right"
-						content="Toggle collapse"
+				<Tooltip
+					kbd={[cmdSymbol, "Shift", "S"]}
+					position="right"
+					content={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+				>
+					<button
+						type="button"
+						aria-label={
+							sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
+						}
+						onClick={toggleSidebarCollapsed}
+						className={clsx(
+							"flex absolute z-10 justify-center items-center transition-[opacity,background-color] text-fg-3 hover:text-fg-1 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-app-ring",
+							sidebarCollapsed
+								? "-right-2.5 top-4 rounded-full border opacity-0 size-5 border-app-line bg-app-surface shadow-app-xs group-hover:opacity-100"
+								: "right-4 top-[15px] rounded-md opacity-0 size-7 hover:bg-app-hover group-hover:opacity-100",
+						)}
 					>
-						<Button
-							variant="white"
-							onClick={toggleSidebarCollapsed}
-							className={clsx(
-								"p-0 min-w-[unset] rounded-lg transition-all z-10 opacity-0 group-hover:opacity-100 bg-transparent border-transparent hover:bg-gray-3 hover:border-transparent",
-								sidebarCollapsed
-									? "size-5 absolute right-0.5 top-6 rounded-full bg-gray-1 border-gray-4"
-									: "size-7",
-							)}
-						>
-							<ChevronRight
-								size={sidebarCollapsed ? 12 : 14}
-								className={clsx(
-									"transition-transform duration-200 text-gray-10",
-									!sidebarCollapsed ? "rotate-180" : "",
-								)}
-							/>
-						</Button>
-					</Tooltip>
-				</div>
+						<Icon
+							icon={sidebarCollapsed ? PanelLeftOpen : PanelLeftClose}
+							size={sidebarCollapsed ? 12 : 16}
+						/>
+					</button>
+				</Tooltip>
+				<div className="pt-3" />
 				<div className="flex overflow-hidden flex-col flex-grow min-h-0">
 					<div className="flex flex-col px-2.5 h-full min-h-0">
 						<AdminNavItems />
