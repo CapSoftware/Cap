@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	canManageGuild,
 	isGuildInvocation,
+	isReleaseGuild,
 	matchesRepositoryClaims,
 } from "./release-checks";
 
@@ -138,5 +139,16 @@ describe("matchesRepositoryClaims", () => {
 				"Cap",
 			),
 		).toBe(false);
+	});
+});
+
+describe("isReleaseGuild", () => {
+	it("accepts the Cap server", () => {
+		expect(isReleaseGuild({ guild_id: "1177608475682029568" })).toBe(true);
+	});
+
+	it("rejects any other server", () => {
+		expect(isReleaseGuild({ guild_id: GUILD_ID })).toBe(false);
+		expect(isReleaseGuild({})).toBe(false);
 	});
 });
