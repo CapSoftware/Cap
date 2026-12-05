@@ -9,6 +9,8 @@ vi.mock("@cap/env", () => ({
 import {
 	addUtcMonths,
 	cancelFlowOpen,
+	DISCOUNT_CLAIM_STALE_MS,
+	discountOfferOpen,
 	offerFor,
 	pauseWindow,
 	retentionEligibility,
@@ -254,5 +256,57 @@ describe("proEntitlementStatus", () => {
 				}),
 			).toBe(status);
 		}
+	});
+});
+
+describe("discountOfferOpen", () => {
+	const NOW = Date.parse("2027-01-10T12:00:00Z");
+	const ago = (ms: number) => new Date(NOW - ms);
+	const record = (overrides: Record<string, Date | null> = {}) => ({
+		discountOfferedAt: ago(60_000),
+		discountClaimedAt: null,
+		discountRedeemedAt: null,
+		...overrides,
+	});
+
+	it("stays open for the sitting it was offered in, then never again", () => {
+		expect(discountOfferOpen(null, NOW)).toBe(true);
+		expect(discountOfferOpen(record(), NOW)).toBe(true);
+		expect(
+			discountOfferOpen(
+				record({ discountOfferedAt: ago(25 * 60 * 60 * 1000) }),
+				NOW,
+			),
+		).toBe(false);
+	});
+
+	it("closes once redeemed and while a claim is in flight", () => {
+		expect(
+			discountOfferOpen(record({ discountRedeemedAt: ago(1000) }), NOW),
+		).toBe(false);
+		expect(
+			discountOfferOpen(record({ discountClaimedAt: ago(1000) }), NOW),
+		).toBe(false);
+	});
+
+	it("reopens a claim that never reached Stripe", () => {
+		expect(
+			discountOfferOpen(
+				record({
+					discountOfferedAt: ago(48 * 60 * 60 * 1000),
+					discountClaimedAt: ago(DISCOUNT_CLAIM_STALE_MS + 1000),
+				}),
+				NOW,
+			),
+		).toBe(true);
+		expect(
+			discountOfferOpen(
+				record({
+					discountClaimedAt: ago(DISCOUNT_CLAIM_STALE_MS + 1000),
+					discountRedeemedAt: ago(1000),
+				}),
+				NOW,
+			),
+		).toBe(false);
 	});
 });

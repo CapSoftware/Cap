@@ -26,6 +26,28 @@ export const HELP_MESSAGE_MAX_LENGTH = 2000;
 
 export const RETENTION_PERCENT_OFF = 30;
 
+// The offer stays open for the sitting it was first shown in, so going back
+// to change the answer does not lose it, but it is never shown again after.
+export const DISCOUNT_OFFER_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export const DISCOUNT_CLAIM_STALE_MS = 5 * 60 * 1000;
+
+export function discountOfferOpen(
+	record: {
+		discountOfferedAt: Date | null;
+		discountClaimedAt: Date | null;
+		discountRedeemedAt: Date | null;
+	} | null,
+	now = Date.now(),
+) {
+	if (!record?.discountOfferedAt) return true;
+	if (record.discountRedeemedAt) return false;
+	if (record.discountClaimedAt) {
+		return now - record.discountClaimedAt.getTime() >= DISCOUNT_CLAIM_STALE_MS;
+	}
+	return now - record.discountOfferedAt.getTime() < DISCOUNT_OFFER_WINDOW_MS;
+}
+
 export const RETENTION_COUPONS = {
 	month: {
 		id: "cap-retention-30-3-months",

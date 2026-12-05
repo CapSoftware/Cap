@@ -18,7 +18,7 @@ import {
 	proEntitlementStatus,
 	stripe,
 } from "@cap/utils";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import type Stripe from "stripe";
@@ -29,6 +29,8 @@ import {
 	type CancelReason,
 	cancelFlowOpen,
 	cleanText,
+	DISCOUNT_CLAIM_STALE_MS,
+	discountOfferOpen,
 	HELP_MESSAGE_MAX_LENGTH,
 	isCancelReason,
 	isPauseMonths,
@@ -47,10 +49,6 @@ import { recordPauseFromStripe, savePause } from "@/lib/paused-plan";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 
 const HELP_INBOX = "richie@cap.so";
-
-// The offer stays open for the sitting it was first shown in, so going back
-// to change the answer does not lose it, but it is never shown again after.
-const DISCOUNT_OFFER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const UNAVAILABLE = "This isn't available for your plan right now.";
 const NOT_FOUND = "No active Cap Pro subscription found.";
@@ -175,15 +173,6 @@ async function hasOtherSeatHolders(userId: Owned["user"]["id"]) {
 		)
 		.limit(1);
 	return Boolean(seat);
-}
-
-function discountOfferOpen(
-	record: Awaited<ReturnType<typeof retentionRecord>>,
-	now = Date.now(),
-) {
-	if (!record?.discountOfferedAt) return true;
-	if (record.discountClaimedAt || record.discountRedeemedAt) return false;
-	return now - record.discountOfferedAt.getTime() < DISCOUNT_OFFER_WINDOW_MS;
 }
 
 async function eligibilityFor(owned: Owned) {
@@ -344,6 +333,15 @@ export async function acceptRetentionDiscount(): Promise<CancelFlowResult> {
 					cancel_at_period_end: false,
 				});
 			}
+			await db()
+				.update(subscriptionRetention)
+				.set({ discountRedeemedAt: new Date(), discountCouponId: current })
+				.where(
+					and(
+						eq(subscriptionRetention.userId, owned.user.id),
+						isNull(subscriptionRetention.discountRedeemedAt),
+					),
+				);
 			return { ok: true };
 		}
 
@@ -352,13 +350,23 @@ export async function acceptRetentionDiscount(): Promise<CancelFlowResult> {
 			throw new CancelFlowError(UNAVAILABLE);
 		}
 
+		// The subscription was checked for the coupon above, so a claim that
+		// is still unredeemed after DISCOUNT_CLAIM_STALE_MS never reached
+		// Stripe and can be taken again.
 		const claim = await db()
 			.update(subscriptionRetention)
 			.set({ discountClaimedAt: new Date() })
 			.where(
 				and(
 					eq(subscriptionRetention.userId, owned.user.id),
-					isNull(subscriptionRetention.discountClaimedAt),
+					isNull(subscriptionRetention.discountRedeemedAt),
+					or(
+						isNull(subscriptionRetention.discountClaimedAt),
+						lt(
+							subscriptionRetention.discountClaimedAt,
+							new Date(Date.now() - DISCOUNT_CLAIM_STALE_MS),
+						),
+					),
 				),
 			);
 		if (getAffectedRows(claim) === 0) {
