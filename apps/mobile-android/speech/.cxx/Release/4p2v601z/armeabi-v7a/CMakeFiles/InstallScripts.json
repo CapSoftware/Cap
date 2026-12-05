@@ -1,0 +1,12 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/cmake_install.cmake",
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-build/cmake_install.cmake",
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-build/ggml/cmake_install.cmake",
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-build/ggml/src/cmake_install.cmake",
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-build/ggml/src/ggml-cpu/cmake_install.cmake",
+		"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-build/src/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
