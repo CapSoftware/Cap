@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "Der Upload-Test ist fehlgeschlagen. Wenden Sie sich bei anhaltenden Problemen an den Cap-Support."
+unknown = "Upload ungeprüft"
+failed = "Upload-Test fehlgeschlagen"
+probe_description = "Upload-Geschwindigkeit zur Cap-API; Zustand des Speicherziels nicht geprüft."
+
 [common]
 add = "Hinzufügen"
 back = "Zurück"
