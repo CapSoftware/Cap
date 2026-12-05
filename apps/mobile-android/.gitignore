@@ -4,3 +4,6 @@ build/
 local.properties
 captures/
 *.iml
+
+.cxx/
+**/.cxx/
