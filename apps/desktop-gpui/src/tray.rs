@@ -439,15 +439,12 @@ fn source_may_have_alpha(path: &Path) -> bool {
 
 /// `load_all_previous_items` + the background thumbnail pass, in one call.
 ///
-/// Reuses the library scan the main window's Recents runs on, so the two lists
-/// can never disagree about what is in the library (and `CAP_GPUI_RECORDINGS_DIR`
-/// redirects both). Two nuances inherited from that scan rather than from
-/// `load_all_previous_items`: each kind is capped at `RECENT_MEDIA_LIMIT`
-/// before the merge, and a screenshot sorts by its PNG's timestamp rather than
-/// its directory's -- both only observable in a library with more than nine
-/// items of one kind created out of order.
+/// Reads recordings with the same library scan the main window's Recents runs
+/// on, so the two can never disagree about what is in the library (and
+/// `CAP_GPUI_RECORDINGS_DIR` redirects both). Screenshots are left out before
+/// the limit: they have Recent Captures in the Screenshot section.
 pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
-    library::recent_media()
+    library::recent_recordings()
         .into_iter()
         .take(MAX_PREVIOUS_ITEMS)
         .map(|item| PreviousItem {
@@ -2629,12 +2626,12 @@ mod tests {
             "Record Area",
             "Take a Screenshot",
             "-",
-            "Previous",
-            "View all recordings",
-            "View all screenshots",
+            "Recent Recordings",
+            "View All Recordings",
+            "View All Screenshots",
             "-",
-            "Import Media...",
-            "Settings...",
+            "Import Media\u{2026}",
+            "Settings\u{2026}",
             "Streaming Mode",
             "Upload Logs",
             "-",
@@ -2708,9 +2705,9 @@ mod tests {
         else {
             panic!("Previous is a submenu");
         };
-        assert_eq!(title, "Previous");
+        assert_eq!(title, "Recent Recordings");
         assert!(!enabled);
-        assert_eq!(titles(&items), vec!["No recent items"]);
+        assert_eq!(titles(&items), vec!["No Recent Recordings"]);
         assert!(matches!(items[0], Entry::Item { enabled: false, .. }));
     }
 
@@ -2972,7 +2969,10 @@ mod tests {
             }),
         );
         let after = titles(&menu);
-        let previous = after.iter().position(|title| title == "Previous").unwrap();
+        let previous = after
+            .iter()
+            .position(|title| title == "Recent Recordings")
+            .unwrap();
         assert_eq!(
             &after[previous - 5..previous],
             &[

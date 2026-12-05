@@ -832,17 +832,17 @@ mod tests {
             labels,
             [
                 vec![
-                    "Capture area",
-                    "Capture previous area",
-                    "Capture fullscreen",
-                    "Capture window",
-                    "Self-timer",
+                    "Screenshot area",
+                    "Same area again",
+                    "Screenshot display",
+                    "Screenshot window",
+                    "Screenshot with timer",
                 ],
                 vec![
-                    "Capture area & copy to clipboard",
-                    "Capture area & save",
-                    "Capture area & annotate",
-                    "Capture area & pin to the screen",
+                    "Screenshot an area to the clipboard",
+                    "Screenshot an area and save it",
+                    "Screenshot an area and edit it",
+                    "Screenshot an area and pin it",
                 ],
             ]
         );

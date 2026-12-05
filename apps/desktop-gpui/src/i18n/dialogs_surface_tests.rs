@@ -890,7 +890,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::background::wallpaper(), "Wallpaper"),
         (tr::screenshot_editor::corner::rounded(), "Rounded"),
         (tr::screenshot_editor::corner::squircle(), "Squircle"),
-        (tr::screenshot_editor::corner::style(), "CORNER STYLE"),
+        (tr::screenshot_editor::corner::style(), "Corner style"),
         (tr::screenshot_editor::crop::full(), "Full"),
         (
             tr::screenshot_editor::crop::loading_frame(),
@@ -955,7 +955,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::screenshot_editor::toast::link_copied(),
-            "Share link copied to clipboard",
+            "Link copied to clipboard",
         ),
         (tr::screenshot_editor::toast::saved(), "Screenshot saved!"),
         (tr::screenshot_editor::tool::arrow(), "Arrow"),

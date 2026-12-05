@@ -1556,14 +1556,15 @@ pub fn reload_open_settings(cx: &mut App) {
     }
 }
 
-/// Settings › Shortcuts with `action` already recording.
-pub fn open_settings_listening(action: &'static str, cx: &mut App) {
+/// Settings › Shortcuts at its screenshot shortcuts, with nothing recording:
+/// the user picks the slot.
+pub fn open_screenshot_shortcuts(cx: &mut App) {
     open_settings(Page::Shortcuts, cx);
     cx.defer(move |cx| {
         if let Some(settings) = cx.global::<AppWindows>().settings {
             settings
                 .update(cx, |view, window, cx| {
-                    view.listen_for_shortcut(action, window, cx)
+                    view.show_screenshot_shortcuts(window, cx)
                 })
                 .ok();
         }
