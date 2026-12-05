@@ -1,0 +1,88 @@
+name: scratch exit probe
+
+on:
+  push:
+    branches: [ci/ev-exitprobe-scratch]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CAP_VERIFY_TIER: fast
+
+jobs:
+  probe:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./.github/actions/engine-verify-setup
+        with:
+          target: x86_64-pc-windows-msvc
+          tier: fast
+
+      - name: Build
+        shell: bash
+        run: cargo test -p cap-verify --profile ci-verify --test exitprobe --test audio --no-run
+
+      - name: Crash dumps on
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\dumps"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value $dir -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpCount -Value 100 -PropertyType DWord -Force | Out-Null
+          Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting" -Name DontShowUI -Value 1 -Type DWord
+          Start-Service WerSvc
+
+      - name: Loop
+        shell: pwsh
+        run: |
+          $probe = (Get-ChildItem target/ci-verify/deps/exitprobe-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $audio = (Get-ChildItem target/ci-verify/deps/audio-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $dir = "$env:RUNNER_TEMP\dumps"
+          function Run-Variant($bin, $name, $n) {
+            $codes = @{}
+            $dumps = 0
+            $kept = 0
+            New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\keep\$name" | Out-Null
+            $start = Get-Date
+            for ($i = 0; $i -lt $n; $i++) {
+              $p = Start-Process -FilePath $bin -ArgumentList @('--exact', $name, '--nocapture') -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\o.txt" -RedirectStandardError "$env:RUNNER_TEMP\e.txt"
+              $c = '{0:X8}' -f $p.ExitCode
+              $codes[$c] = 1 + [int]$codes[$c]
+              foreach ($d in Get-ChildItem $dir -Filter *.dmp -ErrorAction SilentlyContinue) {
+                $dumps++
+                if ($kept -lt 2) { Move-Item $d.FullName "$env:RUNNER_TEMP\keep\$name\"; $kept++ } else { Remove-Item $d.FullName }
+              }
+            }
+            $secs = [int]((Get-Date) - $start).TotalSeconds
+            Write-Host "RESULT $name runs=$n codes=$(($codes.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join ',') dumps=$dumps secs=$secs"
+          }
+          Run-Variant $probe 'exit_plain' 300
+          Run-Variant $probe 'exit_rust_heap' 300
+          Run-Variant $probe 'exit_av_heap' 300
+          Run-Variant $audio 'studio_sound_music_is_additive' 200
+
+      - name: Stacks
+        if: always()
+        shell: bash
+        run: |
+          cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+          symbols="srv*$(cygpath -w "$RUNNER_TEMP/symbols")*https://msdl.microsoft.com/download/symbols"
+          for dump in "$RUNNER_TEMP"/keep/*/*.dmp; do
+            [[ -f "$dump" ]] || continue
+            echo "::group::$dump"
+            "$cdb" -z "$(cygpath -w "$dump")" -y "$symbols" -c ".ecxr; kn 40; q" 2>&1 |
+              grep -E 'Access violation|code [0-9a-f]{8} |^[^ ]+![^ ]+.*:$|^ # Child-SP|^[0-9a-f]{2} ' | head -40
+            echo "::endgroup::"
+          done
