@@ -17,6 +17,7 @@ import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.UploadActions
 
 fun preparingTag(capId: String) = "preparing-$capId"
 
@@ -69,6 +70,18 @@ class Notifications(private val context: Context) {
             .setUsesChronometer(!paused)
             .also {
                 if (!stopping) {
+                    it.addAction(
+                        Notification.Action.Builder(
+                                Icon.createWithResource(
+                                    context,
+                                    if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause,
+                                ),
+                                if (paused) "Resume" else "Pause",
+                                if (studio) StudioRecordingService.togglePauseFromNotification(context)
+                                else ScreenRecordingService.togglePauseFromNotification(context),
+                            )
+                            .build()
+                    )
                     it.addAction(
                         Notification.Action.Builder(
                                 Icon.createWithResource(
@@ -139,15 +152,39 @@ class Notifications(private val context: Context) {
             .build()
 
     fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
+        val name = title.ifEmpty { "Cap" }
         val builder =
             builder(
                     UPLOADS,
-                    title.ifEmpty { "Cap" },
+                    LiveCopy.headline(name, state),
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
                 .setSmallIcon(R.drawable.ic_upload_file)
-                .setContentText(LiveCopy.status(kind, state, stale))
+                .setContentText(LiveCopy.body(name, kind, state, stale))
         val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
+        if (state.isActive) {
+            val capId = state.capId
+            if (capId != null && state.shareUrl != null) {
+                builder.addAction(
+                    Notification.Action.Builder(
+                            null,
+                            context.getString(R.string.cap_action_share),
+                            UploadActions.share(context, capId, state.shareUrl),
+                        )
+                        .build()
+                )
+            }
+            if (capId != null) {
+                builder.addAction(
+                    Notification.Action.Builder(
+                            null,
+                            context.getString(R.string.action_cancel_upload),
+                            UploadActions.cancelUpload(context, capId),
+                        )
+                        .build()
+                )
+            }
+        }
         when (state.phase) {
             LivePhase.Preparing,
             LivePhase.Finishing,
