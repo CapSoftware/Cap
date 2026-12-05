@@ -517,7 +517,7 @@ describe("runLoomImport", () => {
 			uploads.get("hls-high-level/result.mp4") ?? new Uint8Array(),
 		);
 		// Read from disk: spawnSync blocks the event loop the test server runs on.
-		const source = join(root, "hls-high-level", "master.m3u8");
+		const source = join(root, "hls-high-level", "stream0.m3u8");
 		const level = (input: string) =>
 			spawnSync({
 				cmd: [
