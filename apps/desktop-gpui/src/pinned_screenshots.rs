@@ -1844,6 +1844,15 @@ impl PinView {
                 mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
                 pin_windows.first().and_then(mac::front_for_panel)
             };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+            }
             let chosen = choose_save_path(&suggested, &extension, cx).await;
             #[cfg(target_os = "macos")]
             {
@@ -1891,6 +1900,15 @@ impl PinView {
                 mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
                 pin_windows.first().and_then(mac::front_for_panel)
             };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+            }
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
                 None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,

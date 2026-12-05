@@ -343,6 +343,18 @@ pub fn front_for_panel(pin: &PinWindow) -> Option<i32> {
     }
 }
 
+/// Whether Cap is active with `pin` as its key window: activation lands a
+/// runloop turn or two after [`front_for_panel`], and until then AppKit would
+/// open the panel on another display.
+pub fn ready_for_panel(pin: &PinWindow) -> bool {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let active: bool = msg_send![app, isActive];
+        let key: bool = msg_send![&**pin, isKeyWindow];
+        active && key
+    }
+}
+
 /// After the panel: the keys go back to the app [`front_for_panel`] took
 /// them from.
 pub fn hand_back(previous: Option<i32>) {
