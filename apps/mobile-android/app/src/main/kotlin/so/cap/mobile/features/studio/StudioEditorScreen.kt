@@ -5,12 +5,16 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,8 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,12 +38,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.min
@@ -59,7 +70,9 @@ private const val TIME_TOP_FRACTION = 690f / 915f
 private const val TIMELINE_ROOT_TOP_FRACTION = 746f / 915f
 private const val TIMELINE_PANEL_TOP_FRACTION = 452f / 915f
 private const val PANEL_TOP_FRACTION = 500f / 915f
-private const val TOOLS_TOP_FRACTION = 824f / 915f
+private const val TOOLS_TOP_FRACTION = 818f / 915f
+private val TOOL_TILE_HEIGHT = 56.dp
+private val EditorBackground = Color(0xFF111111)
 
 @Composable
 fun StudioEditorScreen(
@@ -92,7 +105,7 @@ fun StudioEditorScreen(
     CapTheme(darkTheme = true) {
         BoxWithConstraints(
             Modifier.fillMaxSize()
-                .background(Color(0xFF111111))
+                .background(EditorBackground)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .testTag("studio-editor")
         ) {
@@ -375,23 +388,94 @@ private fun PlaybackRow(model: StudioEditorModel, modifier: Modifier = Modifier)
 
 @Composable
 private fun RootToolRow(model: StudioEditorModel, modifier: Modifier = Modifier) {
-    Row(
-        modifier =
-            modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .testTag("studio-tool-row"),
-        horizontalArrangement = Arrangement.spacedBy(26.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StudioEditorModel.Tool.entries.forEach { tool ->
-            CapEditorToolItem(
-                label = toolLabel(tool),
-                selected = model.tool == tool,
-                onClick = { model.choose(tool) },
-                modifier = Modifier.testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
-            )
+    val scroll = rememberScrollState()
+    Box(modifier.height(TOOL_TILE_HEIGHT).testTag("studio-tool-row")) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StudioEditorModel.Tool.entries.forEach { tool ->
+                StudioToolTile(
+                    label = toolLabel(tool),
+                    icon = toolIcon(tool),
+                    onClick = { model.choose(tool) },
+                    modifier = Modifier.testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
+                    badge =
+                        model.project.zoomSegments.size
+                            .takeIf { tool == StudioEditorModel.Tool.ZOOM && it > 0 }
+                            ?.toString(),
+                )
+            }
         }
+        if (scroll.canScrollBackward) ToolRowFade(Alignment.CenterStart, towardsEnd = false)
+        if (scroll.canScrollForward) ToolRowFade(Alignment.CenterEnd, towardsEnd = true)
+    }
+}
+
+@Composable
+private fun BoxScope.ToolRowFade(alignment: Alignment, towardsEnd: Boolean) {
+    val clear = EditorBackground.copy(alpha = 0f)
+    Box(
+        Modifier.align(alignment)
+            .width(48.dp)
+            .fillMaxHeight()
+            .background(
+                Brush.horizontalGradient(
+                    if (towardsEnd) listOf(clear, EditorBackground)
+                    else listOf(EditorBackground, clear)
+                )
+            )
+    )
+}
+
+@Composable
+private fun StudioToolTile(
+    label: String,
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badge: String? = null,
+) {
+    Column(
+        modifier
+            .widthIn(min = 64.dp)
+            .height(TOOL_TILE_HEIGHT)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = CapTheme.colors.editorText,
+            )
+            if (badge != null) {
+                Text(
+                    badge,
+                    modifier =
+                        Modifier.align(Alignment.TopEnd)
+                            .offset(x = 12.dp, y = (-6).dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CapTheme.colors.blue)
+                            .padding(horizontal = 5.dp),
+                    color = Color.White,
+                    style = CapType.tinyLabel.monospacedDigit(),
+                    maxLines = 1,
+                )
+            }
+        }
+        Text(
+            label,
+            modifier = Modifier.padding(top = 6.dp),
+            color = CapTheme.colors.editorText,
+            style = CapType.small.copy(fontWeight = FontWeight.Medium),
+            maxLines = 1,
+        )
     }
 }
 
@@ -403,21 +487,18 @@ private fun ClipActions(model: StudioEditorModel, modifier: Modifier = Modifier)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-            CapEditorToolItem(
-                label =
+            PanelTextButton(
+                text =
                     stringResource(R.string.studio_split_at, CapFormat.timestamp(model.outputTime)),
-                selected = false,
                 onClick = model::split,
-                modifier =
-                    Modifier.alpha(if (model.canSplit) 1f else 0.35f).testTag("studio-split"),
+                enabled = model.canSplit,
+                tag = "studio-split",
             )
-            CapEditorToolItem(
-                label = stringResource(R.string.studio_delete_clip),
-                selected = false,
+            PanelTextButton(
+                text = stringResource(R.string.studio_delete_clip),
                 onClick = model::deleteSelected,
-                modifier =
-                    Modifier.alpha(if (model.canDelete) 1f else 0.35f)
-                        .testTag("studio-delete-clip"),
+                enabled = model.canDelete,
+                tag = "studio-delete-clip",
             )
         }
         CapEditorToolItem(
@@ -492,4 +573,16 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
         StudioEditorModel.Tool.REFRAME -> stringResource(R.string.studio_tool_reframe)
         StudioEditorModel.Tool.CAPTIONS -> stringResource(R.string.studio_tool_captions)
         StudioEditorModel.Tool.CLEANUP -> stringResource(R.string.studio_tool_cleanup)
+    }
+
+@DrawableRes
+private fun toolIcon(tool: StudioEditorModel.Tool): Int =
+    when (tool) {
+        StudioEditorModel.Tool.BACKGROUND -> R.drawable.ic_studio_background
+        StudioEditorModel.Tool.CAMERA -> R.drawable.ic_studio_camera
+        StudioEditorModel.Tool.ZOOM -> R.drawable.ic_studio_zoom
+        StudioEditorModel.Tool.FRAME -> R.drawable.ic_studio_frame
+        StudioEditorModel.Tool.REFRAME -> R.drawable.ic_studio_reframe
+        StudioEditorModel.Tool.CAPTIONS -> R.drawable.ic_studio_captions
+        StudioEditorModel.Tool.CLEANUP -> R.drawable.ic_studio_cleanup
     }
