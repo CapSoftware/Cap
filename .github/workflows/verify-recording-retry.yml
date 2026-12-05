@@ -1,0 +1,60 @@
+name: Verify recording retry
+
+# Re-runs the failed jobs of a "Verify recording (real capture)" run once
+# when every case that failed did so as `environment` (scripts/verify/
+# recording_retry.py): the oracle proved, twice on that VM, that the runner
+# and not Cap lost the input. The re-run gets new VMs. Any other failure is
+# left for a person. Dispatch with a run id to see the decision without
+# re-running.
+on:
+  workflow_run:
+    workflows: ["Verify recording (real capture)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Verify recording run to decide for (dry run: never re-runs)"
+        required: true
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/verify
+
+      - name: Self-test
+        run: python3 scripts/verify/recording_retry.py test
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: verify-recording-*
+          path: ${{ runner.temp }}/reports
+          run-id: ${{ inputs.run_id || github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | .name' > "$RUNNER_TEMP/failed.txt"
+          if python3 scripts/verify/recording_retry.py "$RUNNER_TEMP/failed.txt" "$RUNNER_TEMP/reports" | tee -a "$GITHUB_STEP_SUMMARY"; then
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "dry run: run $RUN_ID would be re-run" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
+            fi
+          fi
