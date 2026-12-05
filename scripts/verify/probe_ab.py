@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
-"""Summarises one arm of the encoder-probe A/B run (verify-recording-probe-ab.yml).
+"""Report for the encoder-probe A/B run (verify-recording-probe-ab.yml).
 
-Reads the arm's directory: report/*.jsonl (case outcomes), dump/*-screen.csv
-(recorded screen pictures), scratch/<case>-r<N>/attempt-<k>/stimulus.jsonl
-(every picture the stimulus presented), dump/sources/*-a<k>.json (recording
-windows) and, for the probe arm, dump/encoder-probe.log (`slow <submitted>
-<done>` in host ticks).
+Both arms run on one VM, back to back. Each arm directory holds what the
+real-capture oracle already writes with CAP_VERIFY_KEEP=1:
+- report/*.jsonl: case outcomes;
+- dump/<case>-r<N>-screen.csv: the screen pictures in the recording;
+- dump/cap-log/<case>-r<N>.log: Cap's own log for the repetition, whose
+  `encoder.queue... exceeded ... elapsed_ms=M` lines are Cap's slow encode
+  calls (the site prints its first five, then every hundredth);
+- dump/sources/<case>-r<N>-a<k>.json: each attempt's recording window;
+- scratch/<case>-r<N>/attempt-<k>/stimulus.jsonl: every picture presented;
+- dump/encoder-probe.log (probe arm): `slow <submitted> <done>` host ticks.
 
-A hole is a run of 3 or more presented pictures, between the first and last
-recorded one, that are not in the recording; pictures on screen for less
-than SHORT_SECS are left out, as the oracle leaves out pictures the capture
-rate cannot guarantee. Probe stalls are encodes over STALL_SECS, merged when
-they overlap, and split into those overlapping a recording window, those
-within NEAR_BEFORE_SECS / NEAR_AFTER_SECS of one (start-up, stop, finalize,
-export), and the rest (idle).
+A hole is a run of HOLE_PICTURES or more presented pictures between the
+first and last recorded one that are not in the recording (pictures on
+screen under SHORT_SECS left out, as the oracle leaves out pictures the
+capture rate cannot guarantee); its length runs from its first picture to
+the next recorded one. Probe stalls are encodes over STALL_SECS, merged
+when they overlap: in a recording window, near one (NEAR_BEFORE_SECS before,
+NEAR_AFTER_SECS after: start-up, stop, finalize, export) or idle.
 
-Usage: probe_ab.py --lane L --arm on|off --order N --status S <arm dir>
-Prints one markdown table row; writes <arm dir>/summary.json with the
-per-case rows. probe_ab.py --header prints the table header.
+Usage: probe_ab.py --order on,off --exits on=N,off=N --run-id ID
+                   --run-number N --runner R --image I --cpu C
+                   --jsonl OUT <on dir> <off dir>
+Writes one JSON line per case and arm plus one per arm to OUT and prints
+the summary (at most ten lines) for the job summary.
 """
 
 import argparse
@@ -32,34 +39,31 @@ SHORT_SECS = 0.05
 HOLE_PICTURES = 3
 NEAR_BEFORE_SECS = 1.0
 NEAR_AFTER_SECS = 3.0
-HEADER = (
-    "| lane | arm | order | oracle exit | case runs | failed | runs with a hole | holes | longest hole (pictures) | pictures lost in holes | probe stalls in recording (n, longest ms) | near a recording | idle |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-)
+SLOW_CALL = re.compile(r"encoder\.queue\S* exceeded .*elapsed_ms=(\d+)")
 
 
-def read_json_lines(path):
+def json_lines(path):
     out = []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        pass
     return out
 
 
-def last_attempt(scratch, stem):
-    attempts = glob.glob(os.path.join(scratch, stem, "attempt-*", "stimulus.jsonl"))
-    if not attempts:
+def stimulus_of(scratch, stem):
+    paths = glob.glob(os.path.join(scratch, stem, "attempt-*", "stimulus.jsonl"))
+    if not paths:
         return None
-    return max(attempts, key=lambda p: int(re.search(r"attempt-(\d+)", p).group(1)))
+    return max(paths, key=lambda p: int(re.search(r"attempt-(\d+)", p).group(1)))
 
 
-def case_holes(csv_path, stimulus_path, timebase):
+def holes_of(csv_path, stimulus_path, ns_per_tick):
     recorded = set()
     with open(csv_path, encoding="utf-8") as f:
         next(f, None)
@@ -68,33 +72,60 @@ def case_holes(csv_path, stimulus_path, timebase):
             if len(parts) >= 2 and parts[1].isdigit():
                 recorded.add(int(parts[1]))
     shown = {}
-    for event in read_json_lines(stimulus_path):
+    for event in json_lines(stimulus_path):
         if event.get("event") == "frame" and event.get("index", 0) > 0:
             shown.setdefault(event["index"], event["host"])
     if not recorded or not shown:
         return None
     lo, hi = min(recorded), max(recorded)
     order = sorted(shown)
-    on_screen = {}
-    for a, b in zip(order, order[1:]):
-        on_screen[a] = (shown[b] - shown[a]) * timebase / 1e9
-    holes, run = [], 0
+    on_screen = {a: (shown[b] - shown[a]) * ns_per_tick / 1e9 for a, b in zip(order, order[1:])}
+    holes, run, first = [], 0, None
     for index in order:
-        if index <= lo or index >= hi:
+        if index <= lo or index > hi:
             continue
         if index in recorded:
             if run >= HOLE_PICTURES:
-                holes.append(run)
-            run = 0
+                holes.append((run, (shown[index] - shown[first]) * ns_per_tick / 1e6))
+            run, first = 0, None
         elif on_screen.get(index, 1.0) >= SHORT_SECS:
             run += 1
-    if run >= HOLE_PICTURES:
-        holes.append(run)
+            first = first if first is not None else index
     return holes
 
 
-def merged_stalls(log_path):
-    if not log_path or not os.path.exists(log_path):
+def slow_calls(log_path):
+    calls = []
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = SLOW_CALL.search(line)
+                if m:
+                    calls.append(int(m.group(1)))
+    except OSError:
+        return None
+    return calls
+
+
+def windows_of(sources, stem):
+    out, ns_per_tick = [], 125 / 3
+    for path in glob.glob(os.path.join(sources, f"{stem}-a[0-9]*.json")):
+        if not re.search(r"-a\d+\.json$", path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                meta = json.load(f)
+            numer, denom = meta["timebase"]
+            ns_per_tick = numer / denom
+            a, b = meta["window_secs"]
+            out.append((meta["reference"] + a * 1e9 / ns_per_tick, meta["reference"] + b * 1e9 / ns_per_tick))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out, ns_per_tick
+
+
+def probe_stalls(log_path, ns_per_tick):
+    if not os.path.exists(log_path):
         return None
     spans = []
     with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -109,102 +140,157 @@ def merged_stalls(log_path):
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    return merged
+    floor = STALL_SECS * 1e9 / ns_per_tick
+    return [(s, e) for s, e in merged if e - s > floor]
 
 
-def windows(sources):
-    out, timebase = [], 125 / 3
-    for path in glob.glob(os.path.join(sources, "*-a[0-9]*.json")):
-        try:
-            meta = json.load(open(path, encoding="utf-8"))
-            numer, denom = meta["timebase"]
-            timebase = numer / denom
-            a, b = meta["window_secs"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        out.append((meta["reference"] + a * 1e9 / timebase, meta["reference"] + b * 1e9 / timebase))
-    return out, timebase
+def tally(values):
+    return {"n": len(values), "longest_ms": round(max(values)) if values else 0}
 
 
-def classify(stalls, wins, timebase):
-    ticks = 1e9 / timebase
-    groups = {"recording": [], "near": [], "idle": []}
-    for start, end in stalls:
-        ms = (end - start) / ticks * 1000
-        if ms <= STALL_SECS * 1000:
-            continue
-        if any(start <= b and end >= a for a, b in wins):
-            groups["recording"].append(ms)
-        elif any(start <= b + NEAR_AFTER_SECS * ticks and end >= a - NEAR_BEFORE_SECS * ticks for a, b in wins):
-            groups["near"].append(ms)
-        else:
-            groups["idle"].append(ms)
-    return groups
+def case_records(report_dir):
+    """Outcome per (case, repetition)."""
+    out = {}
+    for path in glob.glob(os.path.join(report_dir, "*.jsonl")):
+        for r in json_lines(path):
+            case = str(r.get("case", ""))
+            if not case.startswith("recording/"):
+                continue
+            repetition = 1
+            for note in r.get("notes") or []:
+                m = re.match(r"repeat (\d+)/\d+", str(note))
+                if m:
+                    repetition = int(m.group(1))
+            out[(case, repetition)] = r.get("outcome")
+    return out
 
 
-def fmt(values):
-    return f"{len(values)}, {max(values):.0f}" if values else "0, -"
+def arm_report(arm, directory, meta):
+    dump = os.path.join(directory, "dump")
+    sources = os.path.join(dump, "sources")
+    outcomes = case_records(os.path.join(directory, "report"))
+    names = {case.replace("/", "-"): case for case, _ in outcomes}
+    stems = sorted(os.path.basename(p)[: -len("-screen.csv")] for p in glob.glob(os.path.join(dump, "*-screen.csv")))
+    all_windows, ns_per_tick = [], 125 / 3
+    cases = []
+    for stem in stems:
+        wins, ns_per_tick = windows_of(sources, stem)
+        all_windows += wins
+        stimulus = stimulus_of(os.path.join(directory, "scratch"), stem)
+        holes = holes_of(os.path.join(dump, f"{stem}-screen.csv"), stimulus, ns_per_tick) if stimulus else None
+        calls = slow_calls(os.path.join(dump, "cap-log", f"{stem}.log"))
+        m = re.match(r"(.*)-r(\d+)$", stem)
+        case_id, repetition = (m.group(1), int(m.group(2))) if m else (stem, 1)
+        case = names.get(case_id, case_id)
+        cases.append(
+            {
+                "type": "case",
+                **meta,
+                "arm": arm,
+                "case": case,
+                "repetition": repetition,
+                "outcome": outcomes.get((case, repetition)),
+                "holes": len(holes) if holes is not None else None,
+                "longest_hole_ms": round(max((h[1] for h in holes), default=0)) if holes is not None else None,
+                "pictures_lost": sum(h[0] for h in holes) if holes is not None else None,
+                "cap_slow_calls": len(calls) if calls is not None else None,
+                "cap_longest_call_ms": max(calls, default=0) if calls is not None else None,
+                "windows": wins,
+            }
+        )
+    stalls = probe_stalls(os.path.join(dump, "encoder-probe.log"), ns_per_tick) if arm == "on" else None
+    groups = None
+    if stalls is not None:
+        near_before = NEAR_BEFORE_SECS * 1e9 / ns_per_tick
+        near_after = NEAR_AFTER_SECS * 1e9 / ns_per_tick
+        groups = {"recording": [], "near": [], "idle": []}
+        for s, e in stalls:
+            ms = (e - s) * ns_per_tick / 1e6
+            if any(s <= b and e >= a for a, b in all_windows):
+                groups["recording"].append(ms)
+            elif any(s <= b + near_after and e >= a - near_before for a, b in all_windows):
+                groups["near"].append(ms)
+            else:
+                groups["idle"].append(ms)
+        for case in cases:
+            case["probe_in_recording"] = tally(
+                [(e - s) * ns_per_tick / 1e6 for s, e in stalls if any(s <= b and e >= a for a, b in case["windows"])]
+            )
+    for case in cases:
+        del case["windows"]
+    arm_line = {
+        "type": "arm",
+        **meta,
+        "arm": arm,
+        "case_runs": len(outcomes),
+        "failed": sum(1 for o in outcomes.values() if o == "fail"),
+        "probe": {k: tally(v) for k, v in groups.items()} if groups is not None else None,
+    }
+    return arm_line, cases
+
+
+def row(arm_line, cases):
+    known = [c for c in cases if c["holes"] is not None]
+    holes = sum(c["holes"] for c in known)
+    longest = max((c["longest_hole_ms"] for c in known), default=0)
+    lost = sum(c["pictures_lost"] for c in known)
+    with_hole = sum(1 for c in known if c["holes"])
+    calls = [c for c in cases if c["cap_slow_calls"] is not None]
+    slow = sum(c["cap_slow_calls"] for c in calls)
+    slow_ms = max((c["cap_longest_call_ms"] for c in calls), default=0)
+    probe = arm_line["probe"]
+    stalls = (
+        f"{probe['recording']['n']}, {probe['recording']['longest_ms']} | {probe['idle']['n']}, {probe['idle']['longest_ms']}"
+        if probe
+        else ("off | off" if arm_line["arm"] == "off" else "no log | no log")
+    )
+    unread = len(cases) - len(known)
+    return (
+        f"| {arm_line['arm']} | {arm_line['oracle_exit']} | {arm_line['case_runs']} | {arm_line['failed']} | "
+        f"{with_hole}{f' ({unread} unread)' if unread else ''} | {holes} | {longest} | {lost} | {slow}, {slow_ms} | {stalls} |"
+    )
 
 
 def main():
-    if sys.argv[1:] == ["--header"]:
-        print(HEADER)
-        return 0
     parser = argparse.ArgumentParser()
-    parser.add_argument("--lane", required=True)
-    parser.add_argument("--arm", required=True)
     parser.add_argument("--order", required=True)
-    parser.add_argument("--status", required=True)
-    parser.add_argument("dir")
+    parser.add_argument("--exits", required=True, help="on=N,off=N")
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--run-number", required=True, type=int)
+    parser.add_argument("--runner", required=True)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--cpu", required=True, help="processor, cores, model")
+    parser.add_argument("--jsonl", required=True)
+    parser.add_argument("on_dir")
+    parser.add_argument("off_dir")
     args = parser.parse_args()
-    report = os.path.join(args.dir, "report")
-    dump = os.path.join(args.dir, "dump")
-    scratch = os.path.join(args.dir, "scratch")
-
-    records = []
-    for path in glob.glob(os.path.join(report, "*.jsonl")):
-        records += [r for r in read_json_lines(path) if str(r.get("case", "")).startswith("recording/")]
-    failed = sum(1 for r in records if r.get("outcome") == "fail")
-
-    wins, timebase = windows(os.path.join(dump, "sources"))
-    cases = []
-    for csv_path in sorted(glob.glob(os.path.join(dump, "*-screen.csv"))):
-        stem = os.path.basename(csv_path)[: -len("-screen.csv")]
-        stimulus = last_attempt(scratch, stem)
-        holes = case_holes(csv_path, stimulus, timebase) if stimulus else None
-        cases.append({"case": stem, "holes": holes})
-    known = [c for c in cases if c["holes"] is not None]
-    holes = [h for c in known for h in c["holes"]]
-
-    stalls = merged_stalls(os.path.join(dump, "encoder-probe.log")) if args.arm == "on" else None
-    groups = classify(stalls, wins, timebase) if stalls is not None else None
-
-    with open(os.path.join(args.dir, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "lane": args.lane,
-                "arm": args.arm,
-                "order": int(args.order),
-                "oracle_exit": int(args.status),
-                "case_runs": len(records),
-                "failed": failed,
-                "cases": cases,
-                "probe_stalls_ms": groups,
-            },
-            f,
-            indent=1,
-        )
-    probe = (
-        (fmt(groups["recording"]), fmt(groups["near"]), fmt(groups["idle"]))
-        if groups is not None
-        else ("probe off" if args.arm == "off" else "no probe log",) * 3
-    )
-    unread = len(cases) - len(known)
-    runs = f"{sum(1 for c in known if c['holes'])}" + (f" ({unread} unread)" if unread else "")
-    print(
-        f"| {args.lane} | {args.arm} | {args.order} | {args.status} | {len(records)} | {failed} | {runs} | "
-        f"{len(holes)} | {max(holes) if holes else 0} | {sum(holes)} | {probe[0]} | {probe[1]} | {probe[2]} |"
-    )
+    order = args.order.split(",")
+    exits = dict(item.split("=") for item in args.exits.split(","))
+    base = {
+        "run_id": args.run_id,
+        "run_number": args.run_number,
+        "runner": args.runner,
+        "image": args.image,
+        "cpu": args.cpu,
+        "order": args.order,
+    }
+    lines, rows = [], {}
+    for arm, directory in (("on", args.on_dir), ("off", args.off_dir)):
+        meta = dict(base, position=order.index(arm) + 1)
+        arm_line, cases = arm_report(arm, directory, meta)
+        arm_line["oracle_exit"] = int(exits.get(arm, -1))
+        lines += [arm_line] + cases
+        rows[arm] = row(arm_line, cases)
+    with open(args.jsonl, "w", encoding="utf-8") as f:
+        for line in lines:
+            f.write(json.dumps(line) + "\n")
+    first = "probe first" if order[0] == "on" else "probe off first"
+    print(f"Run {args.run_number} on {args.runner}, {args.image}, {args.cpu}: {first}, both arms on this VM.")
+    print("")
+    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | probe stalls in recording (n, longest ms) | probe stalls idle |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    for arm in order:
+        print(rows[arm])
     return 0
 
 

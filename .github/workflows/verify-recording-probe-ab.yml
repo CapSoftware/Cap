@@ -1,28 +1,32 @@
 name: Encoder probe A/B (report only)
 
-# Report-only experiment, nothing gates on it: does running the encoder
-# probe (scripts/verify/encoder-probe.swift, a second hardware H.264 session)
-# next to Cap's recordings add holes on a runner VM? Each job builds once and
-# runs the real-capture oracle twice on the same VM, probe on and probe off,
-# in alternating order, then appends one row per arm to the job summary
-# (scripts/verify/probe_ab.py) and uploads the per-case figures. The oracle
-# is the one on the branch; the probe is only a sidecar.
+# Report-only experiment; nothing gates on it and it changes no oracle: does
+# running the encoder probe (scripts/verify/encoder-probe.swift, a second
+# hardware H.264 session) next to Cap's recordings add holes on a runner VM?
+# One job builds once and runs the real-capture oracle twice on the same VM,
+# back to back: probe first on even run numbers, probe off first on odd
+# ones. scripts/verify/probe_ab.py then lines up holes, Cap's own slow
+# encode calls and the probe's stalls per case, uploads one JSON line per
+# case and arm, and writes the job summary.
 on:
   schedule:
-    - cron: "17 2,10,18 * * *"
+    # 05:23, 09:23 and 22:23 UTC: the hours with the fewest Blacksmith macOS
+    # jobs in the last two weeks, away from the 03:41 nightly. Comment out
+    # this line to stop the schedule.
+    - cron: "23 5,9,22 * * *"
   workflow_dispatch:
     inputs:
-      lanes:
-        description: "macos-26, or both (adds Blacksmith macOS 15)"
+      runner:
+        description: "Lane"
         type: choice
-        options: [macos-26, both]
-        default: macos-26
+        options: [blacksmith-6vcpu-macos-26, blacksmith-6vcpu-macos-15]
+        default: blacksmith-6vcpu-macos-26
       repeat:
         description: "Runs of each case per arm"
         default: "3"
 
 concurrency:
-  group: probe-ab-${{ github.ref_name }}-${{ github.event_name }}
+  group: encoder-probe-ab
   cancel-in-progress: false
 
 permissions:
@@ -30,19 +34,15 @@ permissions:
 
 jobs:
   arms:
-    name: probe A/B (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(inputs.lanes == 'both' && '["blacksmith-6vcpu-macos-26","blacksmith-6vcpu-macos-15"]' || '["blacksmith-6vcpu-macos-26"]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    name: probe A/B, both arms on one VM
+    runs-on: ${{ inputs.runner || 'blacksmith-6vcpu-macos-26' }}
+    timeout-minutes: 75
     env:
       CAP_VERIFY_CAPTURE: display
       CAP_VERIFY_REQUIRE_CAPTURE: "1"
       CAP_VERIFY_TIER: fast
       CAP_VERIFY_REPEAT: ${{ inputs.repeat || '3' }}
-      # Keeps each repetition's stimulus log, the truth for the hole count.
+      # Keeps each repetition's stimulus log and Cap's log for the report.
       CAP_VERIFY_KEEP: "1"
       CAP_VERIFY_HOST: blacksmith
       CAP_VERIFY_REQUIRE_SUPPORTED: "1"
@@ -57,7 +57,7 @@ jobs:
       - uses: ./.github/actions/setup-rust-cache
         with:
           target: aarch64-apple-darwin
-          prefix-key: v1-rust-verify-recording-${{ matrix.runner }}
+          prefix-key: v1-rust-verify-recording-${{ (inputs.runner || 'blacksmith-6vcpu-macos-26') }}
           save-cache: "false"
 
       - uses: ./.github/actions/install-desktop-deps
@@ -105,7 +105,6 @@ jobs:
       #   it awake for the job;
       # - there is no audio device: BlackHole provides input and output.
       - name: Blacksmith capture permissions and audio device
-        if: startsWith(matrix.runner, 'blacksmith-')
         run: |
           set -euo pipefail
           sudo pmset -a displaysleep 0 sleep 0 disksleep 0
@@ -174,16 +173,15 @@ jobs:
           "$RUNNER_TEMP/display"
 
 
-      - name: Oracle, probe on and probe off
-        env:
-          LANE: ${{ matrix.runner }}
+      # The arms' oracle failures are data, not a red run: this step always
+      # succeeds and records each arm's exit for the report.
+      - name: Oracle, both arms
         run: |
           swiftc -O scripts/verify/encoder-probe.swift -o "$RUNNER_TEMP/encoder-probe" || echo "::warning::the encoder probe did not build"
-          if (( GITHUB_RUN_NUMBER % 2 )); then arms=(off on); else arms=(on off); fi
-          python3 scripts/verify/probe_ab.py --header >> "$GITHUB_STEP_SUMMARY"
-          order=0
+          if (( GITHUB_RUN_NUMBER % 2 == 0 )); then arms=(on off); else arms=(off on); fi
+          echo "run $GITHUB_RUN_NUMBER: arms in order ${arms[*]}"
+          exits=()
           for arm in "${arms[@]}"; do
-            order=$((order + 1))
             base="$GITHUB_WORKSPACE/probe-ab/$arm"
             export CAP_VERIFY_DUMP="$base/dump" CAP_VERIFY_REPORT_DIR="$base/report" CAP_VERIFY_SCRATCH="$base/scratch"
             mkdir -p "$CAP_VERIFY_DUMP"
@@ -194,24 +192,40 @@ jobs:
             fi
             start=$(date +%s)
             set +e
-            cargo test --locked -p cap-verify --test recording -- --nocapture 2>&1 | tee "$base/test.log" > /dev/null
-            status=${PIPESTATUS[0]}
+            cargo test --locked -p cap-verify --test recording -- --nocapture > "$base/test.log" 2>&1
+            status=$?
             set -e
             if [[ -n "$probe_pid" ]]; then kill "$probe_pid" || true; fi
             echo "probe $arm: oracle exit $status in $(( $(date +%s) - start )) s"
-            python3 scripts/verify/probe_ab.py --lane "${LANE#blacksmith-6vcpu-}" --arm "$arm" --order "$order" --status "$status" "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+            exits+=("$arm=$status")
           done
+          {
+            echo "ORDER=$(IFS=,; echo "${arms[*]}")"
+            echo "EXITS=$(IFS=,; echo "${exits[*]}")"
+            echo "IMAGE=macOS $(sw_vers -productVersion) $(sw_vers -buildVersion)${ImageVersion:+ image $ImageVersion}"
+            echo "CPU=$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(sysctl -n hw.model)"
+          } >> "$GITHUB_ENV"
 
-      - name: Upload figures
+      - name: Report
+        env:
+          RUNNER: ${{ inputs.runner || 'blacksmith-6vcpu-macos-26' }}
+        run: |
+          python3 scripts/verify/probe_ab.py --order "$ORDER" --exits "$EXITS" \
+            --run-id "$GITHUB_RUN_ID" --run-number "$GITHUB_RUN_NUMBER" --runner "$RUNNER" \
+            --image "$IMAGE" --cpu "$CPU" --jsonl "$GITHUB_WORKSPACE/probe-ab/probe-ab.jsonl" \
+            "$GITHUB_WORKSPACE/probe-ab/on" "$GITHUB_WORKSPACE/probe-ab/off" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: probe-ab-${{ matrix.runner }}
+          name: probe-ab-${{ github.run_number }}
           path: |
-            probe-ab/*/summary.json
+            probe-ab/probe-ab.jsonl
             probe-ab/*/test.log
             probe-ab/*/report
             probe-ab/*/dump/*.csv
+            probe-ab/*/dump/cap-log
             probe-ab/*/dump/encoder-probe.log
             probe-ab/*/dump/sources/*.json
           if-no-files-found: ignore
