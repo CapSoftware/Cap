@@ -83,6 +83,8 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var createsRecordings = false
 
+    @Volatile var refusesCompletion = false
+
     @Volatile var refusesRecordings = false
 
     @Volatile var listsFolders = true
@@ -208,7 +210,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
                 val targets = JSONObject().put("uploads", uploads).toString()
                 return Reply(200, "application/json", targets.toByteArray())
             }
-            if (target.endsWith("/complete")) return success()
+            if (target.endsWith("/complete")) {
+                if (refusesCompletion) return Reply(403, "application/json", "{}".toByteArray())
+                return success()
+            }
         }
         if (createsRecordings && method == "PUT" && target.startsWith("/storage/")) {
             return Reply(200, "text/plain", ByteArray(0))
