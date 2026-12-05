@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 import so.cap.kit.BubbleSpot
 import so.cap.kit.OverlaySide
 
+data class CaptureSelection(val mode: String?, val instantMode: String?)
+
 class CapturePreferences(file: File) {
     private val store: DataStore<Preferences> =
         PreferenceDataStoreFactory.create(produceFile = { file })
@@ -33,12 +35,28 @@ class CapturePreferences(file: File) {
     val overlayDeclined: Flow<Boolean>
         get() = data.map { it[OVERLAY_DECLINED] == true }
 
-    suspend fun mode(): String? = read()[MODE]
+    val selectionUpdates: Flow<CaptureSelection> = data.map {
+        CaptureSelection(it[MODE], it[INSTANT_MODE])
+    }
+
+    suspend fun selection(): CaptureSelection = selectionUpdates.first()
+
+    suspend fun mode(): String? = selection().mode
+
+    suspend fun instantMode(): String? = selection().instantMode
 
     fun setMode(value: String) {
         scope.launch {
             try {
                 store.edit { it[MODE] = value }
+            } catch (_: IOException) {}
+        }
+    }
+
+    fun setInstantMode(value: String) {
+        scope.launch {
+            try {
+                store.edit { it[INSTANT_MODE] = value }
             } catch (_: IOException) {}
         }
     }
@@ -76,6 +94,7 @@ class CapturePreferences(file: File) {
 
     private companion object {
         val MODE = stringPreferencesKey("capture.mode")
+        val INSTANT_MODE = stringPreferencesKey("capture.instantMode")
         val BUBBLE_SIDE = stringPreferencesKey("overlay.bubble.side")
         val BUBBLE_ALONG = doublePreferencesKey("overlay.bubble.along")
         val BUBBLE_SIZE = doublePreferencesKey("overlay.bubble.size")
