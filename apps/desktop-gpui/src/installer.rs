@@ -12,6 +12,8 @@ use serde::Deserialize;
 
 use crate::store::UpdateChannel;
 
+mod pq_signature;
+
 const UPDATE_ENDPOINT: &str = "https://cdn.crabnebula.app/update/cap/cap";
 const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyOTAzOTdFNzJFQkRFOTMKUldTVDN1dHlmam1RNHFXb1VYTXlrQk1iMFFkcjN0YitqZlA5WnZNY0ZtQ1dvM1dxK211M3VIYUQK";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -278,6 +280,7 @@ pub(crate) async fn download(
     download_into(
         &staging_root(),
         UPDATER_PUBLIC_KEY,
+        pq_signature::Config::compiled().as_ref(),
         kind,
         release,
         &mut progress,
@@ -288,6 +291,7 @@ pub(crate) async fn download(
 async fn download_into(
     root: &Path,
     encoded_key: &str,
+    pq: Option<&pq_signature::Config>,
     kind: ArtifactKind,
     release: &Release,
     progress: &mut (impl FnMut(u64, Option<u64>) + Send),
@@ -305,7 +309,7 @@ async fn download_into(
 
     std::fs::create_dir_all(&version_dir).map_err(|error| error.to_string())?;
     let partial = version_dir.join(format!("{}.partial", kind.file_name()));
-    if let Err(error) = stream_to_file(&partial, &key, &signature, release, progress).await {
+    if let Err(error) = stream_to_file(&partial, &key, &signature, pq, release, progress).await {
         let _ = std::fs::remove_file(&partial);
         return Err(error);
     }
@@ -318,10 +322,14 @@ async fn stream_to_file(
     partial: &Path,
     key: &PublicKey,
     signature: &Signature,
+    pq: Option<&pq_signature::Config>,
     release: &Release,
     progress: &mut (impl FnMut(u64, Option<u64>) + Send),
 ) -> Result<(), String> {
     let mut verifier = Verifier::new(key, signature)?;
+    let mut observer = pq.map(|config| {
+        pq_signature::Observer::start(config, &release.signature, release.version.to_string())
+    });
     let response = client()?
         .get(&release.url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
@@ -346,6 +354,9 @@ async fn stream_to_file(
         let chunk = chunk.map_err(|error| error.to_string())?;
         file.write_all(&chunk).map_err(|error| error.to_string())?;
         verifier.update(&chunk);
+        if let Some(observer) = observer.as_mut() {
+            observer.update(&chunk);
+        }
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         progress(downloaded, total);
     }
@@ -355,7 +366,11 @@ async fn stream_to_file(
     if total.is_some_and(|total| total != downloaded) {
         return Err("The download ended early".to_string());
     }
-    verifier.finish(key, signature, partial)
+    let verified = verifier.finish(key, signature, partial);
+    if let Some(observer) = observer {
+        observer.finish();
+    }
+    verified
 }
 
 #[cfg(target_os = "macos")]
@@ -774,6 +789,7 @@ mod tests {
             .block_on(download_into(
                 &root,
                 &encode(TEST_KEY),
+                None,
                 ArtifactKind::AppImage,
                 &release(url),
                 &mut |done, total| updates.push((done, total)),
@@ -791,6 +807,7 @@ mod tests {
             .block_on(download_into(
                 &root,
                 &encode(TEST_KEY),
+                None,
                 ArtifactKind::AppImage,
                 &release("http://127.0.0.1:9/unreachable".to_string()),
                 &mut |_, _| panic!("a verified cached download must not be fetched again"),
@@ -798,6 +815,56 @@ mod tests {
             .unwrap();
         assert_eq!(reused, downloaded);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The ML-DSA check never changes what a download returns, whatever the
+    /// signature server does.
+    #[test]
+    fn the_mldsa_check_never_changes_the_update_outcome() {
+        use cap_updater_signature::ArtifactDigest;
+        use pq_signature::tests::{Serve, signature_server, test_key};
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (key, public_key) = test_key();
+        let good = key.sign(&ArtifactDigest::of(b"test")).unwrap();
+        let bad = key.sign(&ArtifactDigest::of(b"other")).unwrap();
+        for (name, serve, body) in [
+            ("valid", Serve::Body, good),
+            ("wrong", Serve::Body, bad),
+            ("missing", Serve::Status(404), String::new()),
+            ("error", Serve::Status(500), String::new()),
+            ("slow", Serve::Hang, String::new()),
+        ] {
+            let config = pq_signature::Config {
+                public_key: public_key.clone(),
+                base_url: runtime.block_on(signature_server(serve, body)),
+            };
+            for (artifact, ok) in [(&b"test"[..], true), (&b"tesT"[..], false)] {
+                let root = scratch(name);
+                let (url, server) = serve_once(artifact);
+                let result = runtime.block_on(download_into(
+                    &root,
+                    &encode(TEST_KEY),
+                    Some(&config),
+                    ArtifactKind::AppImage,
+                    &release(url),
+                    &mut |_, _| {},
+                ));
+                assert_eq!(server.join().unwrap(), 1);
+                if ok {
+                    let file = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+                    assert_eq!(std::fs::read(file).unwrap(), b"test", "{name}");
+                } else {
+                    let error = result.expect_err(name);
+                    assert!(error.contains("signature verification"), "{name}: {error}");
+                }
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -831,6 +898,7 @@ mod tests {
             .block_on(download_into(
                 &root,
                 &encode(TEST_KEY),
+                None,
                 ArtifactKind::AppImage,
                 &release(url),
                 &mut |_, _| {},

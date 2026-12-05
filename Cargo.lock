@@ -1874,6 +1874,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-updater-signature"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "workspace-hack",
+]
+
+[[package]]
 name = "cap-utils"
 version = "0.1.0"
 dependencies = [
