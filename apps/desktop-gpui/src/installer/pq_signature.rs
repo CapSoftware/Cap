@@ -31,7 +31,7 @@ impl Config {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Pass,
     Fail(String),
@@ -83,20 +83,17 @@ async fn fetch(url: String) -> Fetched {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(Fetched::Missing);
         }
-        let response = response
+        let mut response = response
             .error_for_status()
             .map_err(|error| error.to_string())?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_SIGNATURE_BYTES as u64)
-        {
-            return Err("signature file too large".to_string());
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            if body.len() + chunk.len() > MAX_SIGNATURE_BYTES {
+                return Err("signature file too large".to_string());
+            }
+            body.extend_from_slice(&chunk);
         }
-        let body = response.bytes().await.map_err(|error| error.to_string())?;
-        if body.len() > MAX_SIGNATURE_BYTES {
-            return Err("signature file too large".to_string());
-        }
-        Ok(Fetched::Found(body.to_vec()))
+        Ok(Fetched::Found(body))
     };
     match tokio::time::timeout(FETCH_TIMEOUT, request).await {
         Ok(Ok(fetched)) => fetched,
@@ -105,7 +102,6 @@ async fn fetch(url: String) -> Fetched {
     }
 }
 
-/// Runs beside one artifact download.
 pub(crate) struct Observer {
     public_key: String,
     version: String,
@@ -154,6 +150,8 @@ impl Observer {
             Outcome::Slow
         };
         outcome.log(&version);
+        #[cfg(test)]
+        tests::record(&version, &outcome);
         outcome
     }
 }
@@ -171,7 +169,13 @@ fn check(public_key: &str, fetched: Fetched, digest: &ArtifactDigest) -> Outcome
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::Instant;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Instant,
+    };
 
     use cap_updater_signature::SigningKey;
     use tokio::{
@@ -186,21 +190,57 @@ pub(crate) mod tests {
         Body,
         Status(u16),
         Hang,
+        Endless,
     }
 
-    /// Answers every request the same way and returns the base URL.
-    pub(crate) async fn signature_server(serve: Serve, body: String) -> String {
+    static OUTCOMES: std::sync::Mutex<Vec<(String, Outcome)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) fn record(version: &str, outcome: &Outcome) {
+        OUTCOMES
+            .lock()
+            .unwrap()
+            .push((version.to_string(), outcome.clone()));
+    }
+
+    pub(crate) fn outcome_for(version: &str) -> Option<Outcome> {
+        OUTCOMES
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(recorded, _)| recorded == version)
+            .map(|(_, outcome)| outcome.clone())
+    }
+
+    /// Returns the base URL and a flag set once a response has been written.
+    pub(crate) async fn signature_server(serve: Serve, body: String) -> (String, Arc<AtomicBool>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = Arc::new(AtomicBool::new(false));
+        let answered = served.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let body = body.clone();
+                let answered = answered.clone();
                 tokio::spawn(async move {
                     let mut request = [0_u8; 4096];
                     let _ = socket.read(&mut request).await;
                     let response = match serve {
                         Serve::Hang => {
                             tokio::time::sleep(Duration::from_secs(60)).await;
+                            return;
+                        }
+                        Serve::Endless => {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                                .await;
+                            let chunk = format!("{:x}\r\n{}\r\n", 16 * 1024, "A".repeat(16 * 1024));
+                            for _ in 0..1024 {
+                                if socket.write_all(chunk.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                            }
+                            answered.store(true, Ordering::SeqCst);
                             return;
                         }
                         Serve::Status(code) => format!(
@@ -212,10 +252,11 @@ pub(crate) mod tests {
                         ),
                     };
                     let _ = socket.write_all(response.as_bytes()).await;
+                    answered.store(true, Ordering::SeqCst);
                 });
             }
         });
-        base
+        (base, served)
     }
 
     pub(crate) fn test_key() -> (SigningKey, String) {
@@ -245,7 +286,7 @@ pub(crate) mod tests {
         let (key, public_key) = test_key();
         let signed = key.sign(&ArtifactDigest::of(b"artifact")).unwrap();
 
-        let good = config(&public_key, signature_server(Serve::Body, signed).await);
+        let good = config(&public_key, signature_server(Serve::Body, signed).await.0);
         assert_eq!(observe(&good, b"artifact").await, Outcome::Pass);
         assert!(matches!(
             observe(&good, b"artifacT").await,
@@ -261,7 +302,9 @@ pub(crate) mod tests {
 
         let garbage = config(
             &public_key,
-            signature_server(Serve::Body, "not a signature".to_string()).await,
+            signature_server(Serve::Body, "not a signature".to_string())
+                .await
+                .0,
         );
         assert!(matches!(
             observe(&garbage, b"artifact").await,
@@ -270,13 +313,22 @@ pub(crate) mod tests {
 
         let missing = config(
             &public_key,
-            signature_server(Serve::Status(404), String::new()).await,
+            signature_server(Serve::Status(404), String::new()).await.0,
         );
         assert_eq!(observe(&missing, b"artifact").await, Outcome::Missing);
 
+        let endless = config(
+            &public_key,
+            signature_server(Serve::Endless, String::new()).await.0,
+        );
+        assert_eq!(
+            observe(&endless, b"artifact").await,
+            Outcome::Error("signature file too large".to_string())
+        );
+
         let broken = config(
             &public_key,
-            signature_server(Serve::Status(500), String::new()).await,
+            signature_server(Serve::Status(500), String::new()).await.0,
         );
         assert!(matches!(
             observe(&broken, b"artifact").await,
@@ -289,7 +341,7 @@ pub(crate) mod tests {
         let (_, public_key) = test_key();
         let slow = config(
             &public_key,
-            signature_server(Serve::Hang, String::new()).await,
+            signature_server(Serve::Hang, String::new()).await.0,
         );
         let mut observer = Observer::start(&slow, "minisign", "9.9.9".to_string());
         observer.update(b"artifact");

@@ -817,12 +817,47 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Serves `body` once, after `gate` is set (or at once without one).
+    fn serve_once_after(
+        body: &'static [u8],
+        gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> (String, std::thread::JoinHandle<usize>) {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}/artifact", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            if let Some(gate) = gate {
+                let started = std::time::Instant::now();
+                while !gate.load(std::sync::atomic::Ordering::SeqCst)
+                    && started.elapsed() < Duration::from_secs(5)
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            1
+        });
+        (url, server)
+    }
+
     /// The ML-DSA check never changes what a download returns, whatever the
     /// signature server does.
     #[test]
     fn the_mldsa_check_never_changes_the_update_outcome() {
         use cap_updater_signature::ArtifactDigest;
-        use pq_signature::tests::{Serve, signature_server, test_key};
+        use pq_signature::{
+            Outcome,
+            tests::{Serve, outcome_for, signature_server, test_key},
+        };
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -832,29 +867,51 @@ mod tests {
         let (key, public_key) = test_key();
         let good = key.sign(&ArtifactDigest::of(b"test")).unwrap();
         let bad = key.sign(&ArtifactDigest::of(b"other")).unwrap();
-        for (name, serve, body) in [
-            ("valid", Serve::Body, good),
-            ("wrong", Serve::Body, bad),
-            ("missing", Serve::Status(404), String::new()),
-            ("error", Serve::Status(500), String::new()),
-            ("slow", Serve::Hang, String::new()),
+        for (name, serve, body, wait, expected) in [
+            ("valid", Serve::Body, good, true, ["pass", "fail"]),
+            ("wrong", Serve::Body, bad, true, ["fail", "fail"]),
+            (
+                "missing",
+                Serve::Status(404),
+                String::new(),
+                true,
+                ["missing", "missing"],
+            ),
+            (
+                "error",
+                Serve::Status(500),
+                String::new(),
+                true,
+                ["error", "error"],
+            ),
+            ("slow", Serve::Hang, String::new(), false, ["slow", "slow"]),
         ] {
+            let (base_url, served) = runtime.block_on(signature_server(serve, body));
             let config = pq_signature::Config {
                 public_key: public_key.clone(),
-                base_url: runtime.block_on(signature_server(serve, body)),
+                base_url,
             };
-            for (artifact, ok) in [(&b"test"[..], true), (&b"tesT"[..], false)] {
+            for (index, (artifact, ok)) in [(&b"test"[..], true), (&b"tesT"[..], false)]
+                .into_iter()
+                .enumerate()
+            {
                 let root = scratch(name);
-                let (url, server) = serve_once(artifact);
+                let (url, server) = serve_once_after(artifact, wait.then(|| served.clone()));
+                let mut candidate = release(url);
+                candidate.version = Version::parse(&format!("9.9.9-{name}.{index}")).unwrap();
+                let started = std::time::Instant::now();
                 let result = runtime.block_on(download_into(
                     &root,
                     &encode(TEST_KEY),
                     Some(&config),
                     ArtifactKind::AppImage,
-                    &release(url),
+                    &candidate,
                     &mut |_, _| {},
                 ));
                 assert_eq!(server.join().unwrap(), 1);
+                if !wait {
+                    assert!(started.elapsed() < Duration::from_secs(2), "{name}");
+                }
                 if ok {
                     let file = result.unwrap_or_else(|error| panic!("{name}: {error}"));
                     assert_eq!(std::fs::read(file).unwrap(), b"test", "{name}");
@@ -862,6 +919,15 @@ mod tests {
                     let error = result.expect_err(name);
                     assert!(error.contains("signature verification"), "{name}: {error}");
                 }
+                let outcome = outcome_for(&candidate.version.to_string()).expect(name);
+                let label = match outcome {
+                    Outcome::Pass => "pass",
+                    Outcome::Fail(_) => "fail",
+                    Outcome::Missing => "missing",
+                    Outcome::Slow => "slow",
+                    Outcome::Error(_) => "error",
+                };
+                assert_eq!(label, expected[index], "{name} {index}");
                 std::fs::remove_dir_all(root).unwrap();
             }
         }
