@@ -102,18 +102,11 @@ describe("sendPauseReminders", () => {
 		expect(updates()).toHaveLength(0);
 	});
 
-	it("skips plans that are no longer paused, are canceling, or were paused outside Cap", async () => {
+	it("settles plans that are no longer paused or were paused outside Cap", async () => {
 		mocks.retrieve.mockResolvedValueOnce({
 			status: "active",
 			cancel_at_period_end: false,
 			pause_collection: null,
-		});
-		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
-		mocks.retrieve.mockResolvedValueOnce({
-			status: "active",
-			cancel_at_period_end: true,
-			pause_collection: { behavior: "void", resumes_at: RESUMES },
-			metadata: CAP_PAUSE,
 		});
 		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
 		mocks.retrieve.mockResolvedValueOnce({
@@ -124,10 +117,47 @@ describe("sendPauseReminders", () => {
 		});
 		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
-		expect(updates()).toHaveLength(3);
+		expect(updates()).toHaveLength(2);
 		for (const [sql] of updates()) {
 			expect(String(sql)).toContain("set `pauseReminderSentAt` = ?");
 		}
+	});
+
+	it("still reminds an owner who schedules a cancellation and then undoes it", async () => {
+		mocks.retrieve.mockResolvedValueOnce({
+			status: "active",
+			cancel_at_period_end: true,
+			pause_collection: { behavior: "void", resumes_at: RESUMES },
+			metadata: CAP_PAUSE,
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({
+			sent: 0,
+			skipped: 1,
+		});
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+		expect(updates()).toHaveLength(1);
+		expect(String(updates()[0]?.[0])).toContain("set `updatedAt` = ?");
+		expect(String(updates()[0]?.[0])).not.toContain(
+			"pauseReminderSentAt` = ?,",
+		);
+
+		expect(await sendPauseReminders(NOW)).toMatchObject({ sent: 1 });
+		expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
+		expect(String(updates()[1]?.[0])).toContain(
+			"set `pauseReminderSentAt` = ?",
+		);
+	});
+
+	it("checks the least recently looked at rows first", async () => {
+		await sendPauseReminders(NOW);
+		const select = String(
+			mocks.query.mock.calls.find(([sql]) =>
+				String(sql).startsWith("select"),
+			)?.[0],
+		);
+		expect(select).toContain(
+			"order by `subscription_retention`.`updatedAt` asc",
+		);
 	});
 
 	it("moves a pause Stripe resumes later out of the due window", async () => {

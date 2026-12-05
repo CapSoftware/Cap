@@ -44,7 +44,7 @@ export async function sendPauseReminders(now = new Date()) {
 				),
 			),
 		)
-		.orderBy(asc(subscriptionRetention.pauseResumesAt))
+		.orderBy(asc(subscriptionRetention.updatedAt))
 		.limit(BATCH_SIZE);
 
 	let sent = 0;
@@ -57,6 +57,7 @@ export async function sendPauseReminders(now = new Date()) {
 		const settle = (set: {
 			pauseReminderSentAt?: Date;
 			pauseResumesAt?: Date;
+			updatedAt?: Date;
 		}) =>
 			db()
 				.update(subscriptionRetention)
@@ -81,9 +82,15 @@ export async function sendPauseReminders(now = new Date()) {
 		}
 
 		const resumesAt = subscription.pause_collection?.resumes_at;
+		// A scheduled cancellation can still be undone before the pause ends,
+		// so this row is only moved to the back of the queue, not marked.
+		if (subscription.cancel_at_period_end) {
+			await settle({ updatedAt: now });
+			skipped += 1;
+			continue;
+		}
 		if (
 			subscription.status !== "active" ||
-			subscription.cancel_at_period_end ||
 			capPauseStartsAt(subscription) === null ||
 			!resumesAt ||
 			resumesAt * 1000 <= now.getTime()
