@@ -133,6 +133,7 @@ fun RecorderHome(
     notice: RecorderNotice? = null,
     preparing: Boolean = false,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
+    dialAccessory: (@Composable () -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val open = phase == RecorderVisualPhase.Idle || phase == RecorderVisualPhase.Saved
@@ -350,6 +351,11 @@ fun RecorderHome(
                 accessory()
             }
         }
+        if (dialAccessory != null && accessoryVisible) {
+            AccessoryContent(bottom = centerY - 76.dp * dialAccessibilityScale) {
+                dialAccessory()
+            }
+        }
 
         RecorderShutter(
             phase = phase,
@@ -362,6 +368,16 @@ fun RecorderHome(
             onMicrophone = onMicrophone,
             modifier = Modifier.offset(x = centerX - 122.dp, y = centerY - 48.dp),
         )
+    }
+}
+
+@Composable
+private fun AccessoryContent(bottom: Dp, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
+        val y = bottom.roundToPx() - placeable.height
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
     }
 }
 
