@@ -27,6 +27,7 @@ fun HomeScreen(
     onOpenFolder: (Folder, LibraryScope) -> Unit,
     onOpenCap: (CapId) -> Unit,
     onAdd: (AddAction) -> Unit,
+    onClose: (() -> Unit)? = null,
 ) {
     val add: (AddAction) -> Unit = { action ->
         if (action == AddAction.NewFolder) session.beginFolder() else onAdd(action)
@@ -53,6 +54,7 @@ fun HomeScreen(
                     onOpenFolder = { onOpenFolder(it, libraryKey.scope) },
                     onOpenCap = onOpenCap,
                     onAdd = add,
+                    onClose = onClose,
                 )
             }
         } else if (error != null) {
