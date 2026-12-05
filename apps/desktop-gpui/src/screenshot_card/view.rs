@@ -285,7 +285,18 @@ impl CardView {
                             None => crate::linux_menu::Entry::Separator,
                         })
                         .collect();
-                    crate::linux_menu::choose(entries, at, cx).await
+                    // The card stays while its menu is open, whatever
+                    // auto-close says, as it does for a save panel.
+                    let hold = |choosing: bool, cx: &mut gpui::AsyncWindowContext| {
+                        this.update(cx, |view, cx| {
+                            view.update_stack(cx, |stack, cx| stack.set_choosing(id, choosing, cx))
+                        })
+                        .ok();
+                    };
+                    hold(true, cx);
+                    let picked = crate::linux_menu::choose(entries, at, cx).await;
+                    hold(false, cx);
+                    picked
                 }
                 None => None,
             };
