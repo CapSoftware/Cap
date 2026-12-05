@@ -114,8 +114,13 @@ async fn streamed_body_is_not_replayed() {
 
     assert!(error.is_connect(), "{error:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 1);
-    assert!(!fell_back_to_system_tls());
+    // Nothing of it was written, so later requests use the system stack.
+    assert!(fell_back_to_system_tls());
     reset_fallback();
+}
+
+fn has_rustls_error(error: &reqwest::Error) -> bool {
+    causes(error).any(|cause| cause.downcast_ref::<rustls::Error>().is_some())
 }
 
 /// Answers every connection with plain HTTP, which rustls rejects.
@@ -240,7 +245,7 @@ async fn plain_http_failures_are_not_retried() {
 }
 
 #[tokio::test]
-async fn a_streamed_body_does_not_use_up_the_timeout_retry() {
+async fn a_streamed_body_that_times_out_moves_later_requests_to_the_system_stack() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
     let (addr, connections) = silent_server().await;
@@ -258,11 +263,70 @@ async fn a_streamed_body_does_not_use_up_the_timeout_retry() {
         .unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(fell_back_to_system_tls());
     assert!(!TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed));
 
+    // The next request goes straight to the system stack: one connection.
     let _ = client.get(format!("https://{addr}/")).send().await;
-    assert_eq!(connections.load(Ordering::SeqCst), 3);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
     reset_fallback();
+}
+
+#[tokio::test]
+async fn send_rebuilt_sends_a_streamed_body_again_on_the_system_stack() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let built = std::sync::Mutex::new(Vec::new());
+    let (client, built, url) = (&client, &built, format!("https://{addr}/"));
+    let url = url.as_str();
+
+    let result = send_rebuilt(move || async move {
+        let request = client
+            .put(url)
+            .body(reqwest::Body::wrap_stream(futures_stream()));
+        built.lock().unwrap().push(request.via_rustls);
+        Ok::<_, ()>(request)
+    })
+    .await
+    .unwrap();
+
+    assert!(result.unwrap_err().is_timeout());
+    assert_eq!(*built.lock().unwrap(), [true, false]);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn send_rebuilt_builds_once_when_the_failure_is_not_tls_setup() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let client = client();
+    let built = AtomicUsize::new(0);
+    let (client, built) = (&client, &built);
+
+    let result = send_rebuilt(move || async move {
+        built.fetch_add(1, Ordering::SeqCst);
+        Ok::<_, ()>(
+            client
+                .put(format!("https://{addr}/"))
+                .body(reqwest::Body::wrap_stream(futures_stream())),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert!(result.unwrap_err().is_connect());
+    assert_eq!(built.load(Ordering::SeqCst), 1);
+    assert!(!fell_back_to_system_tls());
 }
 
 #[tokio::test]

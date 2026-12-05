@@ -7,11 +7,14 @@
 //!
 //! If a connection cannot be set up on that stack, the request is retried once
 //! on the system TLS stack (native-tls); when that works, every later request
-//! in the process goes there too. Setting `CAP_TLS_LEGACY=1` selects the system TLS
-//! stack from the start.
+//! in the process goes there too. A body that cannot be replayed (a stream) is
+//! not retried, but later requests move to the system stack; [`send_rebuilt`]
+//! builds such a request again for that. Setting `CAP_TLS_LEGACY=1` selects
+//! the system TLS stack from the start.
 
 use std::{
     fmt,
+    future::Future,
     net::SocketAddr,
     sync::{
         Arc, OnceLock,
@@ -74,10 +77,6 @@ fn causes<'a>(
             None => cause.source(),
         },
     )
-}
-
-fn has_rustls_error(error: &reqwest::Error) -> bool {
-    causes(error).any(|cause| cause.downcast_ref::<rustls::Error>().is_some())
 }
 
 pub fn legacy_tls_forced() -> bool {
@@ -459,19 +458,28 @@ impl RequestBuilder {
     /// when its body can be replayed, and returns that result. When that
     /// succeeds, the process uses the system stack from then on. A streamed
     /// body cannot be replayed, so that request returns the connect error
-    /// (nothing of it was written); if rustls refused the connection, the
-    /// caller's next attempt uses the system stack. Connect timeouts are
+    /// (nothing of it was written) and later requests use the system stack;
+    /// [`send_rebuilt`] sends such a request again. Connect timeouts are
     /// retried until a retry fails on the system stack too.
     pub async fn send(self) -> reqwest::Result<Response> {
+        self.send_once().await.0
+    }
+
+    /// [`Self::send`], plus whether the request failed before any of it was
+    /// written and should be built again for the system stack.
+    async fn send_once(self) -> (reqwest::Result<Response>, bool) {
         let Self {
             inner,
             client,
             via_rustls,
         } = self;
         let (sender, request) = inner.build_split();
-        let request = request?;
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => return (Err(error), false),
+        };
         if !via_rustls {
-            return sender.execute(request).await;
+            return (sender.execute(request).await, false);
         }
 
         let retry = request.try_clone();
@@ -481,27 +489,28 @@ impl RequestBuilder {
         let started = Instant::now();
         let error = match sender.execute(request).await {
             Err(error) if is_tls_setup_failure(&error, &url) => error,
-            result => return result,
+            result => return (result, false),
         };
 
-        let (Some(mut retry), Some(system)) = (retry, client.system()) else {
-            // Nothing of the request was sent. When rustls itself refused the
-            // connection, the caller's next attempt goes to the system stack.
-            if has_rustls_error(&error) {
-                fall_back(&host, &error);
-            }
-            return Err(error);
+        let Some(system) = client.system() else {
+            return (Err(error), false);
+        };
+        let Some(mut retry) = retry else {
+            // Nothing of the request was written, so it is as safe to move
+            // to the system stack as when a replayed request worked there.
+            fall_back(&host, &error);
+            return (Err(error), true);
         };
         // The retry gets only what is left of the request's timeout.
         if let Some(limit) = limit {
             let remaining = limit.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                return Err(error);
+                return (Err(error), false);
             }
             *retry.timeout_mut() = Some(remaining);
         }
         if error.is_timeout() && TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed) {
-            return Err(error);
+            return (Err(error), false);
         }
         let result = system.execute(retry).await;
         match &result {
@@ -509,8 +518,24 @@ impl RequestBuilder {
             Err(_) if error.is_timeout() => TIMEOUT_RETRY_FAILED.store(true, Ordering::Relaxed),
             Err(_) => {}
         }
-        result
+        (result, false)
     }
+}
+
+/// Sends a request whose body cannot be replayed, such as a file stream, made
+/// by `build`. If its connection could not be set up on the default TLS
+/// stack, nothing of it was written and the process moved to the system
+/// stack, so `build` makes it once more and it is sent there.
+pub async fn send_rebuilt<F, Fut, E>(build: F) -> std::result::Result<Result<Response>, E>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = std::result::Result<RequestBuilder, E>>,
+{
+    let (result, rebuild) = build().await?.send_once().await;
+    if !rebuild {
+        return Ok(result);
+    }
+    Ok(build().await?.send().await)
 }
 
 #[cfg(test)]
