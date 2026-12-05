@@ -328,6 +328,15 @@ jobs:
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
             "$RUNNER_TEMP/picker-smoke/area-window-click"
 
+      - name: Display hides main window probe
+        shell: bash
+        run: |
+          export PATH="$(cygpath "$GITHUB_WORKSPACE/target/debug"):$PATH"
+          CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN=1 \
+            scripts/picker-smoke/run.sh \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
+            "$RUNNER_TEMP/picker-smoke/display-hides-main"
+
       # An area recording keeps its outline on screen, out of the video and
       # out of the mouse's way (picker_probe/area_recording.rs). Windows only:
       # macOS leaves the outline out of the capture by window number, which a

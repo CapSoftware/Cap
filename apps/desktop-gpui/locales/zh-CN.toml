@@ -4890,6 +4890,7 @@ hold_super = "按住 Super 时"
 hint_title = "定时"
 hint_body = "选择后，Cap 会等待几秒再截取。"
 keys = "空格键立即截取 · Esc 取消"
+display_disconnected = "显示器已断开。截图已取消。"
 
 [capture_overlay.settings]
 capture_title = "选择器"

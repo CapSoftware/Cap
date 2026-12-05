@@ -4890,6 +4890,7 @@ hold_super = "En maintenant Super"
 hint_title = "Minuteur"
 hint_body = "Sélectionnez, et Cap attend quelques secondes avant de capturer."
 keys = "Espace capture maintenant · Échap annule"
+display_disconnected = "Écran déconnecté. Capture d'écran annulée."
 
 [capture_overlay.settings]
 capture_title = "Sélecteur"

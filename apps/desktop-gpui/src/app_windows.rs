@@ -2578,6 +2578,67 @@ fn hide_main_for_picker(cx: &mut App) -> bool {
     visible && !already_hidden
 }
 
+/// Captures with no picker before them that are still being taken while the
+/// main window is away for them: it comes back after the last one.
+#[derive(Default)]
+struct PickerlessCaptures(u32);
+impl Global for PickerlessCaptures {}
+
+/// A capture with no picker before it (Display from a shortcut or the menu,
+/// Previous Area): the main window leaves the screen as a picker would have
+/// taken it away, and [`screenshot_finished`] puts it back. True when it was
+/// on screen, so the capture settles for it as it does for the overlays.
+fn hide_main_for_pickerless_capture(cx: &mut App) -> bool {
+    let main_away = cx.global::<AppWindows>().main_hidden_for_picker;
+    if cx
+        .try_global::<PickerlessCaptures>()
+        .is_some_and(|pending| pending.0 > 0)
+    {
+        if main_away {
+            cx.global_mut::<PickerlessCaptures>().0 += 1;
+            return true;
+        }
+        cx.global_mut::<PickerlessCaptures>().0 = 0;
+    }
+    if main_away || !main_on_screen(cx) {
+        return false;
+    }
+    let hidden = hide_main_for_picker(cx);
+    if hidden {
+        cx.default_global::<PickerlessCaptures>().0 = 1;
+    }
+    hidden
+}
+
+/// One capture is done: true while another that keeps the main window away
+/// is still being taken.
+fn pickerless_capture_finished(cx: &mut App) -> bool {
+    let Some(pending) = cx
+        .try_global::<PickerlessCaptures>()
+        .map(|pending| pending.0)
+    else {
+        return false;
+    };
+    let left = pending.saturating_sub(1);
+    cx.global_mut::<PickerlessCaptures>().0 = left;
+    left > 0
+}
+
+/// Whether the main window is showing, asked of the window system on every
+/// platform: a closed one is left alone.
+pub(crate) fn main_on_screen(cx: &mut App) -> bool {
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |_, window, _| {
+        #[cfg(target_os = "linux")]
+        return window
+            .retained_visibility()
+            .unwrap_or_else(|| x11_window_visible(window).unwrap_or(false));
+        #[cfg(not(target_os = "linux"))]
+        platform::window_is_visible(window)
+    })
+    .unwrap_or(false)
+}
+
 /// The editor's record modal opening the same picker
 /// (`openTargetMode` / `selectDisplayTarget` / `selectWindowTarget`,
 /// `ClipsSidebar.tsx:447-501`): identical overlays, but the window that hides
@@ -3626,6 +3687,68 @@ fn close_overlay(id: &DisplayId, cx: &mut App) {
     if none_left {
         crate::screenshot_card::set_picker_open(false, cx);
     }
+}
+
+/// An overlay moved or changed screens, as AppKit and Windows move a
+/// window off a display that was unplugged: the picker drops the overlays of
+/// displays that are gone and keeps working on the rest. A countdown whose
+/// display is gone, or a picker with no display left, is cancelled.
+pub fn close_unplugged_overlays(cx: &mut App) {
+    if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
+        return;
+    }
+    let open: Vec<DisplayId> = cx
+        .global::<AppWindows>()
+        .overlays
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let connected: Vec<DisplayId> = scap_targets::Display::list()
+        .iter()
+        .map(|display| display.id())
+        .collect();
+    let unplugged = crate::capture_overlay::unplugged_displays(&open, &connected);
+    if unplugged.is_empty() {
+        return;
+    }
+    tracing::info!(?unplugged, "picker display unplugged");
+    if crate::capture_overlay::countdown_screen(cx)
+        .is_some_and(|screen| unplugged.contains(&screen))
+    {
+        crate::capture_overlay::cancel_countdown_for_unplugged_display(cx);
+        return;
+    }
+    for id in &unplugged {
+        close_overlay(id, cx);
+        crate::capture_overlay::display_unplugged(id, cx);
+    }
+    let remaining: Vec<_> = cx.global::<AppWindows>().overlays.clone();
+    if remaining.is_empty() {
+        let screenshot = TargetSelect::global(cx).read(cx).recording_mode == Mode::Screenshot;
+        dismiss_target_overlays(cx);
+        if screenshot {
+            crate::text_capture::show_display_disconnected(cx);
+        }
+        return;
+    }
+    let under_pointer = scap_targets::Display::get_containing_cursor().map(|display| display.id());
+    let focused = remaining
+        .iter()
+        .find(|(id, _)| Some(id) == under_pointer.as_ref())
+        .unwrap_or(&remaining[0])
+        .1;
+    focused
+        .update(cx, |view, window, cx| {
+            let focus_handle = view.focus_handle();
+            window.focus(&focus_handle, cx);
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            window.activate_window();
+            window.refresh();
+        })
+        .ok();
 }
 
 fn close_overlay_windows(cx: &mut App) {
@@ -8651,7 +8774,7 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
             || overlay_was_visible
     };
     if cx.global::<AppWindows>().overlays.is_empty() {
-        return overlay_was_visible;
+        return hide_main_for_pickerless_capture(cx) || overlay_was_visible;
     }
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
@@ -8753,11 +8876,15 @@ pub fn screenshot_finished(
     captures_taken_over(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
+    let main_still_away = pickerless_capture_finished(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         return;
     }
     let Some(png) = captured else {
         crate::recordings_overlay::screenshot_captured(None, cx);
+        if main_still_away {
+            return;
+        }
         let hidden = std::mem::take(&mut cx.global_mut::<AppWindows>().main_hidden_for_picker);
         if hidden && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
             show_main_window(cx);
@@ -8829,6 +8956,9 @@ pub fn screenshot_finished(
     // Copy or save only: put the main window back only if it was actually on
     // screen before the picker hid it, so a shortcut pressed from another app
     // leaves that app in front.
+    if main_still_away {
+        return;
+    }
     let windows = cx.global_mut::<AppWindows>();
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
