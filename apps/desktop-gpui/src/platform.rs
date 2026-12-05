@@ -689,6 +689,33 @@ pub struct PanelBehavior {
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
+/// The app in front when it is not Cap, so focus can go back to it later.
+/// macOS only; elsewhere there is nothing to hand back.
+pub fn frontmost_other_app() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_other_app_pid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Bring the app `pid` to the front again, if Cap is still in front (the user
+/// has not moved on to another app meanwhile).
+pub fn return_focus_to(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_app_pid() == Some(std::process::id() as i32) && mac::activate_app_pid(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// GPUI keeps its own Reduce Motion flag and never reads the OS setting, so
 /// every animation ignored it until this fed it in.
 pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
@@ -2651,6 +2678,47 @@ mod mac {
                 .and_then(|value| value.downcast::<CFString>())
                 .is_some_and(|owner| owner.to_string() == "universalAccessAuthWarn")
         })
+    }
+
+    /// The frontmost app's pid.
+    pub fn frontmost_app_pid() -> Option<i32> {
+        use objc2::{class, msg_send};
+
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            // `pid_t`, an `i32`.
+            let pid: i32 = msg_send![app, processIdentifier];
+            (pid > 0).then_some(pid)
+        }
+    }
+
+    /// The frontmost app's pid when it is not Cap.
+    pub fn frontmost_other_app_pid() -> Option<i32> {
+        frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32)
+    }
+
+    /// Activate the running app `pid`, as [`focus_capture_target_window`]
+    /// does for a picked window's owner.
+    pub fn activate_app_pid(pid: i32) -> bool {
+        use objc2::{class, msg_send};
+
+        /// `NSApplicationActivationOptions::ActivateIgnoringOtherApps`, an
+        /// `NSUInteger`.
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        unsafe {
+            let running: *mut AnyObject = msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: pid
+            ];
+            if running.is_null() {
+                return false;
+            }
+            msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS]
+        }
     }
 
     /// Whether the user is in System Settings or one of the authentication

@@ -149,6 +149,7 @@ fn register_card_hooks(cx: &mut App) {
         },
         cx,
     );
+    crate::screenshot_card::resume_link_updates(cx);
 }
 
 /// The editor's Done: an open card and any open pin of the capture show

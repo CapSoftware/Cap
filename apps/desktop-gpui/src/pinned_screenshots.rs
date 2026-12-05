@@ -444,6 +444,12 @@ struct Pins {
     next_id: u64,
     last_screenshot: Option<PathBuf>,
     settings: Option<PinSettings>,
+    /// One per capture that has taken the pins' hover controls off screen
+    /// and not yet reported back; they return when none is left.
+    capture_holds: Vec<u64>,
+    next_capture_hold: u64,
+    /// The hold a picker's freeze grab took, ended once the picker is up.
+    picker_hold: Option<u64>,
 }
 
 impl Global for Pins {}
@@ -842,10 +848,114 @@ fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar
         }
     }
     if let Some(native) = native.as_ref() {
+        // Pin chrome is never part of a capture; the pinned image is.
+        platform::set_window_capture_hidden(native, true);
         platform::hide_native(native);
     }
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)
+}
+
+/// The longest the pins' hover controls stay off screen for a capture: the
+/// capture ends the hold itself ([`release_chrome_after_capture`]); this is
+/// only for one that never reports back.
+const CAPTURE_HOLD: Duration = Duration::from_secs(5);
+
+/// Before a capture grab. The zoom label, Drag me and the corner marks are
+/// drawn in the pin's own window, which captures keep (the image belongs in
+/// them), so they leave the screen for the grab. Returns whether any were
+/// up: the caller's cue to let a frame land before grabbing.
+pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
+    if !cx.has_global::<Pins>() {
+        return false;
+    }
+    let hold = {
+        let pins = pins(cx);
+        pins.next_capture_hold += 1;
+        pins.capture_holds.push(pins.next_capture_hold);
+        pins.next_capture_hold
+    };
+    // A capture that never reports back lets go of its own hold, no other.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CAPTURE_HOLD).await;
+        let _ = cx.update(|cx| end_capture_hold(Some(hold), cx));
+    })
+    .detach();
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let mut showing = false;
+    for handle in handles {
+        showing |= handle
+            .update(cx, |view, window, cx| view.hold_chrome_for_capture(window, cx))
+            .unwrap_or(false);
+    }
+    showing
+}
+
+/// [`hide_chrome_for_capture`] for a picker's freeze grab. Its hold ends
+/// with [`release_picker_hold`] once the picker is up (the overlay keeps the
+/// controls off from there), not with the capture taken from the picker,
+/// which holds them on its own.
+pub fn hide_chrome_for_picker(cx: &mut App) -> bool {
+    let showing = hide_chrome_for_capture(cx);
+    if cx.has_global::<Pins>() {
+        let pins = pins(cx);
+        pins.picker_hold = pins.capture_holds.last().copied();
+    }
+    showing
+}
+
+/// The picker is up, or could not open: its freeze grab is done.
+pub fn release_picker_hold(cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    if let Some(hold) = pins(cx).picker_hold.take() {
+        end_capture_hold(Some(hold), cx);
+    }
+}
+
+/// A capture that [`hide_chrome_for_capture`] made room for has its pixels.
+/// Captures finish in the order they started, so the oldest hold goes; the
+/// hover controls come back once no capture holds them.
+pub fn release_chrome_after_capture(cx: &mut App) {
+    end_capture_hold(None, cx);
+}
+
+fn end_capture_hold(hold: Option<u64>, cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    let pins = pins(cx);
+    let ended = match hold {
+        Some(hold) => {
+            let before = pins.capture_holds.len();
+            pins.capture_holds.retain(|held| *held != hold);
+            pins.capture_holds.len() != before
+        }
+        None if pins.capture_holds.is_empty() => false,
+        None => {
+            pins.capture_holds.remove(0);
+            true
+        }
+    };
+    if !ended || !pins.capture_holds.is_empty() {
+        return;
+    }
+    let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
+    for handle in handles {
+        handle
+            .update(cx, |view, _, cx| {
+                view.sync_transitions(cx);
+                cx.notify();
+            })
+            .ok();
+    }
+}
+
+/// Whether a capture is holding the pins' hover controls off screen.
+fn capture_held(cx: &App) -> bool {
+    cx.try_global::<Pins>()
+        .is_some_and(|pins| !pins.capture_holds.is_empty())
 }
 
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
@@ -1088,7 +1198,7 @@ fn write_harness_log(log: Option<&Path>, cx: &mut App) {
     let mut text = String::new();
     for handle in handles {
         if let Ok(line) = handle.update(cx, |view, window, _| {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             format!(
                 "pin={} frame=({:.0},{:.0},{:.0}x{:.0}) zoom={} opacity={:.2} locked={} hidden={} settings={:?}\n",
                 view.id,
@@ -1548,6 +1658,7 @@ impl PinView {
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing
+            && !capture_held(cx)
             && !pins_hidden(cx)
             && !capture_overlay_up(cx)
             && ((!self.locked && self.hovered)
@@ -1594,7 +1705,7 @@ impl PinView {
 
     fn sync_frame(&mut self, window: &Window) {
         if self.applied.get() == self.generation.get() {
-            self.frame = window.bounds();
+            self.frame = global_bounds(window);
         }
     }
 
@@ -1813,10 +1924,26 @@ impl PinView {
             // step below it while it is up. AppKit calls back into gpui here,
             // so this runs outside any update.
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                mac::put_next_panel_on_pin_display(pin);
+            }
             let chosen = choose_save_path(&suggested, &extension, cx).await;
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let Some(destination) = chosen else {
                 return;
             };
@@ -1854,13 +1981,29 @@ impl PinView {
         let pin_windows = self.pin_windows(window, cx);
         cx.spawn_in(window, async move |_, cx| {
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                mac::put_next_panel_on_pin_display(pin);
+            }
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
                 None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,
             };
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let destination = match chosen {
                 Ok(Some(destination)) => destination,
                 Ok(None) => return,
@@ -1974,6 +2117,23 @@ impl PinView {
         cx.notify();
     }
 
+    /// See [`hide_chrome_for_capture`]. The controls and a click-through
+    /// pin's lock badge go at once, not with their fade, and come back when
+    /// the capture is done (at the latest after [`CAPTURE_HOLD`]).
+    fn hold_chrome_for_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let showing = self.chrome_now > 0.001
+            || self.corner_drag.is_some()
+            || (self.locked && self.controls_fit.buttons);
+        if showing {
+            self.chrome.snap(0.);
+            self.chrome_now = 0.;
+            self.set_bar_visible(false, window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+        showing
+    }
+
     /// Hide Pins / Show Pins. The bar is a window of its own, so it hides
     /// with its pin here, and no hover state is kept that could bring it back
     /// while the pins are hidden.
@@ -1999,7 +2159,7 @@ impl PinView {
         let Some(pointer) = global_pointer(window) else {
             return;
         };
-        let pin = window.bounds();
+        let pin = global_bounds(window);
         let (pin_x, pin_y, pin_width, pin_height) = (
             f32::from(pin.origin.x),
             f32::from(pin.origin.y),
@@ -2044,25 +2204,39 @@ impl PinView {
 
     /// The bar's frame for the pin's current one, in screen points.
     fn bar_frame(&self, window: &Window, cx: &App) -> (f32, f32, f32, f32) {
-        let pin = window.bounds();
-        let pin = (
-            f32::from(pin.origin.x),
-            f32::from(pin.origin.y),
-            f32::from(pin.size.width),
-            f32::from(pin.size.height),
-        );
-        let area = window
-            .display(cx)
-            .map(|display| {
-                let area = display.visible_bounds();
-                (
-                    f32::from(area.origin.x),
-                    f32::from(area.origin.y),
-                    f32::from(area.size.width),
-                    f32::from(area.size.height),
-                )
-            })
-            .unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
+        let rect = |bounds: Bounds<Pixels>| {
+            (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        };
+        let pin = rect(global_bounds(window));
+        // Every display, in the same global space as the pin, so the bar
+        // goes to the one the pin is on now.
+        #[cfg(target_os = "macos")]
+        let displays: Vec<_> = {
+            let _ = cx;
+            let primary = primary_height();
+            let flip = |(x, y, width, height): (f64, f64, f64, f64)| {
+                (x as f32, (primary - (y + height)) as f32, width as f32, height as f32)
+            };
+            platform::screen_geometries()
+                .iter()
+                .map(|screen| (flip(screen.frame), flip(screen.visible)))
+                .collect()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| (rect(display.bounds()), rect(display.visible_bounds())))
+            .collect();
+        let area = bar::display_area(pin, &displays);
+        #[cfg(not(target_os = "macos"))]
+        let area = area.or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())));
+        let area = area.unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
         let (x, y) = bar::bar_origin(pin, self.bar_width, area);
         (x, y, self.bar_width, bar::BAR_HEIGHT)
     }
@@ -2207,7 +2381,7 @@ impl PinView {
         let Some(pointer) = global_pointer(window) else {
             return true;
         };
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
@@ -2510,7 +2684,7 @@ fn capture_overlay_up(cx: &App) -> bool {
 
 fn pointer_inside(window: &Window) -> bool {
     global_pointer(window).is_some_and(|pointer| {
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
@@ -2523,25 +2697,43 @@ fn pointer_inside(window: &Window) -> bool {
 }
 
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
-    let origin = window.bounds().origin;
+    let origin = global_bounds(window).origin;
     (
         f32::from(position.x + origin.x),
         f32::from(position.y + origin.y),
     )
 }
 
+/// The primary display's height in points: AppKit's frames start at its
+/// bottom-left, y up; the pin's at its top-left, y down.
+#[cfg(target_os = "macos")]
+fn primary_height() -> f64 {
+    scap_targets::Display::primary()
+        .logical_size()
+        .map(|size| size.height())
+        .unwrap_or(0.)
+}
+
+/// The pin window's frame in the global space its frame is set in (the
+/// primary display's top-left, y down). On macOS gpui's `window.bounds()`
+/// is relative to the display the window is on, which is not that space
+/// once a pin is dragged onto another display.
+fn global_bounds(window: &Window) -> Bounds<Pixels> {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = platform::native_window(window) {
+        let (x, y, width, height) = platform::window_frame(&native);
+        return Bounds {
+            origin: point(px(x as f32), px((primary_height() - (y + height)) as f32)),
+            size: size(px(width as f32), px(height as f32)),
+        };
+    }
+    window.bounds()
+}
+
 /// Place the window at a global top-left frame in points.
 fn apply_native_frame(native: &platform::NativeWindow, x: f64, y: f64, width: f64, height: f64) {
     #[cfg(target_os = "macos")]
-    {
-        // gpui's global space is the primary display's top-left, y down;
-        // AppKit's is its bottom-left, y up.
-        let primary_height = scap_targets::Display::primary()
-            .logical_size()
-            .map(|size| size.height())
-            .unwrap_or(0.);
-        platform::set_window_frame(native, x, primary_height - (y + height), width, height);
-    }
+    platform::set_window_frame(native, x, primary_height() - (y + height), width, height);
     #[cfg(target_os = "windows")]
     platform::set_window_logical_frame(native, x, y, width, height);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -2627,7 +2819,8 @@ impl Render for PinView {
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
-        let badge = if !fit.badge {
+        let held = capture_held(cx);
+        let badge = if !fit.badge || held {
             None
         } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))
@@ -2647,7 +2840,7 @@ impl Render for PinView {
         // A locked pin closing under the pointer shrinks away from it, and
         // stops dimming once it no longer covers it.
         if self.closing && self.locked_dim.target() < 1. {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             let covered = global_pointer(window).is_some_and(|pointer| {
                 let x = pointer.0 - f32::from(bounds.origin.x) - stage.0;
                 let y = pointer.1 - f32::from(bounds.origin.y) - stage.1;
@@ -2800,7 +2993,7 @@ impl Render for PinView {
                         .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
                 )
             })
-            .when(locked && chrome < 0.999 && fit.buttons, |this| {
+            .when(locked && chrome < 0.999 && fit.buttons && !held, |this| {
                 this.child(
                     div()
                         .absolute()

@@ -2317,7 +2317,9 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         request.recording_mode,
         move |cx| {
             (
-                hide_main_for_picker(cx) | prepared.cleared,
+                hide_main_for_picker(cx)
+                    | prepared.cleared
+                    | crate::pinned_screenshots::hide_chrome_for_picker(cx),
                 prepared.icons_painted,
             )
         },
@@ -2336,6 +2338,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             clear_captures_for_picker(cx);
         }
         picker_screen_ready(cx);
+    } else if opened {
+        crate::capture_history::close_now(cx);
     }
     if !opened {
         reject_unavailable_window(cx);
@@ -2419,6 +2423,7 @@ fn exclude_captures_from_grab(cx: &mut App) {
 /// The picker is up (or could not open): it now keeps the icons hidden on
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
+    crate::pinned_screenshots::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
@@ -2475,6 +2480,7 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
 /// A picker capture that another feature finishes itself (Capture Text) puts
 /// back what the picker cleared, as `screenshot_finished` does.
 pub fn restore_captures_after_capture(cx: &mut App) {
+    crate::pinned_screenshots::release_chrome_after_capture(cx);
     crate::recordings_overlay::screenshot_captured(None, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
@@ -6071,6 +6077,25 @@ fn editor_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The screenshot editor open on `bundle` writes the edits it shows into the
+/// capture, staying open (see `save_edits_in_place`). `None` when no editor
+/// is open on it.
+pub fn save_open_screenshot_edits(
+    bundle: &Path,
+    cx: &mut App,
+) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    let key = editor_key(bundle);
+    let handle = cx
+        .try_global::<AppWindows>()?
+        .screenshot_editors
+        .iter()
+        .find(|(existing, _)| existing == &key)
+        .map(|(_, handle)| *handle)?;
+    handle
+        .update(cx, |view, window, cx| view.save_edits_in_place(window, cx))
+        .ok()
+}
+
 /// Open (or focus) the editor for a `.cap` bundle.
 ///
 /// `ShowCapWindow::Editor` looks the path up in `EditorWindowIds` and reuses
@@ -7517,6 +7542,22 @@ fn reveal_main_after_editor_close(
     editors_left == 0 && !settings_open && idle && !main_closed_by_user && !keep_hidden
 }
 
+thread_local! {
+    /// The app that was in front when the first screenshot editor opened.
+    static EDITOR_RETURN_APP: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The app to hand focus back to as a screenshot editor closes: the one the
+/// user was in when the editors opened, once none is left, unless Settings
+/// is open (the user is in Cap).
+fn focus_after_editor_close(
+    screenshot_editors_left: usize,
+    settings_open: bool,
+    return_app: Option<i32>,
+) -> Option<i32> {
+    return_app.filter(|_| screenshot_editors_left == 0 && !settings_open)
+}
+
 /// Whether `keepMainHiddenAfterEditor` is the only thing keeping the main
 /// window away. Nothing of Cap is on screen then, so the idle camera and
 /// microphone are released, as they are when the video editor opens; the
@@ -8544,8 +8585,11 @@ fn open_controls(
 /// an overlay still on screen would be in the shot. Returns whether anything
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
+    // Recent closes when a new capture starts, so it is never in the shot.
+    let history_was_open = crate::capture_history::close_now(cx);
     let overlay_was_visible =
-        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
+        crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx)
+            || history_was_open;
     // Where captures leave the cards out on their own they stay up: nothing
     // to take down and nothing to wait for.
     let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
@@ -8653,6 +8697,7 @@ pub fn screenshot_finished(
         skip_preset = options.skip_preset,
         "screenshot finished"
     );
+    crate::pinned_screenshots::release_chrome_after_capture(cx);
     captures_taken_over(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     take_picker_cleared_history(cx);
@@ -8817,6 +8862,12 @@ fn open_screenshot_editor_with(path: PathBuf, done: bool, cx: &mut App) {
     let key = editor_key(&bundle);
 
     cx.add_recent_document(&bundle);
+
+    // The app the user was in when the first editor opens gets focus back
+    // when the last one closes.
+    if cx.global::<AppWindows>().screenshot_editors.is_empty() {
+        EDITOR_RETURN_APP.set(platform::frontmost_other_app());
+    }
 
     if let Some(handle) = cx
         .global::<AppWindows>()
@@ -9079,6 +9130,9 @@ pub fn refresh_screenshot_surfaces(cx: &mut App) {
 /// and bring the main window back once the last editor of either kind closes
 /// -- the same `Destroyed` arm `editor_closed` mirrors.
 pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
+    if !cx.has_global::<AppWindows>() {
+        return;
+    }
     let key = editor_key(bundle);
     let handle = {
         let editors = &mut cx.global_mut::<AppWindows>().screenshot_editors;
@@ -9107,6 +9161,22 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
         "screenshot editor window closed"
     );
     let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
+    let return_app = focus_after_editor_close(
+        windows.screenshot_editors.len(),
+        settings_open,
+        EDITOR_RETURN_APP.get(),
+    );
+    if windows.screenshot_editors.is_empty() {
+        EDITOR_RETURN_APP.set(None);
+    }
+    if let Some(pid) = return_app {
+        // After the main window's reveal below, from a fresh run-loop turn:
+        // activating another app must not happen inside a gpui update.
+        cx.spawn(async move |_| {
+            platform::return_focus_to(pid);
+        })
+        .detach();
+    }
     if reveal_main_after_editor_close(
         editors_left,
         settings_open,
@@ -10520,6 +10590,11 @@ mod tests {
     fn main_window_never_returns_over_an_open_settings_window() {
         // The reported flow: last editor closes while Settings is open.
         assert!(!reveal_main_after_editor_close(0, true, true, false, false));
+        // Focus goes back to the user's app once the last editor closes.
+        assert_eq!(focus_after_editor_close(0, false, Some(42)), Some(42));
+        assert_eq!(focus_after_editor_close(1, false, Some(42)), None);
+        assert_eq!(focus_after_editor_close(0, true, Some(42)), None);
+        assert_eq!(focus_after_editor_close(0, false, None), None);
         // No Settings: the last editor closing reveals main.
         assert!(reveal_main_after_editor_close(0, false, true, false, false));
         // Other editors still open keep main hidden either way.

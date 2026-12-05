@@ -267,7 +267,8 @@ wayland-client = "0.31"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
-x11rb = "0.13"
+# XTEST types back a Space a screenshot card took (`screenshot_card::typing`).
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native window treatment (panel levels, Spaces) gpui does not expose. Same

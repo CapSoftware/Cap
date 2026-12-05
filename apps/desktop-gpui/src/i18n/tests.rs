@@ -1220,3 +1220,42 @@ fn the_notes_pro_row_never_needs_more_than_its_two_lines() {
         failures.join("\n")
     );
 }
+
+/// Off macOS the image editor's hints name keys (Ctrl, Shift) rather than
+/// showing the Mac's ⌘ ⌥ ⌃ ⇧, in every language; the macOS ones keep them.
+#[test]
+fn editor_hints_off_macos_name_their_keys_in_every_language() {
+    const CHILD: &str = "CAP_GPUI_TEST_EDITOR_HINT_KEYS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "i18n::tests::editor_hints_off_macos_name_their_keys_in_every_language",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(LOCALE_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const MAC_GLYPHS: [char; 4] = ['⌘', '⌥', '⌃', '⇧'];
+    for locale in Locale::ALL.iter().copied().chain([Locale::En]) {
+        init(Some(locale.code()));
+        let other = crate::screenshot_canvas::editor_hints(false);
+        for hint in [other.snap, other.done, other.export] {
+            assert!(!hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+        let mac = crate::screenshot_canvas::editor_hints(true);
+        for hint in [mac.snap, mac.done, mac.export] {
+            assert!(hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+    }
+}

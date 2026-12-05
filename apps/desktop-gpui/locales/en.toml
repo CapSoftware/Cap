@@ -1888,19 +1888,13 @@ position = "Position"
 [screenshot_editor.error]
 encode = { text = "Failed to encode screenshot export: {error}", context = "{error} is a technical error message, usually in English." }
 load_meta = { text = "Failed to load screenshot meta: {error}", context = "{error} is a technical error message, usually in English." }
-load_metadata = { text = "Failed to load screenshot metadata: {error}", context = "{error} is a technical error message, usually in English." }
 no_image = { text = "No PNG found in {path}", context = "{path} is a folder path." }
 not_screenshot = "Not a screenshot bundle"
 open_image = { text = "Failed to open image: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_failed = { text = "The GPU renderer failed to start: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_not_running = "The screenshot renderer is not running"
 renderer_stopped = "The renderer stopped before the export finished"
-save_project = { text = "Error saving project: {error}", context = "{error} is a technical error message, usually in English." }
-serialize = { text = "Failed to serialize screenshot config: {error}", context = "{error} is a technical error message, usually in English." }
-sign_in_to_share = "Sign in to Cap in your browser, then share again"
 too_large = { text = "Image dimensions exceed maximum: {width}x{height}", context = "{width} and {height} are pixel sizes." }
-upgrade_required = "This feature requires an upgraded plan"
-upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
 [screenshot_editor.layers]
 empty = "No layers yet"
@@ -4928,6 +4922,8 @@ uploading = "Uploading…"
 nothing_to_restore = "Nothing to bring back"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 sign_in_to_upload = "Sign in to upload screenshots"
+editor_busy = "Finish what the editor is doing, then try again."
+link_update_failed = "Couldn't update the shared link. Cap will retry."
 
 [screenshot_card.menu]
 close = "Close"
@@ -4968,6 +4964,7 @@ auto_close_action = "Then"
 close = "Close"
 close_after_drag = "Close when dragged out"
 close_after_drag_description = "Hold ⌥ while dragging to keep it."
+close_after_drag_description_alt = "Hold Alt while dragging to keep it."
 close_after_upload = "Close once the link is copied"
 follow_active_screen = "Follow the pointer to other displays"
 interval = "After"
@@ -5390,7 +5387,8 @@ pixels = "pixels"
 resize = "Resize"
 revert = "Back to Original"
 rotate = "Rotate"
-snap_hint = "Hold Command ⌘ to disable snapping."
+snap_hint = "Hold Ctrl to disable snapping."
+snap_hint_mac = "Hold Command ⌘ to disable snapping."
 snap_to_edges = "Snap to edges"
 square = "Square"
 width = "Width:"
@@ -5409,7 +5407,8 @@ background = "Add background (B)"
 crop_resize = "Crop & Resize (K)"
 
 [screenshot_canvas.save]
-done_tooltip = "Done (⌘S)"
+done_tooltip = "Done (Ctrl+S)"
+done_tooltip_mac = "Done (⌘S)"
 failed = "Couldn't save. Try again."
 format_help = "Cap files stay editable. Images don't."
 format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
@@ -5418,7 +5417,8 @@ project = "Cap file (editable)"
 redactions_detail = "Export as an image to share it with the redactions locked in."
 redactions_title = "Redactions can be undone in a Cap file"
 save_as = "Export…"
-save_as_tooltip = "Export (⇧⌘S)"
+save_as_tooltip = "Export (Ctrl+Shift+S)"
+save_as_tooltip_mac = "Export (⇧⌘S)"
 
 [screenshot_canvas.settings]
 always_on_top = "Always on top"

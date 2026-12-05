@@ -86,6 +86,15 @@ fn save_button_hint(button: SaveButton) -> &'static str {
     }
 }
 
+/// The key that keeps a card dragged out: ⌥ on macOS, Alt elsewhere.
+fn close_after_drag_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr::screenshot_card::settings::close_after_drag_description()
+    } else {
+        tr::screenshot_card::settings::close_after_drag_description_alt()
+    }
+}
+
 fn save_button_label(button: SaveButton) -> &'static str {
     match button {
         SaveButton::ExportLocation => tr::screenshot_card::settings::save_to_export_location(),
@@ -441,7 +450,7 @@ impl SettingsWindow {
             closing.push(
                 self.setting_row(
                     tr::screenshot_card::settings::close_after_drag(),
-                    Some(tr::screenshot_card::settings::close_after_drag_description()),
+                    Some(close_after_drag_hint()),
                     self.toggle(
                         "screenshot-card-close-after-drag",
                         tr::screenshot_card::settings::close_after_drag(),
@@ -708,5 +717,35 @@ mod tests {
                 "10 minutes",
             ]
         );
+    }
+
+    /// Off macOS every card hint names Alt, in every language: no ⌥ or ⌘.
+    #[test]
+    fn hints_off_macos_name_alt_in_every_language() {
+        let locales = [
+            include_str!("../../locales/en.toml"),
+            include_str!("../../locales/de.toml"),
+            include_str!("../../locales/es.toml"),
+            include_str!("../../locales/fr.toml"),
+            include_str!("../../locales/hi.toml"),
+            include_str!("../../locales/ja.toml"),
+            include_str!("../../locales/zh-CN.toml"),
+        ];
+        for locale in locales {
+            for key in [
+                "close_after_drag_description_alt = ",
+                "save_button_description_alt = ",
+                "save_button_description_ask_alt = ",
+            ] {
+                let line = locale
+                    .lines()
+                    .find(|line| line.starts_with(key))
+                    .unwrap_or_else(|| panic!("{key} missing"));
+                assert!(line.contains("Alt"), "{line}");
+                assert!(!line.contains(['⌘', '⌥', '⌃', '⇧']), "{line}");
+            }
+        }
+        let hint = close_after_drag_hint();
+        assert_eq!(hint.contains('⌥'), cfg!(target_os = "macos"), "{hint}");
     }
 }
