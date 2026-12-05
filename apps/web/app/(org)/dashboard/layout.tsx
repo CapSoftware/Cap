@@ -10,6 +10,7 @@ import { redirect } from "next/navigation";
 import { AuthContextProvider } from "@/app/Layout/AuthContext";
 import { resolveCurrentUser } from "@/app/Layout/current-user";
 import { shouldOfferPasskey } from "@/lib/passkey-prompt";
+import { dashboardSeatRequestOffer } from "@/lib/seat-requests";
 import { runPromise } from "@/lib/server";
 import { getShareableLinkUsage } from "@/lib/shareable-link-quota";
 import DashboardInner from "./_components/DashboardInner";
@@ -116,6 +117,14 @@ export default async function DashboardLayout({
 		activeOrganization = organizationSelect[0];
 	}
 
+	const seatRequestOffer = await dashboardSeatRequestOffer(
+		user,
+		activeOrganization,
+	).catch((error) => {
+		console.error("Failed to load seat request offer", error);
+		return null;
+	});
+
 	const theme = (await cookies()).get("theme")?.value ?? "light";
 	const sidebar = (await cookies()).get("sidebarCollapsed")?.value ?? "false";
 	const referClicked = (await cookies()).get("referClicked")?.value ?? "false";
@@ -135,6 +144,7 @@ export default async function DashboardLayout({
 					userPreferences={userPreferences}
 					referClicked={referClicked === "true"}
 					shareableLinkUsage={shareableLinkUsage}
+					seatRequestOffer={seatRequestOffer}
 				>
 					<DashboardPasteImport />
 					{offerPasskey && <PasskeyPrompt />}
