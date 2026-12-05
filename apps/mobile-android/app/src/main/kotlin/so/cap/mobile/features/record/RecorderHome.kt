@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -208,6 +209,14 @@ fun RecorderHome(
                     .size(1.dp)
                     .testTag("recorder-dial-clearance")
             )
+            repeat(5) { index ->
+                val point = recorderCrownMaximumEnd(centerX, centerY, index)
+                Box(
+                    Modifier.offset(x = point.first, y = point.second)
+                        .size(1.dp)
+                        .testTag("recorder-crown-probe-$index")
+                )
+            }
         }
         Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
             DialLabels(
@@ -225,8 +234,7 @@ fun RecorderHome(
         }
 
         val cameraAffordanceVisible = cameraVisible && (cameraOn || notice == null)
-        val cameraObstructionTop =
-            if (cameraAffordanceVisible) centerY - 358.dp * dialAccessibilityScale else centerY
+        val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
         val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
         val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
         val upperMinTop = if (accessory != null && accessoryVisible) 146.dp else 92.dp
@@ -249,7 +257,8 @@ fun RecorderHome(
                         readout = readout,
                         caption = caption,
                         warning = readoutWarning,
-                        width = upperContentWidth(width, fontScale, 280.dp),
+                        captionWidth = upperContentWidth(width, fontScale, 280.dp),
+                        readoutWidth = width,
                     )
             }
         }
@@ -262,7 +271,7 @@ fun RecorderHome(
                 Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 34.dp).alpha(dialAlpha),
         )
 
-        val cameraTop = centerY - 358.dp * dialAccessibilityScale
+        val cameraTop = centerY - 358.dp
         val cameraStart = centerX - 174.dp
         val cameraScale by
             animateFloatAsState(
@@ -452,7 +461,8 @@ private fun TimerReadout(
     readout: String,
     caption: String,
     warning: Boolean,
-    width: Dp,
+    captionWidth: Dp,
+    readoutWidth: Dp,
 ) {
     val colors = CapTheme.colors
     val counting = phase == RecorderVisualPhase.Countdown
@@ -469,18 +479,29 @@ private fun TimerReadout(
             else -> 152
         }
     val numericSize = recorderNumericSize(size)
+    val numericStyle =
+        fittedTextStyle(
+            text = readout,
+            style =
+                CapType.hugeNumeric.copy(
+                    fontSize = numericSize,
+                    lineHeight = numericSize * 1.2f,
+                ),
+            width = readoutWidth,
+            widthFraction = 0.96f,
+        )
     Column(
-        modifier = Modifier.width(width).testTag("recorder-timer-caption"),
+        modifier = Modifier.fillMaxWidth().testTag("recorder-timer-caption"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             readout,
             modifier =
-                Modifier.graphicsLayer {
+                Modifier.fillMaxWidth().graphicsLayer {
                     scaleX = countScale
                     scaleY = countScale
                 },
-            style = CapType.hugeNumeric.copy(fontSize = numericSize, lineHeight = numericSize),
+            style = numericStyle,
             color = if (warning) colors.warning else colors.text,
             maxLines = 1,
             softWrap = false,
@@ -489,6 +510,7 @@ private fun TimerReadout(
         Spacer(Modifier.height(if (counting) 60.dp else 4.dp))
         Text(
             caption,
+            modifier = Modifier.width(captionWidth),
             style = CapType.body,
             color = colors.textSecondary,
             textAlign = TextAlign.Center,
@@ -530,7 +552,7 @@ private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
         if (notice.secondary != null) {
             TextButton(
                 onClick = notice.secondary.onClick,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
             ) {
                 Text(
                     notice.secondary.label,
@@ -541,6 +563,22 @@ private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
             }
         }
     }
+}
+
+@Composable
+private fun fittedTextStyle(
+    text: String,
+    style: TextStyle,
+    width: Dp,
+    widthFraction: Float = 1f,
+): TextStyle {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val measured = measurer.measure(text, style, maxLines = 1, softWrap = false)
+    val available = with(density) { width.toPx() } * widthFraction
+    if (measured.size.width <= available) return style
+    val scale = available / measured.size.width
+    return style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale)
 }
 
 @Composable
@@ -603,6 +641,15 @@ private fun DialRings(rotation: Float, markStep: Float, centerX: Dp, centerY: Dp
     }
 }
 
+private fun recorderCrownMaximumEnd(centerX: Dp, centerY: Dp, index: Int): Pair<Dp, Dp> {
+    val arc = (index - 12) * 2f
+    val angle = Math.toRadians((arc - 90f).toDouble())
+    val envelope = cos(Math.PI * arc / 52.0).pow(2).toFloat().coerceAtLeast(0.07f)
+    val radius = CrownRadius - 30.dp + 30.dp * envelope
+    return centerX + (cos(angle).toFloat() * radius.value).dp to
+        centerY + (sin(angle).toFloat() * radius.value).dp
+}
+
 @Composable
 private fun Crown(microphoneOn: Boolean, centerX: Dp, centerY: Dp) {
     val colors = CapTheme.colors
@@ -631,7 +678,7 @@ private fun Crown(microphoneOn: Boolean, centerX: Dp, centerY: Dp) {
                 } else 0f
             val scale = if (microphoneOn) (envelope * wave).coerceAtLeast(0.07f) else 0.07f
             val height = 30.dp.toPx() * scale
-            val foot = center + direction * CrownRadius.toPx()
+            val foot = center + direction * (CrownRadius - 30.dp).toPx()
             drawLine(
                 color = if (microphoneOn) colors.blue else colors.mutedControl,
                 start = foot,
@@ -929,7 +976,13 @@ private fun RecorderShutter(
                     Text(
                         clock,
                         modifier = Modifier.padding(start = 14.dp).width(64.dp),
-                        style = CapType.detailTitle.copy(fontFeatureSettings = "tnum"),
+                        style =
+                            fittedTextStyle(
+                                clock,
+                                CapType.detailTitle.copy(fontFeatureSettings = "tnum"),
+                                64.dp,
+                                0.94f,
+                            ),
                         color =
                             if (phase == RecorderVisualPhase.Paused) Color(0xFFB4B4B4)
                             else Color(0xFFEEEEEE),
