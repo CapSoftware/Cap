@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -79,8 +80,6 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                     }
                 ),
             )
-            val selected = ContextCompat.getColor(context, R.color.widget_text)
-            val unselected = ContextCompat.getColor(context, R.color.widget_text_secondary)
             for (mode in RecorderLaunchMode.entries) {
                 val id =
                     when (mode) {
@@ -88,7 +87,13 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                         RecorderLaunchMode.STUDIO -> R.id.widget_mode_studio
                         RecorderLaunchMode.SCREENSHOT -> R.id.widget_mode_screenshot
                     }
-                views.setTextColor(id, if (state.mode == mode) selected else unselected)
+                val color =
+                    if (state.mode == mode) R.color.widget_text else R.color.widget_text_secondary
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    views.setColor(id, "setTextColor", color)
+                } else {
+                    views.setTextColor(id, ContextCompat.getColor(context, color))
+                }
                 views.setOnClickPendingIntent(id, chooseIntent(context, mode))
             }
             views.setOnClickPendingIntent(
