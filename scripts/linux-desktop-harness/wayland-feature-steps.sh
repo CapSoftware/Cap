@@ -422,6 +422,9 @@ else:
     launch pin-lock CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=6000 \
       "CAP_GPUI_AUTO_PIN_STEPS=wait:3000;lock;wait:8000;toggle;wait:2000;unlock;wait:60000"
     if wait_log "screenshot pinned" 30; then
+      # The pointer leaves the pin before it locks, as it does once a person
+      # has clicked Lock: a pointer that never moves gets no leave on Wayland.
+      pointer "move-to 100 900"
       # Cap's main window out of the way: the target is under the pin.
       minimize_cap_main
       wait_log "pin lock changed" 15
