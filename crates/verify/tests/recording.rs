@@ -552,12 +552,210 @@ fn init() {
     #[cfg(windows)]
     platform::declare_dpi_awareness();
     media::init();
+    use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+    let cap_log = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(|| CapLogWriter)
+        .with_filter(
+            tracing_subscriber::filter::Targets::new()
+                .with_target(
+                    "cap_recording",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_enc_ffmpeg",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_recording::sources::screen_capture",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
+                )
+                .with_target(
+                    "cap_recording::output_pipeline::macos_fragmented_m4s",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
+                ),
+        );
+    let registry = tracing_subscriber::registry().with(cap_log);
     if std::env::var_os("RUST_LOG").is_some() {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-            .with_writer(std::io::stderr)
+        let _ = registry
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+            )
             .try_init();
+    } else {
+        let _ = registry.try_init();
     }
+}
+
+/// Lines go to a writer thread so a recorder thread that logs never waits on
+/// the disk while a repetition is being measured.
+static CAP_LOG: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>> =
+    std::sync::Mutex::new(None);
+
+fn cap_log_lines() -> std::sync::MutexGuard<'static, Option<std::sync::mpsc::Sender<Vec<u8>>>> {
+    CAP_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct CapLogWriter;
+
+impl std::io::Write for CapLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(lines) = cap_log_lines().as_ref() {
+            let _ = lines.send(buf.to_vec());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The capture source and the fragmented muxer are logged at debug because
+/// their per-gap and slow encoder call lines exist only there. The file is
+/// removed again unless the repetition fails.
+struct CapLog {
+    path: PathBuf,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl CapLog {
+    fn open(id: &str, repetition: usize) -> Option<Self> {
+        let dir = PathBuf::from(std::env::var_os("CAP_VERIFY_DUMP")?).join("cap-log");
+        let path = dir.join(format!("{}-r{repetition}.log", id.replace('/', "-")));
+        std::fs::create_dir_all(&dir).ok()?;
+        let mut file = std::fs::File::create(&path).ok()?;
+        let (lines, received) = std::sync::mpsc::channel::<Vec<u8>>();
+        let writer = std::thread::spawn(move || {
+            for line in received {
+                let _ = std::io::Write::write_all(&mut file, &line);
+            }
+        });
+        *cap_log_lines() = Some(lines);
+        Some(Self { path, writer })
+    }
+
+    fn close(self, case: &mut Case) {
+        *cap_log_lines() = None;
+        let _ = self.writer.join();
+        if case.failed() || env_flag("CAP_VERIFY_KEEP") {
+            case.note(format!("recorder log kept at {}", self.path.display()));
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FrameTotals {
+    displayed: u64,
+    delivered: u64,
+    handed_to_encoder: u64,
+    written: u64,
+    lost_in_capture: u64,
+    lost_before_encoder: u64,
+    lost_in_encoder: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapFrames {
+    Totals(FrameTotals),
+    Unavailable(&'static str),
+}
+
+impl CapFrames {
+    fn describe(&self) -> String {
+        match self {
+            CapFrames::Totals(t) => format!(
+                "cap frames: displayed {}, delivered {}, handed to encoder {}, written {}, lost in capture {}, lost before encoder {}, lost in encoder {}",
+                t.displayed,
+                t.delivered,
+                t.handed_to_encoder,
+                t.written,
+                t.lost_in_capture,
+                t.lost_before_encoder,
+                t.lost_in_encoder
+            ),
+            CapFrames::Unavailable(why) => format!("cap frames: no totals ({why})"),
+        }
+    }
+
+    /// The totals cover the whole recording, so this compares counts and
+    /// does not place a loss in time. The counters count frames, not what a
+    /// frame shows: pictures they do not cover were either never counted or
+    /// were absent from frames the recorder did write.
+    fn covering(&self, missing: usize) -> String {
+        let totals = match self {
+            CapFrames::Totals(totals) => totals,
+            CapFrames::Unavailable(why) => {
+                return format!("Cap's frame totals are not available ({why})");
+            }
+        };
+        let counters = [
+            ("lost in capture", totals.lost_in_capture),
+            ("lost before the encoder", totals.lost_before_encoder),
+            ("lost in the encoder", totals.lost_in_encoder),
+        ];
+        let lost: u64 = counters.iter().map(|(_, frames)| *frames).sum();
+        let named = counters
+            .iter()
+            .filter(|(_, frames)| *frames > 0)
+            .map(|(name, frames)| format!("{name} {frames}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if lost == 0 {
+            "none of Cap's counters explain them: Cap counted no lost frame".to_string()
+        } else if lost >= missing as u64 {
+            format!(
+                "Cap counted enough lost frames to cover them: {named} (whole-recording totals)"
+            )
+        } else {
+            format!(
+                "Cap counted {lost} lost frames, fewer than the missing pictures: {named} (whole-recording totals); the counters do not explain the rest"
+            )
+        }
+    }
+}
+
+#[test]
+fn missing_pictures_name_the_recorder_counters_that_cover_them() {
+    let totals = |lost_in_capture, lost_before_encoder, lost_in_encoder| {
+        CapFrames::Totals(FrameTotals {
+            displayed: 200,
+            lost_in_capture,
+            lost_before_encoder,
+            lost_in_encoder,
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        totals(0, 0, 0).covering(12),
+        "none of Cap's counters explain them: Cap counted no lost frame"
+    );
+    assert_eq!(
+        totals(36, 0, 0).covering(12),
+        "Cap counted enough lost frames to cover them: lost in capture 36 (whole-recording totals)"
+    );
+    assert_eq!(
+        totals(0, 2, 1).covering(3),
+        "Cap counted enough lost frames to cover them: lost before the encoder 2, lost in the encoder 1 (whole-recording totals)"
+    );
+    assert_eq!(
+        totals(0, 2, 0).covering(12),
+        "Cap counted 2 lost frames, fewer than the missing pictures: lost before the encoder 2 (whole-recording totals); the counters do not explain the rest"
+    );
+    assert_eq!(
+        CapFrames::Unavailable("the Instant recorder returns none").covering(3),
+        "Cap's frame totals are not available (the Instant recorder returns none)"
+    );
+    assert_eq!(
+        totals(1, 2, 3).describe(),
+        "cap frames: displayed 200, delivered 0, handed to encoder 0, written 0, lost in capture 1, lost before encoder 2, lost in encoder 3"
+    );
 }
 
 #[test]
@@ -655,8 +853,12 @@ fn real_capture() {
             if repeat > 1 {
                 case.note(format!("repeat {}/{repeat}", attempt + 1));
             }
+            let cap_log = CapLog::open(spec.id, attempt + 1);
             if let Err(e) = rt.block_on(run_case(&spec, capture, &shareable, &mut case)) {
                 case.problem("error", format!("{e:#}"));
+            }
+            if let Some(log) = cap_log {
+                log.close(&mut case);
             }
             for note in &case.notes {
                 eprintln!("  note: {note}");
@@ -1351,6 +1553,7 @@ struct Recorded {
     loss_budget: Option<f64>,
     /// A Focus case: the screen track must be the stimulus window alone.
     focus: bool,
+    cap_frames: CapFrames,
 }
 
 async fn run_case(
@@ -1400,6 +1603,15 @@ async fn run_case(
                 ))
                 .collect::<Vec<_>>()
                 .join("; ")
+        ));
+        case.note(format!(
+            "attempt {tries} {}{}",
+            recorded.cap_frames.describe(),
+            if recorded.loss_budget.is_some() {
+                " (the live recording up to its stop; the checks read the crash snapshot)"
+            } else {
+                ""
+            }
         ));
         for (trace, verdict) in recorded.sources.iter().zip(&verdicts) {
             if verdict.rejected_outside > 0 {
@@ -1842,6 +2054,7 @@ fn observer_silence_excuses_only_a_covered_window() {
         required: Vec::new(),
         window: (0.0, 1.0),
         observed,
+        cap_frames: None,
     };
     // Picture 4 is on screen from 0.20 to 0.25 s.
     let around: Vec<f64> = (0..20)
@@ -1880,6 +2093,7 @@ fn post_hold_pictures_are_excused_only_when_the_reference_missed_them() {
         required: required.clone(),
         window: (0.0, 2.5),
         observed,
+        cap_frames: None,
     };
     let recorded_except = |lost: &'static [u32]| move |i: u32| !lost.contains(&i);
     // The reference stream receives each picture 20 ms after it is presented
@@ -2400,23 +2614,55 @@ async fn record(
         None
     };
     let stop_started = std::time::Instant::now();
+    let cap_frames;
     let project_path = match handle {
         Handle::Studio(handle) => {
             let completed = handle.stop().await?;
+            cap_frames = match completed.screen_frames {
+                Some(totals) => CapFrames::Totals(FrameTotals {
+                    displayed: totals.displayed,
+                    delivered: totals.delivered,
+                    handed_to_encoder: totals.handed_to_encoder,
+                    written: totals.written,
+                    lost_in_capture: totals.lost_in_capture,
+                    lost_before_encoder: totals.lost_before_encoder,
+                    lost_in_encoder: totals.lost_in_encoder,
+                }),
+                None => CapFrames::Unavailable("this Studio pipeline returns none"),
+            };
             let path = completed.project_path.clone();
+            let stopped = std::time::Instant::now();
+            let fragmented = !matches!(
+                spec.mode,
+                Mode::Studio {
+                    fragmented: false,
+                    ..
+                }
+            );
+            let kept = tokio::task::block_in_place(|| keep_display_fragments(&path, scratch));
+            match kept {
+                Ok(0) if fragmented => case.note(
+                    "display fragments: none on disk when the recording stopped, nothing to keep",
+                ),
+                Ok(_) => {}
+                Err(e) => case.note(format!("display fragments not kept: {e:#}")),
+            }
             let finalize = std::time::Instant::now();
             let remux_path = path.clone();
             tokio::task::spawn_blocking(move || RecoveryManager::remux_if_needed(&remux_path))
                 .await??;
             case.note(format!(
                 "stop {:.2}s, remux {:.2}s",
-                (finalize - stop_started).as_secs_f64(),
+                stopped
+                    .saturating_duration_since(stop_started)
+                    .as_secs_f64(),
                 finalize.elapsed().as_secs_f64()
             ));
             path
         }
         Handle::Instant(handle) => {
             let mut completed = handle.stop().await?;
+            cap_frames = CapFrames::Unavailable("the Instant recorder returns none");
             let finalize = std::time::Instant::now();
             finalize_instant(&mut completed).await?;
             case.note(format!(
@@ -2488,7 +2734,43 @@ async fn record(
         sentinel,
         loss_budget,
         focus: spec.focus,
+        cap_frames,
     })
+}
+
+/// A soak recording's display track is too large to copy.
+const KEPT_FRAGMENTS_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The remux replaces the fragments with one file, so they are copied first.
+/// The copy lives in the attempt's scratch directory, which is removed unless
+/// the case fails.
+fn keep_display_fragments(project: &Path, scratch: &Path) -> anyhow::Result<usize> {
+    let Ok(segments) = std::fs::read_dir(project.join("content/segments")) else {
+        return Ok(0);
+    };
+    let mut kept = 0;
+    for segment in segments {
+        let segment = segment?;
+        let display = segment.path().join("display");
+        if !display.is_dir() {
+            continue;
+        }
+        let mut bytes = 0;
+        for file in std::fs::read_dir(&display)? {
+            bytes += file?.metadata()?.len();
+        }
+        anyhow::ensure!(
+            bytes <= KEPT_FRAGMENTS_MAX_BYTES,
+            "{} holds {} MB",
+            display.display(),
+            bytes / (1024 * 1024)
+        );
+        let to = scratch.join("display-fragments");
+        std::fs::create_dir_all(&to)?;
+        copy_project(&display, &to.join(segment.file_name()))?;
+        kept += 1;
+    }
+    Ok(kept)
 }
 
 /// Seconds of capture a crash may cost: the fragment being written (Studio
@@ -3097,6 +3379,7 @@ struct VideoCheck<'a> {
     /// Frame times (truth seconds, sorted) of the stimulus's own,
     /// independent ScreenCaptureKit stream (screen only; empty otherwise).
     observed: Vec<f64>,
+    cap_frames: Option<CapFrames>,
 }
 
 /// Margin around a picture's time on screen within which the independent
@@ -3529,10 +3812,14 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
     }
     if skipped.len() > budget || longest_run >= 3 {
         case.count("missing", &format!("{name}-frames"), skipped.len() as f64);
+        let counted = check
+            .cap_frames
+            .map(|frames| format!("; {}", frames.covering(skipped.len())))
+            .unwrap_or_default();
         case.problem(
             "missing",
             format!(
-                "{name}: {} produced frames missing from the recording (budget {budget}, longest run {longest_run}): {:?}",
+                "{name}: {} produced frames missing from the recording (budget {budget}, longest run {longest_run}): {:?}{counted}",
                 skipped.len(),
                 &skipped[..skipped.len().min(12)]
             ),
@@ -3896,6 +4183,7 @@ fn analyze(rec: &Recorded, reference: u64, case: &mut Case) -> anyhow::Result<()
             required: after_holds(rec, &screen_truth),
             window: (rec.started, coverage_end),
             observed,
+            cap_frames: Some(rec.cap_frames),
         },
     )?;
     if rec.focus {
@@ -3917,6 +4205,7 @@ fn analyze(rec: &Recorded, reference: u64, case: &mut Case) -> anyhow::Result<()
                     required: Vec::new(),
                     window: (rec.started, coverage_end),
                     observed: Vec::new(),
+                    cap_frames: None,
                 },
             )?)
         }
