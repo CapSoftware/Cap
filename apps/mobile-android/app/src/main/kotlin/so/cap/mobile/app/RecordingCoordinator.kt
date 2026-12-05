@@ -157,11 +157,13 @@ class RecordingCoordinator(
                 api.updateTitle(capId, title)
                 session?.refreshLibraries()
             } catch (_: CapApiException) {
-                session?.toasts?.show(
-                    "Couldn't rename the recording",
-                    R.drawable.ic_warning,
-                    Toast.Style.Error,
-                )
+                session
+                    ?.toasts
+                    ?.show(
+                        "Couldn't rename the recording",
+                        R.drawable.ic_warning,
+                        Toast.Style.Error,
+                    )
             }
         }
     }
