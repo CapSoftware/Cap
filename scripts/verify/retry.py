@@ -17,8 +17,19 @@ failed, and the failure is one that wall-clock timing can cause:
   log shows such stalls in the PANIC_WINDOW_SECS before the panic.
 
 A gap anywhere else in a test's life is not evidence (an intermittent hang
-after an unrelated stall is not excused). At most MAX_RETRIES tests are
-retried per job; beyond that the job fails as an unusable machine.
+after an unrelated stall is not excused).
+
+On Windows a test is also retried when its process crashed after libtest
+reported the test passed, and the crash dump shows the fault inside
+avfilter_10.dll's own teardown, called by the loader at process exit
+(ntdll!LdrShutdownProcess). That DLL (the FFmpeg build from
+scripts/setup.js) flushes libstdc++'s std::cerr in DLL_PROCESS_DETACH; the
+flush reaches emutls and winpthreads, which do not check a failed
+allocation there and fault on the NULL (or abort). The dump is matched to
+its test through the record scripts/verify/native-launch.ps1 writes.
+
+At most MAX_RETRIES tests are retried per job; beyond that the job fails as
+an unusable machine.
 
 A test with any FAIL or XPASS case, or that crashed or timed out without
 starvation evidence, is not retried: it fails the run as before. The retry
@@ -33,7 +44,10 @@ Prints one "binary<TAB>test<TAB>evidence" line per test to retry, then
 import glob
 import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 STARVATION_GAP_MS = 100.0
@@ -47,6 +61,84 @@ QUEUE_DRAIN_PANIC = "We timed out while waiting on the last successful submissio
 # The GPU device was lost (WARP gives up on work that takes too long) and the
 # next wgpu call on it panics instead of reporting an error.
 DEVICE_LOST_PANIC = "Device with 'cap-rendering-device' label is invalid"
+LIBTEST_PASSED = "test result: ok. 1 passed; 0 failed"
+TEARDOWN_MODULE = "avfilter_10"
+CDB = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+FRAME = re.compile(r"^[0-9a-f]{2}\s+[0-9a-f`]+\s+[0-9a-f`]+\s+(\S+)")
+
+
+def stack_frames(stack):
+    """(module, symbol) of each frame of a cdb `kn` listing, innermost first."""
+    out = []
+    for line in stack.splitlines():
+        match = FRAME.match(line.strip())
+        if match:
+            module, _, symbol = match.group(1).partition("!")
+            out.append((module.split("+")[0].lower(), symbol.split("+")[0]))
+    return out
+
+
+def exit_teardown_crash(stack):
+    """Whether the faulting stack is TEARDOWN_MODULE's own code, called by the
+    loader while the process exits: below the fault only that module (and the
+    CRT's abort or the system's fault reporting) until the loader's
+    LdrShutdownProcess."""
+    frames = stack_frames(stack)
+    shutdown = next(
+        (i for i, frame in enumerate(frames) if frame == ("ntdll", "LdrShutdownProcess")),
+        None,
+    )
+    if shutdown is None:
+        return False
+    above = frames[:shutdown]
+    while above and above[-1][0] == "ntdll":
+        above.pop()
+    allowed = {TEARDOWN_MODULE, "msvcrt", "ntdll", "kernelbase", "kernel32"}
+    return (
+        bool(above)
+        and above[-1][0] == TEARDOWN_MODULE
+        and all(module in allowed for module, _ in above)
+    )
+
+
+def dump_stack(dump):
+    if not os.path.exists(CDB):
+        return ""
+    cache = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), "symbols")
+    try:
+        return subprocess.run(
+            [CDB, "-z", dump, "-y", f"srv*{cache}*https://msdl.microsoft.com/download/symbols",
+             "-c", ".ecxr; kn 40; q"],
+            capture_output=True, text=True, errors="replace", timeout=300,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def launches(report_dir):
+    """(pid, executable stem, argv) of each test process that exited nonzero
+    under scripts/verify/native-launch.ps1."""
+    out = []
+    for path in glob.glob(os.path.join(report_dir, "launch-*.json")):
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                entry = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        out.append((entry.get("pid"), entry.get("exe", ""), entry.get("args") or []))
+    return out
+
+
+def teardown_dump(report_dir, launched, target, name):
+    """The crash dump of this test's process when it faulted in
+    TEARDOWN_MODULE's teardown at exit."""
+    for pid, exe, args in launched:
+        if name not in args or not exe.replace("-", "_").startswith(target):
+            continue
+        dump = os.path.join(report_dir, "crash-dumps", f"{exe}.exe.{pid}.dmp")
+        if os.path.exists(dump) and exit_teardown_crash(dump_stack(dump)):
+            return dump
+    return None
 
 
 def records(report_dir):
@@ -150,7 +242,97 @@ def self_test():
         if retried != expected_retried or blocking != 5:
             failed += 1
         print(f"{'ok ' if not failed else 'BAD'} retried {sorted(retried)} (expected {sorted(expected_retried)}), blocking {blocking} (expected 5)")
-    sys.exit(1 if failed else 0)
+
+    teardown_failed = teardown_self_test()
+    sys.exit(1 if failed or teardown_failed else 0)
+
+
+def teardown_self_test():
+    """Stacks from real Windows dumps: only a fault in avfilter_10's own code
+    under the loader's shutdown, after libtest reported a pass, is retried."""
+    import contextlib
+    import io
+
+    exit_path = """
+ 08 00000033`a68ff7b0 00007ffe`c62204fe     avfilter_10+0x1229
+ 09 00000033`a68ff800 00007ffe`c60cbcae     ntdll!LdrpCallInitRoutineInternal+0x22
+ 0a 00000033`a68ff830 00007ffe`c614d4af     ntdll!LdrpCallInitRoutine+0x10e
+ 0b 00000033`a68ff8a0 00007ffe`c614c67e     ntdll!LdrShutdownProcess+0x17f
+ 0c 00000033`a68ff9b0 00007ffe`c54d18ab     ntdll!RtlExitUserProcess+0x9e
+ 0d 00000033`a68ff9e0 00007ffe`c3a200b3     kernel32!ExitProcessImplementation+0xb
+ 0e 00000033`a68ffa10 00007ff7`7c14d693     ucrtbase!common_exit+0xc7
+ 0f 00000033`a68ffa70 00007ffe`c54be8d7     audio_4af27e610272e720!__scrt_common_main_seh+0x173
+"""
+    stacks = {
+        "access-violation": """
+ # Child-SP          RetAddr               Call Site
+ 00 00000033`a68ff540 00007ffe`79ceaee7     avfilter_10!FT_Get_PS_Font_Value+0x8552c
+ 01 00000033`a68ff580 00007ffe`79e336ab     avfilter_10!FT_Get_PS_Font_Value+0x864e7
+ 07 00000033`a68ff750 00007ffe`78f81229     avfilter_10+0x114c
+""" + exit_path,
+        "abort": """
+ 00 00000024`ae6ff400 00007ffe`79e3383c     msvcrt!abort+0x32
+ 01 00000024`ae6ff9b0 00007ffe`7a043eb9     avfilter_10!FT_Get_PS_Font_Value+0x1cee3c
+""" + exit_path,
+        "own-code-at-exit": """
+ 00 00000033`a68ff540 00007ffe`79ceaee7     audio_4af27e610272e720!cap_audio::drop+0x12
+ 01 00000033`a68ff580 00007ffe`79e336ab     avfilter_10!FT_Get_PS_Font_Value+0x864e7
+""" + exit_path,
+        "not-at-exit": """
+ 00 00000033`a68ff540 00007ffe`79ceaee7     avfilter_10!avfilter_graph_free+0x2c
+ 01 00000033`a68ff580 00007ffe`79e336ab     audio_4af27e610272e720!cap_editor::audio::render+0x40
+ 02 00000033`a68ff600 00007ffe`7a043eb9     kernel32!BaseThreadInitThunk+0x17
+""",
+    }
+    passed = "running 1 test\ntest t ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.79s\n"
+    failed_out = "running 1 test\ntest t ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"
+    cases = [
+        ("p1", "access-violation", passed, True, True),
+        ("p2", "abort", passed, True, True),
+        ("n1", "own-code-at-exit", passed, True, False),
+        ("n2", "not-at-exit", passed, True, False),
+        ("n3", "access-violation", failed_out, True, False),
+        ("n4", "access-violation", passed, False, False),
+    ]
+    failed = 0
+    original = globals()["dump_stack"]
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "crash-dumps"))
+        tests = []
+        by_dump = {}
+        for pid, (name, stack, out, launched, _) in enumerate(cases, start=100):
+            dump = os.path.join(d, "crash-dumps", f"audio-abc.exe.{pid}.dmp")
+            open(dump, "w").close()
+            by_dump[dump] = stacks[stack]
+            if launched:
+                with open(os.path.join(d, f"launch-{pid}.json"), "w", encoding="utf-8") as f:
+                    json.dump({"pid": pid, "exe": "audio-abc", "args": ["--exact", name], "exit": -1073741819}, f)
+            tests.append(
+                f'<testcase classname="cap-verify::audio" name="{name}">'
+                '<failure type="test abort">process aborted with code 0xc0000005</failure>'
+                f"<system-out>{out}</system-out></testcase>"
+            )
+        with open(os.path.join(d, "junit.xml"), "w", encoding="utf-8") as f:
+            f.write("<testsuites><testsuite>" + "".join(tests) + "</testsuite></testsuites>")
+        globals()["dump_stack"] = by_dump.get
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                sys.argv = ["retry.py", os.path.join(d, "junit.xml"), d]
+                main()
+        finally:
+            globals()["dump_stack"] = original
+    lines = out.getvalue().splitlines()
+    retried = {line.split("\t")[1] for line in lines if not line.startswith("blocking")}
+    blocking = next(int(line.split("\t")[1]) for line in lines if line.startswith("blocking"))
+    expected = {name for name, *_, retry in cases if retry}
+    if retried != expected or blocking != len(cases) - len(expected):
+        failed += 1
+    for name, stack, *_ in cases[:4]:
+        if exit_teardown_crash(stacks[stack]) != name.startswith("p"):
+            failed += 1
+    print(f"{'ok ' if not failed else 'BAD'} exit teardown: retried {sorted(retried)} (expected {sorted(expected)}), blocking {blocking} (expected {len(cases) - len(expected)})")
+    return failed
 
 
 def main():
@@ -162,6 +344,7 @@ def main():
     junit, report_dir = sys.argv[1], sys.argv[2]
     recs = records(report_dir)
     logs = sentinels(report_dir)
+    launched = launches(report_dir)
     blocking = 0
     retried = 0
     for case in ET.parse(junit).getroot().iter("testcase"):
@@ -188,9 +371,12 @@ def main():
         def evidence(window):
             return max((stalled(gaps, end, window) for gaps, end in mine_logs), default=0.0)
 
+        passed_then_crashed = LIBTEST_PASSED in (case.findtext("system-out") or "")
         reason = None
         if bad:
             pass
+        elif passed_then_crashed and (dump := teardown_dump(report_dir, launched, target, name)):
+            reason = f"passed, then crashed in {TEARDOWN_MODULE}.dll's teardown at process exit ({os.path.basename(dump)})"
         elif timed_out:
             ms = evidence(TIMEOUT_WINDOW_SECS)
             if ms >= STALLED_MS:
