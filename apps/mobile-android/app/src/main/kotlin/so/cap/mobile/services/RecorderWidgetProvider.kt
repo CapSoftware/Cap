@@ -23,11 +23,15 @@ import so.cap.mobile.features.record.recordingClock
 class RecorderWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_CHOOSE_MODE) {
-            intent.getStringExtra(EXTRA_MODE)?.let(::recorderLaunchMode)?.let { mode ->
-                val services = (context.applicationContext as CapApplication).services
-                services.capture.setMode(mode.name)
-                services.recorderSurfaces.start()
-            }
+            intent
+                .getStringExtra(EXTRA_MODE)
+                ?.let(::recorderLaunchMode)
+                ?.takeIf(RecorderSurfaceAvailability::available)
+                ?.let { mode ->
+                    val services = (context.applicationContext as CapApplication).services
+                    services.capture.setMode(mode.name)
+                    services.recorderSurfaces.start()
+                }
             return
         }
         super.onReceive(context, intent)
@@ -94,7 +98,9 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                 } else {
                     views.setTextColor(id, ContextCompat.getColor(context, color))
                 }
-                views.setOnClickPendingIntent(id, chooseIntent(context, mode))
+                val enabled = RecorderSurfaceAvailability.available(mode)
+                views.setFloat(id, "setAlpha", if (enabled) 1f else 0.35f)
+                if (enabled) views.setOnClickPendingIntent(id, chooseIntent(context, mode))
             }
             views.setOnClickPendingIntent(
                 R.id.widget_record,
@@ -104,10 +110,19 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                 R.id.widget_instant,
                 recorderIntent(context, RecorderLaunchMode.INSTANT, start = true, request = 1),
             )
-            views.setOnClickPendingIntent(
-                R.id.widget_screenshot,
-                recorderIntent(context, RecorderLaunchMode.SCREENSHOT, start = true, request = 2),
-            )
+            val screenshots = RecorderSurfaceAvailability.available(RecorderLaunchMode.SCREENSHOT)
+            views.setFloat(R.id.widget_screenshot, "setAlpha", if (screenshots) 1f else 0.35f)
+            if (screenshots) {
+                views.setOnClickPendingIntent(
+                    R.id.widget_screenshot,
+                    recorderIntent(
+                        context,
+                        RecorderLaunchMode.SCREENSHOT,
+                        start = true,
+                        request = 2,
+                    ),
+                )
+            }
             views.setOnClickPendingIntent(
                 R.id.widget_root,
                 recorderIntent(context, mode = null, start = false, request = 3),
@@ -139,7 +154,7 @@ class RecorderWidgetProvider : AppWidgetProvider() {
                         Intent.ACTION_VIEW,
                         DeepLink.recorderUrl(mode, start).toUri(),
                         context,
-                        MainActivity::class.java,
+                        if (start) RecorderStartActivity::class.java else MainActivity::class.java,
                     )
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             return PendingIntent.getActivity(

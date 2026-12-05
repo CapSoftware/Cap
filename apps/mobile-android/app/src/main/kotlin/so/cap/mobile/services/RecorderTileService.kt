@@ -18,6 +18,7 @@ import so.cap.kit.DeepLink
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.recordingClock
@@ -46,6 +47,7 @@ class RecorderTileService : TileService() {
         super.onClick()
         val state = surfaces().state.value
         val start = state.status == RecorderSurfaceStatus.Idle
+        val token = if (start) surfaces().prepareStart(null) else null
         val intent =
             Intent(
                     Intent.ACTION_VIEW,
@@ -53,6 +55,7 @@ class RecorderTileService : TileService() {
                     this,
                     MainActivity::class.java,
                 )
+                .putExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN, token)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(
