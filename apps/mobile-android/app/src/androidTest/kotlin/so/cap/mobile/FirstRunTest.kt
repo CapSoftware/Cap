@@ -2,14 +2,15 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +32,10 @@ class FirstRunTest {
     fun forgetTheSession() {
         app.services.vault.clear()
         app.services.firstRun.setCompleted(false)
+        InstrumentationRegistry.getInstrumentation()
+            .uiAutomation
+            .executeShellCommand("pm revoke ${app.packageName} android.permission.RECORD_AUDIO")
+            .close()
     }
 
     @After
@@ -87,7 +92,7 @@ class FirstRunTest {
         compose.waitForIdle()
 
         compose.onNode(hasText("Microphone")).performScrollTo()
-        compose.onAllNodesWithText("Allow")[1].performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Allow Microphone")).performScrollTo().performClick()
 
         compose.onNode(hasText("Turn on the microphone?")).assertIsDisplayed()
         compose
