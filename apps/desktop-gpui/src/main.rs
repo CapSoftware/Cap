@@ -75,9 +75,9 @@ mod library_window;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod linux_dialog;
 #[cfg(target_os = "linux")]
-mod linux_menu;
-#[cfg(target_os = "linux")]
 mod linux_display;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 #[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]

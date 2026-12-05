@@ -1380,7 +1380,10 @@ fn linux_menu_entries(rows: &[MenuRow]) -> Vec<crate::linux_menu::Entry> {
     rows.iter()
         .map(|row| match row {
             MenuRow::Item {
-                title, checked, key, ..
+                title,
+                checked,
+                key,
+                ..
             } => Entry::Item {
                 label: title.clone().into(),
                 keys: key.map(|key| {

@@ -45,7 +45,10 @@ fn entry_height(entry: &Entry) -> f32 {
 
 /// The menu's size in points for `entries`.
 pub fn menu_size(entries: &[Entry]) -> (f32, f32) {
-    (WIDTH, 2. * PAD + 2. + entries.iter().map(entry_height).sum::<f32>())
+    (
+        WIDTH,
+        2. * PAD + 2. + entries.iter().map(entry_height).sum::<f32>(),
+    )
 }
 
 /// Where a menu of `size` opens for the pointer at `at`: its top-left corner
@@ -157,8 +160,10 @@ impl PopupMenu {
                             let bounds = window.bounds();
                             let inside = x / scale >= f64::from(f32::from(bounds.origin.x))
                                 && y / scale >= f64::from(f32::from(bounds.origin.y))
-                                && x / scale < f64::from(f32::from(bounds.origin.x + bounds.size.width))
-                                && y / scale < f64::from(f32::from(bounds.origin.y + bounds.size.height));
+                                && x / scale
+                                    < f64::from(f32::from(bounds.origin.x + bounds.size.width))
+                                && y / scale
+                                    < f64::from(f32::from(bounds.origin.y + bounds.size.height));
                             if down && !was_down && !inside {
                                 this.finish(None, window, cx);
                                 return true;
@@ -209,54 +214,58 @@ impl Render for PopupMenu {
         let line = gpui::rgb(0x3a3a3f);
         let text = gpui::rgb(0xf2f2f4);
         let dim = gpui::rgb(0x9a9aa2);
-        let rows = self.entries.iter().enumerate().map(|(index, entry)| match entry {
-            Entry::Item {
-                label,
-                keys,
-                checked,
-            } => div()
-                .id(("context-menu-row", index))
-                .h(px(ROW))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(4.))
-                .text_color(text)
-                .hover(move |style| style.bg(hover))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.finish(Some(index), window, cx)
-                }))
-                .child(
-                    div()
-                        .w(px(14.))
-                        .flex_none()
-                        .when(*checked, |check| check.child("✓")),
-                )
-                .child(div().flex_1().truncate().child(label.clone()))
-                .when_some(keys.clone(), |row, keys| {
-                    row.child(div().flex_none().text_color(dim).child(keys))
-                })
-                .into_any_element(),
-            Entry::Header(label) => div()
-                .h(px(HEADER))
-                .px(px(8.))
-                .flex()
-                .items_end()
-                .pb(px(3.))
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(dim)
-                .child(label.clone())
-                .into_any_element(),
-            Entry::Separator => div()
-                .h(px(SEPARATOR))
-                .flex()
-                .items_center()
-                .child(div().h(px(1.)).w_full().bg(line))
-                .into_any_element(),
-        });
+        let rows =
+            self.entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| match entry {
+                    Entry::Item {
+                        label,
+                        keys,
+                        checked,
+                    } => div()
+                        .id(("context-menu-row", index))
+                        .h(px(ROW))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(4.))
+                        .text_color(text)
+                        .hover(move |style| style.bg(hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.finish(Some(index), window, cx)
+                        }))
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .flex_none()
+                                .when(*checked, |check| check.child("✓")),
+                        )
+                        .child(div().flex_1().truncate().child(label.clone()))
+                        .when_some(keys.clone(), |row, keys| {
+                            row.child(div().flex_none().text_color(dim).child(keys))
+                        })
+                        .into_any_element(),
+                    Entry::Header(label) => div()
+                        .h(px(HEADER))
+                        .px(px(8.))
+                        .flex()
+                        .items_end()
+                        .pb(px(3.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(dim)
+                        .child(label.clone())
+                        .into_any_element(),
+                    Entry::Separator => div()
+                        .h(px(SEPARATOR))
+                        .flex()
+                        .items_center()
+                        .child(div().h(px(1.)).w_full().bg(line))
+                        .into_any_element(),
+                });
         div()
             .size_full()
             .p(px(PAD))
@@ -295,7 +304,15 @@ mod tests {
             keys: Some("Ctrl+W".into()),
             checked: false,
         };
-        let entries = [item.clone(), Entry::Separator, Entry::Header("Opacity".into()), item];
-        assert_eq!(menu_size(&entries), (WIDTH, 2. * PAD + 2. + ROW * 2. + SEPARATOR + HEADER));
+        let entries = [
+            item.clone(),
+            Entry::Separator,
+            Entry::Header("Opacity".into()),
+            item,
+        ];
+        assert_eq!(
+            menu_size(&entries),
+            (WIDTH, 2. * PAD + 2. + ROW * 2. + SEPARATOR + HEADER)
+        );
     }
 }

@@ -2078,7 +2078,10 @@ fn watch_x11_keys(session: &gpui::Entity<ScrollSession>, cx: &mut App) {
             cx.background_executor()
                 .timer(Duration::from_millis(30))
                 .await;
-            let keys = (crate::x11_query::escape_held(), crate::x11_query::enter_held());
+            let keys = (
+                crate::x11_query::escape_held(),
+                crate::x11_query::enter_held(),
+            );
             let pressed = (keys.0 && !was.0, keys.1 && !was.1);
             was = keys;
             let ended = cx.update(|cx| {
