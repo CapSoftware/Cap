@@ -1,0 +1,160 @@
+package so.cap.mobile.app
+
+import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.work.WorkManager
+import coil3.ImageLoader
+import coil3.disk.DiskCache
+import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import so.cap.kit.CapApi
+import so.cap.kit.CapEnvironment
+import so.cap.kit.CredentialSnapshot
+import so.cap.kit.PendingUploads
+import so.cap.kit.RecordingUploads
+import so.cap.kit.SnapshotCache
+import so.cap.kit.UploadEngine
+import so.cap.mobile.R
+import so.cap.mobile.features.cap.PlaybackService
+import so.cap.mobile.services.RecorderWidgetProvider
+import so.cap.mobile.services.RecordingUploadWorker
+import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.UploadWorker
+
+class AppVersion(val name: String, val build: Long)
+
+class AppServices(
+    private val context: Context,
+    val environment: CapEnvironment,
+    val imageCache: DiskCache,
+    val playback: PlaybackPreferences,
+    val capture: CapturePreferences,
+    val settings: SettingsPreferences,
+) {
+    val version: AppVersion =
+        context.packageManager.getPackageInfo(context.packageName, 0).let {
+            AppVersion(it.versionName ?: "1.0", it.longVersionCode)
+        }
+
+    val vault = CredentialVault(credentialStore(context, environment))
+
+    val firstRun = FirstRunPreferences(context)
+
+    private val rejectedSessions =
+        Channel<CredentialSnapshot>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    val unauthorized: Flow<CredentialSnapshot> = rejectedSessions.receiveAsFlow()
+
+    val api =
+        CapApi(
+            environment = environment,
+            userAgent = "Cap-Android/${version.name} (${version.build})",
+            credentials = { vault.credentials },
+            onUnauthorized = { rejectedSessions.trySend(it) },
+        )
+
+    val media: OkHttpClient by lazy {
+        mediaHttpClient(MediaRequestInterceptor(environment, api::mediaHeaders))
+    }
+
+    val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
+
+    val uploads = UploadEngine(environment)
+
+    val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
+
+    val workManager = WorkManager.getInstance(context)
+
+    val notifications = Notifications(context)
+
+    val uploadCenter = UploadCenter(this, context)
+
+    val recordingUploads: RecordingUploads by lazy {
+        val origin = environment.baseUrl.toHttpUrl()
+        RecordingUploads(
+            root = context.noBackupFilesDir.resolve("recordings/${origin.host}-${origin.port}"),
+            api = api,
+            engine = uploads,
+            currentUserId = { vault.credentials?.userId },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+
+    val recorderSurfaces: RecorderSurfaceCenter by lazy {
+        RecorderSurfaceCenter(
+                capture = capture,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                changed = { RecorderWidgetProvider.updateAll(context, it) },
+            )
+            .also(RecorderSurfaceCenter::start)
+    }
+
+    val recordingCoordinator: RecordingCoordinator by lazy {
+        RecordingCoordinator(
+                recordings = recordingUploads,
+                api = api,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+                clipboard = { url ->
+                    context
+                        .getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(
+                            ClipData.newPlainText(
+                                context.getString(R.string.cap_link_clip_label),
+                                url,
+                            )
+                        )
+                },
+                startUploads = { RecordingUploadWorker.enqueue(context) },
+                stopScreenRecording = { jobId, message ->
+                    ScreenRecordingService.uploadFailed(context, jobId, message)
+                },
+            )
+            .also(uploadCenter::followRecordings)
+    }
+
+    val images: ImageLoader =
+        imageLoader(
+            context,
+            imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
+            imageCache,
+        )
+
+    suspend fun discardUnfinishedRecordings() {
+        withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
+        withContext(Dispatchers.IO) { recordingUploads.discardUnfinished() }
+    }
+
+    suspend fun removeLocalData() {
+        withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
+        cache.removeAll()
+        workManager.cancelAllWorkByTag(UploadWorker.TAG)
+        withContext(Dispatchers.IO) {
+            try {
+                pendingUploads.removeAll()
+            } catch (_: IOException) {}
+            recordingUploads.discardAll()
+            images.memoryCache?.clear()
+            imageCache.clear()
+        }
+        context.getSystemService(NotificationManager::class.java).cancelAll()
+        context.stopService(Intent(context, PlaybackService::class.java))
+    }
+
+    private companion object {
+        val DISCARD_TIMEOUT = 5.seconds
+    }
+}
