@@ -1,0 +1,35 @@
+[package]
+name = "cap-http"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Requests go out over rustls with the aws-lc-rs provider, which offers the
+# X25519MLKEM768 hybrid key share first, and are verified against the OS trust
+# store. native-tls stays compiled in as the fallback and the opt-out stack.
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "multipart",
+    "native-tls",
+    "rustls-tls-no-provider",
+    "stream",
+] }
+rustls = { version = "0.23.27", default-features = false, features = [
+    "aws_lc_rs",
+    "prefer-post-quantum",
+    "std",
+    "tls12",
+] }
+rustls-platform-verifier = "0.6"
+http = "1"
+serde = "1"
+tracing = "0.1"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+futures-core = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
+
+[lints]
+workspace = true

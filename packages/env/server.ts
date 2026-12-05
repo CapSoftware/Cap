@@ -138,6 +138,9 @@ function createServerEnv() {
 			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
 				"Email workspace admins when someone asks to join through discovery",
 			),
+			CAP_SEAT_REQUESTS: boolString(false).describe(
+				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
+			),
 			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
 				.string()
 				.optional()

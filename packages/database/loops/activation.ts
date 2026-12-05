@@ -15,7 +15,7 @@ export const batchLegacyActivationQuery = (users: number) => `
 	WHERE u.id IN (${placeholders(users)})
 `;
 
-const completedVideo = `u.video_id IS NULL
+export const completedVideo = `u.video_id IS NULL
 			AND v.duration > 0
 			AND (j.state = 'verified' OR (j.video_id IS NULL AND (
 				(JSON_TYPE(JSON_EXTRACT(v.source, '$.outputKey')) = 'STRING'

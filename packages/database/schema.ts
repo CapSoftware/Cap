@@ -176,6 +176,10 @@ export const loopsSyncJobs = mysqlTable(
 		teammateJoinedAt: datetime("teammateJoinedAt", { mode: "date" }),
 		syncedEmail: varchar("syncedEmail", { length: 255 }),
 		lastSyncedAt: datetime("lastSyncedAt", { mode: "date" }),
+		payerSubscriptionId: varchar("payerSubscriptionId", { length: 255 }),
+		payerPaidAt: datetime("payerPaidAt", { mode: "date" }),
+		payerRenewsAt: datetime("payerRenewsAt", { mode: "date" }),
+		payerRevision: int("payerRevision"),
 	},
 	(table) => ({
 		dueIndex: index("loops_sync_due_idx").on(table.nextAttemptAt),
@@ -465,6 +469,45 @@ export const organizationJoinRequests = mysqlTable(
 		organizationStatusIndex: index("join_request_org_status_idx").on(
 			table.organizationId,
 			table.status,
+		),
+	}),
+);
+
+export type OrganizationSeatRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "cancelled";
+
+export const organizationSeatRequests = mysqlTable(
+	"organization_seat_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationSeatRequestStatus>(),
+		requestedAt: timestamp("requestedAt").notNull().defaultNow(),
+		notifiedAt: timestamp("notifiedAt"),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		seatAdded: boolean("seatAdded").notNull().default(false),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("seat_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("seat_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+			table.requestedAt,
 		),
 	}),
 );
