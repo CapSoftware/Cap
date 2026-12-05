@@ -38,10 +38,13 @@ describe("auth API key ids", () => {
 		expect(params).toEqual([authApiKeyStoredId(token), token]);
 	});
 
-	it("never matches a stored hashed id presented as a key", () => {
+	it("never matches a stored hashed id presented as a key, in any case", () => {
 		const storedId = authApiKeyStoredId(token);
-		expect(authApiKeyRowIds(storedId)).toEqual([authApiKeyStoredId(storedId)]);
-		expect(authApiKeyRowIds(storedId)).not.toContain(storedId);
+		for (const presented of [storedId, storedId.toUpperCase()]) {
+			expect(authApiKeyRowIds(presented)).toEqual([
+				authApiKeyStoredId(presented),
+			]);
+		}
 	});
 
 	it("writes the key itself as the row id while the flag is off", () => {

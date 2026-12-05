@@ -12,6 +12,7 @@
 		"db:drop": "drizzle-kit drop --config=drizzle.config.ts",
 		"db:studio": "drizzle-kit studio --config=drizzle.config.ts",
 		"db:check-integrity": "node scripts/check-migration-integrity.js",
+		"db:backfill-api-key-ids": "bun ./migrations/run_auth_api_key_id_backfill.ts",
 		"drizzle-kit": "bun run dotenv -e ../../.env drizzle-kit --config=drizzle.config.ts",
 		"build": "tsdown"
 	},
