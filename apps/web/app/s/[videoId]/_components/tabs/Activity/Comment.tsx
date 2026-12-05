@@ -1,13 +1,14 @@
-import { Button } from "@cap/ui";
 import type { Comment } from "@cap/web-domain";
 import { faReply } from "@fortawesome/free-solid-svg-icons/faReply";
 import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
+import { Reply, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import { memo } from "react";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { Icon } from "@/components/app-ui/icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { LinkifiedText } from "@/components/LinkifiedText";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -20,6 +21,16 @@ import CommentInput from "./CommentInput";
 import { formatTimeAgo, formatTimestamp } from "./utils";
 
 const EMPTY_REPLIES: CommentType[] = [];
+
+const formatCommentTime = (seconds: number) => {
+	const total = Math.max(0, Math.floor(seconds));
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const secs = String(total % 60).padStart(2, "0");
+	return hours > 0
+		? `${hours}:${String(minutes).padStart(2, "0")}:${secs}`
+		: `${minutes}:${secs}`;
+};
 
 const CommentComponent: React.FC<{
 	comment: CommentType;
@@ -60,6 +71,78 @@ const CommentComponent: React.FC<{
 	const canReply = true;
 	const commentDate = new Date(comment.createdAt);
 
+	const highlighted = (commentParams || replyParams) === comment.id;
+
+	if (comment.type === "emoji" && replies.length === 0 && !isReplying) {
+		return (
+			<div
+				id={`comment-${comment.id}`}
+				className={clsx(
+					"group/comment flex gap-2.5 items-center px-2 py-1.5 -mx-2 rounded-xl",
+					level > 0 && "ml-[13px] pl-[19px]",
+					comment.sending ? "opacity-40" : "opacity-100",
+				)}
+			>
+				<SignedImageUrl
+					image={comment.authorImage}
+					name={comment.authorName || "Anonymous"}
+					className="size-6 shrink-0"
+					letterClass="text-micro"
+				/>
+				<p className="flex flex-1 gap-1.5 items-center min-w-0 text-ui text-fg-3">
+					<span className="font-medium truncate text-fg-2">
+						{comment.authorName || "Anonymous"}
+					</span>
+					<span className="shrink-0">reacted</span>
+					<span
+						data-comment-text
+						className="text-base leading-none font-emoji shrink-0"
+					>
+						{comment.content}
+					</span>
+					{comment.timestamp !== null && (
+						<button
+							type="button"
+							onClick={() => onSeek?.(Number(comment.timestamp))}
+							aria-label={`Jump to ${formatCommentTime(comment.timestamp)}`}
+							className="inline-flex items-center px-1.5 h-5 font-medium rounded-md transition-colors shrink-0 text-caption bg-blue-3 text-blue-11 hover:bg-blue-4 focus-visible:outline-none focus-visible:shadow-app-ring"
+						>
+							{formatCommentTime(comment.timestamp)}
+						</button>
+					)}
+				</p>
+				{user && canReply && !comment.sending && (
+					<Tooltip content="Reply">
+						<button
+							type="button"
+							aria-label="Reply"
+							onClick={() => onReply(comment.id)}
+							className="flex justify-center items-center rounded-md opacity-0 transition-opacity size-6 text-fg-3 hover:bg-app-hover hover:text-fg-1 group-hover/comment:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-app-ring [@media(hover:none)]:opacity-100"
+						>
+							<Icon icon={Reply} size={14} />
+						</button>
+					</Tooltip>
+				)}
+				{isOwnComment && !comment.sending ? (
+					<Tooltip content="Remove reaction">
+						<button
+							type="button"
+							aria-label="Remove reaction"
+							onClick={handleDelete}
+							className="flex justify-center items-center rounded-md opacity-0 transition-opacity size-6 text-fg-3 hover:bg-app-hover hover:text-fg-1 group-hover/comment:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-app-ring [@media(hover:none)]:opacity-100"
+						>
+							<Icon icon={X} size={14} />
+						</button>
+					</Tooltip>
+				) : (
+					<span className="text-caption text-fg-3 shrink-0">
+						<RelativeTime date={commentDate} format={formatTimeAgo} />
+					</span>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div
 			id={`comment-${comment.id}`}
@@ -67,116 +150,115 @@ const CommentComponent: React.FC<{
 			// an id-derived key would force a remount at the optimistic→saved swap
 			// (the id changes) — restarting any playing media in the card.
 			className={clsx(
-				`space-y-3`,
-				level > 0 ? "ml-8 border-l-2 border-gray-100 pl-4" : "",
+				"space-y-1",
+				level > 0 ? "ml-[13px] border-l border-gray-4 pl-[19px]" : "",
 				// A media comment uploads for a while and carries its own progress
 				// ring — ghosting it out for the duration would read as broken. Text
 				// keeps the classic dim for its sub-second round trip.
 				comment.sending && !isMediaComment(comment)
-					? "opacity-20"
+					? "opacity-40"
 					: "opacity-100",
 			)}
 		>
-			<div className="flex items-start space-x-2.5">
-				{comment.authorName && (
+			<motion.div
+				viewport={{ once: true }}
+				whileInView={{
+					backgroundColor: highlighted
+						? ["rgba(0,144,255,0)", "rgba(0,144,255,0.08)"]
+						: "rgba(0,144,255,0)",
+				}}
+				transition={{ duration: 0.6, ease: "easeOut", delay: 0.15 }}
+				className="group/comment flex gap-2.5 items-start -mx-2 px-2 py-2 rounded-xl"
+			>
+				{comment.authorName ? (
 					<SignedImageUrl
 						image={comment.authorImage}
 						name={comment.authorName}
-						className="size-6"
-						letterClass="text-sm"
+						className="mt-px size-6 shrink-0"
+						letterClass="text-xs"
+					/>
+				) : (
+					<span
+						aria-hidden
+						className="mt-px rounded-full size-6 shrink-0 bg-gray-4"
 					/>
 				)}
-				<motion.div
-					viewport={{
-						once: true,
-					}}
-					whileInView={{
-						scale:
-							(commentParams || replyParams) === comment.id ? [1, 1.08, 1] : 1,
-						borderColor:
-							(commentParams || replyParams) === comment.id
-								? ["#EEEEEE", "#1696e0"]
-								: "#EEEEEE",
-						backgroundColor:
-							(commentParams || replyParams) === comment.id
-								? ["#F9F9F9", "#EDF6FF"]
-								: " #F9F9F9",
-					}}
-					transition={{ duration: 0.75, ease: "easeInOut", delay: 0.15 }}
-					className={"flex-1 p-3 rounded-xl border border-gray-3 bg-gray-2"}
-				>
-					<div className="flex gap-3 justify-between items-center">
-						<p className="text-sm font-medium truncate text-gray-12">
+				<div className="flex-1 min-w-0">
+					<div className="flex gap-2 items-center min-w-0 h-6">
+						<p className="text-[13px] font-medium leading-5 truncate text-gray-12">
 							{comment.authorName || "Anonymous"}
 						</p>
-						<div className="flex gap-2 items-center text-nowrap min-w-fit">
-							<Tooltip content={formatTimestamp(commentDate)}>
-								<p className="text-xs text-gray-8">
-									<RelativeTime date={commentDate} format={formatTimeAgo} />
-								</p>
-							</Tooltip>
-							{comment.timestamp !== null && (
-								<button
-									type="button"
-									onClick={() => {
-										onSeek?.(Number(comment.timestamp));
-									}}
-									className="text-xs text-blue-500 cursor-pointer hover:text-blue-700"
-								>
-									{new Date(comment.timestamp * 1000)
-										.toISOString()
-										.substr(11, 8)}
-								</button>
+						<Tooltip content={formatTimestamp(commentDate)}>
+							<p className="text-xs leading-5 whitespace-nowrap text-gray-9">
+								<RelativeTime date={commentDate} format={formatTimeAgo} />
+							</p>
+						</Tooltip>
+						<div className="flex gap-0.5 items-center ml-auto opacity-0 transition-opacity duration-150 group-hover/comment:opacity-100 group-focus-within/comment:opacity-100 [@media(hover:none)]:opacity-100">
+							{user && !isReplying && canReply && (
+								<Tooltip content="Reply">
+									<button
+										type="button"
+										aria-label="Reply"
+										onClick={() => onReply(comment.id)}
+										className="flex justify-center items-center rounded-md transition-colors size-6 text-gray-9 hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+									>
+										<FontAwesomeIcon className="size-[11px]" icon={faReply} />
+									</button>
+								</Tooltip>
+							)}
+							{isOwnComment && !comment.sending && (
+								<Tooltip content="Delete comment">
+									<button
+										type="button"
+										aria-label="Delete comment"
+										onClick={handleDelete}
+										className="flex justify-center items-center rounded-md transition-colors size-6 text-gray-9 hover:bg-red-50 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+									>
+										<FontAwesomeIcon className="size-[11px]" icon={faTrash} />
+									</button>
+								</Tooltip>
 							)}
 						</div>
 					</div>
-					{isMediaComment(comment) ? (
-						<div className="mt-2 space-y-2">
-							<MediaCommentBody comment={comment} compact />
-							{comment.content && (
-								<p className="text-sm text-gray-11">
-									<LinkifiedText text={comment.content} />
-								</p>
-							)}
-						</div>
-					) : (
-						<p className="mt-2 whitespace-pre-wrap text-sm text-gray-11">
-							<LinkifiedText text={comment.content} />
-						</p>
-					)}
-					<div className="flex items-center pt-2 mt-2.5 space-x-3 border-t border-gray-3">
-						{user && !isReplying && canReply && (
-							<Tooltip content="Reply">
-								<Button
-									onClick={() => onReply(comment.id)}
-									size="icon"
-									variant="outline"
-									icon={
-										<FontAwesomeIcon className="size-[10px]" icon={faReply} />
-									}
-									className="text-[13px] p-0 size-6"
-								/>
-							</Tooltip>
+					<div className="text-sm leading-[1.375rem] text-gray-12">
+						{comment.timestamp !== null && (
+							<button
+								type="button"
+								onClick={() => {
+									onSeek?.(Number(comment.timestamp));
+								}}
+								aria-label={`Jump to ${formatCommentTime(comment.timestamp)}`}
+								className="inline-flex items-center px-1.5 mr-1.5 h-5 align-[1px] text-xs font-medium tabular-nums leading-none rounded-md transition-colors bg-blue-3 text-blue-11 hover:bg-blue-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+							>
+								{formatCommentTime(comment.timestamp)}
+							</button>
 						)}
-						{isOwnComment && !comment.sending && (
-							<Tooltip content="Delete comment">
-								<Button
-									onClick={handleDelete}
-									size="icon"
-									variant="outline"
-									icon={
-										<FontAwesomeIcon className="size-[10px]" icon={faTrash} />
-									}
-									className="text-[13px] p-0 size-6"
-								/>
-							</Tooltip>
+						{isMediaComment(comment) ? (
+							<div className="mt-1.5 space-y-2">
+								<MediaCommentBody comment={comment} compact />
+								{comment.content && (
+									<span
+										data-comment-text
+										className="block leading-[1.375rem] whitespace-pre-wrap [overflow-wrap:anywhere]"
+									>
+										<LinkifiedText text={comment.content} />
+									</span>
+								)}
+							</div>
+						) : (
+							<span
+								data-comment-text
+								className="leading-[1.375rem] whitespace-pre-wrap [overflow-wrap:anywhere]"
+							>
+								<LinkifiedText text={comment.content} />
+							</span>
 						)}
 					</div>
-				</motion.div>
-			</div>
+				</div>
+			</motion.div>
 
 			{isReplying && canReply && (
-				<div className="ml-5">
+				<div className="pb-2 ml-8">
 					<CommentInput
 						onSubmit={(content) => handleReply(content, comment.id)}
 						onCancel={onCancelReply}
@@ -188,7 +270,7 @@ const CommentComponent: React.FC<{
 			)}
 
 			{replies.length > 0 && (
-				<div className="mt-3 space-y-3">
+				<div className="space-y-1">
 					{replies.map((reply) => (
 						<CommentComponent
 							key={reply.clientKey ?? reply.id}

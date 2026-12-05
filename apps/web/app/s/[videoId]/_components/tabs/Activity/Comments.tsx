@@ -28,6 +28,72 @@ import EmptyState from "./EmptyState";
 
 const EMPTY_REPLIES: CommentType[] = [];
 
+type Segment =
+	| { kind: "single"; comment: CommentType }
+	| { kind: "run"; key: string; comments: CommentType[] };
+
+const firstName = (name: string | null | undefined) =>
+	name?.trim().split(/\s+/)[0] || "Someone";
+
+function describeRun(reactions: CommentType[], viewerId?: string | null) {
+	const authors = new Map<string, string>();
+	for (const reaction of reactions) {
+		if (authors.has(reaction.authorId)) continue;
+		authors.set(
+			reaction.authorId,
+			viewerId && reaction.authorId === viewerId
+				? "You"
+				: firstName(reaction.authorName),
+		);
+	}
+	const names = [...authors.values()];
+	// Your own reaction leads, the way people scan for themselves.
+	const you = names.indexOf("You");
+	if (you > 0) names.unshift(...names.splice(you, 1));
+	if (names.length === 1) return `${names[0]} reacted`;
+	if (names.length === 2) return `${names[0]} and ${names[1]} reacted`;
+	const others = names.length - 2;
+	return `${names[0]}, ${names[1]} and ${others} ${others === 1 ? "other" : "others"} reacted`;
+}
+
+function ReactionRun({
+	reactions,
+	viewerId,
+	onExpand,
+}: {
+	reactions: CommentType[];
+	viewerId?: string | null;
+	onExpand: () => void;
+}) {
+	const shown = reactions.slice(-6);
+	const description = describeRun(reactions, viewerId);
+	return (
+		<button
+			type="button"
+			onClick={onExpand}
+			aria-label={`${description}. Show all ${reactions.length} reactions`}
+			className="group/run flex gap-2.5 items-center px-2 -mx-2 w-[calc(100%+1rem)] h-10 text-left rounded-lg transition-colors duration-150 text-caption text-fg-3 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-app-ring"
+		>
+			<span aria-hidden className="flex items-center -space-x-1.5 shrink-0">
+				{shown.map((reaction) => (
+					<span
+						key={reaction.id}
+						className="flex justify-center items-center rounded-full ring-2 transition-transform duration-200 size-6 bg-app-sunken ring-app-surface ease-snap group-hover/run:-translate-y-0.5 motion-reduce:transform-none"
+					>
+						<span className="text-sm leading-none font-emoji">
+							{reaction.content}
+						</span>
+					</span>
+				))}
+			</span>
+			<span className="flex-1 min-w-0 truncate">
+				<span className="font-medium text-fg-2">{description}</span>
+			</span>
+			<span className="tabular-nums shrink-0">{reactions.length}</span>
+		</button>
+	);
+}
+
 export const Comments = Object.assign(
 	forwardRef<
 		{ scrollToBottom: () => void },
@@ -105,6 +171,46 @@ export const Comments = Object.assign(
 			}
 			return { rootComments, repliesByRoot };
 		}, [optimisticComments]);
+
+		const [expandedRuns, setExpandedRuns] = useState<Set<string>>(
+			() => new Set(),
+		);
+
+		// Folding never hides a reaction someone is replying to or linked to.
+		const segments = useMemo(() => {
+			const pinned = commentParams ?? replyParams;
+			const out: Segment[] = [];
+			let run: CommentType[] = [];
+			const flush = () => {
+				if (run.length >= 2) {
+					const first = run[0] as CommentType;
+					out.push({
+						kind: "run",
+						key: `run-${first.clientKey ?? first.id}`,
+						comments: run,
+					});
+				} else {
+					for (const comment of run) out.push({ kind: "single", comment });
+				}
+				run = [];
+			};
+			for (const comment of rootComments) {
+				const foldable =
+					comment.type === "emoji" &&
+					!comment.sending &&
+					!repliesByRoot.has(comment.id) &&
+					replyingTo !== comment.id &&
+					pinned !== comment.id;
+				if (foldable) {
+					run.push(comment);
+					continue;
+				}
+				flush();
+				out.push({ kind: "single", comment });
+			}
+			flush();
+			return out;
+		}, [rootComments, repliesByRoot, replyingTo, commentParams, replyParams]);
 
 		const handleNewComment = async (content: string) => {
 			if (!user) return;
@@ -264,7 +370,7 @@ export const Comments = Object.assign(
 				onCommentSuccess={handleCommentSuccess}
 			>
 				{commentsDisabled ? (
-					<div className="p-4 space-y-6 h-full">
+					<div className="px-4 py-2 space-y-1 h-full">
 						<EmptyState
 							icon={<FontAwesomeIcon icon={faCommentSlash} />}
 							commentsDisabled={commentsDisabled}
@@ -273,29 +379,49 @@ export const Comments = Object.assign(
 				) : rootComments.length === 0 ? (
 					<EmptyState />
 				) : (
-					<div className="p-4 space-y-6">
-						{rootComments.map((comment) => {
-							const replies = repliesByRoot.get(comment.id) ?? EMPTY_REPLIES;
-							return (
-								<CommentComponent
-									// clientKey pins a just-uploaded comment to its optimistic
-									// card's mount, so the settle can't restart its playback.
-									key={comment.clientKey ?? comment.id}
-									comment={comment}
-									replies={replies}
-									onReply={handleStartReply}
-									replyingToId={
-										replyingTo === comment.id ||
-										replies.some((reply) => reply.id === replyingTo)
-											? replyingTo
-											: null
-									}
-									handleReply={handleReply}
-									onCancelReply={handleCancelReply}
-									onDelete={handleDeleteComment}
-									onSeek={onSeek}
-								/>
-							);
+					<div className="px-4 py-2 space-y-1">
+						{/* One flat keyed list: nested arrays would scope keys per segment,
+						    and a run folding or opening would remount the cards after it. */}
+						{segments.flatMap((segment) => {
+							if (segment.kind === "run" && !expandedRuns.has(segment.key)) {
+								return (
+									<ReactionRun
+										key={segment.key}
+										reactions={segment.comments}
+										viewerId={user?.id}
+										onExpand={() =>
+											setExpandedRuns((current) =>
+												new Set(current).add(segment.key),
+											)
+										}
+									/>
+								);
+							}
+							const list =
+								segment.kind === "run" ? segment.comments : [segment.comment];
+							return list.map((comment) => {
+								const replies = repliesByRoot.get(comment.id) ?? EMPTY_REPLIES;
+								return (
+									<CommentComponent
+										// clientKey pins a just-uploaded comment to its optimistic
+										// card's mount, so the settle can't restart its playback.
+										key={comment.clientKey ?? comment.id}
+										comment={comment}
+										replies={replies}
+										onReply={handleStartReply}
+										replyingToId={
+											replyingTo === comment.id ||
+											replies.some((reply) => reply.id === replyingTo)
+												? replyingTo
+												: null
+										}
+										handleReply={handleReply}
+										onCancelReply={handleCancelReply}
+										onDelete={handleDeleteComment}
+										onSeek={onSeek}
+									/>
+								);
+							});
 						})}
 					</div>
 				)}

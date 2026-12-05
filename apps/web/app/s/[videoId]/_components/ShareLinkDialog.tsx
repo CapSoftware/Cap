@@ -47,25 +47,25 @@ const SHARE_TARGETS: {
 		id: "linkedin",
 		label: "Share on LinkedIn",
 		Icon: LinkedInIcon,
-		iconClassName: "size-6",
+		iconClassName: "size-[18px]",
 	},
 	{
 		id: "x",
 		label: "Share on X",
 		Icon: XIcon,
-		iconClassName: "size-[18px] text-gray-12",
+		iconClassName: "size-[14px] text-gray-12",
 	},
 	{
 		id: "facebook",
 		label: "Share on Facebook",
 		Icon: FacebookIcon,
-		iconClassName: "size-6",
+		iconClassName: "size-[18px]",
 	},
 	{
 		id: "gmail",
 		label: "Share in Gmail",
 		Icon: GoogleIcon,
-		iconClassName: "size-5",
+		iconClassName: "size-4",
 	},
 ];
 
@@ -179,13 +179,13 @@ export const ShareLinkDialog = ({
 			<DialogContent
 				hideCloseButton
 				aria-describedby={undefined}
-				className="w-[calc(100vw-2rem)] max-w-[34rem] overflow-hidden rounded-2xl border bg-gray-1 border-gray-4"
+				className="w-[calc(100vw-2rem)] max-w-[30rem] overflow-hidden rounded-2xl border border-app-line bg-app-raised shadow-app-pop"
 			>
-				<div className="flex items-center gap-3 px-6 pt-6 pb-5">
-					<DialogTitle className="flex-1 text-2xl font-bold text-gray-12">
+				<div className="flex items-center gap-3 px-5 pt-4 pb-4">
+					<DialogTitle className="flex-1 font-medium text-title-sm text-fg-1">
 						Share
 					</DialogTitle>
-					<div className="flex items-center gap-1">
+					<div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-app-sunken">
 						{TABS.map(({ id, label, Icon }) => {
 							const active = tab === id;
 							return (
@@ -195,14 +195,14 @@ export const ShareLinkDialog = ({
 									aria-pressed={active}
 									onClick={() => setTab(id)}
 									className={clsx(
-										"flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[15px] font-medium transition-colors",
-										"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 focus-visible:ring-offset-1",
+										"flex items-center gap-1.5 h-7 rounded-md px-2.5 text-ui font-medium transition-[background-color,color,box-shadow] duration-150",
+										"focus-visible:outline-none focus-visible:shadow-app-ring",
 										active
-											? "border-blue-8 bg-blue-2 text-blue-11"
-											: "border-transparent text-gray-11 hover:bg-gray-3",
+											? "bg-app-surface text-fg-1 shadow-app-xs"
+											: "text-fg-3 hover:text-fg-1",
 									)}
 								>
-									<Icon className="size-4" aria-hidden />
+									<Icon className="size-3.5" aria-hidden />
 									{label}
 								</button>
 							);
@@ -212,18 +212,18 @@ export const ShareLinkDialog = ({
 						type="button"
 						onClick={() => onOpenChange(false)}
 						aria-label="Close"
-						className="rounded-lg p-1 text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+						className="flex justify-center items-center rounded-lg transition-colors duration-150 size-7 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-visible:outline-none focus-visible:shadow-app-ring"
 					>
-						<X className="size-5" aria-hidden />
+						<X className="size-4" strokeWidth={1.75} aria-hidden />
 					</button>
 				</div>
 
-				<div className="px-6 pb-5">
+				<div className="px-5 pb-5">
 					{!isPublic && (
-						<div className="mb-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+						<div className="mb-3 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5">
 							<Lock className="mt-0.5 size-4 shrink-0 text-amber-600" />
 							<div className="min-w-0 flex-1">
-								<p className="text-sm text-amber-900">
+								<p className="text-ui text-amber-900">
 									This Cap isn't public, so anyone you share it with will be
 									asked to sign in and will need access.
 								</p>
@@ -231,7 +231,7 @@ export const ShareLinkDialog = ({
 									<button
 										type="button"
 										onClick={onManageAccess}
-										className="mt-1 text-sm font-semibold text-amber-900 underline underline-offset-2 hover:text-amber-600"
+										className="mt-1 text-ui font-medium text-amber-900 underline underline-offset-2 hover:text-amber-700"
 									>
 										Change access
 									</button>
@@ -241,7 +241,7 @@ export const ShareLinkDialog = ({
 					)}
 
 					{tab === "social" ? (
-						<div className="flex flex-col gap-3">
+						<div className="grid grid-cols-2 gap-2">
 							{SHARE_TARGETS.map(({ id, label, Icon, iconClassName }) => (
 								<a
 									key={id}
@@ -252,12 +252,12 @@ export const ShareLinkDialog = ({
 									})}
 									target="_blank"
 									rel="noopener noreferrer"
-									className="flex items-center gap-4 rounded-xl border border-gray-4 bg-gray-1 px-4 py-3.5 transition-colors hover:border-gray-6 hover:bg-gray-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+									className="group/target flex items-center gap-3 h-14 rounded-xl border border-app-line bg-app-surface px-3 transition-[background-color,border-color,transform] duration-150 ease-snap hover:border-app-line-strong hover:bg-app-sunken active:scale-[0.98] focus-visible:outline-none focus-visible:shadow-app-ring motion-reduce:active:scale-100"
 								>
-									<span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-gray-3">
+									<span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-app-sunken transition-transform duration-200 ease-snap group-hover/target:scale-110 motion-reduce:transform-none">
 										<Icon className={iconClassName} />
 									</span>
-									<span className="text-[15px] font-semibold text-gray-12">
+									<span className="min-w-0 truncate text-ui font-medium text-fg-1">
 										{label}
 									</span>
 								</a>
@@ -265,8 +265,8 @@ export const ShareLinkDialog = ({
 						</div>
 					) : (
 						<div className="flex flex-col gap-3">
-							<div className="rounded-xl border border-gray-4 bg-gray-3 p-4">
-								<code className="block max-h-40 overflow-y-auto break-all font-mono text-xs leading-relaxed text-gray-11">
+							<div className="rounded-lg border border-app-line bg-app-sunken p-3">
+								<code className="block max-h-40 overflow-y-auto break-all font-mono text-caption leading-relaxed text-fg-2">
 									{embedCode}
 								</code>
 							</div>
@@ -275,7 +275,7 @@ export const ShareLinkDialog = ({
 								onChange={setEmbedToggles}
 								canHideBranding={ownerIsPro}
 							/>
-							<p className="text-sm text-gray-10">
+							<p className="text-caption text-fg-3">
 								Paste this wherever HTML is allowed. The player keeps its aspect
 								ratio and fills the width it's given.
 							</p>
@@ -283,18 +283,22 @@ export const ShareLinkDialog = ({
 					)}
 				</div>
 
-				<div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-gray-4 px-6 py-4">
+				<div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-app-line bg-app-bg px-5 py-3">
 					<button
 						type="button"
 						onClick={handleCopy}
-						className="flex items-center gap-2.5 rounded-lg text-[15px] font-medium text-gray-12 transition-colors hover:text-gray-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+						className="flex items-center gap-1.5 h-8 rounded-lg border border-app-line-strong bg-app-surface px-3 text-ui font-medium text-fg-1 shadow-app-xs transition-colors duration-150 hover:bg-app-sunken active:scale-[0.97] focus-visible:outline-none focus-visible:shadow-app-ring motion-reduce:active:scale-100"
 					>
 						{copied ? (
-							<Check className="size-5 text-green-500" aria-hidden />
+							<Check
+								className="size-4 text-green-600"
+								strokeWidth={1.75}
+								aria-hidden
+							/>
 						) : tab === "embed" ? (
-							<CodeXml className="size-5" aria-hidden />
+							<CodeXml className="size-4" strokeWidth={1.75} aria-hidden />
 						) : (
-							<Link2 className="size-5" aria-hidden />
+							<Link2 className="size-4" strokeWidth={1.75} aria-hidden />
 						)}
 						{copied
 							? "Copied"
@@ -303,7 +307,7 @@ export const ShareLinkDialog = ({
 								: "Copy link"}
 					</button>
 
-					<label className="flex cursor-pointer items-center gap-3 text-[15px] font-medium text-gray-12">
+					<label className="flex cursor-pointer items-center gap-2 text-ui text-fg-2 select-none">
 						<input
 							type="checkbox"
 							checked={withTimestamp}
@@ -313,14 +317,14 @@ export const ShareLinkDialog = ({
 						<span
 							aria-hidden
 							className={clsx(
-								"flex size-6 shrink-0 items-center justify-center rounded-md border-2 transition-colors",
-								"peer-focus-visible:ring-2 peer-focus-visible:ring-blue-9 peer-focus-visible:ring-offset-1",
+								"flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-150",
+								"peer-focus-visible:shadow-app-ring",
 								withTimestamp
-									? "border-blue-9 bg-blue-9 text-white"
-									: "border-gray-12 bg-transparent",
+									? "border-app-accent bg-app-accent text-white"
+									: "border-app-line-strong bg-app-surface",
 							)}
 						>
-							{withTimestamp && <Check className="size-4" strokeWidth={3} />}
+							{withTimestamp && <Check className="size-3" strokeWidth={3} />}
 						</span>
 						Share video at {formatClock(startTime)}
 					</label>

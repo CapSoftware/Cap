@@ -45,6 +45,12 @@ const buttonVariants = cva(
 	},
 );
 
+// Callers that size or fill a button themselves (icon buttons, transparent
+// toolbar buttons) are left alone by themes that restyle the variants.
+const OWN_SIZE =
+	/(?:^|\s)(?:[\w-]+:)?(?:size-|h-(?!\[(?:32|40|44|48)px\])|p-0\b)/;
+const OWN_FILL = /(?:^|\s)bg-/;
+
 export interface ButtonProps
 	extends React.ButtonHTMLAttributes<HTMLButtonElement>,
 		VariantProps<typeof buttonVariants> {
@@ -82,6 +88,11 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 		return (
 			<Comp
 				className={classNames(buttonVariants({ variant, size, className }))}
+				data-cap-button=""
+				data-variant={variant ?? "primary"}
+				data-size={size ?? "md"}
+				data-own-size={OWN_SIZE.test(className ?? "") ? "" : undefined}
+				data-own-fill={OWN_FILL.test(className ?? "") ? "" : undefined}
 				ref={ref as any}
 				target={target || undefined}
 				href={href || undefined}

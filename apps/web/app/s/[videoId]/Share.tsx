@@ -22,6 +22,8 @@ import {
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
+import { AppSurface } from "@/components/app-ui/app-surface";
+import { AppButton } from "@/components/app-ui/button";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import type { SpaceUpNext } from "@/lib/space-up-next";
@@ -34,6 +36,10 @@ import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
+import {
+	ReactionLayer,
+	type ReplayReaction,
+} from "./_components/reactions/ReactionLayer";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
@@ -222,6 +228,7 @@ interface ShareProps {
 	 * view is active.
 	 */
 	header?: React.ReactNode;
+	titleBlock?: React.ReactNode;
 	dashboardDestination?: ShareDashboardDestination | null;
 }
 
@@ -344,6 +351,7 @@ export const Share = ({
 	canRecordMedia = false,
 	viewerSignedIn = false,
 	header,
+	titleBlock,
 	dashboardDestination = null,
 	upNext = null,
 }: ShareProps) => {
@@ -605,6 +613,33 @@ export const Share = ({
 		);
 	}, [optimisticComments]);
 
+	const reactionCounts = useMemo(() => {
+		const counts = new Map<string, { count: number; mine: boolean }>();
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji") continue;
+			const entry = counts.get(comment.content) ?? { count: 0, mine: false };
+			entry.count += 1;
+			if (viewerId && comment.authorId === viewerId) entry.mine = true;
+			counts.set(comment.content, entry);
+		}
+		return counts;
+	}, [visibleComments, viewerId]);
+
+	const replayReactions = useMemo(() => {
+		const list: ReplayReaction[] = [];
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji" || comment.timestamp === null) continue;
+			list.push({
+				id: comment.id,
+				emoji: comment.content,
+				timestamp: Number(comment.timestamp),
+				name: comment.authorName ?? "Someone",
+				createdAt: new Date(comment.createdAt),
+			});
+		}
+		return list;
+	}, [visibleComments]);
+
 	// Stable identities for the spreads handed to ShareVideo and Sidebar —
 	// without these, every Share render (each 2s status poll while a video is
 	// processing) re-rendered both subtrees with brand-new `data` objects.
@@ -757,6 +792,7 @@ export const Share = ({
 				stageRef={stageRef}
 				fallbackDuration={data.duration}
 			>
+				<AppSurface />
 				{/*
 				 * The page bar. It spans the video column AND the comments rail, so
 				 * the rail hangs beneath it the way Loom's panel hangs beneath its
@@ -766,7 +802,7 @@ export const Share = ({
 				 */}
 				<div
 					className={clsx(
-						"shrink-0 border-b border-gray-5 bg-white px-4 lg:px-8",
+						"shrink-0 border-b border-gray-4 bg-white px-4 lg:px-6",
 						view === "timeline" && "hidden",
 					)}
 				>
@@ -784,7 +820,7 @@ export const Share = ({
 						{/* Gutters live here rather than on the page, so the rail can sit
 						    flush against the viewport edge while the video stays centred
 						    inside what's left. */}
-						<div className="flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8">
+						<div className="flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8 min-[1800px]:max-w-[96rem] min-[2300px]:max-w-[112rem]">
 							{/*
 							 * Classic: a normal page section with bottom padding. Timeline: the
 							 * card sizes itself to the video's aspect ratio (viewport-capped)
@@ -948,7 +984,9 @@ export const Share = ({
 												// the deck below the fold; the video pillarboxes inside.
 												view === "timeline"
 													? "rounded-none bg-[hsl(224,71.4%,4.1%)] w-full max-h-[65svh] lg:min-h-[280px] lg:max-h-[calc(100vh-340px)]"
-													: "rounded-2xl border border-gray-5 bg-white aspect-video",
+													: isScreenshot
+														? "rounded-2xl bg-white aspect-video shadow-app-sm"
+														: "rounded-xl bg-black aspect-video shadow-app-md",
 											)}
 											style={
 												view === "timeline"
@@ -962,7 +1000,7 @@ export const Share = ({
 														? "absolute inset-3 w-[calc(100%-1.5rem)] h-[calc(100%-1.5rem)] overflow-visible rounded-xl"
 														: view === "timeline"
 															? "absolute inset-0 overflow-visible"
-															: "absolute inset-x-3 top-1/2 aspect-video -translate-y-1/2 overflow-visible rounded-xl"
+															: "absolute inset-0 overflow-visible rounded-xl"
 												}
 											>
 												{isScreenshot ? (
@@ -1017,6 +1055,11 @@ export const Share = ({
 														ref={playerRef}
 													/>
 												)}
+												{!isScreenshot &&
+													view === "classic" &&
+													!areReactionStampsDisabled && (
+														<ReactionLayer reactions={replayReactions} />
+													)}
 											</div>
 										</div>
 									</motion.div>
@@ -1031,27 +1074,7 @@ export const Share = ({
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
 											>
-												{/*
-												 * The view toggle sits to the left under the player; the
-												 * absolute placement (desktop) keeps the toolbar pill
-												 * centred rather than pushed aside.
-												 */}
-												<div
-													className={clsx(
-														"relative",
-														showRail && railCollapsed && "lg:min-h-10 lg:px-40",
-													)}
-												>
-													{timelineAvailable && (
-														<div className="mb-3 flex justify-start lg:absolute lg:left-0 lg:top-1/2 lg:mb-0 lg:-translate-y-1/2">
-															<ShareViewToggle
-																view={view}
-																onChange={setViewAndUrl}
-																disabled={stageFullscreen || timelineRecording}
-																prefetch={prefetchTimeline}
-															/>
-														</div>
-													)}
+												<div className="flex flex-col gap-4">
 													<Toolbar
 														onOptimisticComment={handleOptimisticComment}
 														onCommentSuccess={handleCommentSuccess}
@@ -1059,18 +1082,39 @@ export const Share = ({
 														disableReactions={areReactionStampsDisabled}
 														canRecordMedia={canRecordMedia && !isScreenshot}
 														data={data}
+														reactionCounts={reactionCounts}
 													/>
-													{showRail && railCollapsed && (
-														<button
-															type="button"
-															onClick={toggleRail}
-															aria-controls={sidebarId}
-															aria-expanded={false}
-															className="hidden absolute right-0 top-1/2 items-center justify-center gap-2 -translate-y-1/2 rounded-lg border border-gray-5 bg-white h-10 px-3 text-sm font-medium text-gray-10 shadow-sm transition-colors hover:text-gray-12 lg:flex"
-														>
-															<ChevronGlyph direction="left" />
-															Show sidebar
-														</button>
+													{titleBlock && (
+														<div className="min-w-0">{titleBlock}</div>
+													)}
+													{(timelineAvailable ||
+														(showRail && railCollapsed)) && (
+														<div className="flex gap-2 justify-between items-center">
+															{timelineAvailable ? (
+																<ShareViewToggle
+																	view={view}
+																	onChange={setViewAndUrl}
+																	disabled={
+																		stageFullscreen || timelineRecording
+																	}
+																	prefetch={prefetchTimeline}
+																/>
+															) : (
+																<span />
+															)}
+															{showRail && railCollapsed && (
+																<AppButton
+																	variant="secondary"
+																	onClick={toggleRail}
+																	aria-controls={sidebarId}
+																	aria-expanded={false}
+																	className="hidden lg:inline-flex"
+																>
+																	<ChevronGlyph direction="left" />
+																	Show sidebar
+																</AppButton>
+															)}
+														</div>
 													)}
 												</div>
 											</motion.div>
@@ -1178,16 +1222,18 @@ export const Share = ({
 						<aside
 							id={sidebarId}
 							className={clsx(
-								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:border-l lg:border-gray-5 lg:bg-white lg:overflow-hidden",
+								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:overflow-hidden",
 								reduceMotion
 									? undefined
 									: "lg:transition-[width] lg:duration-300 lg:ease-out",
-								railCollapsed ? "lg:w-0" : "lg:w-[22rem] xl:w-[24rem]",
+								railCollapsed
+									? "lg:w-0"
+									: "lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 							)}
 						>
 							<div
 								className={clsx(
-									"lg:h-full lg:w-[22rem] xl:w-[24rem]",
+									"lg:h-full lg:py-4 lg:pr-4 lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 									railCollapsed && "lg:invisible",
 								)}
 							>

@@ -387,9 +387,7 @@ function FieldGroup({
 }) {
 	return (
 		<div className="rounded-xl border border-gray-4 bg-gray-1 p-3.5">
-			<p className="text-[11px] font-medium tracking-wide uppercase text-gray-9">
-				{title}
-			</p>
+			<p className="text-xs font-medium text-gray-10">{title}</p>
 			{description && (
 				<p className="mt-0.5 text-xs text-gray-10">{description}</p>
 			)}

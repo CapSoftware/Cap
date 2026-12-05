@@ -22,8 +22,8 @@ export const NotificationHeader = () => {
 	});
 
 	return (
-		<div className="flex justify-between items-center px-5 py-3 bg-gray-1">
-			<p className="text-md text-gray-12">Notifications</p>
+		<div className="flex justify-between items-center px-4 pt-3.5 pb-1">
+			<p className="font-medium text-title-sm text-fg-1">Notifications</p>
 			<div
 				onClick={() => mutation.mutate()}
 				className={clsx(
@@ -35,7 +35,7 @@ export const NotificationHeader = () => {
 					icon={faCheckDouble}
 					className="text-blue-9 size-2.5"
 				/>
-				<p className="text-[13px] text-blue-9">Mark all as read</p>
+				<p className="text-ui text-app-accent-text">Mark all as read</p>
 			</div>
 		</div>
 	);

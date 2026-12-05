@@ -19,7 +19,7 @@ import type { PageSelectionState } from "@/lib/cap-selection";
 import { DASHBOARD_PAGE_SIZES } from "@/lib/dashboard-page-size";
 
 export const listControlClass =
-	"flex items-center justify-center h-8 text-[13px] font-medium rounded-lg border transition-colors duration-200 text-gray-11 bg-gray-1 border-gray-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-gray-2 hover:border-gray-5 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:opacity-60";
+	"flex items-center justify-center h-8 text-[13px] font-medium rounded-lg border transition-colors duration-200 text-gray-11 bg-app-surface border-app-line shadow-app-xs hover:bg-app-hover hover:border-app-line-strong hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 disabled:opacity-60";
 
 export function SelectAllCheckbox({
 	state,
@@ -139,7 +139,7 @@ export function CapListHeader({
 						onToggle={onToggleSelectAll}
 					/>
 				)}
-				<h2 className="text-lg font-semibold tracking-tight truncate text-gray-12">
+				<h2 className="text-[15px] font-semibold tracking-[-0.01em] truncate text-gray-12">
 					{title}
 				</h2>
 				{typeof count === "number" && (

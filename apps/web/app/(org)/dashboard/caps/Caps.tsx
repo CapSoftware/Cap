@@ -43,7 +43,6 @@ import { DragHint } from "./components/DragHint";
 import { EmptyCapState } from "./components/EmptyCapState";
 import type { FolderDataType } from "./components/Folder";
 import { FoldersSection } from "./components/FoldersSection";
-import { QuickActions } from "./components/QuickActions";
 import { useArchiveCaps, useLeavingCaps } from "./components/useArchiveCaps";
 import { useCapSelection } from "./components/useCapSelection";
 import { useCapsMoved } from "./components/useCapsMoved";
@@ -95,6 +94,7 @@ export const Caps = ({
 	archivedCount = 0,
 	view = "library",
 	teamPath,
+	inbox,
 }: {
 	data: VideoData;
 	count: number;
@@ -105,6 +105,7 @@ export const Caps = ({
 	archivedCount?: number;
 	view?: "library" | "archived";
 	teamPath?: ReactNode;
+	inbox?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -294,9 +295,10 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return teamPath ? (
+		return teamPath || inbox ? (
 			<div className="flex flex-col w-full h-full">
 				{teamPath}
+				{inbox}
 				<EmptyCapState />
 			</div>
 		) : (
@@ -333,13 +335,14 @@ export const Caps = ({
 						onOpenChange={setOpenNewFolderDialog}
 					/>
 					{teamPath}
-					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
+					{inbox}
 					<FoldersSection
 						title="Folders"
 						scope="personal"
 						folders={folders}
 						canMove
 						moveRootLabel="My Caps"
+						onNewFolder={() => setOpenNewFolderDialog(true)}
 					/>
 				</>
 			)}
