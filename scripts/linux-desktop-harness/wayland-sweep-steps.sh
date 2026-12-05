@@ -99,7 +99,7 @@ if scenario 2; then
 pointer_before_launch
 after_capture '{"showCard": true, "copy": false, "save": false, "upload": false, "openEditor": false, "pin": false}'
 python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
-launch s2 CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
+launch s2 ${SWEEP_TRACE:+WAYLAND_DEBUG=client} CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
   CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea CAP_GPUI_AUTO_SCREENSHOT_CARD=wait,wait,wait,wait,wait,wait,close
 if wait_log "overlays opened" 30; then
   still s2-picker-over-main-and-pin 1
@@ -122,6 +122,7 @@ if wait_log "overlays opened" 30; then
 fi
 result s2_area_captured "$(count "screenshot captured")"
 stop
+[[ -n ${SWEEP_TRACE:-} ]] && cp "$profile/logs/cap-gpui.log.stderr" "$sweep/s2-wayland-debug.log" 2>/dev/null
 launch s2-display CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
   CAP_GPUI_AUTO_RECORD=screenshot CAP_GPUI_AUTO_OVERLAY=display CAP_GPUI_AUTO_DISPLAY=0 \
   CAP_GPUI_AUTO_RECORD_DELAY=7 CAP_GPUI_AUTO_OVERLAY_WAIT_MS=6000
