@@ -176,7 +176,7 @@ impl Tween {
     }
 
     /// Start the current transition's clock on the first frame drawn after
-    /// this, read with [`frame_value`], rather than when it was set. A view
+    /// this, read with [`Driver::frame_value`], rather than when it was set. A view
     /// that changes state on an event shows its first frame a few frames
     /// later; starting there keeps the start of the curve on screen.
     pub fn start_on_next_frame(&mut self) {
@@ -185,7 +185,6 @@ impl Tween {
         }
     }
 
-    /// Whether this frame started a pending transition's clock.
     fn begin_frame(&mut self, now: Instant) -> bool {
         if !self.pending {
             return false;
@@ -245,7 +244,6 @@ pub struct Driver {
     moving_task: Option<Task<()>>,
 }
 
-/// When a [`Driver`] following `tweens` may stop.
 fn drive_until(tweens: &[&Tween], now: Instant) -> Option<Instant> {
     tweens
         .iter()
@@ -414,6 +412,34 @@ mod tests {
         let rearmed = drive_until(&[&tween], first_frame).unwrap();
         assert!(rearmed >= real_end);
         assert_eq!(tween.sample(real_end), (1., false));
+    }
+
+    #[gpui::test]
+    fn a_first_frame_after_the_old_deadline_keeps_the_view_redrawing(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        struct View;
+        cx.update(|cx| {
+            let view = cx.new(|_| View);
+            view.update(cx, |_, cx| {
+                // Set 300 ms ago with a 100 ms run: any deadline taken back
+                // then has passed by its first frame, now.
+                let set_at = Instant::now()
+                    .checked_sub(Duration::from_millis(300))
+                    .expect("the clock is past its origin");
+                let mut tween = Tween::at(0.);
+                tween.set(1., Curve::new(100, Easing::Linear), set_at);
+                tween.start_on_next_frame();
+                let mut driver = Driver::default();
+                let first_frame = Instant::now();
+                assert!(driver.frame_value(&mut tween, cx) < 0.1);
+                assert!(driver.task.is_some());
+                assert!(
+                    driver
+                        .until
+                        .is_some_and(|until| until >= first_frame + Duration::from_millis(100))
+                );
+            });
+        });
     }
 
     #[test]
