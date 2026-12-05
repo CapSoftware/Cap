@@ -539,6 +539,12 @@ fn high_resolution_timer() {
 }
 
 pub async fn record_studio(spec: &RecordedSpec, dir: &Path) -> anyhow::Result<()> {
+    static SCRATCH_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Ok(error) = std::env::var("CAP_VERIFY_SCRATCH_FAIL_RECORD")
+        && !SCRATCH_FAILED.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        anyhow::bail!("screen stop: Task mux-video failed: Video muxer stopped accepting frames at frame 68: {error}");
+    }
     high_resolution_timer();
     crate::media::init();
     if dir.exists() {

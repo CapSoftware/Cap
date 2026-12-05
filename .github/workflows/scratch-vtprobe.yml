@@ -1,0 +1,82 @@
+name: scratch vt probe
+
+on:
+  push:
+    branches: [ci/ev-vtprobe-base, ci/ev-vtprobe-head]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CAP_VERIFY_CARGO_PROFILE: ci-verify
+  CAP_VERIFY_NEXTEST_PROFILE: ci
+  CAP_VERIFY_LOCKED: "1"
+  CAP_VERIFY_HOST: blacksmith
+
+jobs:
+  inject:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup
+        uses: ./.github/actions/engine-verify-setup
+        with:
+          target: aarch64-apple-darwin
+          tier: fast
+      - name: Build
+        run: scripts/verify/run.sh fast --suites export --no-run
+      - name: Variants
+        run: |
+          variant() {
+            local name="$1"; shift
+            local dir="$RUNNER_TEMP/r-$name"
+            mkdir -p "$dir"
+            local status=0
+            env CAP_VERIFY_REPORT_DIR="$dir" "$@" >"$dir/log.txt" 2>&1 || status=$?
+            echo "VARIANT $name exit=$status"
+            grep -a -E '^== engine verify|nondeterministic:|exporting once more|recording it once more|injecting a hardware|recorded fixture|FAIL |PASS .*prepare|FLAKY' "$dir/log.txt" | sed 's/\x1b\[[0-9;]*m//g' | sort -u | head -20
+          }
+          case_glob='export/multi-segment/full/mp430/*'
+          variant none scripts/verify/run.sh fast --suites export --case "$case_glob"
+          variant fail-b env CAP_VERIFY_SCRATCH_FAIL_EXPORT=b scripts/verify/run.sh fast --suites export --case "$case_glob"
+          variant fail-a env CAP_VERIFY_SCRATCH_FAIL_EXPORT=a scripts/verify/run.sh fast --suites export --case "$case_glob"
+          variant perturb-b env CAP_VERIFY_SCRATCH_PERTURB=b scripts/verify/run.sh fast --suites export --case "$case_glob"
+          variant record-vt env CAP_VERIFY_FIXTURE_DIR="$RUNNER_TEMP/fx-vt" "CAP_VERIFY_SCRATCH_FAIL_RECORD=Encode: Generic error in an external library" scripts/verify/run.sh fast --suites export --prepare-fixtures
+          variant record-einval env CAP_VERIFY_FIXTURE_DIR="$RUNNER_TEMP/fx-einval" "CAP_VERIFY_SCRATCH_FAIL_RECORD=Encode: Invalid argument" scripts/verify/run.sh fast --suites export --prepare-fixtures
+
+  repeat:
+    if: github.ref_name == 'ci/ev-vtprobe-head'
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup
+        uses: ./.github/actions/engine-verify-setup
+        with:
+          target: aarch64-apple-darwin
+          tier: full
+      - name: Build
+        run: scripts/verify/run.sh full --suites export --no-run
+      - name: Repeat determinism cases
+        run: |
+          for i in 1 2; do
+            for c in 'export/jitter-camera-120s/*' 'export/multi-segment/*'; do
+              dir="$RUNNER_TEMP/r-$i-${c//[\/*]/_}"
+              mkdir -p "$dir"
+              status=0
+              CAP_VERIFY_REPORT_DIR="$dir" scripts/verify/run.sh full --suites export --case "$c" >"$dir/log.txt" 2>&1 || status=$?
+              echo "REPEAT $i $c exit=$status"
+              grep -a -E '^== engine verify|nondeterministic:|exporting once more|19092|FAIL ' "$dir/log.txt" | sed 's/\x1b\[[0-9;]*m//g' | sort -u | head -10
+            done
+          done
