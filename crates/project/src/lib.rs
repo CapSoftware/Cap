@@ -10,6 +10,7 @@ pub mod cursor;
 pub mod disfluency;
 pub mod keyboard;
 mod late_audio;
+mod mask_tracking;
 mod meta;
 mod shapes;
 
