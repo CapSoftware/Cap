@@ -714,6 +714,8 @@ impl ScreenshotEditorWindow {
         if self.exporting || self.export_tx.is_none() || self.canvas.output.close_after_copy {
             return;
         }
+        // The clipboard, the project file and `edited.png` carry the same edit.
+        self.commit_open_edits(window, cx);
         self.canvas.output.copy_succeeded = false;
         self.canvas.output.close_after_copy = true;
         self.canvas.output.fade_done = false;
@@ -767,7 +769,9 @@ impl ScreenshotEditorWindow {
         let output = &self.canvas.output;
         if output.close_after_copy && output.fade_done && output.copy_succeeded && !self.exporting {
             self.canvas.output.close_after_copy = false;
-            self.close_editor(window, cx);
+            // Like every other close: the edit goes into `edited.png`, which
+            // the card, Recent and Get link read.
+            self.close_saving_edits(window, cx);
         }
     }
 
