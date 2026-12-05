@@ -414,7 +414,8 @@ private fun Controls(
             RecorderCameraFlipButton(
                 visible = cameraOn,
                 facingBack = model.facing == Facing.BACK,
-                enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                enabled =
+                    !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
                 onClick = model::flip,
             )
         }
