@@ -23,6 +23,7 @@ const CHILD_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_PORTAL";
 enum Behavior {
     Capture,
     PendingStart,
+    SelectionCancelled,
     RemoteUnavailable,
     CloseRejected,
     MissingObject,
@@ -85,6 +86,7 @@ async fn respond(
     connection: &Connection,
     header: &Header<'_>,
     token: &str,
+    response: u32,
     body: HashMap<&str, Value<'_>>,
 ) -> zbus::fdo::Result<OwnedObjectPath> {
     let path = request_path(header, token, "request");
@@ -94,7 +96,7 @@ async fn respond(
             path.as_str(),
             "org.freedesktop.portal.Request",
             "Response",
-            &(0_u32, body),
+            &(response, body),
         )
         .await?;
     Ok(path)
@@ -130,6 +132,7 @@ impl Portal {
             connection,
             &header,
             token,
+            0,
             HashMap::from([("session_handle", Value::from(session_path.as_str()))]),
         )
         .await
@@ -145,6 +148,7 @@ impl Portal {
             connection,
             &header,
             options["handle_token"].downcast_ref::<&str>().unwrap(),
+            u32::from(self.behavior == Behavior::SelectionCancelled),
             HashMap::new(),
         )
         .await
@@ -172,6 +176,7 @@ impl Portal {
             connection,
             &header,
             options["handle_token"].downcast_ref::<&str>().unwrap(),
+            0,
             HashMap::from([("streams", Value::from(streams))]),
         )
         .await
@@ -206,6 +211,7 @@ impl Portal {
 
 async fn probe(case: &str) -> anyhow::Result<()> {
     let behavior = match case {
+        "cancel-selection" => Behavior::SelectionCancelled,
         "cancel-start" => Behavior::PendingStart,
         "fd-error" => Behavior::RemoteUnavailable,
         "close-error" => Behavior::CloseRejected,
@@ -250,11 +256,17 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         return Ok(());
     }
-    if case == "fd-error" {
+    if matches!(case, "fd-error" | "cancel-selection") {
         let scope = PipelineBuildScope::new_lifetime();
         let result = scope
             .run(open_wayland_portal(&LinuxCaptureSource::Display, false))
             .await;
+        if case == "cancel-selection" {
+            assert!(
+                peers.lock().unwrap().is_empty(),
+                "opened a PipeWire remote after selection was cancelled"
+            );
+        }
         assert!(result.is_err());
         scope.cancel_and_join().await.map_err(anyhow::Error::msg)?;
         assert_eq!(
@@ -364,6 +376,7 @@ fn portal_sessions_end_with_capture() {
         "committed-stop",
         "cancel-start",
         "fd-error",
+        "cancel-selection",
         "close-error",
         "already-closed-object",
         "already-closed-method",

@@ -476,7 +476,9 @@ async fn open_wayland_portal(
             PersistMode::DoNot,
         )
         .await
-        .context("select Wayland screen capture source")?;
+        .context("select Wayland screen capture source")?
+        .response()
+        .context("Wayland screen capture source selection failed or was cancelled")?;
 
     let response = proxy
         .start(&portal_session.session, None)
