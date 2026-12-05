@@ -661,9 +661,29 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
 }
 
 /// Whether a picker needs `grab` taken: where there is no glass (Linux) the
-/// still under a live picker only feeds the magnifier.
+/// still under a live picker feeds the magnifier, and on GNOME the displays
+/// away from the pointer.
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
-    grab == OpeningGrab::Freeze || crate::overlay_backdrop::SUPPORTED || magnifier
+    grab == OpeningGrab::Freeze
+        || crate::overlay_backdrop::SUPPORTED
+        || magnifier
+        || (stills_away_from_pointer() && scap_targets::Display::list().len() > 1)
+}
+
+/// GNOME paints black behind a see-through fullscreen window, so a picker's
+/// displays away from the pointer show the still grabbed as it opened.
+pub fn stills_away_from_pointer() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static GNOME_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *GNOME_WAYLAND.get_or_init(|| {
+            crate::app_windows::uses_wayland() && crate::linux_portal_id::is_gnome_session()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Grab the screen before a Screenshot picker opens over it: to freeze it
