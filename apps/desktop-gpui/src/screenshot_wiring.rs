@@ -149,7 +149,6 @@ fn register_card_hooks(cx: &mut App) {
         },
         cx,
     );
-    // Shared links an edit is still owed from the last run.
     crate::screenshot_card::resume_link_updates(cx);
 }
 

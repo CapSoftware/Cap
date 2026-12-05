@@ -1013,7 +1013,7 @@ fn links_behind_edits(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// How long after launch Cap looks for shared links to bring up to date.
+/// Launch is busy for its first seconds; nothing here is urgent.
 const RESUME_LINK_UPDATES_AFTER: Duration = Duration::from_secs(10);
 
 /// At launch: every shared capture whose link is behind its edit gets the
@@ -4797,7 +4797,6 @@ mod share_turn_tests {
         assert_eq!(saved(bundle).content_hash, edit_fingerprint(&b));
     }
 
-||||||| merged common ancestors
     /// The image editor's Get link used to save a link with a hash of its
     /// project config. That link never stands for an edit: the edit goes up
     /// into the same record, and the link is saved with the edit's own
