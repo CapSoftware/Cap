@@ -12,6 +12,7 @@
 		"db:drop": "drizzle-kit drop --config=drizzle.config.ts",
 		"db:studio": "drizzle-kit studio --config=drizzle.config.ts",
 		"db:check-integrity": "node scripts/check-migration-integrity.js",
+		"db:backfill-api-key-ids": "bun ./migrations/run_auth_api_key_id_backfill.ts",
 		"drizzle-kit": "bun run dotenv -e ../../.env drizzle-kit --config=drizzle.config.ts",
 		"build": "tsdown"
 	},
@@ -61,6 +62,7 @@
 	"exports": {
 		".": "./index.ts",
 		"./auth/auth-options": "./auth/auth-options.ts",
+		"./auth/api-keys": "./auth/api-keys.ts",
 		"./auth/disposable-email": "./auth/disposable-email.ts",
 		"./auth/disposable-signup": "./auth/disposable-signup.ts",
 		"./auth/proven-email": "./auth/proven-email.ts",
