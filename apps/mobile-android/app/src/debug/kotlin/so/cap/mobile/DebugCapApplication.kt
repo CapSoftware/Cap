@@ -5,8 +5,16 @@ import android.app.Application
 import android.os.Bundle
 import java.io.IOException
 import so.cap.kit.CapEnvironment
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.RuntimePermissionControl
 
-class DebugCapApplication : CapApplication(), Application.ActivityLifecycleCallbacks {
+class DebugCapApplication :
+    CapApplication(), Application.ActivityLifecycleCallbacks, RuntimePermissionControl {
+    @Volatile var deniedRuntimePermissions = emptySet<RuntimeAppPermission>()
+
+    override fun permissionDenied(permission: RuntimeAppPermission): Boolean =
+        permission in deniedRuntimePermissions
+
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(this)
