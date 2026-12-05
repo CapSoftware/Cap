@@ -83,8 +83,14 @@ fun RuntimeAppPermission.required(): Boolean =
     this != RuntimeAppPermission.Notifications ||
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+interface RuntimePermissionControl {
+    fun permissionDenied(permission: RuntimeAppPermission): Boolean
+}
+
 fun RuntimeAppPermission.granted(context: Context): Boolean =
-    if (this == RuntimeAppPermission.Notifications) {
+    if ((context.applicationContext as? RuntimePermissionControl)?.permissionDenied(this) == true) {
+        false
+    } else if (this == RuntimeAppPermission.Notifications) {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     } else {
         ContextCompat.checkSelfPermission(context, manifestPermission) ==
