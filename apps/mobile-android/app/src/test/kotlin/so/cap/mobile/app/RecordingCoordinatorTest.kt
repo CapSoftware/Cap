@@ -7,7 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
@@ -51,12 +53,16 @@ class RecordingCoordinatorTest {
         }
 
     private fun coordinator(
-        completion: () -> Reply = { json("{}", status = 403) }
+        sequentialCaps: Boolean = false,
+        completion: () -> Reply = { json("{}", status = 403) },
     ): RecordingCoordinator {
+        val created = java.util.concurrent.atomic.AtomicInteger(0)
         val started = ApiServer { request ->
             when {
-                request.method == "POST" && request.path == "/api/mobile/recordings" ->
-                    json("""{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}""")
+                request.method == "POST" && request.path == "/api/mobile/recordings" -> {
+                    val suffix = if (sequentialCaps) "_${created.incrementAndGet()}" else ""
+                    json("""{"id":"cap_rec$suffix","shareUrl":"https://cap.so/s/cap_rec$suffix"}""")
+                }
                 request.path.endsWith("/segments/targets") ->
                     json("""{"uploads":{${targets(request.body)}}}""")
                 request.method == "PUT" -> Reply(200)
@@ -290,6 +296,44 @@ class RecordingCoordinatorTest {
         coordinator.dismiss(coordinator.recent.single())
 
         assertTrue(coordinator.recent.isEmpty())
+    }
+
+    @Test
+    fun earlyCompletionsAreBoundedToTheVisibleList() {
+        val coordinator =
+            coordinator(sequentialCaps = true, completion = { json("""{"success":true}""") })
+        val jobs = List(RecordingCoordinator.KEPT + 1) { job() }
+        for (job in jobs) {
+            coordinator.recordings.begin(job)
+            for (segment in
+                listOf(
+                    RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                    RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+                )) {
+                File(coordinator.recordings.directory(job.id), segment.fileName)
+                    .writeBytes(ByteArray(8))
+                coordinator.recordings.add(segment, job.id)
+            }
+            coordinator.recordings.finish(job.id, 2.0)
+        }
+        val done = runBlocking {
+            withTimeout(10_000) {
+                coordinator
+                    .updates()
+                    .filter { it.state.phase == LivePhase.Done }
+                    .take(jobs.size)
+                    .toList()
+            }
+        }
+        assertEquals(jobs.size, done.map { it.capId }.distinct().size)
+
+        val statuses = jobs.map {
+            coordinator.cameraRecordingStopped(it.id)
+            coordinator.recent.first { row -> row.jobId == it.id }.status
+        }
+
+        assertEquals(RecordingCoordinator.KEPT, statuses.count { it == RecentStatus.Ready })
+        assertEquals(1, statuses.count { it is RecentStatus.Uploading })
     }
 
     private fun awaitPhase(coordinator: RecordingCoordinator, phase: LivePhase) {

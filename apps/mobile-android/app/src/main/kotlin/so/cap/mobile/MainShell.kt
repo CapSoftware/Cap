@@ -471,9 +471,6 @@ fun MainShell(
                     },
             )
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            ToastHost(session.toasts)
-        }
         AnimatedVisibility(
             visible = recorderOpen,
             enter = slideInVertically { it },
@@ -515,6 +512,9 @@ fun MainShell(
                     recorderOpen = true
                 },
             )
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            ToastHost(session.toasts)
         }
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
