@@ -1,6 +1,4 @@
 import type { ImageUpload } from "@cap/web-domain";
-import { faComment } from "@fortawesome/free-solid-svg-icons/faComment";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 
 interface CommentStampsProps {
@@ -40,46 +38,54 @@ const CommentStamp: React.FC<CommentStampsProps> = ({
 			onMouseEnter={() => handleMouseEnter(comment.id)}
 			onMouseLeave={handleMouseLeave}
 		>
-			{/* Comment marker */}
 			<button
 				type="button"
+				aria-label={
+					comment.type === "emoji"
+						? `${comment.authorName || "Someone"} reacted ${comment.content}`
+						: `Comment from ${comment.authorName || "someone"}`
+				}
 				onClick={() => {
 					if (onSeek && comment.timestamp !== null) {
 						onSeek(Number(comment.timestamp));
 					}
 				}}
-				className="flex justify-center items-center bg-black rounded-full transition-all cursor-pointer size-6 hover:opacity-75"
+				className="flex justify-center items-center rounded-full transition-transform duration-150 cursor-pointer size-6 ease-snap hover:-translate-y-0.5 hover:scale-125 focus-visible:outline-none focus-visible:shadow-app-ring motion-reduce:transform-none"
 			>
 				{comment.type === "emoji" ? (
-					<span className="text-sm">{comment.content}</span>
+					<span className="text-base leading-none font-emoji drop-shadow-[0_2px_4px_rgba(0,0,0,0.55)]">
+						{comment.content}
+					</span>
 				) : (
-					<FontAwesomeIcon icon={faComment} className="text-white size-3" />
+					<SignedImageUrl
+						image={comment.authorImage}
+						name={comment.authorName || "Someone"}
+						className="size-5 ring-2 ring-white shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+						letterClass="text-[10px]"
+					/>
 				)}
 			</button>
 
 			{hoveredComment === comment.id && (
-				<div className="absolute z-[50] bottom-full left-1/2 transform -translate-x-1/2 mb-2 bg-black backdrop-blur-md rounded-lg px-3 py-2 shadow-lg min-w-[200px] max-w-[300px]">
-					{/* Arrow pointing down to marker */}
-					<div className="absolute top-full left-1/2 w-0 h-0 border-t-4 border-r-4 border-l-4 border-black transform -translate-x-1/2 border-l-transparent border-r-transparent"></div>
-
-					<div className="flex gap-2 items-center">
-						{/* User avatar/initial */}
-						{comment.authorName && (
-							<SignedImageUrl
-								image={comment.authorImage}
-								name={comment.authorName}
-								className="size-6"
-								letterClass="text-sm"
-							/>
-						)}
-						{/* Comment content */}
-						<div className="flex-1 min-w-0">
-							<div className="text-sm font-medium text-white truncate">
-								{comment.authorName || "Anonymous"}
-							</div>
-							<div className="text-xs truncate text-gray-11">
-								{comment.content}
-							</div>
+				<div className="absolute bottom-full left-1/2 z-[50] mb-2 flex min-w-[180px] max-w-[280px] -translate-x-1/2 items-start gap-2 rounded-xl bg-black/80 px-3 py-2 text-white ring-1 ring-white/10 backdrop-blur-md">
+					<SignedImageUrl
+						image={comment.authorImage}
+						name={comment.authorName || "Someone"}
+						className="mt-0.5 size-5 shrink-0"
+						letterClass="text-[10px]"
+					/>
+					<div className="flex-1 min-w-0">
+						<div className="font-medium truncate text-caption">
+							{comment.authorName || "Anonymous"}
+						</div>
+						<div
+							className={
+								comment.type === "emoji"
+									? "text-lg leading-6 font-emoji"
+									: "text-caption text-white/75 line-clamp-2"
+							}
+						>
+							{comment.content}
 						</div>
 					</div>
 				</div>

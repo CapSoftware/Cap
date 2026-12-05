@@ -4,7 +4,15 @@
 import type { Comment } from "@cap/web-domain";
 import clsx from "clsx";
 import { MessageCircle } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import {
+	AnimatePresence,
+	type MotionValue,
+	motion,
+	useMotionValue,
+	useReducedMotion,
+	useSpring,
+	useTransform,
+} from "motion/react";
 import dynamic from "next/dynamic";
 import { startTransition, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -17,6 +25,7 @@ import type { CommentType } from "../Share";
 import type { VideoData } from "../types";
 import { AuthOverlay } from "./AuthOverlayLazy";
 import { RecordActionButtons } from "./media-comment/record-actions";
+import { emitReaction } from "./reactions/reaction-bus";
 import type { RecordIntentKind } from "./timeline/TimelineComposer";
 import { handleEmojiReaction, REACTIONS } from "./toolbar-reactions";
 
@@ -45,40 +54,179 @@ interface EmojiButtonProps {
 	emoji: string;
 	count: number;
 	mine: boolean;
+	pointerX: MotionValue<number>;
+	reduceMotion: boolean;
 	onClick: () => void;
 }
 
-// Hover is gated on (hover: hover): on touch screens a tap leaves :hover set,
-// which would paint a grey disc behind the emoji until the next tap elsewhere.
+const MAGNIFY_RADIUS = 96;
+const MAGNIFY_PEAK = 1.5;
+
+/** Seven small copies of the emoji thrown out of the button, then gone. */
+function burstFrom(button: HTMLElement, emoji: string) {
+	if (typeof button.animate !== "function") return;
+	const count = 7;
+	for (let i = 0; i < count; i++) {
+		const particle = document.createElement("span");
+		particle.textContent = emoji;
+		particle.setAttribute("aria-hidden", "true");
+		particle.className =
+			"pointer-events-none absolute left-1/2 top-1/2 z-10 text-base leading-none font-emoji";
+		button.appendChild(particle);
+		const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.6;
+		const distance = 26 + Math.random() * 18;
+		const x = Math.cos(angle) * distance;
+		const y = Math.sin(angle) * distance - 10;
+		particle
+			.animate(
+				[
+					{ transform: "translate(-50%, -50%) scale(0.4)", opacity: 1 },
+					{
+						transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(1)`,
+						opacity: 1,
+						offset: 0.55,
+					},
+					{
+						transform: `translate(calc(-50% + ${x * 1.2}px), calc(-50% + ${y * 1.2 + 14}px)) scale(0.6)`,
+						opacity: 0,
+					},
+				],
+				{
+					duration: 620 + Math.random() * 180,
+					easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+				},
+			)
+			.finished.finally(() => particle.remove());
+	}
+}
+
+// Dock-style: the emoji under the pointer swells and its neighbours lean in.
+// Driven by motion values, so moving the mouse re-renders nothing. Touch
+// screens never set the pointer position, so they keep a still row.
 const EmojiButton = ({
 	label,
 	emoji,
 	count,
 	mine,
+	pointerX,
+	reduceMotion,
 	onClick,
-}: EmojiButtonProps) => (
-	<motion.button
-		type="button"
-		whileTap={{ scale: 0.9 }}
-		transition={{ type: "spring", stiffness: 600, damping: 20 }}
-		className={clsx(
-			"group/emoji inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border px-2 text-ui font-medium select-none transition-colors duration-150 [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring sm:h-8 sm:px-2.5",
-			mine
-				? "border-blue-6 bg-app-accent-soft text-app-accent-text"
-				: "border-app-line bg-app-surface text-fg-2 [@media(hover:hover)]:hover:bg-app-sunken [@media(hover:hover)]:hover:text-fg-1",
-		)}
-		aria-label={count > 0 ? `${label}, ${count}` : label}
-		onClick={onClick}
-	>
-		<span
-			aria-hidden
-			className="inline-block text-lg leading-none font-emoji transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] [@media(hover:hover)]:group-hover/emoji:-rotate-[8deg] [@media(hover:hover)]:group-hover/emoji:scale-125 motion-reduce:transition-none motion-reduce:transform-none"
+}: EmojiButtonProps) => {
+	const ref = useRef<HTMLButtonElement>(null);
+	const glyphRef = useRef<HTMLSpanElement>(null);
+	const distance = useTransform(pointerX, (x) => {
+		const box = ref.current?.getBoundingClientRect();
+		if (!box || !Number.isFinite(x)) return MAGNIFY_RADIUS;
+		return x - (box.left + box.width / 2);
+	});
+	const target = useTransform(
+		distance,
+		[-MAGNIFY_RADIUS, 0, MAGNIFY_RADIUS],
+		[1, reduceMotion ? 1 : MAGNIFY_PEAK, 1],
+	);
+	const scale = useSpring(target, { stiffness: 420, damping: 24, mass: 0.35 });
+	const lift = useTransform(scale, [1, MAGNIFY_PEAK], [0, -6]);
+
+	const handleClick = () => {
+		onClick();
+		if (reduceMotion) return;
+		const glyph = glyphRef.current;
+		if (glyph && typeof glyph.animate === "function") {
+			glyph.animate(
+				[
+					{ transform: "scale(1) rotate(0deg)" },
+					{ transform: "scale(0.72, 0.86) rotate(-6deg)", offset: 0.2 },
+					{ transform: "scale(1.35) rotate(10deg)", offset: 0.5 },
+					{ transform: "scale(0.95) rotate(-3deg)", offset: 0.75 },
+					{ transform: "scale(1) rotate(0deg)" },
+				],
+				{ duration: 520, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" },
+			);
+		}
+		if (ref.current) burstFrom(ref.current, emoji);
+	};
+
+	return (
+		<button
+			ref={ref}
+			type="button"
+			className={clsx(
+				"relative inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-full px-2 text-ui font-medium tabular-nums select-none transition-colors duration-150 [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:shadow-app-ring active:scale-95 motion-reduce:active:scale-100 sm:h-9 sm:flex-none sm:px-2.5",
+				mine
+					? "bg-app-accent-soft text-app-accent-text"
+					: "text-fg-2 [@media(hover:hover)]:hover:bg-app-hover [@media(hover:hover)]:hover:text-fg-1",
+			)}
+			aria-label={count > 0 ? `${label}, ${count}` : label}
+			aria-pressed={mine}
+			onClick={handleClick}
 		>
-			{emoji}
-		</span>
-		{count > 0 && <span className="min-w-[1ch]">{count}</span>}
-	</motion.button>
-);
+			<motion.span
+				aria-hidden
+				style={{ scale, y: lift }}
+				className="inline-block origin-bottom"
+			>
+				<span
+					ref={glyphRef}
+					className="inline-block text-xl leading-none font-emoji sm:text-lg"
+				>
+					{emoji}
+				</span>
+			</motion.span>
+			<AnimatePresence initial={false} mode="popLayout">
+				{count > 0 && (
+					<motion.span
+						key={count}
+						aria-hidden
+						initial={reduceMotion ? false : { y: 10, opacity: 0 }}
+						animate={{ y: 0, opacity: 1 }}
+						exit={reduceMotion ? undefined : { y: -10, opacity: 0 }}
+						transition={{ type: "spring", stiffness: 520, damping: 30 }}
+						className="inline-block min-w-[1ch]"
+					>
+						{count}
+					</motion.span>
+				)}
+			</AnimatePresence>
+		</button>
+	);
+};
+
+const ReactionDock = ({
+	reactionCounts,
+	onReact,
+}: {
+	reactionCounts?: ReadonlyMap<string, { count: number; mine: boolean }>;
+	onReact: (emoji: string) => void;
+}) => {
+	const pointerX = useMotionValue(Number.POSITIVE_INFINITY);
+	const reduceMotion = useReducedMotion() ?? false;
+	return (
+		<fieldset
+			aria-label="React"
+			onPointerMove={(event) => {
+				if (event.pointerType === "mouse") pointerX.set(event.clientX);
+			}}
+			onPointerLeave={() => pointerX.set(Number.POSITIVE_INFINITY)}
+			className="flex gap-0.5 items-center p-1 m-0 w-full min-w-0 rounded-full border shadow-app-xs border-app-line bg-app-surface sm:w-auto"
+		>
+			{REACTIONS.map((reaction) => {
+				const tally = reactionCounts?.get(reaction.emoji);
+				return (
+					<EmojiButton
+						key={reaction.emoji}
+						emoji={reaction.emoji}
+						label={reaction.label}
+						count={tally?.count ?? 0}
+						mine={tally?.mine ?? false}
+						pointerX={pointerX}
+						reduceMotion={reduceMotion}
+						onClick={() => onReact(reaction.emoji)}
+					/>
+				);
+			})}
+		</fieldset>
+	);
+};
 
 export const Toolbar = ({
 	data,
@@ -145,6 +293,7 @@ export const Toolbar = ({
 				};
 
 				onOptimisticComment?.(optimisticComment);
+				emitReaction({ emoji: chosenEmoji, name: "You" });
 
 				try {
 					const newCommentData = await newComment({
@@ -356,21 +505,10 @@ export const Toolbar = ({
 							className="flex flex-col gap-2 w-full sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:w-auto"
 						>
 							{canReact && (
-								<div className="grid grid-cols-6 gap-1.5 w-full sm:flex sm:w-auto">
-									{REACTIONS.map((reaction) => {
-										const tally = reactionCounts?.get(reaction.emoji);
-										return (
-											<EmojiButton
-												key={reaction.emoji}
-												emoji={reaction.emoji}
-												label={reaction.label}
-												count={tally?.count ?? 0}
-												mine={tally?.mine ?? false}
-												onClick={() => handleEmojiClick(reaction.emoji)}
-											/>
-										);
-									})}
-								</div>
+								<ReactionDock
+									reactionCounts={reactionCounts}
+									onReact={handleEmojiClick}
+								/>
 							)}
 
 							{canComment && (

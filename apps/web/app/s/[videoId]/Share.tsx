@@ -35,6 +35,10 @@ import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
+import {
+	ReactionLayer,
+	type ReplayReaction,
+} from "./_components/reactions/ReactionLayer";
 import { ShareVideo } from "./_components/ShareVideo";
 import { type ShareView, ShareViewToggle } from "./_components/ShareViewToggle";
 import { Sidebar } from "./_components/Sidebar";
@@ -620,6 +624,21 @@ export const Share = ({
 		return counts;
 	}, [visibleComments, viewerId]);
 
+	const replayReactions = useMemo(() => {
+		const list: ReplayReaction[] = [];
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji" || comment.timestamp === null) continue;
+			list.push({
+				id: comment.id,
+				emoji: comment.content,
+				timestamp: Number(comment.timestamp),
+				name: comment.authorName ?? "Someone",
+				createdAt: new Date(comment.createdAt),
+			});
+		}
+		return list;
+	}, [visibleComments]);
+
 	// Stable identities for the spreads handed to ShareVideo and Sidebar —
 	// without these, every Share render (each 2s status poll while a video is
 	// processing) re-rendered both subtrees with brand-new `data` objects.
@@ -1034,6 +1053,11 @@ export const Share = ({
 														ref={playerRef}
 													/>
 												)}
+												{!isScreenshot &&
+													view === "classic" &&
+													!areReactionStampsDisabled && (
+														<ReactionLayer reactions={replayReactions} />
+													)}
 											</div>
 										</div>
 									</motion.div>
