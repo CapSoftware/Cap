@@ -1410,6 +1410,20 @@ pub fn recent_media() -> Vec<RecentItem> {
     recent_media_in(&known_recordings_dirs(), &screenshots_dir())
 }
 
+/// The newest recordings, newest first, capped at `RECENT_MEDIA_LIMIT`.
+/// Screenshots never take their places.
+pub fn recent_recordings_in(recording_dirs: &[PathBuf]) -> Vec<RecentItem> {
+    let mut recordings = Vec::new();
+    scan_recordings(recording_dirs, &mut recordings);
+    newest_first(&mut recordings);
+    recordings
+}
+
+/// [`recent_recordings_in`] against the real library.
+pub fn recent_recordings() -> Vec<RecentItem> {
+    recent_recordings_in(&known_recordings_dirs())
+}
+
 // ---------------------------------------------------------------------------
 // Thumbnails
 // ---------------------------------------------------------------------------
@@ -2328,6 +2342,34 @@ mod tests {
                 .all(|pair| pair[0].sort_time_millis >= pair[1].sort_time_millis),
             "descending by sort time"
         );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn recent_recordings_keep_a_recording_older_than_nine_screenshots() {
+        let root = temp_dir("recordings-only");
+        let recordings = root.join("recordings");
+        let screenshots = root.join("screenshots");
+        std::fs::create_dir_all(&recordings).unwrap();
+        std::fs::create_dir_all(&screenshots).unwrap();
+
+        write_studio_bundle(&recordings, "recording", 1);
+        next_timestamp();
+        for i in 0..RECENT_MEDIA_LIMIT {
+            write_screenshot_bundle(&screenshots, &format!("shot-{i}"));
+            next_timestamp();
+        }
+
+        assert!(
+            recent_media_in(std::slice::from_ref(&recordings), &screenshots)
+                .iter()
+                .all(|item| item.kind == MediaKind::Screenshot),
+            "nine newer screenshots fill the mixed list"
+        );
+        let items = recent_recordings_in(std::slice::from_ref(&recordings));
+        let names: Vec<&str> = items.iter().map(|item| item.pretty_name.as_str()).collect();
+        assert_eq!(names, ["recording"]);
 
         std::fs::remove_dir_all(&root).ok();
     }

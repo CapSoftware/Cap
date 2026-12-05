@@ -439,19 +439,13 @@ fn source_may_have_alpha(path: &Path) -> bool {
 
 /// `load_all_previous_items` + the background thumbnail pass, in one call.
 ///
-/// Reuses the library scan the main window's Recents runs on, so the two lists
-/// can never disagree about what is in the library (and `CAP_GPUI_RECORDINGS_DIR`
-/// redirects both). Two nuances inherited from that scan rather than from
-/// `load_all_previous_items`: each kind is capped at `RECENT_MEDIA_LIMIT`
-/// before the merge, and a screenshot sorts by its PNG's timestamp rather than
-/// its directory's -- both only observable in a library with more than nine
-/// items of one kind created out of order.
-///
-/// Recordings only: screenshots have Recent Captures in the Screenshot section.
+/// Reads recordings with the same library scan the main window's Recents runs
+/// on, so the two can never disagree about what is in the library (and
+/// `CAP_GPUI_RECORDINGS_DIR` redirects both). Screenshots are left out before
+/// the limit: they have Recent Captures in the Screenshot section.
 pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
-    library::recent_media()
+    library::recent_recordings()
         .into_iter()
-        .filter(|item| item.kind != MediaKind::Screenshot)
         .take(MAX_PREVIOUS_ITEMS)
         .map(|item| PreviousItem {
             kind: item.kind,

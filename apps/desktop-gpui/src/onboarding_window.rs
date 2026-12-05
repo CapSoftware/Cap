@@ -628,7 +628,6 @@ impl OnboardingWindow {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
-        // Enter moves on from every step, Welcome included.
         if self.welcome {
             if key.key == "enter" {
                 cx.stop_propagation();
