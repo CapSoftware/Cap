@@ -213,8 +213,7 @@ class StudioTest {
             StudioRecordingService.current.first { it is StudioRecordingState.Recording }
         }
 
-        val bubble =
-            compose.onNode(hasContentDescription("Camera preview")).fetchSemanticsNode()
+        val bubble = compose.onNode(hasContentDescription("Camera preview")).fetchSemanticsNode()
         assertFalse(SemanticsActions.OnClick in bubble.config)
         compose
             .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
