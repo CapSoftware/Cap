@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use tracing::*;
 
 pub mod cadence;
+pub mod frame_accounting;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -314,6 +315,8 @@ pub struct ScreenCaptureConfig<TCaptureFormat: ScreenCaptureFormat> {
     shareable_content: cidre::arc::R<cidre::sc::ShareableContent>,
     #[cfg(target_os = "macos")]
     pub excluded_windows: Vec<WindowId>,
+    #[cfg(target_os = "macos")]
+    leave_out_hidden_sinks: bool,
 }
 
 fn constrain_capture_size(size: PhysicalSize, max_size: Option<(u32, u32)>) -> PhysicalSize {
@@ -382,6 +385,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> Clone for ScreenCaptureConfig<TCapture
             shareable_content: self.shareable_content.clone(),
             #[cfg(target_os = "macos")]
             excluded_windows: self.excluded_windows.clone(),
+            #[cfg(target_os = "macos")]
+            leave_out_hidden_sinks: self.leave_out_hidden_sinks,
         }
     }
 }
@@ -414,6 +419,24 @@ pub fn even_pixel_crop(bounds: CropBounds, scale: f64) -> CropBounds {
         bounds.position(),
         LogicalSize::new(pixels(size.width()), pixels(size.height())),
     )
+}
+
+/// The part of the screen a window-only frame covers once `window` has been
+/// resized to a shape other than the frame's `aspect` (width over height).
+/// ScreenCaptureKit scales the window to fit the frame and pins it to the
+/// top left, so the frame reaches past the window's right or bottom edge.
+#[cfg(target_os = "macos")]
+pub fn window_frame_bounds(window: CropBounds, aspect: f64) -> CropBounds {
+    let size = window.size();
+    if !aspect.is_finite() || aspect <= 0. || size.width() <= 0. || size.height() <= 0. {
+        return window;
+    }
+    let size = if size.width() / size.height() > aspect {
+        LogicalSize::new(size.width(), size.width() / aspect)
+    } else {
+        LogicalSize::new(size.height() * aspect, size.height())
+    };
+    LogicalBounds::new(window.position(), size)
 }
 
 #[cfg(windows)]
@@ -539,11 +562,13 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
         #[cfg(windows)] d3d_device: ::windows::Win32::Graphics::Direct3D11::ID3D11Device,
         #[cfg(target_os = "macos")] shareable_content: SendableShareableContent,
         #[cfg(target_os = "macos")] excluded_windows: Vec<WindowId>,
+        // Display and area recordings leave out the audio of apps that only
+        // play to a hidden virtual device; audio-only recordings keep it.
+        #[cfg(target_os = "macos")] leave_out_hidden_sinks: bool,
     ) -> Result<Self, ScreenCaptureInitError> {
         cap_fail::fail!("ScreenCaptureSource::init");
 
-        let target_refresh = validated_refresh_rate(display.refresh_rate());
-        let fps = std::cmp::max(1, std::cmp::min(max_fps, target_refresh));
+        let fps = capture_fps(max_fps, display.refresh_rate());
 
         // Read exactly as many pixels as the frame holds (see `even_pixel_crop`).
         #[cfg(target_os = "macos")]
@@ -623,6 +648,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
             shareable_content: shareable_content.retained(),
             #[cfg(target_os = "macos")]
             excluded_windows,
+            #[cfg(target_os = "macos")]
+            leave_out_hidden_sinks,
         })
     }
 
@@ -642,6 +669,16 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
     pub fn audio_info(&self) -> AudioInfo {
         TCaptureFormat::audio_info()
     }
+}
+
+pub fn capture_fps<T>(max_fps: u32, reported_refresh_rate: T) -> u32
+where
+    T: Into<f64>,
+{
+    std::cmp::max(
+        1,
+        std::cmp::min(max_fps, validated_refresh_rate(reported_refresh_rate)),
+    )
 }
 
 fn validated_refresh_rate<T>(reported_refresh_rate: T) -> u32
@@ -800,6 +837,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_rate_follows_the_display_up_to_the_studio_ceiling() {
+        let ceiling = crate::defaults::MAX_STUDIO_FPS;
+        for (refresh, expected) in [
+            (60.0, 60),
+            (59.94, 60),
+            (120.0, 120),
+            (144.0, 144),
+            (165.0, 165),
+            (240.0, 240),
+            (360.0, 240),
+            (0.0, 60),
+            (f64::NAN, 60),
+        ] {
+            assert_eq!(
+                capture_fps(ceiling, refresh),
+                expected.min(ceiling),
+                "{refresh} Hz"
+            );
+        }
+        for (max_fps, refresh, expected) in [
+            (60, 144.0, 60),
+            (144, 60.0, 60),
+            (144, 165.0, 144),
+            (24, 60.0, 24),
+            (0, 60.0, 1),
+        ] {
+            assert_eq!(
+                capture_fps(max_fps, refresh),
+                expected,
+                "{max_fps} fps on {refresh} Hz"
+            );
+        }
+    }
+
+    #[test]
     fn h264_bounded_capture_matches_the_encoder_downscale() {
         for (width, height) in [
             (5120, 2880),
@@ -820,6 +892,50 @@ mod tests {
                 encoder_size,
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn studio_display_recording_size_matches_the_capture_and_encoder_path() {
+        for ((width, height), expected) in [
+            ((1280, 720), (1280, 720)),
+            ((1366, 768), (1366, 768)),
+            ((1365, 767), (1364, 766)),
+            ((1920, 1080), (1920, 1080)),
+            ((2560, 1440), (2560, 1440)),
+            ((3440, 1440), (3440, 1440)),
+            ((3024, 1964), (3024, 1964)),
+            ((3456, 2234), (3456, 2234)),
+            ((3840, 2160), (3840, 2160)),
+            ((4096, 2160), (4096, 2160)),
+            ((5120, 2880), (4096, 2304)),
+            ((6016, 3384), (4096, 2304)),
+            ((7680, 4320), (4096, 2304)),
+            ((5120, 1440), (4096, 1152)),
+            ((2160, 3840), (2160, 3840)),
+            ((2880, 5120), (2304, 4096)),
+        ] {
+            let recorded = crate::studio_recording::studio_display_recording_size(width, height);
+            assert_eq!(recorded, expected, "{width}x{height}");
+
+            for max_capture_size in [
+                None,
+                Some((crate::H264_MAX_DIMENSION, crate::H264_MAX_DIMENSION)),
+            ] {
+                let captured = constrain_capture_size(
+                    PhysicalSize::new(width as f64, height as f64),
+                    max_capture_size,
+                );
+                let (captured_width, captured_height) =
+                    (captured.width() as u32, captured.height() as u32);
+                let encoded = crate::calculate_gpu_compatible_size(
+                    captured_width,
+                    captured_height,
+                    crate::H264_MAX_DIMENSION,
+                )
+                .unwrap_or((captured_width, captured_height));
+                assert_eq!(encoded, recorded, "{width}x{height} {max_capture_size:?}");
+            }
         }
     }
 
@@ -1236,5 +1352,50 @@ mod even_pixel_crop_tests {
         );
         assert_eq!(retina.size().width() * 2.0, 1690.);
         assert_eq!(retina.size().height() * 2.0, 1506.);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod window_frame_bounds_tests {
+    use super::*;
+
+    // A 684x462 pt window recorded into a 1368x924 frame, then resized.
+    const FRAME_ASPECT: f64 = 1368. / 924.;
+
+    #[test]
+    fn a_window_of_the_frames_shape_fills_the_frame() {
+        let window =
+            LogicalBounds::new(LogicalPosition::new(88., 71.), LogicalSize::new(684., 462.));
+        let frame = window_frame_bounds(window, FRAME_ASPECT);
+        assert_eq!(frame.position(), window.position());
+        assert!((frame.size().width() - 684.).abs() < 1e-9);
+        assert!((frame.size().height() - 462.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_wider_window_leaves_the_frame_reaching_past_its_bottom() {
+        let window = LogicalBounds::new(
+            LogicalPosition::new(88., 71.),
+            LogicalSize::new(1084., 712.),
+        );
+        let frame = window_frame_bounds(window, FRAME_ASPECT);
+        assert_eq!(frame.position(), window.position());
+        assert_eq!(frame.size().width(), 1084.);
+        // 1084 pt across 1368 px is 1.262 px a point, so 712 pt fill 898.6 of
+        // the 924 rows and the last 25 are below the window.
+        assert!((frame.size().height() * 1368. / 1084. - 924.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_narrower_window_leaves_the_frame_reaching_past_its_right_edge() {
+        let window = LogicalBounds::new(
+            LogicalPosition::new(88., 471.),
+            LogicalSize::new(434., 312.),
+        );
+        let frame = window_frame_bounds(window, FRAME_ASPECT);
+        assert_eq!(frame.position(), window.position());
+        assert_eq!(frame.size().height(), 312.);
+        // 312 pt fill the 924 rows, so 434 pt take 1285.3 of the 1368 columns.
+        assert!((frame.size().width() * 924. / 312. - 1368.).abs() < 1e-9);
     }
 }

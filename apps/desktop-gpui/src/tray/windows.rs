@@ -34,7 +34,12 @@ struct Tray {
     mode: Mode,
     previous: Vec<PreviousItem>,
     recording: bool,
+    /// A Notes meeting is recording: the icon shows it, as for Studio.
+    notes_recording: bool,
     previous_generation: u64,
+    /// The next meeting, shown in the tooltip the way macOS shows it beside
+    /// the menu bar icon.
+    meeting_title: Option<String>,
 }
 
 impl Global for Tray {}
@@ -107,7 +112,9 @@ fn create_tray(mode: Mode, entries: &[Entry]) -> anyhow::Result<Tray> {
         mode,
         previous: Vec::new(),
         recording: false,
+        notes_recording: false,
         previous_generation: 0,
+        meeting_title: None,
     })
 }
 
@@ -221,7 +228,25 @@ pub fn set_recording(recording: bool, cx: &mut App) {
         tray.icon
             .set_menu(Some(Box::new(tray.native_menu.menu.clone())));
     }
+    apply_icon(tray);
+    apply_tooltip(tray);
+}
+
+/// Shows a Notes recording on the icon and tooltip (the menu stays).
+pub fn set_notes_recording(on: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() || cx.global::<Tray>().notes_recording == on {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    tray.notes_recording = on;
+    apply_icon(tray);
+    apply_tooltip(tray);
+}
+
+fn apply_icon(tray: &Tray) {
+    let recording = tray.recording || tray.notes_recording;
     let bytes = if recording { STOP_ICON } else { DEFAULT_ICON };
+    tracing::info!(recording, "tray icon set");
     match decode_tray_icon(bytes) {
         Ok(icon) => {
             if let Err(error) = tray.icon.set_icon(Some(icon)) {
@@ -230,14 +255,30 @@ pub fn set_recording(recording: bool, cx: &mut App) {
         }
         Err(error) => tracing::warn!("failed to decode the Windows tray icon: {error:#}"),
     }
-    let tooltip = if recording {
-        tr::tray::tooltip_recording()
-    } else {
-        "Cap"
+}
+
+fn apply_tooltip(tray: &Tray) {
+    let tooltip = match (&tray.meeting_title, tray.recording || tray.notes_recording) {
+        (_, true) => tr::tray::tooltip_recording().to_string(),
+        (Some(title), false) => format!("Cap · {title}"),
+        (None, false) => "Cap".to_string(),
     };
     if let Err(error) = tray.icon.set_tooltip(Some(tooltip)) {
         tracing::warn!("failed to update the Windows tray tooltip: {error}");
     }
+}
+
+/// The next meeting ("Standup in 5 min"), or none.
+pub fn set_meeting_title(title: Option<&str>, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    if tray.meeting_title.as_deref() == title {
+        return;
+    }
+    tray.meeting_title = title.map(str::to_owned);
+    apply_tooltip(tray);
 }
 
 pub fn mode_changed(mode: Mode, cx: &mut App) {

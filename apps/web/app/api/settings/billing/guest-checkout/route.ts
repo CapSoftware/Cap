@@ -3,7 +3,12 @@ import { serverEnv } from "@cap/env";
 import { isValidStripePlanPriceId, stripe } from "@cap/utils";
 import type { NextRequest } from "next/server";
 import { customCheckoutEnabled } from "@/lib/checkout/enabled";
-import { checkoutPath, planForPriceId } from "@/lib/checkout/plans";
+import {
+	checkoutPath,
+	parseCheckoutSource,
+	planForPriceId,
+	promotionForPlan,
+} from "@/lib/checkout/plans";
 import {
 	createWithPromotion,
 	findPromotionCodeId,
@@ -17,7 +22,9 @@ import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	console.log("Starting guest checkout process");
-	const { priceId, quantity, platform, hosted, promo } = await request.json();
+	const { priceId, quantity, platform, hosted, promo, source } =
+		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 	const checkoutPlatform = platform === "mobile" ? "mobile" : "web";
 
 	console.log("Received guest checkout request:", { priceId, quantity });
@@ -71,7 +78,7 @@ export async function POST(request: NextRequest) {
 			serverEnv().WEB_URL,
 		);
 		const checkoutSession = await createWithPromotion(
-			await findPromotionCodeId(promo),
+			await findPromotionCodeId(promotionForPlan(plan, promo)),
 			(promotionCodeId) =>
 				stripe().checkout.sessions.create({
 					line_items: [{ price: priceId, quantity: safeQuantity }],
@@ -85,6 +92,7 @@ export async function POST(request: NextRequest) {
 					metadata: {
 						platform: checkoutPlatform,
 						guestCheckout: "true",
+						...(checkoutSource ? { checkoutSource } : {}),
 					},
 				}),
 		);
@@ -100,6 +108,7 @@ export async function POST(request: NextRequest) {
 					quantity: safeQuantity,
 					platform: checkoutPlatform,
 					session_id: checkoutSession.id,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 				},
 			);
 

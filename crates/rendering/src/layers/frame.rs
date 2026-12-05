@@ -4,7 +4,7 @@ use cap_project::{FrameStyle, FrameTheme};
 
 use crate::{
     ProjectUniforms, RenderVideoConstants,
-    composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms},
+    composite_frame::{CompositeUniformsBuffer, CompositeVideoFramePipeline},
     frame_chrome,
 };
 
@@ -27,7 +27,7 @@ struct ChromeCacheKey {
 /// treatment as the video card itself.
 pub struct FrameLayer {
     pipeline: Arc<CompositeVideoFramePipeline>,
-    uniforms_buffer: wgpu::Buffer,
+    uniforms_buffer: CompositeUniformsBuffer,
     texture: Option<wgpu::Texture>,
     texture_view: Option<wgpu::TextureView>,
     bind_group: Option<wgpu::BindGroup>,
@@ -39,7 +39,7 @@ pub struct FrameLayer {
 impl FrameLayer {
     pub fn new(device: &wgpu::Device, pipeline: Arc<CompositeVideoFramePipeline>) -> Self {
         Self {
-            uniforms_buffer: CompositeVideoFrameUniforms::default().to_buffer(device),
+            uniforms_buffer: CompositeUniformsBuffer::new(device),
             pipeline,
             texture: None,
             texture_view: None,
@@ -143,7 +143,7 @@ impl FrameLayer {
         if self.bind_group.is_none() {
             self.bind_group = Some(self.pipeline.bind_group(
                 &constants.device,
-                &self.uniforms_buffer,
+                self.uniforms_buffer.buffer(),
                 view,
             ));
         }
@@ -151,7 +151,7 @@ impl FrameLayer {
         let mut composite = chrome.composite;
         composite.frame_size = [tex_w as f32, tex_h as f32];
         composite.crop_bounds = [0.0, 0.0, tex_w as f32, tex_h as f32];
-        composite.write_to_buffer(&constants.queue, &self.uniforms_buffer);
+        self.uniforms_buffer.write(&constants.queue, &composite);
         self.ready = true;
     }
 
@@ -166,7 +166,7 @@ impl FrameLayer {
         let Some(bind_group) = self.bind_group.as_ref() else {
             return;
         };
-        pass.set_pipeline(&self.pipeline.render_pipeline);
+        pass.set_pipeline(self.uniforms_buffer.pipeline(&self.pipeline));
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }

@@ -1,9 +1,14 @@
-use cap_rendering::composite_frame::{CompositeVideoFramePipeline, CompositeVideoFrameUniforms};
+use cap_rendering::composite_frame::{
+    CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
+    editor_plain_pipeline_enabled, plain_pipeline_enabled,
+};
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: CompositeVideoFramePipeline,
+    plain_enabled: bool,
+    adapter: wgpu::AdapterInfo,
 }
 
 fn gpu() -> Option<Gpu> {
@@ -18,11 +23,14 @@ fn gpu() -> Option<Gpu> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("create downscale filter test device");
-    let pipeline = CompositeVideoFramePipeline::new(&device);
+    let info = adapter.get_info();
+    let pipeline = CompositeVideoFramePipeline::new_for_export(&device, &info, true);
     Some(Gpu {
         device,
         queue,
         pipeline,
+        plain_enabled: plain_pipeline_enabled(&info),
+        adapter: info,
     })
 }
 
@@ -56,13 +64,65 @@ struct Draw {
     motion_blur: [f32; 2],
     // Enhance quality's 8-tap filter (`enhance_params.y`).
     detail: bool,
+    adjust: fn(&mut CompositeVideoFrameUniforms),
+}
+
+fn uniforms_for(source: &Source, draw: &Draw) -> CompositeVideoFrameUniforms {
+    let [width, height] = draw.output;
+    let target_size = [
+        draw.target[2] - draw.target[0],
+        draw.target[3] - draw.target[1],
+    ];
+    let mut uniforms = CompositeVideoFrameUniforms {
+        output_size: [width as f32, height as f32],
+        frame_size: [source.width as f32, source.height as f32],
+        crop_bounds: draw.crop,
+        target_bounds: draw.target,
+        target_size,
+        rounding_px: 0.0,
+        corner_radii: [0.0; 4],
+        preserve_source_alpha: if draw.preserve_alpha { 1.0 } else { 0.0 },
+        motion_blur_vector: draw.motion_blur,
+        motion_blur_params: if draw.motion_blur == [0.0; 2] {
+            [0.0; 4]
+        } else {
+            [1.0, 1.0, 0.0, 0.0]
+        },
+        enhance_params: [0.0, if draw.detail { 1.0 } else { 0.0 }, 0.0, 0.0],
+        ..Default::default()
+    };
+    (draw.adjust)(&mut uniforms);
+    uniforms
 }
 
 fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
+    render_with(gpu, source, draw, gpu.pipeline.render_pipeline())
+}
+
+fn render_with(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+) -> Vec<u8> {
+    let uniforms_buffer = uniforms_for(source, draw).to_buffer(&gpu.device);
+    render_from_buffer(gpu, source, draw, render_pipeline, &uniforms_buffer)
+}
+
+/// Draws `source` with the uniforms already in `uniforms_buffer`; `draw` only
+/// gives the output size.
+fn render_from_buffer(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+    uniforms_buffer: &wgpu::Buffer,
+) -> Vec<u8> {
     let Gpu {
         device,
         queue,
         pipeline,
+        ..
     } = gpu;
     let frame = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -94,31 +154,8 @@ fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
         frame.size(),
     );
     let [width, height] = draw.output;
-    let target_size = [
-        draw.target[2] - draw.target[0],
-        draw.target[3] - draw.target[1],
-    ];
-    let uniforms = CompositeVideoFrameUniforms {
-        output_size: [width as f32, height as f32],
-        frame_size: [source.width as f32, source.height as f32],
-        crop_bounds: draw.crop,
-        target_bounds: draw.target,
-        target_size,
-        rounding_px: 0.0,
-        corner_radii: [0.0; 4],
-        preserve_source_alpha: if draw.preserve_alpha { 1.0 } else { 0.0 },
-        motion_blur_vector: draw.motion_blur,
-        motion_blur_params: if draw.motion_blur == [0.0; 2] {
-            [0.0; 4]
-        } else {
-            [1.0, 1.0, 0.0, 0.0]
-        },
-        enhance_params: [0.0, if draw.detail { 1.0 } else { 0.0 }, 0.0, 0.0],
-        ..Default::default()
-    };
     let frame_view = frame.create_view(&Default::default());
-    let uniforms_buffer = uniforms.to_buffer(device);
-    let bind_group = pipeline.bind_group(device, &uniforms_buffer, &frame_view);
+    let bind_group = pipeline.bind_group(device, uniforms_buffer, &frame_view);
     let output = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -158,7 +195,7 @@ fn render(gpu: &Gpu, source: &Source, draw: &Draw) -> Vec<u8> {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&pipeline.render_pipeline);
+        pass.set_pipeline(render_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -201,6 +238,7 @@ fn full_frame_draw(source: &Source, output: [u32; 2]) -> Draw {
         preserve_alpha: false,
         motion_blur: [0.0; 2],
         detail: false,
+        adjust: |_| {},
     }
 }
 
@@ -447,4 +485,278 @@ fn detail_filter_keeps_sharpness_when_motion_stops() {
         detail <= plain + 1,
         "largest difference {detail} levels with the filter, {plain} without"
     );
+}
+
+fn shrunk_draw(source: &Source, ratio: f32) -> Draw {
+    let output = [
+        (source.width as f32 / ratio).ceil() as u32,
+        (source.height as f32 / ratio).ceil() as u32,
+    ];
+    Draw {
+        target: [
+            0.0,
+            0.0,
+            source.width as f32 / ratio,
+            source.height as f32 / ratio,
+        ],
+        ..full_frame_draw(source, output)
+    }
+}
+
+#[test]
+fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
+    let Some(gpu) = gpu() else { return };
+    let opaque = text_like(440, 220);
+    // A background-removed camera frame: transparent texels keep an unrelated
+    // colour that straight-alpha filtering must not pull in.
+    let cutout = Source::from_fn(440, 220, |x, y| {
+        let (dx, dy) = (x as f32 - 220.0, y as f32 - 110.0);
+        if dx * dx / 160.0f32.powi(2) + dy * dy / 90.0f32.powi(2) < 1.0 {
+            let v = if (x / 3 + y / 5) % 4 == 0 { 40 } else { 220 };
+            [v, v, v, 255]
+        } else {
+            [255, 0, (x % 256) as u8, 0]
+        }
+    });
+    let styled: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.target_bounds = [
+            6.0,
+            5.0,
+            uniforms.target_bounds[2] - 6.0,
+            uniforms.target_bounds[3] - 5.0,
+        ];
+        uniforms.target_size = [
+            uniforms.target_bounds[2] - uniforms.target_bounds[0],
+            uniforms.target_bounds[3] - uniforms.target_bounds[1],
+        ];
+        uniforms.rounding_px = 9.0;
+        uniforms.corner_radii = [1.0; 4];
+        uniforms.shadow = 40.0;
+        uniforms.shadow_size = 30.0;
+        uniforms.shadow_opacity = 60.0;
+        uniforms.shadow_blur = 50.0;
+        uniforms.border_enabled = 1.0;
+        uniforms.border_width = 2.0;
+        uniforms.border_color = [0.2, 0.4, 0.9, 1.0];
+        uniforms.mirror_x = 1.0;
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+        uniforms.motion_blur_zoom_center = [0.3, 0.6];
+    };
+    let graded: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.color_adjust_a = [0.3, 0.2, -0.3, 0.4];
+        uniforms.color_adjust_b = [0.1, 0.3, 0.5, 0.6];
+        uniforms.grain_params = [0.4, 17.0, 1.0, 0.0];
+    };
+    let vignette: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.color_adjust_a = [-0.2, -0.1, 0.25, -0.3];
+        uniforms.color_adjust_b = [-0.2, 0.0, -0.4, 0.8];
+        uniforms.grain_params = [0.0, 3.0, 1.0, 1.0];
+    };
+    // A camera bubble or notch: a cropped source in a smaller card inside the
+    // output, squircle corners squared on top, partly transparent.
+    let camera_like: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        let [width, height] = uniforms.output_size;
+        uniforms.target_bounds = [width * 0.35, height * 0.25, width * 0.95, height * 0.9];
+        uniforms.crop_bounds = [
+            uniforms.frame_size[0] * 0.05,
+            uniforms.frame_size[1] * 0.05,
+            uniforms.frame_size[0] * 0.95,
+            uniforms.frame_size[1] * 0.95,
+        ];
+        uniforms.target_size = [width * 0.6, height * 0.65];
+        uniforms.rounding_px = height * 0.25;
+        uniforms.rounding_type = 1.0;
+        uniforms.corner_radii = [0.0, 0.0, 1.0, 1.0];
+        uniforms.opacity = 0.8;
+        uniforms.shadow = 60.0;
+        uniforms.shadow_size = 33.0;
+        uniforms.shadow_opacity = 44.0;
+        uniforms.shadow_blur = 10.0;
+    };
+    let mut checked = 0;
+    for (source, ratio) in [
+        0.45, 0.8, 1.0, 1.03, 1.5, 2.0, 2.17, 2.18, 2.2, 2.21, 2.5, 3.3,
+    ]
+    .into_iter()
+    .flat_map(|ratio| [(&opaque, ratio), (&cutout, ratio)])
+    {
+        for preserve_alpha in [false, true] {
+            for motion_blur in [[0.0; 2], [0.004, 0.0], [0.03, 0.01]] {
+                for (kind, adjust) in [
+                    ("plain", (|_| {}) as fn(&mut CompositeVideoFrameUniforms)),
+                    ("styled", styled),
+                    ("zoom blur", zoom_blur),
+                    ("graded", graded),
+                    ("vignette", vignette),
+                    ("camera", camera_like),
+                ] {
+                    let draw = Draw {
+                        preserve_alpha,
+                        motion_blur,
+                        adjust,
+                        ..shrunk_draw(&source, ratio)
+                    };
+                    let uniforms = uniforms_for(&source, &draw);
+                    let chosen = gpu.pipeline.pipeline_for(&uniforms);
+                    let shrink = ((uniforms.crop_bounds[2] - uniforms.crop_bounds[0])
+                        / uniforms.target_size[0])
+                        .max(
+                            (uniforms.crop_bounds[3] - uniforms.crop_bounds[1])
+                                / uniforms.target_size[1],
+                        );
+                    let zoom_blur = uniforms.motion_blur_params[0] > 1.5;
+                    let filtered =
+                        !gpu.plain_enabled || zoom_blur || (shrink > 2.19 && !preserve_alpha);
+                    assert_eq!(
+                        std::ptr::eq(chosen, gpu.pipeline.render_pipeline()),
+                        filtered,
+                        "{kind} ratio {ratio} preserve_alpha {preserve_alpha}"
+                    );
+                    if filtered {
+                        continue;
+                    }
+                    assert!(
+                        render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
+                        "{kind} ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        !gpu.plain_enabled || checked > 100,
+        "{checked} draws compared"
+    );
+}
+
+#[test]
+fn full_pipeline_compiled_on_first_use_draws_the_same_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let on_first_use =
+        CompositeVideoFramePipeline::new_for_export(&gpu.device, &gpu.adapter, false);
+    let source = text_like(440, 220);
+    for ratio in [1.0, 3.0] {
+        let draw = shrunk_draw(&source, ratio);
+        let uniforms = uniforms_for(&source, &draw);
+        assert_eq!(uniforms.uses_layer_filters(), ratio > 2.19);
+        assert!(
+            render_with(&gpu, &source, &draw, on_first_use.pipeline_for(&uniforms))
+                == render_with(&gpu, &source, &draw, gpu.pipeline.pipeline_for(&uniforms)),
+            "ratio {ratio}"
+        );
+    }
+}
+
+/// The editor redraws one layer while the project changes under it: a crop, a
+/// zoom with zoom blur, Enhance in the paused preview, the preview quality.
+/// Every write has to pick the pipeline its uniforms need and draw the full
+/// pipeline's pixels.
+#[test]
+fn editor_pipeline_draws_the_same_pixels_through_live_changes() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new_for_editor(&gpu.device, &gpu.adapter);
+    let mut uniforms_buffer = CompositeUniformsBuffer::new(&gpu.device);
+    let source = text_like(800, 600);
+    let none: fn(&mut CompositeVideoFrameUniforms) = |_| {};
+    let crop: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.crop_bounds = [200.0, 150.0, 600.0, 450.0];
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+    };
+    let enhance: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.enhance_params = [0.0, 1.0, 0.0, 0.0];
+    };
+    let steps = [
+        ("full quality", 0.85, none),
+        ("crop", 0.85, crop),
+        ("half quality", 1.7, none),
+        ("large source in a small preview", 3.0, none),
+        ("zoom blur", 0.85, zoom_blur),
+        ("Enhance in the paused preview", 0.85, enhance),
+        ("Enhance off again", 0.85, none),
+        ("half quality, cropped", 1.7, crop),
+    ];
+    let mut plain_draws = 0;
+    for (step, ratio, adjust) in steps {
+        let draw = Draw {
+            adjust,
+            ..shrunk_draw(&source, ratio)
+        };
+        let uniforms = uniforms_for(&source, &draw);
+        uniforms_buffer.write(&gpu.queue, &uniforms);
+        let chosen = uniforms_buffer.pipeline(&editor);
+        assert!(
+            std::ptr::eq(chosen, editor.pipeline_for(&uniforms)),
+            "{step}"
+        );
+        if !std::ptr::eq(chosen, editor.render_pipeline()) {
+            plain_draws += 1;
+        }
+        // Drawn from the buffer the write filled, so the pixels also check
+        // that the write uploaded these uniforms.
+        assert!(
+            render_from_buffer(&gpu, &source, &draw, chosen, uniforms_buffer.buffer())
+                == render(&gpu, &source, &draw),
+            "{step}"
+        );
+    }
+    let expected = if editor_plain_pipeline_enabled(&gpu.adapter) {
+        5
+    } else {
+        0
+    };
+    assert_eq!(plain_draws, expected);
+}
+
+#[test]
+fn editor_pipeline_only_draws_with_the_full_pipeline() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new(&gpu.device);
+    let source = text_like(440, 220);
+    let uniforms = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    assert!(!uniforms.uses_layer_filters());
+    assert!(std::ptr::eq(
+        editor.pipeline_for(&uniforms),
+        editor.render_pipeline()
+    ));
+}
+
+#[test]
+fn enhance_quality_and_zoom_blur_keep_the_full_pipeline() {
+    let Some(gpu) = gpu() else { return };
+    let source = text_like(440, 220);
+    for ratio in [0.5, 1.0, 1.5, 2.5] {
+        let detail = uniforms_for(
+            &source,
+            &Draw {
+                detail: true,
+                ..shrunk_draw(&source, ratio)
+            },
+        );
+        assert!(std::ptr::eq(
+            gpu.pipeline.pipeline_for(&detail),
+            gpu.pipeline.render_pipeline()
+        ));
+        let mut upscale = uniforms_for(&source, &shrunk_draw(&source, ratio));
+        upscale.enhance_params[0] = 0.4;
+        assert!(std::ptr::eq(
+            gpu.pipeline.pipeline_for(&upscale),
+            gpu.pipeline.render_pipeline()
+        ));
+    }
+    let mut broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    broken.target_size = [0.0, 0.0];
+    assert!(broken.uses_layer_filters());
+    broken = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    broken.enhance_params[0] = f32::NAN;
+    assert!(broken.uses_layer_filters());
+    let mut zooming = uniforms_for(&source, &shrunk_draw(&source, 1.0));
+    zooming.motion_blur_params = [2.0, 1.0, 0.05, 0.0];
+    assert!(zooming.uses_layer_filters());
+    zooming.motion_blur_params = [1.0, 1.0, 0.0, 0.0];
+    assert!(!zooming.uses_layer_filters());
 }

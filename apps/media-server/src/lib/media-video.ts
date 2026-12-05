@@ -22,6 +22,7 @@ import {
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import {
+	capOutputSeconds,
 	createGuardedMediaFetch,
 	DOWNLOAD_TIMEOUT_MS,
 	decodeThreadsFromEnv,
@@ -1878,15 +1879,25 @@ async function videoSourceTraitsForEncode(
 	}
 }
 
-export async function processVideo(
+interface ProcessVideoDecisions {
+	opts: Required<VideoProcessingOptions>;
+	argsInput: Omit<ProcessVideoArgsInput, "outputPath">;
+	capcodec: CapcodecOptions | null;
+	nvenc: { options: NvencOptions; gpuDecode: boolean } | null;
+	videoTranscode: boolean;
+	audioTranscode: boolean;
+	processTimeoutMs: number;
+	maxOutputSeconds: number | null;
+	totalDurationUs: number;
+}
+
+async function decideProcessVideo(
 	inputPath: string,
 	metadata: VideoMetadata,
-	options: VideoProcessingOptions = {},
-	onProgress?: ProgressCallback,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
 	abortSignal?: AbortSignal,
 	resilientFlags?: ResilientInputFlags,
-): Promise<TempFileHandle> {
-	abortSignal?.throwIfAborted();
+): Promise<ProcessVideoDecisions> {
 	const definedOptions = Object.fromEntries(
 		Object.entries(options).filter(([, value]) => value !== undefined),
 	) as VideoProcessingOptions;
@@ -1915,9 +1926,6 @@ export async function processVideo(
 				);
 	abortSignal?.throwIfAborted();
 	const hdr = traits?.hdr ?? null;
-	// Created only once nothing above can throw, so a job cancelled while its
-	// source is probed leaves no output path behind.
-	const outputTempFile = await createTempFile(".mp4");
 	const targetH264Level = pickMobileSafeH264Level(metadata, opts);
 	const normalizeH264Level =
 		opts.normalizeH264Level &&
@@ -1950,38 +1958,16 @@ export async function processVideo(
 	);
 	// A damaged source is read with its timestamps rebuilt, which the probe
 	// did not see, so a recovery attempt is bounded by its deadline alone.
-	const maxOutputSeconds = resilientFlags ? null : encodeLengthLimit(metadata);
+	const maxOutputSeconds = capOutputSeconds(
+		resilientFlags ? null : encodeLengthLimit(metadata),
+		options.maxOutputSeconds,
+	);
 	const capcodec =
 		videoTranscode && !normalizeH264Level && hdr === null
 			? capcodecOptionsForJob(opts)
 			: null;
-	if (capcodec) {
-		try {
-			await processVideoWithCapcodec(
-				inputPath,
-				metadata,
-				opts,
-				capcodec,
-				outputTempFile.path,
-				audioTranscode,
-				extraInputArgs,
-				extraOutputArgs,
-				processTimeoutMs,
-				maxOutputSeconds,
-				onProgress,
-				abortSignal,
-			);
-			abortSignal?.throwIfAborted();
-			return outputTempFile;
-		} catch (err) {
-			await outputTempFile.cleanup();
-			abortSignal?.throwIfAborted();
-			throw err;
-		}
-	}
-	const argsInput: ProcessVideoArgsInput = {
+	const argsInput: Omit<ProcessVideoArgsInput, "outputPath"> = {
 		inputPath,
-		outputPath: outputTempFile.path,
 		videoCodec: metadata.videoCodec,
 		hasAudio: sourceHasAudio(metadata),
 		opts,
@@ -2002,27 +1988,100 @@ export async function processVideo(
 			selectedVideoEncoder() === "nvenc" ? 0 : 2,
 		),
 	};
-	const totalDurationUs = metadata.duration * 1_000_000;
-	const nvenc =
-		videoTranscode && !normalizeH264Level ? nvencOptionsFromEnv() : null;
+	const nvencOptions =
+		videoTranscode && !normalizeH264Level && !capcodec
+			? nvencOptionsFromEnv()
+			: null;
+	const nvenc = nvencOptions
+		? {
+				options: nvencOptions,
+				gpuDecode:
+					hdr === null &&
+					canDecodeOnGpu(
+						metadata.videoCodec,
+						traits
+							? traits.rotation
+							: await probeVideoRotation(inputPath, abortSignal),
+						nvencOptions.gpuDecodeCodecs,
+					),
+			}
+		: null;
+	return {
+		opts,
+		argsInput,
+		capcodec,
+		nvenc,
+		videoTranscode,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs: metadata.duration * 1_000_000,
+	};
+}
+
+export async function processVideo(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number } = {},
+	onProgress?: ProgressCallback,
+	abortSignal?: AbortSignal,
+	resilientFlags?: ResilientInputFlags,
+): Promise<TempFileHandle> {
+	abortSignal?.throwIfAborted();
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+		resilientFlags,
+	);
+	abortSignal?.throwIfAborted();
+	// Created only once nothing above can throw, so a job cancelled while its
+	// source is probed leaves no output path behind.
+	const outputTempFile = await createTempFile(".mp4");
+	const {
+		opts,
+		capcodec,
+		nvenc,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs,
+	} = decisions;
+	if (capcodec) {
+		try {
+			await processVideoWithCapcodec(
+				inputPath,
+				metadata,
+				opts,
+				capcodec,
+				outputTempFile.path,
+				audioTranscode,
+				decisions.argsInput.extraInputArgs,
+				decisions.argsInput.extraOutputArgs,
+				processTimeoutMs,
+				maxOutputSeconds,
+				onProgress,
+				abortSignal,
+			);
+			abortSignal?.throwIfAborted();
+			return outputTempFile;
+		} catch (err) {
+			await outputTempFile.cleanup();
+			abortSignal?.throwIfAborted();
+			throw err;
+		}
+	}
+	const argsInput: ProcessVideoArgsInput = {
+		...decisions.argsInput,
+		outputPath: outputTempFile.path,
+	};
 
 	try {
 		if (nvenc) {
-			const gpuDecode =
-				hdr === null &&
-				canDecodeOnGpu(
-					metadata.videoCodec,
-					traits
-						? traits.rotation
-						: await probeVideoRotation(inputPath, abortSignal),
-					nvenc.gpuDecodeCodecs,
-				);
 			try {
 				await runTranscodeCommand(
-					buildProcessVideoArgs({
-						...argsInput,
-						nvenc: { options: nvenc, gpuDecode },
-					}),
+					buildProcessVideoArgs({ ...argsInput, nvenc }),
 					outputTempFile.path,
 					totalDurationUs,
 					processTimeoutMs,
@@ -2042,7 +2101,7 @@ export async function processVideo(
 				logNvencFallback({
 					job: "process",
 					sourceCodec: metadata.videoCodec,
-					gpuDecode,
+					gpuDecode: nvenc.gpuDecode,
 					reason,
 				});
 			}
@@ -2063,6 +2122,52 @@ export async function processVideo(
 		abortSignal?.throwIfAborted();
 		throw err;
 	}
+}
+
+export interface SpeculativeProcessPlan {
+	// Names the first encode processVideo would run for this source, apart
+	// from where it reads and writes and any length cap taken from the probe.
+	key: string;
+	args: string[];
+	maxOutputSeconds: number | null;
+}
+
+// Plans the encode processVideo would run first, reading the source from
+// stdin. Null when that encode is not a plain ffmpeg transcode.
+export async function planSpeculativeProcess(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
+	outputPath: string,
+	abortSignal?: AbortSignal,
+): Promise<SpeculativeProcessPlan | null> {
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+	);
+	if (!decisions.videoTranscode || decisions.capcodec) return null;
+	const keyArgs = buildProcessVideoArgs({
+		...decisions.argsInput,
+		inputPath: "<input>",
+		outputPath: "<output>",
+		maxOutputSeconds: null,
+		nvenc: decisions.nvenc,
+	});
+	return {
+		key: createHash("sha256").update(JSON.stringify(keyArgs)).digest("hex"),
+		// A part of the recording measures short, so the encode is held only to
+		// the length the caller asked for and the job checks the rest.
+		args: buildProcessVideoArgs({
+			...decisions.argsInput,
+			inputPath: "pipe:0",
+			outputPath,
+			maxOutputSeconds: capOutputSeconds(null, options.maxOutputSeconds),
+			nvenc: decisions.nvenc,
+		}),
+		maxOutputSeconds: decisions.maxOutputSeconds,
+	};
 }
 
 export interface ProcessVideoArgsInput {
@@ -2214,6 +2319,7 @@ export async function runTranscodeCommand(
 	onProgress?: ProgressCallback,
 	abortSignal?: AbortSignal,
 	stallWindows?: EncodeStallWindows,
+	stdin?: ReadableStream<Uint8Array>,
 ): Promise<void> {
 	if (abortSignal?.aborted) throw new Error("Video processing was cancelled");
 	const proc = registerSubprocess(
@@ -2221,6 +2327,7 @@ export async function runTranscodeCommand(
 			cmd: ffmpegArgs,
 			stdout: "pipe",
 			stderr: "pipe",
+			...(stdin ? { stdin } : {}),
 		}),
 	);
 	let abortCleanup: (() => void) | undefined;

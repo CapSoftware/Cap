@@ -482,6 +482,91 @@ fn live_authentication_failure_survives_stop_and_retries_the_same_video() {
     });
 }
 
+/// A full Google Drive refuses every upload URL. The live upload stops at the
+/// first refusal, and the queue keeps the recording on this computer without
+/// asking again on its own; once Drive has room, the user's retry verifies.
+#[test]
+fn full_google_drive_stops_the_upload_until_the_user_retries() {
+    const DRIVE_FULL: &str = r#"{"error":"Your Google Drive is full. Free up space in Google Drive, then try the upload again.","code":"google_drive_storage_full"}"#;
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_full_google_drive");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Api("/api/upload/signed"),
+                Fault::Json(403, DRIVE_FULL),
+            )
+            .times(u32::MAX),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.phase = UploadPhase::Recording;
+        write_state(&project, &state).unwrap();
+        let meta = RecordingMeta::load_for_project(&project).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = tokio::time::Instant::now();
+        let upload = start_instant_upload(
+            pending_video(&meta).unwrap(),
+            project.clone(),
+            Some(receiver),
+            Arc::new(Mutex::new(())),
+            Some(CompletionAuthorization::new()),
+        )
+        .unwrap();
+        for event in &video {
+            sender.send(event.clone()).unwrap();
+        }
+        while !upload.segment_upload.as_ref().unwrap().is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let live = started.elapsed();
+        let live_requests = mock.count("POST", "/api/upload/signed");
+        drop(sender);
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        manager.admit(project.clone(), upload, false).await.unwrap();
+        settle(&manager).await;
+        let after_stop = mock.count("POST", "/api/upload/signed");
+        run_queue(&manager, &project, Duration::from_secs(2 * 60 * 60)).await;
+        let after_two_hours = mock.count("POST", "/api/upload/signed");
+        eprintln!(
+            "live upload stopped after {live:?} and {live_requests} upload URL requests; \
+             {after_stop} after Stop; {after_two_hours} two hours later\n{}",
+            mock.timeline()
+        );
+
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(state.phase, UploadPhase::Failed, "{state:?}");
+        assert_eq!(state.last_error.as_deref(), Some(GOOGLE_DRIVE_FULL));
+        assert!(state.next_retry_at.is_none());
+        assert!(state.can_retry());
+        assert!(live < Duration::from_secs(1), "{live:?}");
+        assert!(live_requests <= 2, "{}", mock.timeline());
+        assert_eq!(after_two_hours, after_stop, "{}", mock.timeline());
+        assert!(mock.confirmations().is_empty());
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            SAMPLE_MP4
+        );
+
+        mock.clear_faults();
+        mock.new_session();
+        crate::auth::reset_shared_api_client();
+        let mut state = state;
+        state.phase = UploadPhase::Pending;
+        state.attempt_count = 0;
+        state.last_error = None;
+        write_state(&project, &state).unwrap();
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.confirmations().len(), 1);
+        assert_eq!(mock.count("GET", "/api/desktop/video/create"), 0);
+    });
+}
+
 /// What `Manager::run` does for one recording over `window` of virtual time:
 /// a reconcile pass on every wake and at least every `RECONCILE_INTERVAL`,
 /// resuming the recording whenever its saved state is due. The real loop
@@ -583,6 +668,67 @@ fn cap_deleted_on_the_web_after_upload_stops_confirming() {
         run_queue(&manager, &project, window).await;
         assert!(mock.count("POST", "/api/upload/signed") > 0);
         assert_deleted_on_web(&mock, &project, window);
+    });
+}
+
+/// The owner deletes the cap on the web while its upload waits for cloud
+/// verification, and the delete is still in progress: the server answers the
+/// completion call with 409 code "video-deleting". The queue stops there, as
+/// for a finished delete, instead of uploading the recording again.
+#[test]
+fn cap_being_deleted_on_the_web_is_not_uploaded_again() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_deleting_on_web_during_verification");
+    virtual_time(async {
+        let mock = MockCap::start(vec![rule(Route::Api("recording-complete"), Fault::Hang)]).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        upload_then_quit_before_verification(&mock, &project).await;
+        let initiated = mock.count("POST", "multipart/initiate");
+
+        mock.start_deleting_on_web(VIDEO_ID);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        let window = Duration::from_secs(30 * 60);
+        run_queue(&manager, &project, window).await;
+        assert_eq!(mock.count("POST", "multipart/initiate"), initiated);
+        assert_deleted_on_web(&mock, &project, window);
+    });
+}
+
+/// The owner edits the cap on the web while its upload waits for cloud
+/// verification, which replaces its video: the server answers the completion
+/// call with 409 code "output-replaced". The queue stops there instead of
+/// uploading the recording again, and keeps the local recording.
+#[test]
+fn cap_replaced_on_the_web_is_not_uploaded_again() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_replaced_on_web_during_verification");
+    virtual_time(async {
+        let mock = MockCap::start(vec![rule(Route::Api("recording-complete"), Fault::Hang)]).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        upload_then_quit_before_verification(&mock, &project).await;
+        let initiated = mock.count("POST", "multipart/initiate");
+
+        mock.replace_on_web(VIDEO_ID);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        run_queue(&manager, &project, Duration::from_secs(30 * 60)).await;
+        eprintln!("{}", mock.timeline());
+        assert_eq!(mock.count("POST", "multipart/initiate"), initiated);
+        assert_eq!(mock.count("POST", "recording-complete"), 1);
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(state.phase, UploadPhase::Failed, "{state:?}");
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some(RECORDING_REPLACED_ON_WEB),
+            "{state:?}"
+        );
+        assert!(state.next_retry_at.is_none() && !state.is_pending());
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            SAMPLE_MP4
+        );
+        assert_eq!(mock.deletes(), 0);
     });
 }
 
@@ -708,5 +854,161 @@ fn verification_pending_past_the_fast_rechecks_still_verifies() {
         run_queue(&manager, &project, Duration::from_secs(60 * 60)).await;
         assert_verified(&mock, &project, &video, &audio);
         assert_eq!(mock.count("POST", "recording-complete"), 36);
+    });
+}
+
+/// The owner deletes a camera-only Instant cap on the web before its upload
+/// finishes. The queue's next try must not bring the cap back under the same
+/// link: it stops as deleted on the web and keeps the local recording.
+#[test]
+fn camera_only_instant_upload_does_not_recreate_a_cap_deleted_on_the_web() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_camera_only_deleted_on_web");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        let Some(UploadMeta::SegmentUpload {
+            pre_created_video, ..
+        }) = meta.upload.take()
+        else {
+            panic!("fixture is not a saved Instant upload");
+        };
+        meta.upload = Some(UploadMeta::MultipartUpload {
+            video_id: VIDEO_ID.into(),
+            file_path: project.join("content/output.mp4"),
+            pre_created_video,
+            recording_dir: project.clone(),
+        });
+        meta.save_for_project().unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.kind = UploadKind::Mp4;
+        write_state(&project, &state).unwrap();
+        mock.delete_on_web(VIDEO_ID);
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        run_queue(&manager, &project, Duration::from_secs(20 * 60)).await;
+
+        let state = read_state(&project).unwrap().unwrap();
+        assert!(mock.recreated().is_empty(), "{}", mock.timeline());
+        assert_eq!(mock.count("POST", "multipart/initiate"), 0);
+        assert_eq!(mock.count("POST", "recording-complete"), 0);
+        assert_eq!(state.phase, UploadPhase::Failed, "{state:?}");
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some(RECORDING_DELETED_ON_WEB),
+            "{state:?}"
+        );
+        assert!(state.next_retry_at.is_none() && !state.is_pending());
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            SAMPLE_MP4
+        );
+    });
+}
+
+/// A recovered camera-only Instant recording has no saved share link yet,
+/// only the id of the cap created when it started. A delete on the web before
+/// the recovered upload must still not bring the cap back.
+#[test]
+fn recovered_camera_only_upload_does_not_recreate_a_cap_deleted_on_the_web() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_recovered_camera_only_deleted_on_web");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        let Some(UploadMeta::SegmentUpload {
+            pre_created_video, ..
+        }) = meta.upload.take()
+        else {
+            panic!("fixture is not a saved Instant upload");
+        };
+        meta.sharing = None;
+        meta.upload = Some(UploadMeta::MultipartUpload {
+            video_id: VIDEO_ID.into(),
+            file_path: project.join("content/output.mp4"),
+            pre_created_video,
+            recording_dir: project.clone(),
+        });
+        meta.save_for_project().unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.kind = UploadKind::Mp4;
+        write_state(&project, &state).unwrap();
+        mock.delete_on_web(VIDEO_ID);
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        run_queue(&manager, &project, Duration::from_secs(20 * 60)).await;
+
+        let state = read_state(&project).unwrap().unwrap();
+        assert!(mock.recreated().is_empty(), "{}", mock.timeline());
+        assert_eq!(mock.count("POST", "recording-complete"), 0);
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some(RECORDING_DELETED_ON_WEB),
+            "{state:?}"
+        );
+    });
+}
+
+/// A camera-only Instant recording saves its share link when it stops and
+/// uploads one MP4 through the queue. That upload is the recording itself,
+/// not a replacement of a published video, so it verifies once and is never
+/// sent again.
+#[test]
+fn camera_only_instant_upload_verifies_without_replacing_its_own_link() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_camera_only_instant_upload");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        let Some(UploadMeta::SegmentUpload {
+            pre_created_video, ..
+        }) = meta.upload.take()
+        else {
+            panic!("fixture is not a saved Instant upload");
+        };
+        meta.upload = Some(UploadMeta::MultipartUpload {
+            video_id: VIDEO_ID.into(),
+            file_path: project.join("content/output.mp4"),
+            pre_created_video,
+            recording_dir: project.clone(),
+        });
+        meta.save_for_project().unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.kind = UploadKind::Mp4;
+        write_state(&project, &state).unwrap();
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        run_queue(&manager, &project, Duration::from_secs(20 * 60)).await;
+
+        let state = read_state(&project).unwrap().unwrap();
+        assert_eq!(
+            state.phase,
+            UploadPhase::Verified,
+            "{state:?}\n{}",
+            mock.timeline()
+        );
+        assert!(mock.replaced().is_empty(), "{}", mock.timeline());
+        assert_eq!(
+            mock.count("POST", "multipart/initiate"),
+            1,
+            "{}",
+            mock.timeline()
+        );
+        assert_eq!(mock.count("POST", "recording-complete"), 1);
+        assert_eq!(
+            mock.object(&format!("{VIDEO_ID}/result.mp4")).as_deref(),
+            Some(SAMPLE_MP4)
+        );
+        assert!(matches!(
+            RecordingMeta::load_for_project(&project).unwrap().upload,
+            Some(UploadMeta::Complete)
+        ));
+        mock.assert_clean();
     });
 }

@@ -435,6 +435,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (tr::editor::tabs::camera::blur::heavy(), "Heavy Blur"),
         (tr::editor::tabs::camera::blur::light(), "Light Blur"),
         (tr::editor::tabs::camera::blur::off(), "Off"),
+        (tr::editor::tabs::camera::picture::title(), "Picture"),
+        (
+            tr::editor::tabs::camera::picture::empty(),
+            "Add a picture to show where your camera would be.",
+        ),
+        (
+            tr::editor::tabs::camera::picture::shown(),
+            "Shown where your camera would be.",
+        ),
+        (tr::editor::tabs::camera::picture::add(), "Add picture"),
+        (tr::editor::tabs::camera::picture::replace(), "Replace"),
+        (tr::editor::tabs::camera::picture::remove(), "Remove"),
         (
             tr::editor::tabs::camera::blur::remove(),
             "Remove Background",
@@ -632,6 +644,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::tabs::captions::reset_position(),
             "Reset Position",
         ),
+        (tr::editor::tabs::captions::show_existing(), "Show Captions"),
         (
             tr::editor::tabs::captions::show_filler_words(),
             "Show Filler Words",
@@ -1349,6 +1362,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Add zooms automatically",
         ),
         (tr::ui::coming_soon(), "Coming Soon"),
+        (tr::ui::caption::close(), "Close"),
+        (tr::ui::caption::maximize(), "Maximize"),
+        (tr::ui::caption::minimize(), "Minimize"),
+        (tr::ui::caption::restore(), "Restore Down"),
         (tr::ui::selection::delete(), "Delete"),
         (tr::ui::selection::done(), "Done"),
         (tr::editor::export::turbo::title(), "Turbo export"),
@@ -1542,6 +1559,14 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         (
             tr::editor::timeline::picker::shape(),
             "Draw arrows, boxes, circles and highlights over your recording.",
+        ),
+        (
+            tr::editor::export::audio::failed_title(),
+            "Couldn't save the audio",
+        ),
+        (
+            tr::editor::export::audio::failed_message(),
+            "Try again, or save it somewhere else.",
         ),
     ];
     for (translated, literal) in pairs {

@@ -124,6 +124,7 @@ export const users = mysqlTable(
 					pageSize?: number;
 				};
 				passkeyPromptDismissedAt?: string;
+				teamPathDismissedAt?: string;
 			} | null>()
 			.default(null),
 		activeOrganizationId: nanoId(
@@ -147,9 +148,17 @@ export const users = mysqlTable(
 		marketingOrigin: varchar("marketingOrigin", { length: 20 })
 			.notNull()
 			.default("unknown"),
+		emailDomain: varchar("emailDomain", { length: 255 }).generatedAlwaysAs(
+			sql.raw("LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))"),
+			{ mode: "stored" },
+		),
 	},
 	(table) => ({
 		emailIndex: uniqueIndex("email_idx").on(table.email),
+		emailDomainVerifiedIndex: index("email_domain_verified_idx").on(
+			table.emailDomain,
+			table.emailVerified,
+		),
 	}),
 );
 
@@ -167,11 +176,21 @@ export const loopsSyncJobs = mysqlTable(
 		teammateJoinedAt: datetime("teammateJoinedAt", { mode: "date" }),
 		syncedEmail: varchar("syncedEmail", { length: 255 }),
 		lastSyncedAt: datetime("lastSyncedAt", { mode: "date" }),
+		payerSubscriptionId: varchar("payerSubscriptionId", { length: 255 }),
+		payerPaidAt: datetime("payerPaidAt", { mode: "date" }),
+		payerRenewsAt: datetime("payerRenewsAt", { mode: "date" }),
+		payerRevision: int("payerRevision"),
 	},
 	(table) => ({
 		dueIndex: index("loops_sync_due_idx").on(table.nextAttemptAt),
 	}),
 );
+
+export const checkoutRecoveryEmails = mysqlTable("checkout_recovery_emails", {
+	userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+	checkoutSessionId: varchar("checkoutSessionId", { length: 255 }).notNull(),
+	sentAt: datetime("sentAt", { mode: "date" }).notNull(),
+});
 
 export const accounts = mysqlTable(
 	"accounts",
@@ -266,8 +285,19 @@ export const organizations = mysqlTable(
 		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
 		workosOrganizationId: varchar("workosOrganizationId", { length: 255 }),
 		workosConnectionId: varchar("workosConnectionId", { length: 255 }),
+		discoveryDomain: varchar("discoveryDomain", { length: 255 }),
+		discoveryAutoApprove: boolean("discoveryAutoApprove")
+			.notNull()
+			.default(false),
+		discoveryEnabledByUserId: nanoIdNullable(
+			"discoveryEnabledByUserId",
+		).$type<User.UserId>(),
+		discoveryEnabledAt: timestamp("discoveryEnabledAt"),
 	},
 	(table) => ({
+		discoveryDomainIndex: index("discovery_domain_idx").on(
+			table.discoveryDomain,
+		),
 		ownerIdTombstoneIndex: index("owner_id_tombstone_idx").on(
 			table.ownerId,
 			table.tombstoneAt,
@@ -405,6 +435,80 @@ export const integrationInstallations = mysqlTable(
 		organizationProviderDisplayNameIndex: index(
 			"organization_provider_display_name_idx",
 		).on(table.organizationId, table.provider, table.displayName),
+	}),
+);
+
+export type OrganizationJoinRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "revoked";
+
+export const organizationJoinRequests = mysqlTable(
+	"organization_join_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationJoinRequestStatus>(),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("join_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("join_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+		),
+	}),
+);
+
+export type OrganizationSeatRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "cancelled";
+
+export const organizationSeatRequests = mysqlTable(
+	"organization_seat_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationSeatRequestStatus>(),
+		requestedAt: timestamp("requestedAt").notNull().defaultNow(),
+		notifiedAt: timestamp("notifiedAt"),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		seatAdded: boolean("seatAdded").notNull().default(false),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("seat_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("seat_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+			table.requestedAt,
+		),
 	}),
 );
 
@@ -2495,4 +2599,36 @@ export const developerWebhookEndpointsRelations = relations(
 			references: [developerApps.id],
 		}),
 	}),
+);
+
+export const meetingNotesTrialUses = mysqlTable(
+	"meeting_notes_trial_uses",
+	{
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		meetingId: varchar("meetingId", { length: 64 }).notNull(),
+		slot: int("slot").notNull(),
+		notesRuns: int("notesRuns").notNull().default(1),
+		askRuns: int("askRuns").notNull().default(0),
+		startedAt: datetime("startedAt", { mode: "date" }).notNull(),
+		completedAt: datetime("completedAt", { mode: "date" }),
+		createdAt: datetime("createdAt", { mode: "date" })
+			.notNull()
+			.$defaultFn(() => new Date()),
+	},
+	(table) => [
+		primaryKey({ columns: [table.userId, table.meetingId] }),
+		uniqueIndex("user_slot_idx").on(table.userId, table.slot),
+	],
+);
+
+// Seconds of meeting audio transcribed per user and UTC day, in units of 10 s,
+// so the daily cap holds across every server instance.
+export const meetingAudioUsage = mysqlTable(
+	"meeting_audio_usage",
+	{
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		day: date("day", { mode: "string" }).notNull(),
+		units: int("units").notNull().default(0),
+	},
+	(table) => [primaryKey({ columns: [table.userId, table.day] })],
 );
