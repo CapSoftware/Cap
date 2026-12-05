@@ -1,4 +1,5 @@
 # Interleave row probe (scratch, never merged). Runs only on pushes to its own branch.
+# Run 2: I1 and I2 only (run 1 harness defects: I1 rect missed the controls bar, I2 mock bind stalled).
 name: Interleave row probe
 
 on:
@@ -141,7 +142,7 @@ jobs:
           nohup "$TOOLS/anim" > "$RUNNER_TEMP/out/anim.log" 2>&1 &
           sleep 2
           screencapture -x "$RUNNER_TEMP/out/desktop-before.png" || echo "screencapture failed"
-          bash interleave-probe/run.sh "$RUNNER_TEMP/out" "$HEAD_APP" "$BASE_APP" "$TOOLS" ${PROBE_SCENARIOS:-I1 I2 I3 I4 I5base I5head}
+          bash interleave-probe/run.sh "$RUNNER_TEMP/out" "$HEAD_APP" "$BASE_APP" "$TOOLS" I1 I2
           screencapture -x "$RUNNER_TEMP/out/desktop-after.png" || true
 
       - uses: actions/upload-artifact@v4

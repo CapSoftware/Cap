@@ -20,6 +20,11 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def parse_request(self):
+        ok = super().parse_request()
+        LOG.write(f"{time.time():.3f} recv {self.command} {self.path}\n")
+        return ok
+
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
@@ -85,4 +90,14 @@ class H(BaseHTTPRequestHandler):
         self._log(b, r[0]); self._send(*r)
 
 
-ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+class S(ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn, a name lookup that raised macOS's local network
+    # prompt and stalled the bind on the runner. Bind the loopback socket directly instead.
+    def server_bind(self):
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", PORT
+
+
+LOG.write(f"{time.time():.3f} listening on {BASE}\n")
+S(("127.0.0.1", PORT), H).serve_forever()

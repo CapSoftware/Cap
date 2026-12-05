@@ -117,8 +117,23 @@ gaps() { # gaps <seconds from start to screenshot or -1>
 area_shot() {
   wins_note before_shot
   local ctl cx cy
-  ctl=$(cur_wins | awk -v W="$PTS_W" -v H="$PTS_H" '{for(i=1;i<=NF;i++){if($i~/^w=/)w=substr($i,3); if($i~/^h=/)h=substr($i,3); if($i~/^x=/)x=substr($i,3); if($i~/^y=/)y=substr($i,3)}; if (!(w==W && h==H) && w>=60 && h>=20) print w*h, x, y, w, h}' | sort -n | head -1)
-  if [ -n "$ctl" ]; then set -- $ctl; cx=$(( $2 + $4 / 2 )); cy=$(( $3 + $5 / 2 )); note "aiming at Cap window x=$2 y=$3 w=$4 h=$5 (smallest on screen; expected the recording controls)"
+  # The controls bar is kept out of CGWindowList ("excluded Cap window"), so find it on screen: the
+  # white pill in the lower half of a still (the fixture has no pure white there).
+  still controls_probe
+  ctl=$(python3 - "$S/stills/controls_probe.png" "$SCALE" <<'PY2'
+import sys
+import numpy as np
+from PIL import Image
+a = np.asarray(Image.open(sys.argv[1]).convert("RGB")).astype(int); sc = float(sys.argv[2])
+h = a.shape[0]; low = a[h // 2:]
+m = (low.min(axis=2) >= 248)
+ys, xs = np.nonzero(m)
+if len(xs) > 200:
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min() + h // 2, ys.max() + h // 2
+    print(int(((x1 - x0) * (y1 - y0)) / sc / sc), int(x0 / sc), int(y0 / sc), int((x1 - x0) / sc), int((y1 - y0) / sc))
+PY2
+)
+  if [ -n "$ctl" ]; then set -- $ctl; cx=$(( $2 + $4 / 2 )); cy=$(( $3 + $5 / 2 )); note "aiming at the recording controls bar found on screen at x=$2 y=$3 w=$4 h=$5 pt"
   else cx=$(( PTS_W / 2 )); cy=$(( PTS_H / 2 )); note "no Cap window on screen during the recording; aiming at the display centre"; fi
   X0=$(( cx - 200 )); Y0=$(( cy - 150 ))
   [ $X0 -lt 40 ] && X0=40; [ $X0 -gt $(( PTS_W - 440 )) ] && X0=$(( PTS_W - 440 ))
@@ -218,7 +233,8 @@ run_I5() { # start, 10 s, stop by hotkey
 for sc in "$@"; do
   case $sc in
     I1) scenario I1; run_I1 studio $K_STUDIO 2 ;;
-    I2) scenario I2; python3 "$P/mock.py" 3399 "$OUT/I2/mock.log" & MOCK=$!; sleep 1
+    I2) scenario I2; python3 "$P/mock.py" 3399 "$OUT/I2/mock.log" & MOCK=$!; sleep 2
+        note "mock health: $(curl -s -m 5 -o /dev/null -w '%{http_code} in %{time_total}s' 'http://127.0.0.1:3399/api/desktop/video/new-id')"
         run_I1 instant $K_INSTANT 3 http://127.0.0.1:3399; kill $MOCK 2>/dev/null
         note "mock requests: $(wc -l < "$S/mock.log" | tr -d ' '), bytes accepted: $(awk '{s+=$4} END {print s+0}' "$S/mock.log")" ;;
     I3) scenario I3; run_I3 ;;
