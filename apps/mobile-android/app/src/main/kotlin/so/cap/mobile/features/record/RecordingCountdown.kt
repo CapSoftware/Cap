@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,7 +24,9 @@ class RecordingCountdown(
         if (remaining != null || job?.isActive == true) return false
         val version = ++generation
         job =
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Playback and camera frames can monopolise the main looper for longer than the
+            // countdown, so its clock must not depend on that looper.
+            scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 if (seconds > 0) {
                     var current = seconds
                     remaining = current

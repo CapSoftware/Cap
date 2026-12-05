@@ -10,12 +10,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -56,11 +55,11 @@ class RecordingUploads(
     private val dirty = mutableSetOf<String>()
     private var persistScheduled = false
     private val uploadedFiles = mutableMapOf<String, MutableList<String>>()
-    private val channel = Channel<RecordingUploadEvent>(Channel.UNLIMITED)
+    private val shared = MutableSharedFlow<RecordingUploadEvent>(extraBufferCapacity = Int.MAX_VALUE)
 
     private val revision = MutableStateFlow(0L)
 
-    val events: Flow<RecordingUploadEvent> = channel.receiveAsFlow()
+    val events: Flow<RecordingUploadEvent> = shared
 
     init {
         root.mkdirs()
@@ -160,7 +159,7 @@ class RecordingUploads(
     }
 
     private fun send(event: RecordingUploadEvent) {
-        channel.trySend(event)
+        shared.tryEmit(event)
         revision.update { it + 1 }
     }
 
