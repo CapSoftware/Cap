@@ -56,6 +56,8 @@ class AppModel(
 
     var pendingShareLink: ShareTarget? by mutableStateOf(null)
 
+    var pendingRecorderLaunch: DeepLink.OpenRecorder? by mutableStateOf(null)
+
     private var removingLocalData: Job? = null
 
     init {
@@ -139,6 +141,7 @@ class AppModel(
         when (val link = DeepLink.parse(url)) {
             is DeepLink.Share -> pendingShareLink = link.target
             is DeepLink.AuthCallback -> return finishProvider(url, fromAuthTab = false)
+            is DeepLink.OpenRecorder -> pendingRecorderLaunch = link
             DeepLink.StopScreenRecording,
             null -> {}
         }
