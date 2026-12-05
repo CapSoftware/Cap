@@ -94,6 +94,7 @@ export const Caps = ({
 	archivedCount = 0,
 	view = "library",
 	teamPath,
+	inbox,
 }: {
 	data: VideoData;
 	count: number;
@@ -104,6 +105,8 @@ export const Caps = ({
 	archivedCount?: number;
 	view?: "library" | "archived";
 	teamPath?: ReactNode;
+	/** Comments waiting on a reply, streamed in above the folders. */
+	inbox?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -293,9 +296,10 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return teamPath ? (
+		return teamPath || inbox ? (
 			<div className="flex flex-col w-full h-full">
 				{teamPath}
+				{inbox}
 				<EmptyCapState />
 			</div>
 		) : (
@@ -332,6 +336,7 @@ export const Caps = ({
 						onOpenChange={setOpenNewFolderDialog}
 					/>
 					{teamPath}
+					{inbox}
 					<FoldersSection
 						title="Folders"
 						scope="personal"
