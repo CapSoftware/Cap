@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -45,6 +46,8 @@ import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.InkButton
+
+private const val POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
 
 enum class RuntimeAppPermission(
     val manifestPermission: String,
@@ -68,7 +71,7 @@ enum class RuntimeAppPermission(
         R.string.permission_microphone_settings_title,
     ),
     Notifications(
-        Manifest.permission.POST_NOTIFICATIONS,
+        POST_NOTIFICATIONS_PERMISSION,
         R.string.permission_notifications_title,
         R.string.permission_notifications_message,
         R.string.permission_notifications_allow,
@@ -80,13 +83,29 @@ fun RuntimeAppPermission.required(): Boolean =
     this != RuntimeAppPermission.Notifications ||
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+interface RuntimePermissionControl {
+    fun permissionDenied(permission: RuntimeAppPermission): Boolean
+}
+
 fun RuntimeAppPermission.granted(context: Context): Boolean =
-    !required() ||
+    if ((context.applicationContext as? RuntimePermissionControl)?.permissionDenied(this) == true) {
+        false
+    } else if (this == RuntimeAppPermission.Notifications) {
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+    } else {
         ContextCompat.checkSelfPermission(context, manifestPermission) ==
             PackageManager.PERMISSION_GRANTED
+    }
 
 fun RuntimeAppPermission.shouldShowRationale(activity: Activity?): Boolean =
     required() && activity?.shouldShowRequestPermissionRationale(manifestPermission) == true
+
+fun openNotificationSettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    )
+}
 
 fun openAppSettings(context: Context) {
     context.startActivity(
@@ -123,7 +142,7 @@ class RuntimePermissionRequester(
     private val isGranted: (RuntimeAppPermission) -> Boolean,
     private val shouldShowRationale: (RuntimeAppPermission) -> Boolean,
     private val launch: (RuntimeAppPermission) -> Unit,
-    private val openSettings: () -> Unit,
+    private val openSettings: (RuntimeAppPermission) -> Unit,
 ) {
     var prime by mutableStateOf<PermissionPrime?>(null)
         private set
@@ -143,7 +162,7 @@ class RuntimePermissionRequester(
         val current = prime ?: return
         if (current.permanentlyDenied) {
             prime = current.copy(waitingForSettings = true)
-            openSettings()
+            openSettings(current.permission)
         } else {
             launch(current.permission)
         }
@@ -182,9 +201,10 @@ class RuntimePermissionRequester(
     }
 
     private fun permanentlyDenied(permission: RuntimeAppPermission): Boolean =
-        preferences.permissionAsked(permission.manifestPermission) &&
-            !isGranted(permission) &&
-            !shouldShowRationale(permission)
+        (!permission.required() && !isGranted(permission)) ||
+            (preferences.permissionAsked(permission.manifestPermission) &&
+                !isGranted(permission) &&
+                !shouldShowRationale(permission))
 
     private fun finish(result: PermissionOutcome) {
         val callback = continuation
@@ -216,7 +236,13 @@ fun rememberRuntimePermissionRequester(
                     isGranted = { it.granted(context) },
                     shouldShowRationale = { it.shouldShowRationale(activity) },
                     launch = { launcher.launch(arrayOf(it.manifestPermission)) },
-                    openSettings = { openAppSettings(context) },
+                    openSettings = {
+                        if (it == RuntimeAppPermission.Notifications) {
+                            openNotificationSettings(context)
+                        } else {
+                            openAppSettings(context)
+                        }
+                    },
                 )
                 .also { reference.requester = it }
         }
