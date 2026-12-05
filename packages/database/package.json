@@ -61,6 +61,7 @@
 	"exports": {
 		".": "./index.ts",
 		"./auth/auth-options": "./auth/auth-options.ts",
+		"./auth/api-keys": "./auth/api-keys.ts",
 		"./auth/disposable-email": "./auth/disposable-email.ts",
 		"./auth/disposable-signup": "./auth/disposable-signup.ts",
 		"./auth/proven-email": "./auth/proven-email.ts",
