@@ -479,7 +479,7 @@ impl Pane {
             cx.subscribe_in(&title, window, Self::on_title_event),
             // The summary shows everyone the transcript names as pills.
             cx.observe(&transcript, |this, transcript, cx| {
-                let people = transcript.read(cx).people();
+                let people = transcript.read(cx).summary_people();
                 this.enhanced.update(cx, |e, cx| e.set_people(people, cx));
                 if this.page_mode {
                     this.sync_links(cx);

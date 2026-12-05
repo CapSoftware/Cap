@@ -42,7 +42,7 @@ pub struct TurnRow {
     pub speaker: Option<String>,
     pub speaker_id: Option<u32>,
     pub label: String,
-    /// The label is a stand-in ("Person 2", "You"), not someone's name, so
+    /// The label is a stand-in ("Person 2", "Me"), not someone's name, so
     /// renaming starts with it selected and typing replaces it.
     pub placeholder: bool,
     pub color: Option<usize>,
@@ -69,6 +69,14 @@ pub fn minute_label(started_at: Option<DateTime<Utc>>, minute: u64) -> String {
         Some(at) => format::clock(format::local(at + chrono::Duration::minutes(minute as i64))),
         None => format_timestamp(minute * 60_000),
     }
+}
+
+pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
+    let label = tr::documents::transcript::you();
+    rows.iter().find_map(|row| match row {
+        TRow::Turn(turn) if turn.placeholder && turn.label == label => Some(turn),
+        _ => None,
+    })
 }
 
 pub fn build_rows(
@@ -1982,6 +1990,24 @@ impl TranscriptView {
         out
     }
 
+    /// The names the summary may use for these people. AI notes call an
+    /// unnamed user by the prompt's English label, not the one shown here,
+    /// so that label is added for the same person.
+    pub fn summary_people(&self) -> Vec<(String, gpui::Hsla)> {
+        let mut out = self.people();
+        let prompt = SpeakerLabel::User.english(None);
+        if !out.iter().any(|(name, _)| *name == prompt)
+            && let Some(turn) = unnamed_user(&self.rows)
+        {
+            let color = match turn.color {
+                None => self.palette.accent,
+                Some(i) => self.palette.speaker(i),
+            };
+            out.push((prompt, color));
+        }
+        out
+    }
+
     /// Opens the rename popover for whoever the transcript labels `label`
     /// (a name clicked in the summary).
     pub fn rename_label(
@@ -1991,10 +2017,18 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let turn = self.rows.iter().find_map(|row| match row {
-            TRow::Turn(turn) if turn.label == label => Some(turn.clone()),
-            _ => None,
-        });
+        let turn = self
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                TRow::Turn(turn) if turn.label == label => Some(turn.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                (label == SpeakerLabel::User.english(None))
+                    .then(|| unnamed_user(&self.rows).cloned())
+                    .flatten()
+            });
         if let Some(turn) = turn {
             self.start_rename(turn, at, window, cx);
         }
