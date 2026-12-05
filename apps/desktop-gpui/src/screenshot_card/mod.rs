@@ -4066,6 +4066,62 @@ mod share_turn_tests {
         assert_eq!(record.content_hash, edit_fingerprint(&edited));
     }
 
+    /// A capture with a saved link: the card's upload of edit B into that
+    /// record starts, the capture is redacted again (C) and Done, and a pin's
+    /// Get link comes while B's upload is still running. The two never upload
+    /// at once, the older one steps aside, and the last upload into the
+    /// saved record, its fingerprint and the link handed out are all C.
+    #[tokio::test]
+    async fn an_older_upload_into_a_saved_record_never_lands_after_the_redaction() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 120);
+        let b_bytes = std::fs::read(&b).unwrap();
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let card = share_turn(&slot, bundle, &b, &ops);
+        let pin = async {
+            ops.started.notified().await;
+            let c = edit(bundle, 240);
+            share_turn(&slot, bundle, &c, &ops).await
+        };
+        let release = async {
+            while slot.latest.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+            ops.release.notify_one();
+        };
+        let (card, pin, ()) = tokio::join!(card, pin, release);
+
+        let c_bytes = std::fs::read(crate::screenshot_canvas::output::edited_path(bundle)).unwrap();
+        assert_eq!(card, Ok(Shared::Superseded));
+        assert_eq!(pin, Ok(Shared::Link("https://cap.link/saved".into())));
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![
+                (sha(&b_bytes), Some("saved".into())),
+                (sha(&c_bytes), Some("saved".into())),
+            ],
+            "one record, the redaction last"
+        );
+        let record = saved(bundle);
+        assert_eq!(record.id, "saved");
+        assert_eq!(
+            record.content_hash,
+            edit_fingerprint(&crate::screenshot_canvas::output::edited_path(bundle))
+        );
+        assert_eq!(*slot.pending(), None);
+    }
+
     /// The capture is edited again while its upload runs: nothing is saved
     /// or handed out until the new edit is uploaded into the same record.
     #[tokio::test]
