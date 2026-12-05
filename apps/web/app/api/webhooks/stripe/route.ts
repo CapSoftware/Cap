@@ -412,6 +412,23 @@ async function createGuestUser(
 	return newUser;
 }
 
+async function findInvoiceUser(customerId: string) {
+	const customer = await stripe().customers.retrieve(customerId);
+
+	let foundUserId: User.UserId | undefined;
+	let customerEmail: string | null | undefined;
+	if ("metadata" in customer) {
+		foundUserId = customer.metadata.userId
+			? User.UserId.make(customer.metadata.userId)
+			: undefined;
+	}
+	if ("email" in customer) {
+		customerEmail = customer.email;
+	}
+
+	return findUserWithRetry(customerEmail as string, foundUserId);
+}
+
 async function findUserWithRetry(
 	email: string,
 	userId?: User.UserId,
@@ -619,6 +636,12 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 				if (event.type === "invoice.paid") {
+					if (serverEnv().CAP_PAYMENT_RECOVERY) {
+						const { markInvoiceRecovered } = await import(
+							"@/lib/billing/payment-recovery"
+						);
+						await markInvoiceRecovered(invoice.id, new Date());
+					}
 					if (subscriptionId) await syncSsoSubscription(subscriptionId);
 					return NextResponse.json({ received: true });
 				}
@@ -1037,6 +1060,32 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 
+				if (serverEnv().CAP_PAYMENT_RECOVERY) {
+					const recoveryUser = await findInvoiceUser(
+						invoice.customer as string,
+					);
+					if (!recoveryUser) {
+						console.log(
+							"No user found for failed invoice; skipping payment recovery",
+						);
+						return NextResponse.json({ received: true });
+					}
+					const { recordFailedPayment } = await import(
+						"@/lib/billing/payment-recovery"
+					);
+					const outcome = await recordFailedPayment(
+						invoice,
+						recoveryUser.id,
+						new Date(),
+					);
+					console.log("Payment recovery", {
+						invoiceId: invoice.id,
+						attemptCount: invoice.attempt_count,
+						...outcome,
+					});
+					return NextResponse.json({ received: true });
+				}
+
 				const finalAttempt = invoice.next_payment_attempt === null;
 				// Email on the first failure and the final attempt only; the
 				// retries in between would just be noise.
@@ -1044,25 +1093,7 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 
-				const customer = await stripe().customers.retrieve(
-					invoice.customer as string,
-				);
-
-				let foundUserId: User.UserId | undefined;
-				let customerEmail: string | null | undefined;
-				if ("metadata" in customer) {
-					foundUserId = customer.metadata.userId
-						? User.UserId.make(customer.metadata.userId)
-						: undefined;
-				}
-				if ("email" in customer) {
-					customerEmail = customer.email;
-				}
-
-				const dbUser = await findUserWithRetry(
-					customerEmail as string,
-					foundUserId,
-				);
+				const dbUser = await findInvoiceUser(invoice.customer as string);
 
 				if (!dbUser?.email) {
 					console.log(
