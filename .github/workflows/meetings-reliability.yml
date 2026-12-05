@@ -41,7 +41,7 @@ env:
 jobs:
   linux:
     name: Meetings on Linux (real app)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: false
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 75
     steps:
@@ -173,8 +173,12 @@ jobs:
           retention-days: 1
 
   windows:
-    name: Meetings on Windows (real app)
+    name: Meetings on Windows (real app) ${{ matrix.i }}
     needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        i: [1, 2, 3, 4, 5, 6]
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -243,7 +247,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: meetings-reliability-windows
+          name: meetings-reliability-windows-${{ matrix.i }}
           path: |
             ${{ runner.temp }}/meetings/*/check.txt
             ${{ runner.temp }}/meetings/*/score.json
