@@ -2507,7 +2507,7 @@ impl Render for OverlayWindow {
             .text_color(gpui::white())
             .children(
                 self.frozen_frame(cx)
-                    .or_else(|| self.still_away_from_pointer(window, cx))
+                    .or_else(|| self.still_under_gnome_picker(cx))
                     .map(crate::capture_overlay::frozen_layer),
             )
             .child(self.backdrop.layer());
@@ -6498,11 +6498,11 @@ impl OverlayWindow {
             .flatten()
     }
 
-    /// See `capture_overlay::stills_away_from_pointer`.
-    fn still_away_from_pointer(&self, window: &Window, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+    /// See `capture_overlay::stills_under_gnome_picker`.
+    fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         if self.select.read(cx).recording_mode != Mode::Screenshot
-            || self.is_active_display(window, cx)
-            || !crate::capture_overlay::stills_away_from_pointer()
+            || cx.global::<app_windows::AppWindows>().overlays.len() < 2
+            || !crate::capture_overlay::stills_under_gnome_picker()
         {
             return None;
         }
