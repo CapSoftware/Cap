@@ -351,7 +351,7 @@ async fn upload_agent_target(
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        Ok(request)
+        Ok::<_, String>(request)
     })
     .await?
     .map_err(|error| format!("Upload failed: {error}"))?;
@@ -535,10 +535,11 @@ async fn upload_file(http: &Client, put_url: &str, path: &Path) -> Result<(), St
             .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
             .len();
         let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
-        Ok(http
-            .put(put_url)
-            .header(reqwest::header::CONTENT_LENGTH, total_size)
-            .body(body))
+        Ok::<_, String>(
+            http.put(put_url)
+                .header(reqwest::header::CONTENT_LENGTH, total_size)
+                .body(body),
+        )
     })
     .await?
     .map_err(|e| format!("Upload failed: {e}"))?;
