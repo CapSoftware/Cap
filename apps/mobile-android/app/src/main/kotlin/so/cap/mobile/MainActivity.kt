@@ -49,11 +49,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.AuthCallback
+import so.cap.kit.DeepLink
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.SessionModel
@@ -182,10 +184,11 @@ class MainActivity : ComponentActivity() {
                             capModels,
                             services.uploadCenter,
                             services.recordingCoordinator,
+                            services.capture,
+                            services.recorderSurfaces,
                             services.version,
                             services.studioProjects,
                             services.media,
-                            services.capture,
                             services.settings,
                             services.firstRun,
                             ::signInWith,
@@ -212,7 +215,12 @@ class MainActivity : ComponentActivity() {
             ScreenRecordingService.stop(this)
             StudioRecordingService.stop(this)
         }
-        intent.dataString?.let(model::open)
+        intent.dataString?.let { url ->
+            if (DeepLink.parse(url) == DeepLink.StopScreenRecording) {
+                ScreenRecordingService.stop(this)
+            }
+            model.open(url)
+        }
     }
 
     // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
@@ -288,10 +296,11 @@ private fun Root(
     capModels: CapDetailModels,
     uploads: UploadCenter,
     recordings: RecordingCoordinator,
+    capture: CapturePreferences,
+    surfaces: RecorderSurfaceCenter,
     version: AppVersion,
     studioProjects: StudioProjects,
     mediaClient: OkHttpClient,
-    capture: CapturePreferences,
     settings: so.cap.mobile.app.SettingsPreferences,
     firstRun: so.cap.mobile.app.FirstRunPreferences,
     onProvider: (String) -> Unit,
@@ -323,6 +332,10 @@ private fun Root(
                                 recordings = recordings,
                                 shareLink = model.pendingShareLink,
                                 onShareLinkOpened = { model.pendingShareLink = null },
+                                recorderLaunch = model.pendingRecorderLaunch,
+                                onRecorderLaunchOpened = { model.pendingRecorderLaunch = null },
+                                capture = capture,
+                                surfaces = surfaces,
                                 version = version,
                                 settings = settings,
                                 firstRun = firstRun,
@@ -330,7 +343,6 @@ private fun Root(
                                 onSignOut = { model.signOut() },
                                 studioProjects = studioProjects,
                                 mediaClient = mediaClient,
-                                capture = capture,
                             )
                         }
                 } else {

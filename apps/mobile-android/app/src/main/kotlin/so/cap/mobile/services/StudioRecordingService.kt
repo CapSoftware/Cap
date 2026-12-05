@@ -62,11 +62,12 @@ sealed interface StudioRecordingState {
 
     data class Counting(val recordingAt: Long) : StudioRecordingState
 
-    data class Recording(val startedAt: Long, val pausedAt: Long? = null) : StudioRecordingState {
-        val paused: Boolean
+    data class Recording(override val startedAt: Long, override val pausedAt: Long? = null) :
+        StudioRecordingState, TimedRecordingState {
+        override val paused: Boolean
             get() = pausedAt != null
 
-        fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
+        override fun elapsed(nowMillis: Long): Long = (pausedAt ?: nowMillis) - startedAt
     }
 
     data object Saving : StudioRecordingState

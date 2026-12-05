@@ -54,4 +54,18 @@
     <string name="studio_panel_message">Records your screen, camera and voice as separate tracks on this phone. Style and trim it before anything uploads.</string>
     <string name="studio_panel_camera_on">Camera on</string>
     <string name="studio_panel_camera_off">Camera off</string>
+    <string name="tile_cap">Cap</string>
+    <string name="tile_subtitle_choose_mode">Hold to pick a mode</string>
+    <string name="tile_paused">Paused</string>
+    <string name="widget_choose_mode">Choose a mode</string>
+    <string name="widget_instant">Instant</string>
+    <string name="widget_screenshot">Screenshot</string>
+    <string name="widget_ready">Ready</string>
+    <string name="widget_start_recording">Start recording</string>
+    <string name="widget_zero" translatable="false">0:00</string>
+    <string name="widget_recording">Recording</string>
+    <string name="widget_paused">Paused</string>
+    <string name="surface_mode_instant">Instant</string>
+    <string name="surface_mode_studio">Studio</string>
+    <string name="surface_mode_screenshot">Screenshot</string>
 </resources>

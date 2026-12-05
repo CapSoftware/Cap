@@ -30,6 +30,7 @@ import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
+import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
@@ -98,6 +99,16 @@ class AppServices(
             currentUserId = { vault.credentials?.userId },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
+    }
+
+    val recorderSurfaces: RecorderSurfaceCenter by lazy {
+        RecorderSurfaceCenter(
+                capture = capture,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                studio = StudioRecordingService.current,
+                changed = { RecorderWidgetProvider.updateAll(context, it) },
+            )
+            .also(RecorderSurfaceCenter::start)
     }
 
     val recordingCoordinator: RecordingCoordinator by lazy {
