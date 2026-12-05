@@ -505,6 +505,13 @@
 			"when": 1796431216223,
 			"tag": "0071_organization_seat_requests",
 			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "5",
+			"when": 1796472158644,
+			"tag": "0072_subscription_retention",
+			"breakpoints": true
 		}
 	]
 }

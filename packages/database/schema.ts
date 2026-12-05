@@ -475,6 +475,29 @@ export type OrganizationSeatRequestStatus =
 	| "declined"
 	| "cancelled";
 
+export const subscriptionRetention = mysqlTable(
+	"subscription_retention",
+	{
+		userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+		discountOfferedAt: timestamp("discountOfferedAt"),
+		discountClaimedAt: timestamp("discountClaimedAt"),
+		discountRedeemedAt: timestamp("discountRedeemedAt"),
+		discountCouponId: varchar("discountCouponId", { length: 64 }),
+		pauseSubscriptionId: varchar("pauseSubscriptionId", { length: 255 }),
+		pauseStartsAt: timestamp("pauseStartsAt"),
+		pauseResumesAt: timestamp("pauseResumesAt"),
+		pauseReminderSentAt: timestamp("pauseReminderSentAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		pauseReminderIndex: index("subscription_retention_pause_reminder_idx").on(
+			table.pauseReminderSentAt,
+			table.pauseResumesAt,
+		),
+	}),
+);
+
 export const organizationSeatRequests = mysqlTable(
 	"organization_seat_requests",
 	{
