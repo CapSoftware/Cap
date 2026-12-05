@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -77,7 +78,6 @@ private val DialBottomSpace = 143.dp
 private val DialFaceRadius = 252.dp
 private val DialLabelRadius = 214.dp
 private val CrownRadius = 288.dp
-private val LabelWidth = 116.dp
 private val LabelHeight = 46.dp
 
 enum class RecorderVisualPhase {
@@ -138,10 +138,13 @@ fun RecorderHome(
 ) {
     val open = phase == RecorderVisualPhase.Idle || phase == RecorderVisualPhase.Saved
     val colors = CapTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val dialLabels = recorderDialLabelLayout(modes, fontScale)
+    val dialLabelStep = dialLabels.angleStep
     val selected = modes.indexOfFirst { it.id == mode }.coerceAtLeast(0)
     val dialRotation by
         animateFloatAsState(
-            targetValue = (1 - selected) * 26f,
+            targetValue = (1 - selected) * dialLabelStep,
             animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
             label = "recorder-dial-rotation",
         )
@@ -157,7 +160,6 @@ fun RecorderHome(
             animationSpec = tween(if (open) 200 else 150, easing = CapEasing.linear),
             label = "recorder-dial-alpha",
         )
-    val fontScale = LocalDensity.current.fontScale
     val dialAccessibilityScale = recorderDialAccessibilityScale(fontScale)
     BoxWithConstraints(
         modifier.fillMaxSize().background(colors.background).pointerInput(modes, selected, open) {
@@ -190,13 +192,21 @@ fun RecorderHome(
             Modifier.fillMaxSize().graphicsLayer {
                 scaleX = visualDialScale
                 scaleY = visualDialScale
-                translationX = (1f - visualDialScale) * (size.width / 2f - centerX.toPx())
-                translationY = (1f - visualDialScale) * (size.height / 2f - centerY.toPx())
+                translationX = (1f - visualDialScale) * (centerX.toPx() - size.width / 2f)
+                translationY = (1f - visualDialScale) * (centerY.toPx() - size.height / 2f)
                 alpha = dialAlpha
             }
         ) {
-            DialRings(dialRotation, centerX, centerY)
+            DialRings(dialRotation, dialLabelStep, centerX, centerY)
             Crown(microphoneOn, centerX, centerY)
+            Box(
+                Modifier.offset(
+                        x = centerX,
+                        y = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale,
+                    )
+                    .size(1.dp)
+                    .testTag("recorder-dial-clearance")
+            )
         }
         Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
             DialLabels(
@@ -206,6 +216,8 @@ fun RecorderHome(
                 centerX,
                 centerY,
                 visualDialScale,
+                dialLabelStep,
+                dialLabels,
                 open,
                 onMode,
             )
@@ -354,6 +366,36 @@ fun RecorderHome(
     }
 }
 
+private data class RecorderDialLabelLayout(
+    val angleStep: Float,
+    val widths: List<Dp>,
+    val style: TextStyle,
+    val horizontalPadding: Dp,
+)
+
+@Composable
+private fun recorderDialLabelLayout(
+    modes: List<RecorderDialMode>,
+    fontScale: Float,
+): RecorderDialLabelLayout {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val style = CapType.bodyStrong.capFontScale(fontScale, 1.15f)
+    val horizontalPadding = if (fontScale > 1.15f) 6.dp else 10.dp
+    val widths = modes.map { item ->
+        val textWidth = with(density) { measurer.measure(item.label, style).size.width.toDp() }
+        (textWidth + horizontalPadding * 2).coerceAtLeast(44.dp)
+    }
+    val radius = DialLabelRadius * recorderDialAccessibilityScale(fontScale)
+    val largestHalfPair =
+        widths.zipWithNext().maxOfOrNull { (left, right) ->
+            (left.value + right.value) / 2f + 12f
+        } ?: 0f
+    val angleStep =
+        maxOf(26f, Math.toDegrees((largestHalfPair / radius.value).toDouble()).toFloat())
+    return RecorderDialLabelLayout(angleStep, widths, style, horizontalPadding)
+}
+
 private fun recorderDialAccessibilityScale(fontScale: Float) =
     if (fontScale <= 1.15f) {
         1f
@@ -489,7 +531,7 @@ private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
 private fun recorderNumericSize(size: Int) = with(LocalDensity.current) { size.dp.toSp() }
 
 @Composable
-private fun DialRings(rotation: Float, centerX: Dp, centerY: Dp) {
+private fun DialRings(rotation: Float, markStep: Float, centerX: Dp, centerY: Dp) {
     val colors = CapTheme.colors
     Canvas(Modifier.fillMaxSize()) {
         val center = Offset(centerX.toPx(), centerY.toPx())
@@ -532,7 +574,7 @@ private fun DialRings(rotation: Float, centerX: Dp, centerY: Dp) {
             )
             degrees += 2f
         }
-        for (mark in listOf(-26f, 0f, 26f)) {
+        for (mark in listOf(-markStep, 0f, markStep)) {
             val angle = Math.toRadians((mark + rotation - 90f).toDouble())
             val direction = Offset(cos(angle).toFloat(), sin(angle).toFloat())
             drawLine(
@@ -593,6 +635,8 @@ private fun DialLabels(
     centerX: Dp,
     centerY: Dp,
     radiusScale: Float,
+    angleStep: Float,
+    labels: RecorderDialLabelLayout,
     open: Boolean,
     onMode: (String) -> Unit,
 ) {
@@ -600,16 +644,17 @@ private fun DialLabels(
     val fontScale = LocalDensity.current.fontScale
     val labelRadius = DialLabelRadius * radiusScale
     modes.forEachIndexed { index, item ->
-        val angle = (index - 1) * 26f + rotation
+        val angle = (index - 1) * angleStep + rotation
         val radians = Math.toRadians(angle.toDouble())
-        val x = centerX + (sin(radians) * labelRadius.value).dp - LabelWidth / 2
+        val labelWidth = labels.widths[index]
+        val x = centerX + (sin(radians) * labelRadius.value).dp - labelWidth / 2
         val y = centerY - (cos(radians) * labelRadius.value).dp - LabelHeight / 2
         val chosen = index == selected
         Text(
             item.label,
             modifier =
                 Modifier.offset(x = x, y = y)
-                    .width(LabelWidth)
+                    .width(labelWidth)
                     .height(LabelHeight)
                     .testTag("recorder-dial-label-${item.id}")
                     .rotate(angle)
@@ -622,10 +667,10 @@ private fun DialLabels(
                         if (!item.enabled) stateDescription = "Coming soon"
                     }
                     .padding(
-                        horizontal = 10.dp,
-                        vertical = if (fontScale > 1.3f) 9.dp else 14.dp,
+                        horizontal = labels.horizontalPadding,
+                        vertical = if (fontScale > 1.15f) 9.dp else 14.dp,
                     ),
-            style = CapType.bodyStrong.capFontScale(fontScale, 1.3f),
+            style = labels.style,
             fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
             color = if (chosen) colors.text else colors.textSecondary,
             maxLines = 1,
