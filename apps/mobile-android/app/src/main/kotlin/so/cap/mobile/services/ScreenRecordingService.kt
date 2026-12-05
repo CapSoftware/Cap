@@ -591,6 +591,14 @@ class ScreenRecordingService : Service() {
             state.first { it == ScreenRecordingState.Idle }
         }
 
+        fun togglePauseFromNotification(context: Context): PendingIntent =
+            PendingIntent.getService(
+                context,
+                1,
+                Intent(context, ScreenRecordingService::class.java).setAction(ACTION_TOGGLE_PAUSE),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+
         fun stopFromNotification(context: Context): PendingIntent =
             PendingIntent.getService(
                 context,
