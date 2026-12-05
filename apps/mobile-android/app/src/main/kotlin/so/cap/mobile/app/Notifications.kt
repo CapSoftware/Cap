@@ -77,7 +77,8 @@ class Notifications(private val context: Context) {
                                     if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause,
                                 ),
                                 if (paused) "Resume" else "Pause",
-                                if (studio) StudioRecordingService.togglePauseFromNotification(context)
+                                if (studio)
+                                    StudioRecordingService.togglePauseFromNotification(context)
                                 else ScreenRecordingService.togglePauseFromNotification(context),
                             )
                             .build()
