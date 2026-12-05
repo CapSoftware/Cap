@@ -60,6 +60,21 @@ export const getCurrentUser = Effect.gen(function* () {
 	);
 }).pipe(Effect.withSpan("getCurrentUser"));
 
+const getApiKeyUser = (apiKey: string) =>
+	Effect.gen(function* () {
+		const database = yield* Database;
+		const [entry] = yield* database.use((db) =>
+			db
+				.select()
+				.from(Db.users)
+				.leftJoin(Db.authApiKeys, Dz.eq(Db.users.id, Db.authApiKeys.userId))
+				.where(Dz.eq(Db.authApiKeys.id, apiKey)),
+		);
+		return Option.fromNullable(entry?.users).pipe(
+			Option.filter((user) => !isBlockedAccountEmail(user.email)),
+		);
+	});
+
 export const makeCurrentUser = (
 	user: Option.Option.Value<Effect.Effect.Success<typeof getCurrentUser>>,
 ) =>
@@ -86,30 +101,10 @@ export const HttpAuthMiddlewareLive = Layer.effect(
 				);
 				const authHeader = headers.authorization?.split(" ")[1];
 
-				let user: Option.Option<typeof Db.users.$inferSelect>;
-
-				if (authHeader?.length === 36) {
-					user = yield* database
-						.use((db) =>
-							db
-								.select()
-								.from(Db.users)
-								.leftJoin(
-									Db.authApiKeys,
-									Dz.eq(Db.users.id, Db.authApiKeys.userId),
-								)
-								.where(Dz.eq(Db.authApiKeys.id, authHeader)),
-						)
-						.pipe(
-							Effect.map(([entry]) =>
-								Option.fromNullable(entry?.users).pipe(
-									Option.filter((user) => !isBlockedAccountEmail(user.email)),
-								),
-							),
-						);
-				} else {
-					user = yield* getCurrentUser;
-				}
+				const user =
+					authHeader?.length === 36
+						? yield* getApiKeyUser(authHeader)
+						: yield* getCurrentUser;
 
 				return yield* user.pipe(
 					Option.map(makeCurrentUser),
@@ -136,6 +131,28 @@ export const provideOptionalAuth = <A, E, R>(
 ): Effect.Effect<A, E | DatabaseError | Cause.UnknownException, R | Database> =>
 	Effect.gen(function* () {
 		const user = yield* getCurrentUser;
+
+		return yield* user.pipe(
+			Option.match({
+				onNone: () => app,
+				onSome: (user) => app.pipe(Effect.provide(makeCurrentUserLayer(user))),
+			}),
+		);
+	});
+
+export const provideOptionalAuthWithApiKey = <A, E, R>(
+	app: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | DatabaseError | Cause.UnknownException, R | Database> =>
+	Effect.gen(function* () {
+		const request = yield* Effect.serviceOption(
+			HttpServerRequest.HttpServerRequest,
+		);
+		const apiKey =
+			Option.getOrUndefined(request)?.headers.authorization?.split(" ")[1];
+		const user =
+			apiKey?.length === 36
+				? yield* getApiKeyUser(apiKey)
+				: yield* getCurrentUser;
 
 		return yield* user.pipe(
 			Option.match({
