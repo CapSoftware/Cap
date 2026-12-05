@@ -3,7 +3,6 @@ package so.cap.mobile
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.net.Uri
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasAnyAncestor
@@ -13,26 +12,12 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.core.graphics.createBitmap
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.fail
 import org.junit.Before
@@ -45,7 +30,6 @@ import so.cap.kit.Rgb
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
-import so.cap.mobile.features.studio.StudioEncoderFactory
 import so.cap.mobile.services.StudioRecordingService
 
 @UnstableApi
@@ -89,8 +73,14 @@ class StudioPreviewTest {
     fun thePausedEditorAlwaysShowsTheCurrentScreenAndCameraFrames() {
         openProject(
             screen =
-                video("screen", 360, 640, listOf(Color.MAGENTA to 2_000L, Color.YELLOW to 2_000L)),
-            camera = video("camera", 360, 360, listOf(Color.GREEN to 4_000L)),
+                solidVideo(
+                    app,
+                    "screen",
+                    360,
+                    640,
+                    listOf(Color.MAGENTA to 2_000L, Color.YELLOW to 2_000L),
+                ),
+            camera = solidVideo(app, "camera", 360, 360, listOf(Color.GREEN to 4_000L)),
         )
 
         awaitPreview("on first open", Color.MAGENTA)
@@ -173,70 +163,6 @@ class StudioPreviewTest {
                 Color.blue(pixel) to Color.blue(colour),
             )
             .all { (actual, wanted) -> if (wanted > 127) actual > 200 else actual < 60 }
-
-    private fun video(
-        name: String,
-        width: Int,
-        height: Int,
-        stretches: List<Pair<Int, Long>>,
-    ): File {
-        val items = stretches.mapIndexed { index, (colour, millis) ->
-            val file = File(app.cacheDir, "$name-$index.png")
-            val image = createBitmap(width, height)
-            image.eraseColor(colour)
-            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            EditedMediaItem.Builder(
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(file))
-                        .setImageDurationMs(millis)
-                        .build()
-                )
-                .setFrameRate(30)
-                .build()
-        }
-        val out = File(app.cacheDir, "$name.mp4").apply { delete() }
-        val done = CompletableDeferred<ExportException?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            Transformer.Builder(app)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setEncoderFactory(
-                    StudioEncoderFactory(
-                        DefaultEncoderFactory.Builder(app)
-                            .setRequestedVideoEncoderSettings(
-                                VideoEncoderSettings.Builder().setiFrameIntervalSeconds(1f).build()
-                            )
-                            .build()
-                    )
-                )
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, result: ExportResult) {
-                            done.complete(null)
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            result: ExportResult,
-                            exception: ExportException,
-                        ) {
-                            done.complete(exception)
-                        }
-                    }
-                )
-                .build()
-                .start(
-                    Composition.Builder(
-                            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                                .addItems(items)
-                                .build()
-                        )
-                        .build(),
-                    out.path,
-                )
-        }
-        runBlocking { done.await() }?.let { throw it }
-        return out
-    }
 
     private companion object {
         const val DURATION = 4.0

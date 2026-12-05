@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -56,7 +57,9 @@ import so.cap.kit.EditRange
 import so.cap.kit.Rgb
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
 import so.cap.kit.StudioSize
+import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportResult
@@ -222,6 +225,55 @@ class StudioTest {
         scenario.close()
         launchStudio()
         continueLastRecording()
+    }
+
+    @Test
+    fun anExportShowsTheCameraFromItsFirstFrameWhenTheCameraOpenedLate() {
+        scenario.close()
+        val projects = app.services.studioProjects
+        val id = projects.create()
+        solidVideo(app, "lag-screen", 360, 640, listOf(Color.MAGENTA to 2_000L))
+            .copyTo(projects.screen(id), overwrite = true)
+        solidVideo(app, "lag-camera", 360, 360, listOf(Color.GREEN to 2_000L))
+            .copyTo(projects.camera(id), overwrite = true)
+        val project =
+            StudioProject(
+                id = id,
+                title = "Camera lag",
+                createdAt = 0,
+                recording =
+                    StudioRecording(
+                        duration = 2.0,
+                        screen = StudioTrack(360, 640),
+                        camera = StudioTrack(360, 360),
+                        cameraOffset = CAMERA_LAG,
+                        cameraDuration = 2.0 - CAMERA_LAG,
+                    ),
+                background = BackgroundConfiguration(BackgroundSource.Color(Rgb(48, 48, 48))),
+            )
+
+        val file = export(project, "camera-lag.mp4")
+
+        val (width, height) =
+            StudioLayout.exportSize(
+                StudioLayout.baseSize(project),
+                ExportQuality.HD.longEdge,
+                ExportQuality.HD.shortEdge,
+            )
+        val camera =
+            checkNotNull(
+                StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble())).camera
+            )
+        val x = (camera.x + camera.width / 2).toInt()
+        val y = (camera.y + camera.height / 2).toInt()
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val first = videoSampleTimes(file).first()
+        val opening = frame(retriever, first / 1_000_000.0)
+        val later = frame(retriever, 1.0)
+        retriever.release()
+        assertColour(Rgb(0, 255, 0), later.getPixel(x, y))
+        assertColour(Rgb(0, 255, 0), opening.getPixel(x, y))
     }
 
     @Test
@@ -684,6 +736,7 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+        const val CAMERA_LAG = 0.04
         const val CAMERA_HINT =
             "If the emulator camera stopped delivering frames, cold-boot the emulator."
 
