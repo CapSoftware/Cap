@@ -481,6 +481,14 @@ impl Muxer for WindowsMuxer {
                                 let mut soft = match cap_enc_ffmpeg::h264::H264Encoder::builder(
                                     video_config,
                                 )
+                                .with_bpp(
+                                    cap_enc_ffmpeg::h264::H264EncoderBuilder::bpp_for_video_bitrate(
+                                        cap_enc_ffmpeg::h264::H264EncoderBuilder::QUALITY_BPP,
+                                        config.video_bitrate,
+                                        &video_config,
+                                        Some((width, height)),
+                                    ),
+                                )
                                 .with_output_size(width, height)
                                 .and_then(|builder| {
                                     builder.build_software_on_stream(stream_index, last_dts)
