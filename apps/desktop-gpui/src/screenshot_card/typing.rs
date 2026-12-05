@@ -64,6 +64,35 @@ impl Typing {
     }
 }
 
+/// From the session's key-down count (macOS): `downs` key-downs since the
+/// pointer reached the card, `ours` of them the card's own keys. More than
+/// that is typing once two looks in a row see it, since a card key's
+/// shortcut reaches Cap a moment after the count moves, or on one look when
+/// every card key press so far is `settled` (counted). `over` carries the
+/// looks in a row between calls.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn counted_typing(downs: u32, ours: u32, over: &mut u8, settled: bool) -> bool {
+    if downs <= ours {
+        *over = 0;
+        return false;
+    }
+    *over = over.saturating_add(1);
+    settled || *over >= 2
+}
+
+/// From the keys down right now (Windows, X11): a key that is not in `skip`
+/// (Space, modifiers) while none of `shortcut` (Ctrl, Alt, Super) is.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn typing_in<K: PartialEq>(down: &[K], skip: &[K], shortcut: &[K]) -> bool {
+    !down.iter().any(|key| shortcut.contains(key)) && down.iter().any(|key| !skip.contains(key))
+}
+
+/// Whether the card acts on a card key that went down. Space after typing
+/// goes back to the app instead.
+pub fn card_takes(space: bool, typed: bool) -> bool {
+    !space || !typed
+}
+
 #[cfg(target_os = "macos")]
 use mac::Keys;
 #[cfg(windows)]
@@ -118,14 +147,8 @@ mod mac {
         }
 
         pub fn typed(&mut self, ours: u32, settled: bool) -> bool {
-            if key_downs().wrapping_sub(self.start) <= ours {
-                self.over = 0;
-                return false;
-            }
-            // A card key's shortcut reaches Cap a moment after the count
-            // moves, so a poll waits for a second look first.
-            self.over = self.over.saturating_add(1);
-            settled || self.over >= 2
+            let downs = key_downs().wrapping_sub(self.start);
+            super::counted_typing(downs, ours, &mut self.over, settled)
         }
     }
 
@@ -198,12 +221,6 @@ mod win {
         }
 
         pub fn typed(&mut self, _ours: u32, _settled: bool) -> bool {
-            if [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
-                .into_iter()
-                .any(down)
-            {
-                return false;
-            }
             let skip = [
                 VK_SPACE,
                 VK_SHIFT,
@@ -220,7 +237,8 @@ mod win {
                 VK_CAPITAL,
             ];
             // 0x08 on: 0x01..0x06 are mouse buttons.
-            (0x08..0xFF).any(|key| !skip.contains(&key) && down(key))
+            let held: Vec<u16> = (0x08..0xFF).filter(|key| down(*key)).collect();
+            super::typing_in(&held, &skip, &[VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN])
         }
     }
 }
@@ -324,10 +342,59 @@ mod x11 {
                 return false;
             };
             let down = |code: u8| map.keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
-            if self.shortcut.iter().any(|code| down(*code)) {
-                return false;
-            }
-            (8..=255u8).any(|code| !self.skip.contains(&code) && down(code))
+            let held: Vec<u8> = (8..=255u8).filter(|code| down(*code)).collect();
+            super::typing_in(&held, &self.skip, &self.shortcut)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_key_downs_past_the_cards_own_count_as_typing() {
+        let mut over = 0;
+        // Nothing, or only the card's own ⌘C, since the pointer arrived.
+        assert!(!counted_typing(0, 0, &mut over, false));
+        assert!(!counted_typing(1, 1, &mut over, true));
+        // A typed letter shows on the second look in a row, not the first.
+        assert!(!counted_typing(1, 0, &mut over, false));
+        assert!(counted_typing(1, 0, &mut over, false));
+        // A look that sees nothing extra starts the count again.
+        let mut over = 0;
+        assert!(!counted_typing(2, 1, &mut over, false));
+        assert!(!counted_typing(1, 1, &mut over, false));
+        assert!(!counted_typing(2, 1, &mut over, false));
+    }
+
+    #[test]
+    fn a_settled_look_answers_at_once() {
+        let mut over = 0;
+        assert!(counted_typing(2, 1, &mut over, true));
+    }
+
+    #[test]
+    fn typing_is_a_plain_key_down_without_a_shortcut_modifier() {
+        let (space, shift, ctrl, a) = (0x20u16, 0x10, 0x11, 0x41);
+        let skip = [space, shift, ctrl];
+        let shortcut = [ctrl];
+        assert!(typing_in(&[a], &skip, &shortcut));
+        assert!(typing_in(&[shift, a], &skip, &shortcut));
+        assert!(!typing_in(&[ctrl, a], &skip, &shortcut), "a shortcut");
+        assert!(!typing_in(&[space], &skip, &shortcut));
+        assert!(!typing_in(&[shift], &skip, &shortcut));
+        assert!(!typing_in::<u16>(&[], &skip, &shortcut));
+    }
+
+    #[test]
+    fn space_goes_back_only_after_typing() {
+        assert!(card_takes(true, false), "Space opens the preview");
+        assert!(
+            !card_takes(true, true),
+            "Space after typing reaches the app"
+        );
+        assert!(card_takes(false, true), "the card's other keys still work");
+        assert!(card_takes(false, false));
     }
 }
