@@ -198,14 +198,21 @@ async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
         Duration::from_millis(400)
     );
 
+    let started = std::time::Instant::now();
     let error = client
         .get(format!("https://{addr}/"))
         .send()
         .await
         .unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
-    // The default stack gave up on the handshake and the system stack tried.
+    // The default stack gave up on the handshake and the system stack tried,
+    // both within the one request timeout.
     assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert!(
+        started.elapsed() < Duration::from_millis(1100),
+        "{:?}",
+        started.elapsed()
+    );
     reset_fallback();
 }
 
@@ -229,6 +236,32 @@ async fn plain_http_failures_are_not_retried() {
     assert_eq!(connections.load(Ordering::SeqCst), 1);
     assert!(!fell_back_to_system_tls());
     assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn a_streamed_body_does_not_use_up_the_timeout_retry() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    let error = client
+        .put(format!("https://{addr}/"))
+        .body(reqwest::Body::wrap_stream(futures_stream()))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+
+    let _ = client.get(format!("https://{addr}/")).send().await;
+    assert_eq!(connections.load(Ordering::SeqCst), 3);
     reset_fallback();
 }
 
