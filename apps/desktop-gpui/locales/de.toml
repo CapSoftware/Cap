@@ -5438,10 +5438,10 @@ failed_message = "Cap konnte die Windows-Einstellung nicht ändern. Deaktivieren
 failed_title = "Die Druck-Taste öffnet weiterhin das Snipping Tool"
 in_use_message = "Eine andere App verwendet bereits die Druck-Taste. Cap hat Ihre Kurzbefehle und die Windows-Einstellung unverändert gelassen."
 in_use_title = "Die Druck-Taste wird bereits verwendet"
-message = "Windows öffnet das Snipping Tool, wenn Sie die Druck-Taste drücken. Cap kann das ausschalten und die Druck-Taste für „Bereich aufnehmen“ verwenden. In den Windows-Einstellungen können Sie es wieder einschalten."
+message = "Windows öffnet das Snipping Tool, wenn Sie die Druck-Taste drücken. Cap kann das ausschalten und die Druck-Taste für den Kurzbefehl „Bildschirmfoto eines Bereichs“ verwenden. In den Windows-Einstellungen können Sie es wieder einschalten."
 open_settings = "Einstellungen öffnen"
-title = "Druck-Taste für Cap-Screenshots verwenden?"
-use_print_screen = "Druck-Taste für Screenshots verwenden..."
+title = "Druck-Taste für Bildschirmfotos mit Cap verwenden?"
+use_print_screen = "Druck-Taste für Bildschirmfotos verwenden..."
 
 [capture_overlay.picker]
 idle = "Ziehen für einen Bereich · Fenster anklicken"

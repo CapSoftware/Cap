@@ -5440,10 +5440,10 @@ failed_message = "Cap could not change the Windows setting. Turn off \"Use the P
 failed_title = "Print Screen still opens the Snipping Tool"
 in_use_message = "Another app already uses Print Screen. Cap left your shortcuts and the Windows setting as they were."
 in_use_title = "Print Screen is in use"
-message = "Windows opens the Snipping Tool when you press Print Screen. Cap can turn that off and use Print Screen for Capture Area. You can turn it back on in Windows Settings."
+message = "Windows opens the Snipping Tool when you press Print Screen. Cap can turn that off and use Print Screen for the Screenshot area shortcut. You can turn it back on in Windows Settings."
 open_settings = "Open Settings"
 title = "Use Print Screen for Cap screenshots?"
-use_print_screen = { text = "Use Print Screen for screenshots...", context = "Button: turns off the Windows Snipping Tool binding and binds Print Screen to Capture Area." }
+use_print_screen = { text = "Use Print Screen for screenshots...", context = "Button: turns off the Windows Snipping Tool binding and binds Print Screen to the Screenshot area shortcut." }
 
 [capture_overlay.picker]
 idle = "Drag for an area · click a window"
