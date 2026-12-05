@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -182,6 +183,24 @@ class StudioTest {
             }
         }
         assertNull(started)
+    }
+
+    @Test
+    fun theCameraBubbleCannotBeTurnedOffDuringAStudioRecording() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
+        }
+
+        val bubble =
+            compose.onNode(hasContentDescription("Camera preview")).fetchSemanticsNode()
+        assertFalse(SemanticsActions.OnClick in bubble.config)
+        compose
+            .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
+            .assertDoesNotExist()
+
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
     }
 
     @Test
