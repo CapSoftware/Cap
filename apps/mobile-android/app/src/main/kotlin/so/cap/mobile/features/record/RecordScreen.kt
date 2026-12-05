@@ -1130,14 +1130,17 @@ private fun Controls(
         notice = notice,
         preparing = cameraMode && phase == RecordPhase.Preparing,
         cameraPreview = if (cameraMode) cameraPreview else null,
+        dialAccessory =
+            if (captureMode == CaptureMode.SCREENSHOT && open) {
+                {
+                    ScreenshotModePanel(
+                        delay = screenshot.delay,
+                        onDelay = screenshot.onDelay,
+                        onImport = screenshot.onImport,
+                    )
+                }
+            } else null,
     ) {
-        if (captureMode == CaptureMode.SCREENSHOT && open) {
-            ScreenshotModePanel(
-                delay = screenshot.delay,
-                onDelay = screenshot.onDelay,
-                onImport = screenshot.onImport,
-            )
-        }
         val cameraFlipVisible = cameraMode && (open || model.isRecording)
         if (instant && (open || cameraFlipVisible)) {
             Row(
