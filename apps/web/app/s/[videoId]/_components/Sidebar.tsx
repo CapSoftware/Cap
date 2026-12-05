@@ -254,51 +254,53 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		// Desktop: a flush pane that fills its rail, so the comment list gets the
 		// viewport's height rather than the video's. Phones keep the card.
 		return (
-			<div className="bg-white rounded-2xl border border-gray-5 overflow-hidden h-[70svh] flex flex-col lg:h-full lg:rounded-none lg:border-0">
+			<div className="bg-white rounded-2xl border border-gray-4 overflow-hidden h-[70svh] flex flex-col lg:h-full lg:rounded-none lg:border-0">
 				<div className="flex-none">
 					<div
+						role="tablist"
+						aria-label="Cap details"
 						className={clsx(
-							"flex border-b border-gray-5",
+							"flex gap-1 items-center px-3 h-12 border-b border-gray-4",
 							allTabsDisabled && "hidden",
 						)}
 					>
 						{tabs
 							.filter((tab) => !tab.disabled)
-							.map((tab) => (
-								<button
-									type="button"
-									key={tab.id}
-									onClick={() => paginate(tab.id as TabType)}
-									onPointerEnter={() => prefetchTab(tab.id)}
-									onFocus={() => prefetchTab(tab.id)}
-									className={classNames(
-										"flex-1 px-5 py-3 text-sm font-medium relative transition-colors duration-200",
-										"hover:bg-gray-1",
-										activeTab === tab.id ? "bg-gray-3" : "",
-									)}
-								>
-									<span
+							.map((tab) => {
+								const selected = activeTab === tab.id;
+								return (
+									<button
+										type="button"
+										role="tab"
+										aria-selected={selected}
+										key={tab.id}
+										onClick={() => paginate(tab.id as TabType)}
+										onPointerEnter={() => prefetchTab(tab.id)}
+										onFocus={() => prefetchTab(tab.id)}
 										className={classNames(
-											"relative z-10 text-sm",
-											activeTab === tab.id ? "text-gray-12" : "text-gray-9",
+											"relative px-2.5 h-7 rounded-md text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8",
+											selected
+												? "text-gray-12"
+												: "text-gray-10 hover:text-gray-12 hover:bg-gray-a3",
 										)}
 									>
-										{tab.label}
-									</span>
-									{activeTab === tab.id && (
-										<motion.div
-											layoutId="activeTab"
-											className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-500"
-											initial={false}
-											transition={{
-												type: "spring",
-												stiffness: 500,
-												damping: 30,
-											}}
-										/>
-									)}
-								</button>
-							))}
+										{selected && (
+											<motion.span
+												layoutId="activeTab"
+												aria-hidden
+												className="absolute inset-0 rounded-md bg-gray-3"
+												initial={false}
+												transition={{
+													type: "spring",
+													stiffness: 500,
+													damping: 38,
+												}}
+											/>
+										)}
+										<span className="relative z-10">{tab.label}</span>
+									</button>
+								);
+							})}
 						{onCollapse && (
 							<button
 								type="button"
@@ -309,7 +311,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								title="Hide sidebar"
 								aria-controls={sidebarId}
 								aria-expanded={true}
-								className="hidden shrink-0 items-center justify-center px-3 text-gray-9 transition-colors hover:bg-gray-1 hover:text-gray-12 lg:flex"
+								className="hidden justify-center items-center ml-auto rounded-md transition-colors size-7 text-gray-10 hover:bg-gray-a3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 lg:flex"
 							>
 								<svg
 									viewBox="0 0 16 16"

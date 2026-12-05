@@ -137,7 +137,7 @@ const DuplicateCapMenuItem = dynamic(() => import("./DuplicateCapMenuItem"), {
  * shares the row with the video's title and has to stay out of its way.
  */
 const SIGNED_OUT_LINKS = [
-	{ label: "Download", href: "/download" },
+	{ label: "Get the app", href: "/download" },
 	{ label: "Blog", href: "/blog" },
 	{ label: "Pricing", href: "/pricing" },
 ];
@@ -149,12 +149,12 @@ const SIGNED_OUT_LINKS = [
  * bare `h1` and a bare `input` each pick up a different one from the base layer.
  */
 const TITLE_TEXT_CLASS =
-	"text-xl leading-7 font-normal sm:text-2xl sm:leading-8";
+	"text-[17px] leading-6 font-semibold tracking-[-0.01em] text-gray-12 sm:text-lg sm:leading-7";
 
 const TITLE_PLACEHOLDER = "Cap title";
 
-const ACTION_BAR_BUTTON_CLASS =
-	"h-10 min-w-0 gap-1.5 rounded-full px-3 text-[13px] sm:h-8 sm:px-2.5 sm:text-xs";
+const HEADER_BUTTON_CLASS =
+	"h-10 min-w-0 gap-1.5 rounded-lg px-3 text-[13px] font-medium sm:h-8 sm:px-2.5";
 
 export const ShareHeader = ({
 	data,
@@ -566,7 +566,7 @@ export const ShareHeader = ({
 	const renderSharedStatus = () => {
 		if (!isOwner) {
 			return (
-				<span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-gray-4 px-3 text-xs font-medium text-gray-11">
+				<span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[13px] text-gray-10">
 					<Users className="size-3.5 text-gray-10" aria-hidden />
 					Shared with you
 				</span>
@@ -583,7 +583,7 @@ export const ShareHeader = ({
 		return (
 			<Tooltip content={audience.tooltip} position="bottom">
 				<Button
-					className="min-w-0 max-w-full gap-1.5 px-3"
+					className="gap-1.5 px-2.5 min-w-0 max-w-full h-8 rounded-lg border-transparent text-[13px] font-medium text-gray-11 hover:border-transparent hover:bg-gray-3"
 					size="xs"
 					variant="outline"
 					aria-label={`Sharing: ${audience.label}. Click to manage access.`}
@@ -610,7 +610,7 @@ export const ShareHeader = ({
 		<Button
 			className={clsx("gap-1.5 px-3", className)}
 			size="xs"
-			variant="blue"
+			variant="secondary"
 			aria-label="Share this Cap"
 			onClick={openShareLinkDialog}
 			onPointerEnter={() => {
@@ -620,7 +620,7 @@ export const ShareHeader = ({
 				void importShareLinkDialog();
 			}}
 		>
-			<FontAwesomeIcon className="size-3" icon={faShare} />
+			<FontAwesomeIcon className="size-3 text-gray-11" icon={faShare} />
 			Share
 		</Button>
 	);
@@ -645,9 +645,9 @@ export const ShareHeader = ({
 				</Button>
 			) : (
 				<Button
-					variant="gray"
+					variant="blue"
 					size="xs"
-					className={clsx(ACTION_BAR_BUTTON_CLASS, "w-full")}
+					className={clsx(HEADER_BUTTON_CLASS, "w-full border-transparent")}
 					aria-label="Copy link"
 					onClick={handleCopyClick}
 				>
@@ -664,13 +664,13 @@ export const ShareHeader = ({
 			{showCopyOptions && (
 				<div
 					className={clsx(
-						"absolute top-full z-50 mt-1 min-w-full w-max overflow-hidden rounded-lg border border-gray-6 bg-white shadow-lg",
+						"absolute top-full z-50 p-1 mt-1.5 min-w-full w-max overflow-hidden rounded-xl bg-white shadow-app-pop",
 						variant === "link" ? "right-0" : "left-1/2 -translate-x-1/2",
 					)}
 				>
 					<button
 						type="button"
-						className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-12 transition-colors hover:bg-gray-3"
+						className="flex gap-2 items-center px-2 w-full h-8 text-[13px] rounded-lg transition-colors text-gray-12 hover:bg-gray-3"
 						onClick={() => handleCopyLink(false)}
 					>
 						<Copy className="w-3.5 h-3.5 shrink-0" />
@@ -678,7 +678,7 @@ export const ShareHeader = ({
 					</button>
 					<button
 						type="button"
-						className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-12 transition-colors hover:bg-gray-3"
+						className="flex gap-2 items-center px-2 w-full h-8 text-[13px] rounded-lg transition-colors text-gray-12 hover:bg-gray-3"
 						onClick={() => handleCopyLink(true)}
 					>
 						<Clock className="w-3.5 h-3.5 shrink-0" />
@@ -759,8 +759,29 @@ export const ShareHeader = ({
 	 * Only shown alongside Cap's own logo. An org paying to white-label or hide
 	 * the branding has bought the right not to be advertised at.
 	 */
+	const showSignedOutNav = user === null && branding?.type === "cap";
+
+	const renderSignedOutAuth = (className?: string) => (
+		<div className={clsx("flex items-center gap-3", className)}>
+			<a
+				href="/login"
+				className="text-[13px] text-gray-11 transition-colors hover:text-gray-12"
+			>
+				Log in
+			</a>
+			<Button
+				variant="dark"
+				size="xs"
+				href={`/signup?ref=video_${data.id}`}
+				className="h-8 rounded-full px-3 text-xs"
+			>
+				Get Cap free
+			</Button>
+		</div>
+	);
+
 	const renderSignedOutNav = () => {
-		if (user !== null || branding?.type !== "cap") return null;
+		if (!showSignedOutNav) return null;
 
 		return (
 			<nav
@@ -778,22 +799,7 @@ export const ShareHeader = ({
 						</a>
 					))}
 				</div>
-				<div className="flex items-center gap-3">
-					<a
-						href="/login"
-						className="text-[13px] text-gray-11 transition-colors hover:text-gray-12"
-					>
-						Log in
-					</a>
-					<Button
-						variant="dark"
-						size="xs"
-						href={`/signup?ref=video_${data.id}`}
-						className="h-8 rounded-full px-3 text-xs"
-					>
-						Get Cap free
-					</Button>
-				</div>
+				{renderSignedOutAuth("hidden sm:flex")}
 			</nav>
 		);
 	};
@@ -985,483 +991,418 @@ export const ShareHeader = ({
 					)}
 				</>
 			)}
-			{/* Sits in the page bar above both panes, so the spacing is the bar's
-			    own padding rather than a top margin against the video. */}
-			<div
-				className={clsx(
-					"pb-4",
-					dashboardDestination || (isOwner && canMoveToFolder)
-						? "pt-2"
-						: "pt-4",
-				)}
-			>
-				{(dashboardDestination || (isOwner && canMoveToFolder)) && (
-					<div className="flex flex-wrap gap-1 items-center -ml-1.5 mb-1.5 min-w-0">
-						{dashboardDestination && (
-							<DashboardBackLink destination={dashboardDestination} />
-						)}
-						{isOwner && canMoveToFolder && (
-							<button
-								type="button"
-								onClick={() => {
-									setMoveDialogMounted(true);
-									setMoveDialogOpen(true);
-								}}
-								className="inline-flex gap-1.5 items-center px-3 h-8 text-[13px] rounded-full border transition-colors border-gray-4 bg-gray-1 text-gray-11 hover:border-gray-6 hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
-							>
-								<FolderInput className="size-3.5 shrink-0" aria-hidden />
-								Move to folder or space
-							</button>
-						)}
-					</div>
-				)}
-				<div className="flex flex-col gap-4">
-					<div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-						{/* The title takes the row's slack rather than splitting it with
-						    the link button: `justify-between` on two shrinkable items had
-						    both of them truncating at once, so the title ran out of room
-						    while there was still empty header to its right. */}
-						<div className="flex min-w-0 items-center gap-3 lg:min-w-[400px] lg:flex-1">
+			{/* One bar above both panes: who made it and what it is on the left,
+			    everything you can do with it on the right, in the same place on
+			    every Cap. */}
+			<div className="flex flex-col gap-3 py-3 lg:flex-row lg:gap-6 lg:items-center lg:py-0 lg:min-h-[4.5rem]">
+				<div className="flex flex-col gap-3 min-w-0 sm:flex-row sm:items-center lg:flex-1">
+					{(dashboardDestination || branding) && (
+						<div className="flex gap-3 items-center shrink-0">
+							{showSignedOutNav &&
+								renderSignedOutAuth("ml-auto order-last sm:hidden")}
+							{dashboardDestination && (
+								<DashboardBackLink destination={dashboardDestination} compact />
+							)}
 							{renderBranding()}
-							{branding && <div className="h-7 w-px shrink-0 bg-gray-6" />}
-							<div className="min-w-0 flex-1">
-								{/*
-								 * Heading and rename field are the same box: same width, same
-								 * type, same position, so opening the field changes nothing on
-								 * screen but the caret.
-								 *
-								 * The box is as wide as the words and no wider, and it grows as
-								 * you type until it runs out of header — `minmax(0, max-content)`
-								 * is what caps it there, and the hidden sizer is what gives it
-								 * its width. The field can't size itself: an input is 20
-								 * characters wide whatever it holds, which is what collapsed the
-								 * title into a stub the moment you clicked it.
-								 *
-								 * The negative margins let the surface behind the text breathe
-								 * without moving the text off the header's alignment.
-								 */}
-								<div
+							{branding && (
+								<div className="hidden w-px h-6 shrink-0 bg-gray-5 sm:block" />
+							)}
+						</div>
+					)}
+					<div className="flex flex-1 gap-3 items-center min-w-0">
+						<span className="hidden shrink-0 sm:block">
+							<SignedImageUrl
+								name={data.owner.name ?? "Someone"}
+								image={data.owner.image}
+								className="size-9"
+								letterClass="text-sm"
+							/>
+						</span>
+						<div className="flex-1 min-w-0">
+							{/*
+							 * Heading and rename field are the same box: same width, same
+							 * type, same position, so opening the field changes nothing on
+							 * screen but the caret. The hidden sizer gives the box its width:
+							 * an input is 20 characters wide whatever it holds.
+							 */}
+							<div
+								className={clsx(
+									"relative -ml-1.5 -my-0.5 inline-grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)] items-center rounded-md px-1.5 py-0.5 align-middle ring-1 ring-transparent transition duration-150",
+									isEditing
+										? "bg-gray-1 ring-blue-500/50"
+										: isOwner &&
+												"cursor-text hover:bg-gray-3 has-[:focus-visible]:bg-gray-3 has-[:focus-visible]:ring-blue-500/50",
+								)}
+							>
+								<span
+									aria-hidden
 									className={clsx(
-										"relative -ml-2 -my-1 inline-grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)] items-center rounded-lg px-2 py-1 align-middle ring-1 ring-transparent transition duration-150",
-										isEditing
-											? "bg-gray-1 ring-blue-500/50"
-											: isOwner &&
-													"cursor-text hover:bg-gray-3 has-[:focus-visible]:bg-gray-3 has-[:focus-visible]:ring-blue-500/50",
+										TITLE_TEXT_CLASS,
+										"invisible col-start-1 row-start-1 overflow-hidden whitespace-pre",
 									)}
 								>
-									<span
-										aria-hidden
+									{(isEditing ? editValue : displayTitle) || TITLE_PLACEHOLDER}
+								</span>
+								{isEditing ? (
+									<input
+										ref={titleInputRef}
+										value={editValue}
+										// Sized by the grid track, not by this — but the browser's
+										// 20-character default would otherwise be the track's floor
+										// and short titles would get a box far wider than the word.
+										size={1}
+										maxLength={255}
+										spellCheck={false}
+										autoComplete="off"
+										aria-label="Cap title"
+										placeholder={TITLE_PLACEHOLDER}
+										onChange={(e) => setEditValue(e.target.value)}
+										onBlur={handleTitleBlur}
+										onKeyDown={handleTitleKeyDown}
 										className={clsx(
 											TITLE_TEXT_CLASS,
-											"invisible col-start-1 row-start-1 overflow-hidden whitespace-pre",
+											"col-start-1 row-start-1 w-full min-w-0 border-0 bg-transparent p-0 outline-none placeholder:text-gray-9",
+										)}
+									/>
+								) : (
+									<h1
+										className={clsx(
+											TITLE_TEXT_CLASS,
+											"col-start-1 row-start-1 min-w-0 line-clamp-2 xl:line-clamp-none xl:truncate",
 										)}
 									>
-										{(isEditing ? editValue : displayTitle) ||
-											TITLE_PLACEHOLDER}
-									</span>
-									{isEditing ? (
-										<input
-											ref={titleInputRef}
-											value={editValue}
-											// Sized by the grid track, not by this — but the browser's
-											// 20-character default would otherwise be the track's floor
-											// and short titles would get a box far wider than the word.
-											size={1}
-											maxLength={255}
-											spellCheck={false}
-											autoComplete="off"
-											aria-label="Cap title"
-											placeholder={TITLE_PLACEHOLDER}
-											onChange={(e) => setEditValue(e.target.value)}
-											onBlur={handleTitleBlur}
-											onKeyDown={handleTitleKeyDown}
-											className={clsx(
-												TITLE_TEXT_CLASS,
-												"col-start-1 row-start-1 w-full min-w-0 border-0 bg-transparent p-0 outline-none placeholder:text-gray-9",
-											)}
-										/>
-									) : (
-										<h1
-											className={clsx(
-												TITLE_TEXT_CLASS,
-												"col-start-1 row-start-1 min-w-0 truncate",
-											)}
-										>
-											{isOwner ? (
-												<button
-													ref={titleButtonRef}
-													type="button"
-													// `leading-[inherit]`: the base layer gives every bare
-													// button a 1.5rem line height, which would leave the
-													// heading stubbier than the field and bump the text
-													// every time you clicked it.
-													className="block w-full cursor-text truncate text-left leading-[inherit] outline-none"
-													onClick={startEditing}
-												>
-													{displayTitle}
-												</button>
-											) : (
-												displayTitle
-											)}
-										</h1>
-									)}
-									{isTitleRevealing && (
-										<span aria-hidden className="ai-title-skeleton" />
-									)}
-								</div>
+										{isOwner ? (
+											<button
+												ref={titleButtonRef}
+												type="button"
+												// `leading-[inherit]`: the base layer gives every bare
+												// button a 1.5rem line height, which would leave the
+												// heading stubbier than the field and bump the text
+												// every time you clicked it.
+												className="block w-full cursor-text text-left leading-[inherit] outline-none line-clamp-2 xl:line-clamp-none xl:truncate"
+												onClick={startEditing}
+											>
+												{displayTitle}
+											</button>
+										) : (
+											displayTitle
+										)}
+									</h1>
+								)}
+								{isTitleRevealing && (
+									<span aria-hidden className="ai-title-skeleton" />
+								)}
 							</div>
-						</div>
-						{user !== null && (
-							// Holds its own width so the title, not this, absorbs what the
-							// row has left over. Its own link label already truncates.
-							<div className="hidden lg:block lg:shrink-0">
-								<div className="flex gap-2 items-center">
-									{(data.hasPassword || data.hasInheritedPassword) && (
+							<p className="flex gap-1.5 items-center min-w-0 text-[13px] leading-5 text-gray-10">
+								<span className="font-medium truncate text-gray-11">
+									{data.owner.name}
+								</span>
+								<span aria-hidden className="text-gray-7">
+									·
+								</span>
+								<span className="truncate">
+									<RelativeTime date={data.createdAt} format={fromNow} />
+									{views !== undefined && (
+										<Suspense fallback={null}>
+											<ViewCount views={views} />
+										</Suspense>
+									)}
+								</span>
+								{(data.hasPassword || data.hasInheritedPassword) && (
+									<span
+										title="Password protected"
+										className="inline-flex shrink-0"
+									>
 										<FontAwesomeIcon
-											className="text-amber-600 size-4"
+											className="text-amber-600 size-3"
 											icon={faLock}
 										/>
-									)}
-									{renderCopyLinkControl("link")}
-								</div>
-								{userIsOwnerAndNotPro && (
-									<button
-										type="button"
-										className="flex items-center mt-2 mb-3 text-sm text-gray-400 duration-200 cursor-pointer hover:text-blue-500"
-										onClick={() => setUpgradeModalOpen(true)}
-									>
-										<Globe2 className="mr-1 w-4 h-4" />
-										Connect a custom domain
-									</button>
+										<span className="sr-only">Password protected</span>
+									</span>
 								)}
-							</div>
-						)}
-						{renderSignedOutNav()}
+							</p>
+						</div>
 					</div>
-					<div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-						<div className="flex min-w-0 items-center justify-between gap-3 lg:justify-start lg:gap-5">
-							<div className="flex min-w-0 items-center gap-2">
-								{data.name && (
-									<SignedImageUrl
-										name={data.name}
-										image={data.owner.image}
-										className="size-8 shrink-0"
-										letterClass="text-base"
-									/>
-								)}
-								<div className="flex min-w-0 flex-col text-left">
-									<p className="truncate text-sm text-gray-12">
-										{data.owner.name}
-									</p>
-									<p className="truncate text-xs text-gray-10">
-										<RelativeTime date={data.createdAt} format={fromNow} />
-										{views !== undefined && (
-											<Suspense fallback={null}>
-												<ViewCount views={views} />
-											</Suspense>
+				</div>
+				{user !== null ? (
+					<div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:shrink-0">
+						<div className="flex -ml-2 min-w-0 max-w-full sm:ml-0">
+							{renderSharedStatus()}
+						</div>
+						<div className="flex flex-1 gap-2 items-center lg:flex-none">
+							{isOwner && (
+								<>
+									{canEditVideo && (
+										<Button
+											variant="secondary"
+											size="xs"
+											className={clsx(HEADER_BUTTON_CLASS, "hidden sm:flex")}
+											onClick={handleEditVideo}
+										>
+											<Scissors className="size-3.5 text-gray-11" />
+											Edit
+										</Button>
+									)}
+									<DropdownMenu modal={false}>
+										<DropdownMenuTrigger asChild>
+											<Button
+												variant="secondary"
+												size="xs"
+												aria-label="Manage Cap"
+												className={clsx(
+													HEADER_BUTTON_CLASS,
+													"w-10 px-0 shrink-0 sm:w-8 sm:px-0",
+												)}
+											>
+												<FontAwesomeIcon
+													className="size-3.5 shrink-0 text-gray-11"
+													icon={faEllipsis}
+												/>
+											</Button>
+										</DropdownMenuTrigger>
+										<DropdownMenuContent
+											align="end"
+											sideOffset={6}
+											className="min-w-56"
+										>
+											{/* Edit has its own header button from `sm` up, so the
+												    menu only offers it on phones. */}
+											{canEditVideo && (
+												<DropdownMenuItem
+													onClick={handleEditVideo}
+													className="flex items-center gap-2 rounded-lg sm:hidden"
+												>
+													<Scissors className="size-3.5" />
+													<p className="text-sm text-gray-12">Edit video</p>
+												</DropdownMenuItem>
+											)}
+											<DropdownMenuItem
+												onClick={() => {
+													push(`/dashboard/analytics?capId=${data.id}`);
+												}}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<FontAwesomeIcon
+													className="size-3"
+													icon={faChartSimple}
+												/>
+												<p className="text-sm text-gray-12">View analytics</p>
+											</DropdownMenuItem>
+											<DropdownMenuSeparator />
+											<DropdownMenuItem
+												onClick={() => setIsSharingDialogOpen(true)}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<FontAwesomeIcon className="size-3" icon={faShare} />
+												<p className="text-sm text-gray-12">Sharing & access</p>
+											</DropdownMenuItem>
+											{canMoveToFolder && (
+												<DropdownMenuItem
+													onClick={() => {
+														setMoveDialogMounted(true);
+														setMoveDialogOpen(true);
+													}}
+													className="flex items-center gap-2 rounded-lg"
+												>
+													<FolderInput className="size-3" />
+													<p className="text-sm text-gray-12">
+														Move or add to space
+													</p>
+												</DropdownMenuItem>
+											)}
+											<DropdownMenuItem
+												onClick={() => setIsSettingsDialogOpen(true)}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<FontAwesomeIcon className="size-3" icon={faGear} />
+												<p className="text-sm text-gray-12">Video settings</p>
+											</DropdownMenuItem>
+											{userIsOwnerAndNotPro && (
+												<DropdownMenuItem
+													onClick={() => setUpgradeModalOpen(true)}
+													className="flex items-center gap-2 rounded-lg"
+												>
+													<Globe2 className="size-3.5" />
+													<p className="text-sm text-gray-12">
+														Connect a custom domain
+													</p>
+													<span className="pl-3 ml-auto text-xs text-gray-10">
+														Pro
+													</span>
+												</DropdownMenuItem>
+											)}
+											<DropdownMenuItem
+												onClick={() => {
+													if (!data.owner.isPro) setUpgradeModalOpen(true);
+													else setIsCtaDialogOpen(true);
+												}}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<MousePointer2 className="size-3.5" />
+												<p className="text-sm text-gray-12">
+													{data.callToAction
+														? "Edit call to action"
+														: "Add call to action"}
+												</p>
+												{!data.owner.isPro ? (
+													<span className="ml-auto pl-3 text-xs text-gray-10">
+														Pro
+													</span>
+												) : data.callToActionSource === "workspace" ? (
+													<span className="ml-auto pl-3 text-xs text-gray-10">
+														Default
+													</span>
+												) : data.callToAction ? (
+													<span className="ml-auto pl-3 text-xs text-gray-10">
+														On
+													</span>
+												) : data.callToActionSource === "off" &&
+													data.workspaceCallToAction ? (
+													<span className="ml-auto pl-3 text-xs text-gray-10">
+														Off
+													</span>
+												) : null}
+											</DropdownMenuItem>
+											{!data.isScreenshot && (
+												<DropdownMenuItem
+													onClick={() => setIsThumbnailDialogOpen(true)}
+													className="flex items-center gap-2 rounded-lg"
+												>
+													<ImageIcon className="size-3.5" />
+													<p className="text-sm text-gray-12">Thumbnail</p>
+													{customThumbnail && (
+														<span className="ml-auto pl-3 text-xs text-gray-10">
+															Custom
+														</span>
+													)}
+												</DropdownMenuItem>
+											)}
+											<DropdownMenuItem
+												onClick={() => {
+													if (!user.isPro) setUpgradeModalOpen(true);
+													else setIsPasswordDialogOpen(true);
+												}}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<FontAwesomeIcon
+													className="size-3"
+													icon={effectivePasswordProtected ? faLock : faUnlock}
+												/>
+												<p className="text-sm text-gray-12">
+													{passwordProtected ? "Edit password" : "Add password"}
+												</p>
+											</DropdownMenuItem>
+											<DuplicateCapMenuItem
+												videoId={data.id}
+												disabled={data.hasActiveUpload}
+											/>
+											{/* Downloads used to live behind a second dots button next to
+												    the link. There is one "everything else about this Cap"
+												    menu, and this is it. */}
+											{canDownload && (
+												<>
+													<DropdownMenuSeparator />
+													<DropdownMenuItem
+														onClick={() => download("current")}
+														disabled={isDownloading}
+														className="flex items-center gap-2 rounded-lg"
+													>
+														<Download className="size-3.5" />
+														<p className="text-sm text-gray-12">
+															{hasEdits
+																? "Download current video"
+																: "Download video"}
+														</p>
+													</DropdownMenuItem>
+													{hasEdits && (
+														<DropdownMenuItem
+															onClick={() => download("original")}
+															disabled={isDownloading}
+															className="flex items-center gap-2 rounded-lg"
+														>
+															<Download className="size-3.5" />
+															<p className="text-sm text-gray-12">
+																Download original video
+															</p>
+														</DropdownMenuItem>
+													)}
+												</>
+											)}
+											<DropdownMenuSeparator />
+											<DropdownMenuItem
+												onClick={() => setIsDeleteDialogOpen(true)}
+												className="flex items-center gap-2 rounded-lg text-red-500 focus:text-red-600"
+											>
+												<FontAwesomeIcon className="size-3" icon={faTrash} />
+												<p className="text-sm text-inherit">Delete Cap</p>
+											</DropdownMenuItem>
+										</DropdownMenuContent>
+									</DropdownMenu>
+								</>
+							)}
+							{/* Space and org members can download someone else's
+									    Cap, and they never see "Manage Cap", so the action
+									    has to stand on its own for them. */}
+							{!isOwner &&
+								canDownload &&
+								(hasEdits ? (
+									<VideoDownloadMenu
+										videoId={data.id}
+										hasEdits
+										triggerLabel="Download"
+										triggerClassName={clsx(
+											HEADER_BUTTON_CLASS,
+											"flex items-center justify-center border border-gray-5 bg-gray-3 text-gray-12 transition hover:bg-gray-6",
 										)}
-									</p>
-								</div>
-							</div>
-							{user !== null ? (
-								<div className="flex min-w-0 max-w-[60%] justify-end lg:max-w-xs">
-									{renderSharedStatus()}
-								</div>
-							) : canDownload ? (
-								<div className="flex shrink-0 items-center gap-2">
+										trigger={
+											<>
+												<Download className="size-3.5" aria-hidden />
+												Download
+											</>
+										}
+									/>
+								) : (
 									<Button
 										variant="gray"
 										size="xs"
-										className="gap-1.5 px-3"
+										className={HEADER_BUTTON_CLASS}
 										disabled={isDownloading}
 										onClick={() => download("current")}
 									>
 										<Download className="size-3.5 text-gray-12" />
 										Download
 									</Button>
-									{data.public && renderShareButton()}
-								</div>
-							) : (
-								data.public && renderShareButton("shrink-0")
+								))}
+							{renderShareButton(
+								clsx(HEADER_BUTTON_CLASS, "flex-1 sm:flex-none"),
 							)}
+							<div className="flex-1 min-w-0 sm:flex-none">
+								{renderCopyLinkControl("button")}
+							</div>
 						</div>
-						{user !== null && (
-							<div className="grid auto-cols-fr grid-flow-col gap-2 sm:flex sm:items-center lg:flex-1">
-								{renderShareButton(ACTION_BAR_BUTTON_CLASS)}
-								<div className="min-w-0 lg:hidden">
-									{renderCopyLinkControl("button")}
-								</div>
-								<div className="contents sm:ml-auto sm:flex sm:items-center sm:gap-2">
-									{isOwner && (
-										<>
-											{canEditVideo && (
-												<Button
-													variant="gray"
-													size="xs"
-													className={clsx(
-														ACTION_BAR_BUTTON_CLASS,
-														"hidden sm:flex",
-													)}
-													onClick={handleEditVideo}
-												>
-													<Scissors className="size-3.5 text-gray-12" />
-													Edit video
-												</Button>
-											)}
-											<Button
-												variant="gray"
-												size="xs"
-												className={clsx(
-													ACTION_BAR_BUTTON_CLASS,
-													"hidden sm:flex",
-												)}
-												onClick={() => {
-													push(`/dashboard/analytics?capId=${data.id}`);
-												}}
-											>
-												<FontAwesomeIcon
-													className="size-3.5 text-gray-12"
-													icon={faChartSimple}
-												/>
-												View analytics
-											</Button>
-											<DropdownMenu modal={false}>
-												<DropdownMenuTrigger asChild>
-													<Button
-														variant="dark"
-														size="xs"
-														aria-label="Manage Cap"
-														className={clsx(ACTION_BAR_BUTTON_CLASS, "sm:px-3")}
-													>
-														<FontAwesomeIcon
-															className="size-3.5 shrink-0"
-															icon={faEllipsis}
-														/>
-														<span className="truncate sm:hidden">Manage</span>
-														<span className="hidden sm:inline">Manage Cap</span>
-													</Button>
-												</DropdownMenuTrigger>
-												<DropdownMenuContent
-													align="end"
-													sideOffset={6}
-													className="min-w-56"
-												>
-													{/* The header buttons phones don't show. Hidden from
-												    `sm` up so nothing is offered twice. Share and copy
-												    link keep their own buttons at every width. */}
-													{canEditVideo && (
-														<DropdownMenuItem
-															onClick={handleEditVideo}
-															className="flex items-center gap-2 rounded-lg sm:hidden"
-														>
-															<Scissors className="size-3.5" />
-															<p className="text-sm text-gray-12">Edit video</p>
-														</DropdownMenuItem>
-													)}
-													<DropdownMenuItem
-														onClick={() => {
-															push(`/dashboard/analytics?capId=${data.id}`);
-														}}
-														className="flex items-center gap-2 rounded-lg sm:hidden"
-													>
-														<FontAwesomeIcon
-															className="size-3"
-															icon={faChartSimple}
-														/>
-														<p className="text-sm text-gray-12">
-															View analytics
-														</p>
-													</DropdownMenuItem>
-													<DropdownMenuSeparator className="sm:hidden" />
-													<DropdownMenuItem
-														onClick={() => setIsSharingDialogOpen(true)}
-														className="flex items-center gap-2 rounded-lg"
-													>
-														<FontAwesomeIcon
-															className="size-3"
-															icon={faShare}
-														/>
-														<p className="text-sm text-gray-12">
-															Sharing & access
-														</p>
-													</DropdownMenuItem>
-													{canMoveToFolder && (
-														<DropdownMenuItem
-															onClick={() => {
-																setMoveDialogMounted(true);
-																setMoveDialogOpen(true);
-															}}
-															className="flex items-center gap-2 rounded-lg"
-														>
-															<FolderInput className="size-3" />
-															<p className="text-sm text-gray-12">
-																Move or add to space
-															</p>
-														</DropdownMenuItem>
-													)}
-													<DropdownMenuItem
-														onClick={() => setIsSettingsDialogOpen(true)}
-														className="flex items-center gap-2 rounded-lg"
-													>
-														<FontAwesomeIcon className="size-3" icon={faGear} />
-														<p className="text-sm text-gray-12">
-															Video settings
-														</p>
-													</DropdownMenuItem>
-													<DropdownMenuItem
-														onClick={() => {
-															if (!data.owner.isPro) setUpgradeModalOpen(true);
-															else setIsCtaDialogOpen(true);
-														}}
-														className="flex items-center gap-2 rounded-lg"
-													>
-														<MousePointer2 className="size-3.5" />
-														<p className="text-sm text-gray-12">
-															{data.callToAction
-																? "Edit call to action"
-																: "Add call to action"}
-														</p>
-														{!data.owner.isPro ? (
-															<span className="ml-auto pl-3 text-xs text-gray-10">
-																Pro
-															</span>
-														) : data.callToActionSource === "workspace" ? (
-															<span className="ml-auto pl-3 text-xs text-gray-10">
-																Default
-															</span>
-														) : data.callToAction ? (
-															<span className="ml-auto pl-3 text-xs text-gray-10">
-																On
-															</span>
-														) : data.callToActionSource === "off" &&
-															data.workspaceCallToAction ? (
-															<span className="ml-auto pl-3 text-xs text-gray-10">
-																Off
-															</span>
-														) : null}
-													</DropdownMenuItem>
-													{!data.isScreenshot && (
-														<DropdownMenuItem
-															onClick={() => setIsThumbnailDialogOpen(true)}
-															className="flex items-center gap-2 rounded-lg"
-														>
-															<ImageIcon className="size-3.5" />
-															<p className="text-sm text-gray-12">Thumbnail</p>
-															{customThumbnail && (
-																<span className="ml-auto pl-3 text-xs text-gray-10">
-																	Custom
-																</span>
-															)}
-														</DropdownMenuItem>
-													)}
-													<DropdownMenuItem
-														onClick={() => {
-															if (!user.isPro) setUpgradeModalOpen(true);
-															else setIsPasswordDialogOpen(true);
-														}}
-														className="flex items-center gap-2 rounded-lg"
-													>
-														<FontAwesomeIcon
-															className="size-3"
-															icon={
-																effectivePasswordProtected ? faLock : faUnlock
-															}
-														/>
-														<p className="text-sm text-gray-12">
-															{passwordProtected
-																? "Edit password"
-																: "Add password"}
-														</p>
-													</DropdownMenuItem>
-													<DuplicateCapMenuItem
-														videoId={data.id}
-														disabled={data.hasActiveUpload}
-													/>
-													{/* Downloads used to live behind a second dots button next to
-												    the link. There is one "everything else about this Cap"
-												    menu, and this is it. */}
-													{canDownload && (
-														<>
-															<DropdownMenuSeparator />
-															<DropdownMenuItem
-																onClick={() => download("current")}
-																disabled={isDownloading}
-																className="flex items-center gap-2 rounded-lg"
-															>
-																<Download className="size-3.5" />
-																<p className="text-sm text-gray-12">
-																	{hasEdits
-																		? "Download current video"
-																		: "Download video"}
-																</p>
-															</DropdownMenuItem>
-															{hasEdits && (
-																<DropdownMenuItem
-																	onClick={() => download("original")}
-																	disabled={isDownloading}
-																	className="flex items-center gap-2 rounded-lg"
-																>
-																	<Download className="size-3.5" />
-																	<p className="text-sm text-gray-12">
-																		Download original video
-																	</p>
-																</DropdownMenuItem>
-															)}
-														</>
-													)}
-													<DropdownMenuSeparator />
-													<DropdownMenuItem
-														onClick={() => setIsDeleteDialogOpen(true)}
-														className="flex items-center gap-2 rounded-lg text-red-500 focus:text-red-600"
-													>
-														<FontAwesomeIcon
-															className="size-3"
-															icon={faTrash}
-														/>
-														<p className="text-sm text-inherit">Delete Cap</p>
-													</DropdownMenuItem>
-												</DropdownMenuContent>
-											</DropdownMenu>
-										</>
-									)}
-									{/* Space and org members can download someone else's
-									    Cap, and they never see "Manage Cap", so the action
-									    has to stand on its own for them. */}
-									{!isOwner &&
-										canDownload &&
-										(hasEdits ? (
-											<VideoDownloadMenu
-												videoId={data.id}
-												hasEdits
-												triggerLabel="Download"
-												triggerClassName={clsx(
-													ACTION_BAR_BUTTON_CLASS,
-													"flex items-center justify-center border border-gray-5 bg-gray-3 text-gray-12 transition hover:bg-gray-6",
-												)}
-												trigger={
-													<>
-														<Download className="size-3.5" aria-hidden />
-														Download
-													</>
-												}
-											/>
-										) : (
-											<Button
-												variant="gray"
-												size="xs"
-												className={ACTION_BAR_BUTTON_CLASS}
-												disabled={isDownloading}
-												onClick={() => download("current")}
-											>
-												<Download className="size-3.5 text-gray-12" />
-												Download
-											</Button>
-										))}
-								</div>
+					</div>
+				) : (
+					<div className="flex flex-wrap gap-x-5 gap-y-2 items-center lg:shrink-0">
+						{(canDownload || data.public) && (
+							<div className="flex gap-2 items-center">
+								{canDownload && (
+									<Button
+										variant="secondary"
+										size="xs"
+										className={HEADER_BUTTON_CLASS}
+										disabled={isDownloading}
+										onClick={() => download("current")}
+									>
+										<Download className="size-3.5 text-gray-11" />
+										Download
+									</Button>
+								)}
+								{data.public && renderShareButton(HEADER_BUTTON_CLASS)}
 							</div>
 						)}
+						{renderSignedOutNav()}
 					</div>
-				</div>
+				)}
 			</div>
 			{upgradeModalMounted && (
 				<UpgradeModal

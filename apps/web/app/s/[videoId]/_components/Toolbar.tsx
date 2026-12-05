@@ -50,11 +50,16 @@ const EmojiButton = ({ label, emoji, onClick }: EmojiButtonProps) => (
 		type="button"
 		whileTap={{ scale: 0.82 }}
 		transition={{ type: "spring", stiffness: 600, damping: 20 }}
-		className="flex justify-center items-center h-11 w-full text-2xl leading-none rounded-xl font-emoji select-none transition-colors [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 [@media(hover:hover)]:hover:bg-gray-3 sm:size-10 sm:rounded-full"
+		className="group/emoji flex justify-center items-center h-11 w-full text-2xl leading-none rounded-xl font-emoji select-none transition-colors [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 [@media(hover:hover)]:hover:bg-gray-3 sm:size-10 sm:rounded-full"
 		aria-label={label}
 		onClick={onClick}
 	>
-		{emoji}
+		<span
+			aria-hidden
+			className="inline-block transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] [@media(hover:hover)]:group-hover/emoji:-rotate-[8deg] [@media(hover:hover)]:group-hover/emoji:scale-125 motion-reduce:transition-none motion-reduce:transform-none"
+		>
+			{emoji}
+		</span>
 	</motion.button>
 );
 
@@ -254,7 +259,7 @@ export const Toolbar = ({
 		<>
 			<motion.div
 				layout
-				className="flex overflow-hidden p-1.5 mx-auto w-full max-w-full bg-white rounded-2xl border border-gray-5 sm:p-2 sm:w-fit sm:rounded-full"
+				className="flex overflow-hidden p-1.5 mx-auto w-full max-w-full bg-white rounded-2xl shadow-app-md sm:w-fit sm:rounded-full"
 			>
 				<AnimatePresence initial={false} mode="popLayout">
 					{commentBoxOpen && canComment ? (
@@ -350,7 +355,7 @@ export const Toolbar = ({
 							)}
 
 							{canReact && canComment && (
-								<div className="hidden mx-3 w-px h-4 sm:block bg-gray-5" />
+								<div className="hidden mx-2 w-px h-5 sm:block bg-gray-4" />
 							)}
 
 							{canComment && (

@@ -76,7 +76,7 @@ const CommentInput: React.FC<CommentInputProps> = ({
 	return (
 		<div className="flex items-start space-x-3">
 			<div className="flex-1">
-				<div className="flex items-start gap-2 p-2 rounded-lg border bg-gray-1 border-gray-5 focus-within:border-gray-6">
+				<div className="flex items-start gap-2 p-2 rounded-xl border bg-white border-gray-4 shadow-app-xs transition-[border-color,box-shadow] duration-150 focus-within:border-blue-8 focus-within:ring-[3px] focus-within:ring-blue-3">
 					{avatar && <div className="shrink-0">{avatar}</div>}
 					<div className="flex-1 min-w-0">
 						{/* Two rows even at idle: a one-line sliver reads as a search box,
@@ -92,7 +92,7 @@ const CommentInput: React.FC<CommentInputProps> = ({
 							onFocus={() => setFocused(true)}
 							onBlur={() => setFocused(false)}
 							placeholder={placeholder || "Leave a comment..."}
-							className="w-full resize-none placeholder:text-gray-8 text-sm leading-[22px] text-gray-12 bg-transparent focus:outline-none"
+							className="w-full resize-none pt-0.5 placeholder:text-gray-9 text-sm leading-[22px] text-gray-12 bg-transparent focus:outline-none"
 						/>
 						{expanded && (
 							<div className="flex items-center mt-2 space-x-2">

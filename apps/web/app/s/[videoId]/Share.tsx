@@ -766,7 +766,7 @@ export const Share = ({
 				 */}
 				<div
 					className={clsx(
-						"shrink-0 border-b border-gray-5 bg-white px-4 lg:px-8",
+						"shrink-0 border-b border-gray-4 bg-white px-4 lg:px-6",
 						view === "timeline" && "hidden",
 					)}
 				>
@@ -784,7 +784,7 @@ export const Share = ({
 						{/* Gutters live here rather than on the page, so the rail can sit
 						    flush against the viewport edge while the video stays centred
 						    inside what's left. */}
-						<div className="flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8">
+						<div className="flex flex-col flex-1 px-4 mx-auto w-full max-w-[80rem] lg:px-8 min-[1800px]:max-w-[96rem] min-[2300px]:max-w-[112rem]">
 							{/*
 							 * Classic: a normal page section with bottom padding. Timeline: the
 							 * card sizes itself to the video's aspect ratio (viewport-capped)
@@ -948,7 +948,9 @@ export const Share = ({
 												// the deck below the fold; the video pillarboxes inside.
 												view === "timeline"
 													? "rounded-none bg-[hsl(224,71.4%,4.1%)] w-full max-h-[65svh] lg:min-h-[280px] lg:max-h-[calc(100vh-340px)]"
-													: "rounded-2xl border border-gray-5 bg-white aspect-video",
+													: isScreenshot
+														? "rounded-2xl bg-white aspect-video shadow-app-sm"
+														: "rounded-xl bg-black aspect-video shadow-app-md",
 											)}
 											style={
 												view === "timeline"
@@ -962,7 +964,7 @@ export const Share = ({
 														? "absolute inset-3 w-[calc(100%-1.5rem)] h-[calc(100%-1.5rem)] overflow-visible rounded-xl"
 														: view === "timeline"
 															? "absolute inset-0 overflow-visible"
-															: "absolute inset-x-3 top-1/2 aspect-video -translate-y-1/2 overflow-visible rounded-xl"
+															: "absolute inset-0 overflow-visible rounded-xl"
 												}
 											>
 												{isScreenshot ? (
@@ -1043,7 +1045,7 @@ export const Share = ({
 													)}
 												>
 													{timelineAvailable && (
-														<div className="mb-3 flex justify-start lg:absolute lg:left-0 lg:top-1/2 lg:mb-0 lg:-translate-y-1/2">
+														<div className="mb-3 flex justify-start xl:absolute xl:left-0 xl:top-1/2 xl:mb-0 xl:-translate-y-1/2">
 															<ShareViewToggle
 																view={view}
 																onChange={setViewAndUrl}
@@ -1066,7 +1068,7 @@ export const Share = ({
 															onClick={toggleRail}
 															aria-controls={sidebarId}
 															aria-expanded={false}
-															className="hidden absolute right-0 top-1/2 items-center justify-center gap-2 -translate-y-1/2 rounded-lg border border-gray-5 bg-white h-10 px-3 text-sm font-medium text-gray-10 shadow-sm transition-colors hover:text-gray-12 lg:flex"
+															className="hidden absolute right-0 top-1/2 items-center justify-center gap-1.5 -translate-y-1/2 rounded-lg bg-white h-8 px-2.5 text-[13px] font-medium text-gray-11 shadow-app-sm transition-colors hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 lg:flex"
 														>
 															<ChevronGlyph direction="left" />
 															Show sidebar
@@ -1178,16 +1180,18 @@ export const Share = ({
 						<aside
 							id={sidebarId}
 							className={clsx(
-								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:border-l lg:border-gray-5 lg:bg-white lg:overflow-hidden",
+								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:border-l lg:border-gray-4 lg:bg-white lg:overflow-hidden",
 								reduceMotion
 									? undefined
 									: "lg:transition-[width] lg:duration-300 lg:ease-out",
-								railCollapsed ? "lg:w-0" : "lg:w-[22rem] xl:w-[24rem]",
+								railCollapsed
+									? "lg:w-0"
+									: "lg:w-[22rem] xl:w-[24rem] min-[1800px]:w-[26rem]",
 							)}
 						>
 							<div
 								className={clsx(
-									"lg:h-full lg:w-[22rem] xl:w-[24rem]",
+									"lg:h-full lg:w-[22rem] xl:w-[24rem] min-[1800px]:w-[26rem]",
 									railCollapsed && "lg:invisible",
 								)}
 							>

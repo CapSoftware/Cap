@@ -264,7 +264,7 @@ export const Comments = Object.assign(
 				onCommentSuccess={handleCommentSuccess}
 			>
 				{commentsDisabled ? (
-					<div className="p-4 space-y-6 h-full">
+					<div className="px-4 py-2 space-y-1 h-full">
 						<EmptyState
 							icon={<FontAwesomeIcon icon={faCommentSlash} />}
 							commentsDisabled={commentsDisabled}
@@ -273,7 +273,7 @@ export const Comments = Object.assign(
 				) : rootComments.length === 0 ? (
 					<EmptyState />
 				) : (
-					<div className="p-4 space-y-6">
+					<div className="px-4 py-2 space-y-1">
 						{rootComments.map((comment) => {
 							const replies = repliesByRoot.get(comment.id) ?? EMPTY_REPLIES;
 							return (

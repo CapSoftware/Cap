@@ -71,7 +71,7 @@ export function ActivityComposer({
 			<button
 				type="button"
 				onClick={() => setShowAuthOverlay(true)}
-				className="flex w-full items-center gap-2 p-2 text-left rounded-lg border transition-colors bg-gray-1 border-gray-5 hover:border-gray-6"
+				className="flex w-full items-center gap-2 p-2 text-left rounded-xl border shadow-app-xs transition-colors bg-white border-gray-4 hover:border-gray-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
 			>
 				<span className="flex justify-center items-center rounded-full size-7 shrink-0 bg-gray-4 text-gray-10">
 					<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
@@ -79,10 +79,10 @@ export function ActivityComposer({
 						<path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 1.2c-2.6 0-4.8 1.5-4.8 3.3 0 .6.5 1 1.1 1h7.4c.6 0 1.1-.4 1.1-1 0-1.8-2.2-3.3-4.8-3.3Z" />
 					</svg>
 				</span>
-				<span className="flex-1 text-sm truncate text-gray-8">
+				<span className="flex-1 text-sm truncate text-gray-9">
 					{ownerName ? `Respond to ${ownerName}...` : "Leave a comment"}
 				</span>
-				<span className="text-xs font-medium shrink-0 text-blue-9">
+				<span className="px-2 h-6 inline-flex items-center rounded-md text-xs font-medium shrink-0 text-blue-11 bg-blue-3">
 					Sign in
 				</span>
 			</button>
