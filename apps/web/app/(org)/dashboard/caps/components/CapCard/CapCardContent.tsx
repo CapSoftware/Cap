@@ -1,11 +1,11 @@
-import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
+import { ChevronDown } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { formatDateTime, formatFromNow } from "@/lib/date-format";
 import type { CapCardProps } from "./CapCard";
@@ -182,10 +182,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						onClick={() => setIsSharingDialogOpen(true)}
 					>
 						Not shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
+						<Icon icon={ChevronDown} size={12} className="text-gray-9" />
 					</p>
 				);
 			} else {
@@ -195,10 +192,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						onClick={() => setIsSharingDialogOpen(true)}
 					>
 						Shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
+						<Icon icon={ChevronDown} size={12} className="text-gray-9" />
 					</p>
 				);
 			}

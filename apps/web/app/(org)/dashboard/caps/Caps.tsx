@@ -43,7 +43,6 @@ import { DragHint } from "./components/DragHint";
 import { EmptyCapState } from "./components/EmptyCapState";
 import type { FolderDataType } from "./components/Folder";
 import { FoldersSection } from "./components/FoldersSection";
-import { QuickActions } from "./components/QuickActions";
 import { useArchiveCaps, useLeavingCaps } from "./components/useArchiveCaps";
 import { useCapSelection } from "./components/useCapSelection";
 import { useCapsMoved } from "./components/useCapsMoved";
@@ -333,13 +332,13 @@ export const Caps = ({
 						onOpenChange={setOpenNewFolderDialog}
 					/>
 					{teamPath}
-					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
 					<FoldersSection
 						title="Folders"
 						scope="personal"
 						folders={folders}
 						canMove
 						moveRootLabel="My Caps"
+						onNewFolder={() => setOpenNewFolderDialog(true)}
 					/>
 				</>
 			)}

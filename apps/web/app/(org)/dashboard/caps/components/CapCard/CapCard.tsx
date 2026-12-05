@@ -12,29 +12,31 @@ import { calculateStrokeDashoffset, getProgressCircleConfig } from "@cap/utils";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { getCustomThumbnailMetadata } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import type { Folder, ImageUpload, Video } from "@cap/web-domain";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faArrowRight } from "@fortawesome/free-solid-svg-icons/faArrowRight";
-import { faBackwardStep } from "@fortawesome/free-solid-svg-icons/faBackwardStep";
-import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
-import { faBoxOpen } from "@fortawesome/free-solid-svg-icons/faBoxOpen";
-import { faChartSimple } from "@fortawesome/free-solid-svg-icons/faChartSimple";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faDownload } from "@fortawesome/free-solid-svg-icons/faDownload";
-import { faEllipsis } from "@fortawesome/free-solid-svg-icons/faEllipsis";
-import { faGear } from "@fortawesome/free-solid-svg-icons/faGear";
-import { faImage } from "@fortawesome/free-solid-svg-icons/faImage";
-import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
-import { faScissors } from "@fortawesome/free-solid-svg-icons/faScissors";
-import { faShare } from "@fortawesome/free-solid-svg-icons/faShare";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
-import { faUnlock } from "@fortawesome/free-solid-svg-icons/faUnlock";
-import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Effect, Option } from "effect";
-import { FolderInput } from "lucide-react";
+import {
+	Archive,
+	ArchiveRestore,
+	ArrowLeft,
+	ArrowRight,
+	ChartColumn,
+	Check,
+	ChevronFirst,
+	Copy,
+	Download,
+	Ellipsis,
+	FolderInput,
+	ImageIcon,
+	LinkIcon,
+	Lock,
+	LockOpen,
+	Scissors,
+	Settings,
+	Share,
+	Trash2,
+	Video as VideoIcon,
+} from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -43,7 +45,7 @@ import { toast } from "sonner";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { useUploadProgress } from "@/app/s/[videoId]/_components/ProgressCircle";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
 	type ImageLoadingStatus,
@@ -479,38 +481,36 @@ export const CapCard = ({
 						"top-2.5 right-2.5 flex-row gap-1.5 z-[51]",
 					)}
 				>
-					<CapCardButton
-						tooltipContent="Copy link"
+					<button
+						type="button"
+						aria-label="Copy link"
 						onClick={(e) => {
 							e.stopPropagation();
 							copyLinkHandler();
 						}}
-						className="delay-0"
-						icon={
-							!copyPressed ? (
-								<FontAwesomeIcon
-									className="text-gray-12 size-4"
-									icon={faLink}
-								/>
-							) : (
-								<svg
-									xmlns="http://www.w3.org/2000/svg"
-									width="24"
-									height="24"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="2"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									aria-hidden="true"
-									className="text-gray-12 size-5 svgpathanimation"
-								>
-									<path d="M20 6 9 17l-5-5" />
-								</svg>
-							)
-						}
-					/>
+						className="inline-flex gap-1.5 items-center px-2.5 h-7 font-medium rounded-lg transition-shadow duration-150 text-ui bg-app-raised text-fg-1 shadow-app-sm hover:shadow-app-md focus-visible:outline-none focus-visible:shadow-app-ring"
+					>
+						{!copyPressed ? (
+							<Icon icon={LinkIcon} size={14} className="text-fg-3" />
+						) : (
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								width="24"
+								height="24"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="1.5"
+								strokeLinecap="round"
+								strokeLinejoin="round"
+								aria-hidden="true"
+								className="size-3.5 text-[#30a46c] svgpathanimation"
+							>
+								<path d="M20 6 9 17l-5-5" />
+							</svg>
+						)}
+						{copyPressed ? "Copied" : "Copy link"}
+					</button>
 					{isOwner && (
 						<CapCardButton
 							tooltipContent="Share"
@@ -519,7 +519,7 @@ export const CapCard = ({
 								setIsSharingDialogOpen(true);
 							}}
 							className="delay-0"
-							icon={<FontAwesomeIcon icon={faShare} />}
+							icon={<Icon icon={Share} size={16} />}
 						/>
 					)}
 
@@ -529,7 +529,7 @@ export const CapCard = ({
 								<CapCardButton
 									tooltipContent="More options"
 									className="delay-75"
-									icon={<FontAwesomeIcon icon={faEllipsis} />}
+									icon={<Icon icon={Ellipsis} size={16} />}
 								/>
 							</div>
 						</DropdownMenuTrigger>
@@ -547,7 +547,7 @@ export const CapCard = ({
 										}}
 										className="flex gap-2 items-center rounded-lg"
 									>
-										<FontAwesomeIcon className="size-3" icon={faGear} />
+										<Icon icon={Settings} size={14} />
 										<p className="text-sm text-gray-12">Settings</p>
 									</DropdownMenuItem>
 									<DropdownMenuItem
@@ -557,7 +557,7 @@ export const CapCard = ({
 										}}
 										className="flex gap-2 items-center rounded-lg"
 									>
-										<FontAwesomeIcon className="size-3" icon={faChartSimple} />
+										<Icon icon={ChartColumn} size={14} />
 										<p className="text-sm text-gray-12">View analytics</p>
 									</DropdownMenuItem>
 								</>
@@ -569,7 +569,7 @@ export const CapCard = ({
 								}}
 								className="flex gap-2 items-center rounded-lg"
 							>
-								<FontAwesomeIcon icon={faDownload} />
+								<Icon icon={Download} size={16} />
 								<p className="text-sm text-gray-12">Download</p>
 							</DropdownMenuItem>
 							<DropdownMenuItem
@@ -579,7 +579,7 @@ export const CapCard = ({
 								}}
 								className="flex gap-2 items-center rounded-lg"
 							>
-								<FontAwesomeIcon className="size-3" icon={faLink} />
+								<Icon icon={LinkIcon} size={14} />
 								<p className="text-sm text-gray-12">Copy link</p>
 							</DropdownMenuItem>
 							{moveEnabled && (
@@ -602,7 +602,7 @@ export const CapCard = ({
 									}}
 									className="flex gap-2 items-center rounded-lg"
 								>
-									<FontAwesomeIcon className="size-3" icon={faBackwardStep} />
+									<Icon icon={ChevronFirst} size={14} />
 									<p className="text-sm text-gray-12">Move to start</p>
 								</DropdownMenuItem>
 							)}
@@ -614,7 +614,7 @@ export const CapCard = ({
 									}}
 									className="flex gap-2 items-center rounded-lg"
 								>
-									<FontAwesomeIcon className="size-3" icon={faArrowLeft} />
+									<Icon icon={ArrowLeft} size={14} />
 									<p className="flex-1 text-sm text-gray-12">Move earlier</p>
 									<kbd className="font-sans text-xs text-gray-9">
 										{altKeyLabel()}←
@@ -629,7 +629,7 @@ export const CapCard = ({
 									}}
 									className="flex gap-2 items-center rounded-lg"
 								>
-									<FontAwesomeIcon className="size-3" icon={faArrowRight} />
+									<Icon icon={ArrowRight} size={14} />
 									<p className="flex-1 text-sm text-gray-12">Move later</p>
 									<kbd className="font-sans text-xs text-gray-9">
 										{altKeyLabel()}→
@@ -654,7 +654,7 @@ export const CapCard = ({
 										}
 										className="flex gap-2 items-center rounded-lg"
 									>
-										<FontAwesomeIcon className="size-3" icon={faCopy} />
+										<Icon icon={Copy} size={14} />
 										<p className="text-sm text-gray-12">Duplicate</p>
 									</DropdownMenuItem>
 									{canEditVideo && (
@@ -665,7 +665,7 @@ export const CapCard = ({
 											}}
 											className="flex gap-2 items-center rounded-lg"
 										>
-											<FontAwesomeIcon className="size-3" icon={faScissors} />
+											<Icon icon={Scissors} size={14} />
 											<p className="text-sm text-gray-12">Edit video</p>
 										</DropdownMenuItem>
 									)}
@@ -678,7 +678,7 @@ export const CapCard = ({
 											}}
 											className="flex gap-2 items-center rounded-lg"
 										>
-											<FontAwesomeIcon className="size-3" icon={faImage} />
+											<Icon icon={ImageIcon} size={14} />
 											<p className="text-sm text-gray-12">Thumbnail</p>
 										</DropdownMenuItem>
 									)}
@@ -689,9 +689,9 @@ export const CapCard = ({
 										}}
 										className="flex gap-2 items-center rounded-lg"
 									>
-										<FontAwesomeIcon
-											className="size-3"
-											icon={effectivePasswordProtected ? faLock : faUnlock}
+										<Icon
+											icon={effectivePasswordProtected ? Lock : LockOpen}
+											size={14}
 										/>
 										<p className="text-sm text-gray-12">
 											{passwordProtected ? "Edit password" : "Add password"}
@@ -705,9 +705,9 @@ export const CapCard = ({
 											}}
 											className="flex gap-2 items-center rounded-lg"
 										>
-											<FontAwesomeIcon
-												className="size-3"
-												icon={isArchived ? faBoxOpen : faBoxArchive}
+											<Icon
+												icon={isArchived ? ArchiveRestore : Archive}
+												size={14}
 											/>
 											<p className="text-sm text-gray-12">
 												{isArchived ? "Unarchive" : "Archive"}
@@ -722,7 +722,7 @@ export const CapCard = ({
 											}}
 											className="flex gap-2 items-center rounded-lg"
 										>
-											<FontAwesomeIcon className="size-3" icon={faTrash} />
+											<Icon icon={Trash2} size={14} />
 											<p className="text-sm text-gray-12">Delete Cap</p>
 										</DropdownMenuItem>
 									)}
@@ -747,7 +747,7 @@ export const CapCard = ({
 					)}
 					<ConfirmationDialog
 						open={confirmOpen}
-						icon={<FontAwesomeIcon icon={faVideo} />}
+						icon={<Icon icon={VideoIcon} size={16} />}
 						title="Delete Cap"
 						description={`Are you sure you want to delete the cap "${cap.name}"? This action cannot be undone.`}
 						confirmLabel={deleteMutation.isPending ? "Deleting..." : "Delete"}
@@ -783,8 +783,9 @@ export const CapCard = ({
 									: "border-gray-5 bg-gray-1 hover:border-gray-7",
 							)}
 						>
-							<FontAwesomeIcon
-								icon={faCheck}
+							<Icon
+								icon={Check}
+								size={16}
 								className={clsx(
 									"text-white size-3 transition-[opacity,transform] duration-150 ease-out",
 									isSelected ? "opacity-100 scale-100" : "opacity-0 scale-50",
@@ -814,6 +815,9 @@ export const CapCard = ({
 							if (isDeleting) e.preventDefault();
 						}}
 						href={href ?? `/s/${cap.id}`}
+						prefetch={false}
+						onPointerEnter={() => router.prefetch(href ?? `/s/${cap.id}`)}
+						onFocus={() => router.prefetch(href ?? `/s/${cap.id}`)}
 					>
 						{hasVisibleUploadProgress && (
 							<>
@@ -945,7 +949,7 @@ export const CapCard = ({
 								title="Screenshot"
 								className="absolute bottom-3 left-3 z-30 flex size-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm"
 							>
-								<FontAwesomeIcon icon={faImage} className="size-3" />
+								<Icon icon={ImageIcon} size={14} />
 								<span className="sr-only">Screenshot</span>
 							</span>
 						)}
@@ -958,7 +962,7 @@ export const CapCard = ({
 										: "Password protected"
 								}
 							>
-								<FontAwesomeIcon icon={faLock} className="size-3" />
+								<Icon icon={Lock} size={14} />
 							</div>
 						)}
 					</Link>

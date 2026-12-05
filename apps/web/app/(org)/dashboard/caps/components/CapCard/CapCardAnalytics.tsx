@@ -1,7 +1,4 @@
-import type { IconDefinition } from "@fortawesome/free-solid-svg-icons";
-import { faComment } from "@fortawesome/free-solid-svg-icons/faComment";
-import { faEye } from "@fortawesome/free-solid-svg-icons/faEye";
-import { faSmile } from "@fortawesome/free-solid-svg-icons/faSmile";
+import { Eye, type LucideIcon, MessageCircle, Smile } from "lucide-react";
 import Link from "next/link";
 import {
 	type ComponentProps,
@@ -9,7 +6,7 @@ import {
 	forwardRef,
 	type PropsWithChildren,
 } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 
 export const capAnalyticsHref = (capId: string) =>
@@ -34,11 +31,11 @@ export const CapCardAnalytics = Object.assign(
 	}: CapCardAnalyticsProps) => (
 		<Shell>
 			{isLoadingAnalytics ? (
-				<SkeletonItem icon={faEye} />
+				<SkeletonItem icon={Eye} />
 			) : (
 				<Stat
 					capId={capId}
-					icon={faEye}
+					icon={Eye}
 					count={displayCount}
 					label={displayCount === 1 ? "view" : "views"}
 				/>
@@ -46,7 +43,7 @@ export const CapCardAnalytics = Object.assign(
 			{totalComments > 0 && (
 				<Stat
 					capId={capId}
-					icon={faComment}
+					icon={MessageCircle}
 					count={totalComments}
 					label={totalComments === 1 ? "comment" : "comments"}
 				/>
@@ -54,7 +51,7 @@ export const CapCardAnalytics = Object.assign(
 			{totalReactions > 0 && (
 				<Stat
 					capId={capId}
-					icon={faSmile}
+					icon={Smile}
 					count={totalReactions}
 					label={totalReactions === 1 ? "reaction" : "reactions"}
 				/>
@@ -64,7 +61,7 @@ export const CapCardAnalytics = Object.assign(
 	{
 		Skeleton: () => (
 			<Shell>
-				<SkeletonItem icon={faEye} />
+				<SkeletonItem icon={Eye} />
 			</Shell>
 		),
 	},
@@ -81,7 +78,7 @@ const Stat = ({
 	label,
 }: {
 	capId: string;
-	icon: IconDefinition;
+	icon: LucideIcon;
 	count: number;
 	label: string;
 }) => (
@@ -111,17 +108,17 @@ const formatCompact = (value: number) =>
 
 const IconItem = forwardRef(
 	(
-		props: { icon: IconDefinition } & Pick<ComponentProps<"div">, "children">,
+		props: { icon: LucideIcon } & Pick<ComponentProps<"div">, "children">,
 		ref: ForwardedRef<HTMLDivElement>,
 	) => (
 		<div ref={ref} className="flex gap-1 items-center">
-			<FontAwesomeIcon className="text-gray-8 size-3" icon={props.icon} />
+			<Icon icon={props.icon} size={14} className="text-fg-3" />
 			{props.children}
 		</div>
 	),
 );
 
-const SkeletonItem = ({ icon }: { icon: IconDefinition }) => (
+const SkeletonItem = ({ icon }: { icon: LucideIcon }) => (
 	<IconItem icon={icon}>
 		<div className="w-3 h-1.5 rounded-full animate-pulse bg-gray-5" />
 	</IconItem>

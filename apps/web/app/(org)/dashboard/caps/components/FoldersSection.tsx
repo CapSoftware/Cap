@@ -15,7 +15,10 @@ import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import { faGrip } from "@fortawesome/free-solid-svg-icons/faGrip";
 import { faList } from "@fortawesome/free-solid-svg-icons/faList";
 import clsx from "clsx";
+import { FolderPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
 	DEFAULT_FOLDER_SORT,
@@ -112,6 +115,7 @@ interface FoldersSectionProps {
 	canMove?: boolean;
 	moveRootLabel?: string;
 	headingSize?: "lg" | "md";
+	onNewFolder?: () => void;
 }
 
 export const FoldersSection = ({
@@ -121,6 +125,7 @@ export const FoldersSection = ({
 	canMove,
 	moveRootLabel,
 	headingSize = "lg",
+	onNewFolder,
 }: FoldersSectionProps) => {
 	const { sort, layout, collapsed, toggleCollapsed, updateSort, updateLayout } =
 		useFolderViewPreferences(scope);
@@ -130,7 +135,17 @@ export const FoldersSection = ({
 		FOLDER_SORT_OPTIONS.find((option) => option.value === sort) ??
 		FOLDER_SORT_OPTIONS[0];
 
-	if (folders.length === 0) return null;
+	if (folders.length === 0) {
+		if (!onNewFolder) return null;
+		return (
+			<div className="mb-8">
+				<AppButton variant="secondary" onClick={onNewFolder}>
+					<Icon icon={FolderPlus} size={16} className="text-fg-3" />
+					New folder
+				</AppButton>
+			</div>
+		);
+	}
 
 	return (
 		<section className={collapsed ? "mb-6" : "mb-10"}>
@@ -167,12 +182,23 @@ export const FoldersSection = ({
 				</button>
 				{!collapsed && (
 					<div className="flex gap-2 items-center">
+						{onNewFolder && (
+							<AppButton
+								variant="ghost"
+								onClick={onNewFolder}
+								aria-label="New folder"
+								className="max-sm:w-8 max-sm:px-0"
+							>
+								<Icon icon={FolderPlus} size={16} className="text-fg-3" />
+								<span className="max-sm:hidden">New folder</span>
+							</AppButton>
+						)}
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
 								<button
 									type="button"
 									aria-label={`Sort folders: ${activeSort?.label}`}
-									className={clsx(controlClass, "gap-2 px-3")}
+									className={clsx(controlClass, "gap-2 px-3 whitespace-nowrap")}
 								>
 									<FontAwesomeIcon
 										icon={SORT_ICONS[sort]}
@@ -242,7 +268,7 @@ export const FoldersSection = ({
 				<div
 					className={clsx(
 						layout === "grid"
-							? "grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4"
+							? "grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3"
 							: "flex flex-col gap-2",
 					)}
 				>
