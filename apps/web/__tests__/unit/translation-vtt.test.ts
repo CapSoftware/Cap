@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	applyTranslatedLines,
+	formatTranslationLines,
 	isCompleteTranslation,
 	joinTranslationChunks,
 	readCachedTranslation,
 	splitTranslationChunks,
+	translationLines,
 	withSourceFingerprint,
 } from "@/actions/videos/translation-vtt";
 
@@ -86,5 +89,48 @@ describe("translation VTT completeness", () => {
 			readCachedTranslation(source.replace("See you soon", "Bye"), cached),
 		).toBeNull();
 		expect(readCachedTranslation(source, translated)).toBeNull();
+	});
+});
+
+describe("translation lines", () => {
+	it("sends cue text only and rebuilds the file with the source timings", () => {
+		const lines = translationLines(source);
+		expect(lines).toEqual(["Hello there", "How are you?", "See you soon"]);
+		expect(formatTranslationLines(lines ?? [])).toBe(
+			"1: Hello there\n2: How are you?\n3: See you soon",
+		);
+		expect(
+			applyTranslatedLines(source, "1: Hola\n2: ¿Cómo estás?\n3: Hasta pronto"),
+		).toBe(
+			source
+				.replace("Hello there", "Hola")
+				.replace("How are you?", "¿Cómo estás?")
+				.replace("See you soon", "Hasta pronto"),
+		);
+	});
+
+	it("rejects a reply that drops, empties or adds a line", () => {
+		expect(applyTranslatedLines(source, "1: Hola\n3: Hasta pronto")).toBeNull();
+		expect(
+			applyTranslatedLines(source, "1: Hola\n2: \n3: Hasta pronto"),
+		).toBeNull();
+		expect(
+			applyTranslatedLines(
+				source,
+				"1: Hola\n2: ¿Qué tal?\n3: Hasta\n4: pronto",
+			),
+		).toBeNull();
+	});
+
+	it("rejects a reply that repeats a number or adds an unnumbered line", () => {
+		expect(
+			applyTranslatedLines(
+				source,
+				"1: Hola\n2: ¿Qué\n2: tal?\n3: Hasta pronto",
+			),
+		).toBeNull();
+		expect(
+			applyTranslatedLines(source, "1: Hola\n2: ¿Qué\ntal?\n3: Hasta pronto"),
+		).toBeNull();
 	});
 });

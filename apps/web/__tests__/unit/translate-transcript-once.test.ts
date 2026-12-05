@@ -176,9 +176,8 @@ const markerKey = (vtt: string, language = "ja") =>
 const markerKeys = () =>
 	[...mocks.objects.keys()].filter((key) => key.endsWith(".json"));
 
-const translatedChunk = (prompt: string) => {
-	const chunk = prompt.split("VTT content to translate:\n\n")[1] ?? "";
-	return chunk
+const translatedVtt = (vtt: string) =>
+	vtt
 		.split("\n\n")
 		.map((block) =>
 			block
@@ -192,13 +191,18 @@ const translatedChunk = (prompt: string) => {
 				.join("\n"),
 		)
 		.join("\n\n");
-};
+
+const translatedLines = (prompt: string) =>
+	(prompt.split("Lines to translate:\n\n")[1] ?? "")
+		.split("\n")
+		.map((line) => line.replace(/^(\d+): /, "$1: ja "))
+		.join("\n");
 
 const succeed = () =>
 	mocks.generateText.mockImplementation(
 		async ({ prompt }: { prompt: string }) => {
 			await new Promise((resolve) => setTimeout(resolve, 5));
-			return { text: translatedChunk(prompt), finishReason: "stop" };
+			return { text: translatedLines(prompt), finishReason: "stop" };
 		},
 	);
 
@@ -230,6 +234,29 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+describe("translateTranscript sends only the cue text to the model", () => {
+	it("keeps timings and cue numbers out of the prompt and rebuilds them from the source", async () => {
+		succeed();
+		const translateTranscript = await loadAction();
+
+		const result = await translateTranscript(videoId, "ja");
+
+		const prompts = mocks.generateText.mock.calls.map(
+			([options]) => (options as { prompt: string }).prompt,
+		);
+		for (const prompt of prompts) {
+			expect(prompt).not.toContain("-->");
+			expect(prompt).not.toContain("WEBVTT");
+		}
+		expect(prompts).toHaveLength(chunkCount);
+		const timings = (vtt: string) =>
+			vtt.split("\n").filter((line) => line.includes("-->"));
+		expect(result.success).toBe(true);
+		expect(timings(result.translatedVtt ?? "")).toEqual(timings(source));
+		expect(result.translatedVtt).toContain("ja Original line 119");
+	});
 });
 
 describe("translateTranscript runs one translation pass per video and language", () => {
@@ -369,7 +396,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		mocks.generateText.mockImplementationOnce(
 			async ({ prompt }: { prompt: string }) => {
 				await modelGate;
-				return { text: translatedChunk(prompt), finishReason: "stop" };
+				return { text: translatedLines(prompt), finishReason: "stop" };
 			},
 		);
 		const running = runningInstance(videoId, "ja");
@@ -442,7 +469,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		mocks.generateText.mockImplementationOnce(
 			async ({ prompt }: { prompt: string }) => {
 				await modelGate;
-				return { text: translatedChunk(prompt), finishReason: "stop" };
+				return { text: translatedLines(prompt), finishReason: "stop" };
 			},
 		);
 		const running = translateTranscript(videoId, "ja");
@@ -484,9 +511,7 @@ describe("translateTranscript runs one translation pass per video and language",
 	});
 
 	it("serves a translation stored by another instance just before its claim", async () => {
-		const translated = translatedChunk(
-			`VTT content to translate:\n\n${source}`,
-		);
+		const translated = translatedVtt(source);
 		const finishedElsewhere = withSourceFingerprint(source, translated);
 		if (!finishedElsewhere) throw new Error("Missing stored translation");
 		mocks.beforeMarkerRead = () => {
