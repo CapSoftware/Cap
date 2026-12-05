@@ -120,6 +120,14 @@ pub struct LoadedSource {
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
 /// scan finds -- `create_standalone_instance`'s resolution. Shared with the
 /// crop dialog, whose cropper draws this exact file.
+/// Tests: with `Some`, Get Link records the bytes it would upload instead of
+/// uploading them.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_UPLOADS: std::cell::RefCell<Option<Vec<Vec<u8>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn bundle_image_path(bundle: &Path) -> Option<PathBuf> {
     let original = bundle.join("original.png");
     if original.exists() {
@@ -2291,6 +2299,13 @@ impl ScreenshotEditorWindow {
         self.export_status = ExportStatus::Uploading;
         let toast = self.toast_loading(tr::screenshot_editor::share::uploading(), cx);
         cx.notify();
+        #[cfg(test)]
+        if TEST_UPLOADS.with(|uploads| uploads.borrow().is_some()) {
+            let bytes = std::fs::read(&shown).unwrap_or_default();
+            TEST_UPLOADS.with(|uploads| uploads.borrow_mut().as_mut().map(|all| all.push(bytes)));
+            self.finish_share_superseded(toast, window, cx);
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
             if let Ok(Some(_)) = &shared {
@@ -2307,6 +2322,7 @@ impl ScreenshotEditorWindow {
     }
 
     /// A newer Get link for the same capture took over; it hands out the link.
+    /// (Tests also end a recorded upload here.)
     fn finish_share_superseded(&mut self, toast: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.toasts.retain(|existing| existing.id != toast);
         self.exporting = false;

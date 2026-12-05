@@ -1250,20 +1250,28 @@ mod tests {
         let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pixels = original.clone().into_raw();
         let counted = renders.clone();
+        let executor = cx.executor();
         cx.executor()
             .spawn(async move {
+                // Each render answers on its own, so a held one never holds
+                // up the ones after it.
                 while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
                     let number = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    if hold_first && number == 1 {
-                        let _ = held.recv_async().await;
-                    }
-                    let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
-                        rgba: pixels.clone(),
-                        width: 200,
-                        height: 100,
-                        base_width: 200,
-                        base_height: 100,
-                    }));
+                    let (held, pixels) = (held.clone(), pixels.clone());
+                    executor
+                        .spawn(async move {
+                            if hold_first && number == 1 {
+                                let _ = held.recv_async().await;
+                            }
+                            let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
+                                rgba: pixels,
+                                width: 200,
+                                height: 100,
+                                base_width: 200,
+                                base_height: 100,
+                            }));
+                        })
+                        .detach();
                 }
             })
             .detach();
@@ -1405,6 +1413,74 @@ mod tests {
             editor.canvas_export_settled(window, cx);
         });
         assert_eq!(followed.get(), 1, "and runs once it ends");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Get Link pressed while an export runs: the edit is written at once,
+    /// the upload waits for the export, then exactly one upload goes out, of
+    /// the newest edit.
+    #[gpui::test]
+    fn get_link_during_an_export_uploads_the_newest_edit_once(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        crate::screenshot_editor::TEST_UPLOADS.with(|uploads| *uploads.borrow_mut() = Some(Vec::new()));
+        let harness = fixture.bundle.join("export.png");
+        let dest = harness.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.export_image(ExportDestination::Harness(dest), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the export is rendering");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.share_screenshot(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(edited_path(&fixture.bundle).is_file(), "the edit is written during the export");
+        let uploads = || crate::screenshot_editor::TEST_UPLOADS.with(|uploads| uploads.borrow().clone().unwrap());
+        assert!(uploads().is_empty(), "the upload waits for the export");
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+
+        assert!(harness.is_file(), "the export finished");
+        let uploaded = uploads();
+        assert_eq!(uploaded.len(), 1, "one upload");
+        let newest = fixture.editor.read_with(cx, |editor, _| editor.project.clone());
+        let decoded = image::load_from_memory(&uploaded[0]).unwrap().to_rgba8();
+        assert_eq!(decoded.as_raw(), &fixture.expected(&newest), "of the newest edit");
+        crate::screenshot_editor::TEST_UPLOADS.with(|uploads| *uploads.borrow_mut() = None);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Done while an export runs: the edit is written, and the window stays
+    /// until the export's file is written, then closes.
+    #[gpui::test]
+    fn done_during_an_export_closes_after_the_export_is_written(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let harness = fixture.bundle.join("export.png");
+        let dest = harness.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.export_image(ExportDestination::Harness(dest), window, cx);
+        });
+        cx.run_until_parked();
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.history.record(&editor.project);
+            editor.save_and_close(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(edited_path(&fixture.bundle).is_file(), "the edit is written");
+        assert!(!harness.is_file(), "the export is still running");
+        assert_eq!(cx.windows().len(), 1, "so the window stays");
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+
+        assert!(harness.is_file(), "the export's file is written");
+        assert!(cx.windows().is_empty(), "then the window closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
