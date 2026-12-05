@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,6 +32,7 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapLargeNumericReadout
 import so.cap.mobile.designsystem.CapNumericSize
 import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -148,7 +148,7 @@ private fun ExportChoices(
                     color = MaterialTheme.colorScheme.onSurface,
                     style = CapType.body,
                 )
-                Switch(checked = exports.motionBlur, onCheckedChange = null)
+                CapSwitchTrack(checked = exports.motionBlur)
             }
         }
         Text(
