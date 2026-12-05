@@ -541,12 +541,14 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 
 /// The fingerprint a link made from an edit is saved with: the edited image's
 /// own bytes, so a link is reused only while it carries exactly that image.
+const EDIT_FINGERPRINT_PREFIX: &str = "edited-png-sha256:";
+
 fn edit_fingerprint(edited: &Path) -> Option<String> {
     use sha2::Digest as _;
     let bytes = std::fs::read(edited).ok()?;
     let digest = sha2::Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(format!("edited-png-sha256:{hex}"))
+    Some(format!("{EDIT_FINGERPRINT_PREFIX}{hex}"))
 }
 
 /// What Get link hands out for a capture: the image it shows (the last
@@ -901,8 +903,11 @@ async fn update_link_turn(
     }
 }
 
-/// The capture at `bundle` has a saved link that does not show its current
-/// edit: an update that failed, or never finished before Cap quit.
+/// The capture at `bundle` has a saved link that is owed its last Done edit:
+/// the record is untrusted (an update failed, or Cap quit during one), or it
+/// was made from an earlier Done edit. A link the editor's own Share made
+/// carries a different kind of fingerprint and shows what the editor did,
+/// so it is left alone.
 fn link_behind_edit(bundle: &Path) -> bool {
     let Some(sharing) = RecordingMeta::load_for_project(bundle)
         .ok()
@@ -910,9 +915,32 @@ fn link_behind_edit(bundle: &Path) -> bool {
     else {
         return false;
     };
-    crate::screenshot_canvas::output::edited_image(bundle)
+    let owed = match &sharing.content_hash {
+        None => true,
+        Some(hash) => hash.starts_with(EDIT_FINGERPRINT_PREFIX),
+    };
+    owed && crate::screenshot_canvas::output::edited_image(bundle)
         .and_then(|edited| edit_fingerprint(&edited))
         .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
+}
+
+/// Link updates running with no card to show them, which an app restart
+/// waits for like a card's upload.
+static LINK_UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct LinkUpdateRunning;
+
+impl LinkUpdateRunning {
+    fn start() -> Self {
+        LINK_UPDATES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LinkUpdateRunning {
+    fn drop(&mut self) {
+        LINK_UPDATES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The capture image of every bundle in `dir` whose link is behind its edit.
@@ -969,7 +997,9 @@ fn update_shared_link(png: &Path, cx: &mut App) {
         return;
     };
     let png = png.to_path_buf();
+    let running = LinkUpdateRunning::start();
     cx.spawn(async move |cx| {
+        let _running = running;
         let has_link = {
             let bundle = bundle.clone();
             cx.background_executor()
@@ -1645,7 +1675,7 @@ pub fn work_in_flight(cx: &App) -> bool {
             .cards
             .iter()
             .any(|card| card.state.is_busy() || card.saving)
-    })
+    }) || LINK_UPDATES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 /// A global shortcut went down or up. True when it was one of the card keys
@@ -4503,6 +4533,36 @@ mod share_turn_tests {
         assert_eq!(record.content_hash, edit_fingerprint(&b));
         assert_eq!(*slot.pending(), None);
         assert!(!link_behind_edit(bundle));
+    }
+
+    /// A link the editor's own Share made (its own kind of fingerprint) is
+    /// not owed the older Done edit at launch.
+    #[test]
+    fn an_editor_share_is_not_taken_for_an_unfinished_update() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        assert!(!link_behind_edit(bundle));
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            Some("editor-share-hash".into()),
+        );
+        assert!(!link_behind_edit(bundle));
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            None,
+        );
+        assert!(link_behind_edit(bundle));
     }
 
     /// Done on a capture that was never shared uploads nothing.
