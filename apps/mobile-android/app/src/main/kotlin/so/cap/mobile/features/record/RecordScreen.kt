@@ -13,7 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -21,9 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,7 +53,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -308,34 +303,9 @@ fun RecordScreen(
                 startCameraRecording,
                 startScreenRecording,
                 permissions,
+                refreshPermissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
-            if (model.mode == RecordMode.CAMERA) {
-                when (val phase = model.phase) {
-                    RecordPhase.CameraDenied ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam,
-                            title = stringResource(R.string.recorder_camera_denied_title),
-                            message = stringResource(R.string.recorder_camera_denied_message),
-                            action =
-                                R.string.permission_camera_allow to
-                                    {
-                                        permissions.ask(RuntimeAppPermission.Camera) {
-                                            refreshPermissions()
-                                        }
-                                    },
-                        )
-                    is RecordPhase.Unavailable ->
-                        Blocked(
-                            icon = R.drawable.ic_videocam_off,
-                            title = stringResource(R.string.recorder_camera_unavailable),
-                            message = phase.message,
-                            action = null,
-                        )
-                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                    else -> Unit
-                }
-            }
         }
         RuntimePermissionPrimeSheet(permissions)
     }
@@ -360,6 +330,7 @@ private fun Controls(
     startCameraRecording: () -> Unit,
     startScreenRecording: () -> Unit,
     permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
+    refreshPermissions: () -> Unit,
     cameraPreview: @Composable (Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -504,6 +475,35 @@ private fun Controls(
             }
         }
     }
+    val notice =
+        if (!cameraMode) {
+            null
+        } else {
+            when (val current = phase) {
+                RecordPhase.CameraDenied ->
+                    RecorderNotice(
+                        title = stringResource(R.string.recorder_camera_denied_title),
+                        message = stringResource(R.string.recorder_camera_denied_message),
+                        primary =
+                            RecorderNoticeAction(stringResource(R.string.permission_camera_allow)) {
+                                permissions.ask(RuntimeAppPermission.Camera) {
+                                    refreshPermissions()
+                                }
+                            },
+                        secondary =
+                            RecorderNoticeAction(stringResource(R.string.recorder_use_screen)) {
+                                onCancelCountdown()
+                                model.choose(RecordMode.SCREEN)
+                            },
+                    )
+                is RecordPhase.Unavailable ->
+                    RecorderNotice(
+                        title = stringResource(R.string.recorder_camera_unavailable),
+                        message = current.message,
+                    )
+                else -> null
+            }
+        }
     RecorderHome(
         modes = modes,
         mode = "INSTANT",
@@ -555,6 +555,8 @@ private fun Controls(
         onSettings = onOpenSettings,
         accountName = session.bootstrap?.user?.displayName.orEmpty(),
         accountImageUrl = session.bootstrap?.user?.imageUrl,
+        notice = notice,
+        preparing = cameraMode && phase == RecordPhase.Preparing,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
         val cameraFlipVisible = cameraMode && (open || model.isRecording)
@@ -715,51 +717,4 @@ private fun serviceCountdownSeconds(recordingAt: Long?): Int? {
 private fun secondsUntil(target: Long): Int? {
     val left = target - System.currentTimeMillis()
     return if (left <= 0) null else ((left + 999) / 1000).toInt()
-}
-
-@Composable
-private fun Blocked(
-    @DrawableRes icon: Int,
-    title: String,
-    message: String,
-    action: Pair<Int, () -> Unit>?,
-) {
-    Column(
-        Modifier.padding(horizontal = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(44.dp),
-            tint = Color.White.copy(alpha = 0.6f),
-        )
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center,
-        )
-        if (action != null) {
-            Button(
-                onClick = action.second,
-                modifier = Modifier.padding(top = 8.dp),
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black,
-                    ),
-            ) {
-                Text(stringResource(action.first), fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
 }
