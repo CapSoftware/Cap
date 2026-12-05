@@ -752,11 +752,12 @@ fun RecordScreen(
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
                 livePreview = { modifier ->
                     LiveCameraBubble(
-                        active =
+                        active = {
                             current &&
                                 !captureStarting &&
                                 studio == StudioRecordingState.Idle &&
-                                model.screen == ScreenRecordingState.Idle,
+                                model.screen == ScreenRecordingState.Idle
+                        },
                         modifier = modifier,
                     )
                 },
