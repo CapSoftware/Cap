@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	retrieve: vi.fn(),
+	sendEmail: vi.fn(),
+	env: { CAP_PAUSE_REMINDER_EMAILS: true, WEB_URL: "https://cap.test" },
+}));
+
+vi.mock("server-only", () => ({}));
+vi.mock("@cap/env", () => ({
+	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
+	serverEnv: () => mocks.env,
+}));
+vi.mock("@cap/database", async () => {
+	const { drizzle } = await import("drizzle-orm/mysql-proxy");
+	const client = drizzle(mocks.query);
+	return { db: () => client };
+});
+vi.mock("@cap/database/emails/config", () => ({ sendEmail: mocks.sendEmail }));
+vi.mock("@cap/database/emails/plan-resuming", () => ({
+	PlanResuming: () => null,
+}));
+vi.mock("@cap/utils", () => ({
+	stripe: () => ({ subscriptions: { retrieve: mocks.retrieve } }),
+}));
+
+import { sendPauseReminders } from "@/lib/pause-reminders";
+
+const NOW = new Date("2027-03-01T12:00:00Z");
+const RESUMES = Math.floor(NOW.getTime() / 1000) + 2 * 86400;
+
+const updates = () =>
+	mocks.query.mock.calls.filter(([sql]) =>
+		String(sql).startsWith("update `subscription_retention`"),
+	);
+
+beforeEach(() => {
+	mocks.env.CAP_PAUSE_REMINDER_EMAILS = true;
+	mocks.query.mockReset().mockImplementation(async (sql: string) => {
+		if (sql.startsWith("select")) {
+			return {
+				rows: [
+					[
+						"user-1",
+						"sub_1",
+						"2027-03-03 12:00:00",
+						"owner@example.com",
+						"Sam Lee",
+					],
+				],
+			};
+		}
+		return { rows: [] };
+	});
+	mocks.retrieve.mockReset().mockResolvedValue({
+		status: "active",
+		cancel_at_period_end: false,
+		pause_collection: { behavior: "void", resumes_at: RESUMES },
+	});
+	mocks.sendEmail
+		.mockReset()
+		.mockResolvedValue({ data: { id: "e" }, error: null });
+});
+
+describe("sendPauseReminders", () => {
+	it("does nothing while the flag is off", async () => {
+		mocks.env.CAP_PAUSE_REMINDER_EMAILS = false;
+		expect(await sendPauseReminders(NOW)).toEqual({
+			enabled: false,
+			sent: 0,
+			skipped: 0,
+		});
+		expect(mocks.query).not.toHaveBeenCalled();
+	});
+
+	it("sends once with a stable key and marks it sent afterwards", async () => {
+		expect(await sendPauseReminders(NOW)).toMatchObject({ sent: 1 });
+		expect(mocks.sendEmail).toHaveBeenCalledWith(
+			expect.objectContaining({
+				email: "owner@example.com",
+				idempotencyKey: `pause-reminder-user-1-${RESUMES}`,
+			}),
+		);
+		expect(updates()).toHaveLength(1);
+	});
+
+	it("leaves the reminder unmarked when sending fails or throws", async () => {
+		mocks.sendEmail.mockResolvedValueOnce({
+			data: null,
+			error: { message: "rejected" },
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({ sent: 0 });
+		mocks.sendEmail.mockRejectedValueOnce(new Error("network"));
+		expect(await sendPauseReminders(NOW)).toMatchObject({ sent: 0 });
+		expect(updates()).toHaveLength(0);
+	});
+
+	it("skips plans that are no longer paused or are canceling", async () => {
+		mocks.retrieve.mockResolvedValueOnce({
+			status: "active",
+			cancel_at_period_end: false,
+			pause_collection: null,
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		mocks.retrieve.mockResolvedValueOnce({
+			status: "active",
+			cancel_at_period_end: true,
+			pause_collection: { behavior: "void", resumes_at: RESUMES },
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+	});
+});

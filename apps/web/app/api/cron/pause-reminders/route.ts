@@ -1,33 +1,59 @@
 import { timingSafeEqual } from "node:crypto";
-import { NextResponse } from "next/server";
+import {
+	HttpApi,
+	HttpApiBuilder,
+	HttpApiEndpoint,
+	HttpApiError,
+	HttpApiGroup,
+	HttpServerRequest,
+} from "@effect/platform";
+import { Effect, Layer, Schema } from "effect";
 import { sendPauseReminders } from "@/lib/pause-reminders";
+import { apiToHandler } from "@/lib/server";
 
-export const dynamic = "force-dynamic";
+class Api extends HttpApi.make("PauseRemindersApi").add(
+	HttpApiGroup.make("root").add(
+		HttpApiEndpoint.get("send")`/api/cron/pause-reminders`
+			.addSuccess(
+				Schema.Struct({
+					enabled: Schema.Boolean,
+					sent: Schema.Number,
+					skipped: Schema.Number,
+				}),
+			)
+			.addError(HttpApiError.Unauthorized)
+			.addError(HttpApiError.InternalServerError),
+	),
+) {}
+
+const ApiLive = HttpApiBuilder.api(Api).pipe(
+	Layer.provide(
+		HttpApiBuilder.group(Api, "root", (handlers) =>
+			handlers.handle("send", () =>
+				Effect.gen(function* () {
+					const request = yield* HttpServerRequest.HttpServerRequest;
+					const secret = process.env.CRON_SECRET;
+					if (!secret) return yield* new HttpApiError.InternalServerError();
+					const expected = Buffer.from(`Bearer ${secret}`);
+					const actual = Buffer.from(request.headers.authorization ?? "");
+					if (
+						actual.length !== expected.length ||
+						!timingSafeEqual(actual, expected)
+					)
+						return yield* new HttpApiError.Unauthorized();
+					return yield* Effect.tryPromise({
+						try: () => sendPauseReminders(),
+						catch: (error) => {
+							console.error("[pause-reminders] Run failed", error);
+							return new HttpApiError.InternalServerError();
+						},
+					});
+				}),
+			),
+		),
+	),
+);
+
+export const GET = apiToHandler(ApiLive);
 export const maxDuration = 120;
-
-export async function GET(request: Request) {
-	const cronSecret = process.env.CRON_SECRET;
-	if (!cronSecret) {
-		return NextResponse.json(
-			{ error: "Server misconfiguration" },
-			{ status: 500 },
-		);
-	}
-
-	const authHeader = request.headers.get("authorization");
-	const expected = `Bearer ${cronSecret}`;
-	if (
-		!authHeader ||
-		authHeader.length !== expected.length ||
-		!timingSafeEqual(Buffer.from(authHeader), Buffer.from(expected))
-	) {
-		return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-	}
-
-	try {
-		return NextResponse.json(await sendPauseReminders());
-	} catch (error) {
-		console.error("[pause-reminders] Run failed", error);
-		return NextResponse.json({ error: "Run failed" }, { status: 500 });
-	}
-}
+export const dynamic = "force-dynamic";

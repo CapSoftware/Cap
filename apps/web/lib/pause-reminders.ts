@@ -50,57 +50,59 @@ export async function sendPauseReminders(now = new Date()) {
 	let skipped = 0;
 	for (const row of due) {
 		if (!row.subscriptionId || !row.resumesAt) continue;
-		const resumesAt = Math.floor(row.resumesAt.getTime() / 1000);
 		const subscription = await stripe().subscriptions.retrieve(
 			row.subscriptionId,
 		);
-		const claim = await db()
-			.update(subscriptionRetention)
-			.set({ pauseReminderSentAt: now })
-			.where(
-				and(
-					eq(subscriptionRetention.userId, row.userId),
-					eq(subscriptionRetention.pauseResumesAt, row.resumesAt),
-					isNull(subscriptionRetention.pauseReminderSentAt),
-				),
-			);
-		const claimed =
-			((Array.isArray(claim) ? claim[0] : claim) as { affectedRows?: number })
-				?.affectedRows ?? 0;
-		if (!claimed) continue;
+		const resumesAt = subscription.pause_collection?.resumes_at;
 		if (
 			subscription.status !== "active" ||
 			subscription.cancel_at_period_end ||
-			subscription.pause_collection?.resumes_at !== resumesAt
+			!resumesAt ||
+			resumesAt * 1000 <= now.getTime() ||
+			resumesAt * 1000 > now.getTime() + REMINDER_LEAD_MS
 		) {
 			skipped += 1;
 			continue;
 		}
 
+		const resumesOn = new Date(resumesAt * 1000);
+		// Marked only after the send, so a failed or interrupted run tries
+		// again next hour; the idempotency key stops a retry from sending a
+		// second copy.
 		const result = await sendEmail({
 			email: row.email,
-			subject: `Your Cap Pro pause ends on ${formatDate(row.resumesAt)}`,
+			subject: `Your Cap Pro pause ends on ${formatDate(resumesOn)}`,
 			react: PlanResuming({
 				email: row.email,
 				firstName: row.name?.trim().split(/\s+/)[0] ?? "",
-				resumesOn: formatDate(row.resumesAt),
+				resumesOn: formatDate(resumesOn),
 				billingUrl: `${serverEnv().WEB_URL}/dashboard/settings/organization/billing`,
 			}),
 			fromOverride: "Richie from Cap <richie@send.cap.so>",
 			replyTo: "hello@cap.so",
 			idempotencyKey: `pause-reminder-${row.userId}-${resumesAt}`,
-		});
+		}).catch((error: unknown) => ({
+			error: {
+				message: error instanceof Error ? error.message : String(error),
+			},
+		}));
 		if (result?.error) {
-			await db()
-				.update(subscriptionRetention)
-				.set({ pauseReminderSentAt: null })
-				.where(eq(subscriptionRetention.userId, row.userId));
 			console.error("[pause-reminders] Email failed", {
 				userId: row.userId,
 				error: result.error.message,
 			});
 			continue;
 		}
+
+		await db()
+			.update(subscriptionRetention)
+			.set({ pauseReminderSentAt: now, pauseResumesAt: resumesOn })
+			.where(
+				and(
+					eq(subscriptionRetention.userId, row.userId),
+					isNull(subscriptionRetention.pauseReminderSentAt),
+				),
+			);
 		sent += 1;
 	}
 
