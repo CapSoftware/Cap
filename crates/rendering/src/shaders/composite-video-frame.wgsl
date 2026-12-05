@@ -98,6 +98,26 @@ fn tap_edge_width(sample_uv: vec2<f32>) -> f32 {
     return max(fwidth(distance), 1.0);
 }
 
+// Where tap `i` of `taps` samples along `path_uv`. The width hoist in fs_main
+// and every tap loop take their positions from here, so the widths are always
+// measured where the taps sample.
+fn tap_uv(target_uv: vec2<f32>, path_uv: vec2<f32>, i: i32, phase: f32, taps: f32) -> vec2<f32> {
+    return target_uv + path_uv * ((f32(i) + phase) / taps);
+}
+
+// The zoom blur's ray for this pixel (card UV). Zero at the zoom centre,
+// which returns before its taps. Taps run toward the centre while the frame
+// shrinks and away from it while it grows, so the smear always trails where
+// the content was.
+fn zoom_ray_uv(target_uv: vec2<f32>) -> vec2<f32> {
+    let dir = uniforms.motion_blur_zoom_center - target_uv;
+    let center_dist = length(dir);
+    let ray_dir = select(dir / center_dist, vec2<f32>(0.0), center_dist < 1e-4);
+    let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
+    return ray_dir * min(center_dist * min(uniforms.motion_blur_params.z, 1.0), MAX_ZOOM_RAY_UV)
+        * ray_sign;
+}
+
 // The path kernel's code sits in its own layer filter region, so the plain
 // pipeline compiles none of it: software renderers run the plain module at
 // main's cost, and a frame that blurs with the path kernel takes the full
@@ -154,19 +174,15 @@ fn path_shadow(
     return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
 }
 
-// tap_widths for path_move_taps or path_zoom_taps, at the same positions.
-fn path_tap_widths(target_uv: vec2<f32>, blur_mode: f32, p: vec2<f32>) {
-    let path_uv = blur_path_uv(target_uv, blur_mode);
-    let phase = interleaved_noise(p);
+// tap_widths for path_move_taps or path_zoom_taps.
+fn path_tap_widths(target_uv: vec2<f32>, path_uv: vec2<f32>, phase: f32, blur_mode: f32) {
     if blur_mode < 1.5 {
-        let tap_total = f32(PATH_MOVE_TAPS);
         for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-            tap_widths[i] = tap_edge_width(target_uv + path_uv * ((f32(i) + phase) / tap_total));
+            tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, f32(PATH_MOVE_TAPS)));
         }
     } else {
-        let taps = f32(PATH_ZOOM_TAPS);
         for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-            tap_widths[i] = tap_edge_width(target_uv + path_uv * ((f32(i) + phase) / taps));
+            tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, f32(PATH_ZOOM_TAPS)));
         }
     }
 }
@@ -186,7 +202,7 @@ fn path_move_taps(
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-        let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
+        let sample_uv = tap_uv(target_uv, velocity_uv, i, phase, tap_total);
         var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
         tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
         accum += tap.rgb * tap.a;
@@ -208,7 +224,7 @@ fn path_zoom_taps(
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-        let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
+        let sample_uv = tap_uv(target_uv, scaled_dir, i, dither, taps);
         var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
         tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
         accum += tap.rgb * tap.a;
@@ -481,24 +497,20 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
 
     // The taps' widths, while every pixel of the quad is still running.
     if blur_active {
+        var path_uv = uniforms.motion_blur_vector;
+        if blur_mode >= 1.5 {
+            path_uv = zoom_ray_uv(target_uv);
+        }
+        let phase = interleaved_noise(p);
         if path_kernel {
-            path_tap_widths(target_uv, blur_mode, p);
+            path_tap_widths(target_uv, path_uv, phase, blur_mode);
         } else if blur_mode < 1.5 {
             for (var i = 0; i < 20; i = i + 1) {
-                tap_widths[i] = tap_edge_width(target_uv + uniforms.motion_blur_vector * (f32(i) / 20.0));
+                tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, 0.0, 20.0));
             }
         } else {
-            let dir = uniforms.motion_blur_zoom_center - target_uv;
-            let center_dist = length(dir);
-            // The pixel at the zoom centre returns before its taps; its ray
-            // only has to be finite here.
-            let ray_dir = select(dir / center_dist, vec2<f32>(0.0), center_dist < 1e-4);
-            let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
-            let scaled_dir = ray_dir * min(center_dist * min(uniforms.motion_blur_params.z, 1.0), MAX_ZOOM_RAY_UV)
-                * ray_sign;
-            let dither = interleaved_noise(p);
             for (var i = 0; i < 13; i = i + 1) {
-                tap_widths[i] = tap_edge_width(target_uv + scaled_dir * ((f32(i) + dither) / 13.0));
+                tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, 13.0));
             }
         }
     }
@@ -572,7 +584,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
             let k = 20.0;
 
             for (var i = 0; i < 20; i = i + 1) {
-                let sample_uv = target_uv + velocity_uv * (f32(i) / k);
+                let sample_uv = tap_uv(target_uv, velocity_uv, i, 0.0, k);
                 var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
                 tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
                 let weight = select(1.0, 2.0, i == 0);
@@ -610,11 +622,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // from the center (ray = center_dist * amount), parabolic weights peaked
     // mid-ray, and a per-pixel random phase to dither the 13-tap banding —
     // all matching the reference zoom filter.
-    // Taps run toward the centre while the frame shrinks and away from it
-    // while it grows, so the smear always trails where the content was.
-    let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
-    let scaled_dir = dir / center_dist * min(center_dist * min(zoom_amount, 1.0), MAX_ZOOM_RAY_UV)
-        * ray_sign;
+    let scaled_dir = zoom_ray_uv(target_uv);
     let max_kernel = 13.0;
     let dither = interleaved_noise(p);
 
@@ -631,7 +639,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         for (var i = 0; i < 13; i = i + 1) {
             let percent = (f32(i) + dither) / max_kernel;
             let weight = 4.0 * (percent - percent * percent);
-            let sample_uv = target_uv + scaled_dir * percent;
+            let sample_uv = tap_uv(target_uv, scaled_dir, i, dither, max_kernel);
 
             var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
             tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
