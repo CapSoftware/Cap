@@ -339,8 +339,9 @@ class SegmentWriter(
     }
 
     private fun backlogUs(): Long {
-        val recordedUs = (SystemClock.elapsedRealtime() - startedAt) * 1_000
-        val video = maxOf(0L, recordedUs - videoTimeline.pausedUs - videoTimeline.endUs)
+        val nowUs = SystemClock.elapsedRealtimeNanos() / 1_000
+        val recordedUs = nowUs - startedAt * 1_000
+        val video = maxOf(0L, recordedUs - videoTimeline.pausedUsAt(nowUs) - videoTimeline.endUs)
         val audio =
             maxOf(0L, audioTimeline.end - audioPacketsEnd) * 1_000_000 / AudioEncoder.SAMPLE_RATE
         return video + audio
@@ -401,6 +402,11 @@ internal class VideoTimeline(fps: Int) {
         pausedAtUs = null
         resumedAtUs = timeUs
         if (offsetUs != null) pausedUs += timeUs - pausedAt
+    }
+
+    fun pausedUsAt(nowUs: Long): Long {
+        val pausedAt = pausedAtUs ?: return pausedUs
+        return pausedUs + if (offsetUs == null) 0L else nowUs - pausedAt
     }
 
     fun takes(timeUs: Long): Boolean =
