@@ -50,6 +50,9 @@ fun recorderSurfaceState(
     )
 }
 
+fun ActiveCapture.refreshElapsed(nowMillis: Long): ActiveCapture =
+    copy(elapsedMillis = elapsedNow(nowMillis), measuredAtMillis = nowMillis)
+
 fun timedActiveCapture(
     state: Any?,
     mode: RecorderLaunchMode,
