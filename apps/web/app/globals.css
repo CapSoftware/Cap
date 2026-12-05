@@ -1391,19 +1391,26 @@ footer a {
 	opacity: 1;
 }
 
-[data-app-surface] [data-cap-input] {
+[data-app-surface] [data-cap-input]:not([data-own-size]) {
 	height: 36px;
+}
+[data-app-surface] [data-cap-input]:not([data-own-padding]) {
 	padding-inline: 12px;
-	border-radius: 8px;
-	border: 1px solid var(--app-line-strong);
-	background: var(--app-surface);
+}
+[data-app-surface] [data-cap-input] {
 	color: var(--app-fg);
 	font-size: 16px;
 	font-weight: 400;
-	box-shadow: none;
 	transition:
 		border-color 150ms var(--app-ease),
 		box-shadow 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-input]:not([data-own-frame]) {
+	border-radius: 8px;
+	border: 1px solid var(--app-line-strong);
+}
+[data-app-surface] [data-cap-input]:not([data-own-fill]) {
+	background: var(--app-surface);
 }
 @media (min-width: 768px) {
 	[data-app-surface] [data-cap-input] {
@@ -1413,15 +1420,17 @@ footer a {
 [data-app-surface] [data-cap-input]::placeholder {
 	color: var(--app-fg-subtle);
 }
-[data-app-surface] [data-cap-input]:hover:not(:disabled):not(:focus) {
+[data-app-surface]
+	[data-cap-input]:not([data-own-frame]):hover:not(:disabled):not(:focus) {
 	border-color: var(--gray-a8);
-	background: var(--app-surface);
 }
-[data-app-surface] [data-cap-input]:focus {
+[data-app-surface] [data-cap-input]:not([data-own-frame]):focus {
 	outline: none;
-	background: var(--app-surface);
 	border-color: var(--app-accent);
 	box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+[data-app-surface] [data-cap-input]:not([data-own-fill]):focus {
+	background: var(--app-surface);
 }
 [data-app-surface] [data-cap-input]:disabled {
 	background: var(--app-sunken);
