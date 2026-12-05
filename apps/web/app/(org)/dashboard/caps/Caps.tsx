@@ -371,7 +371,7 @@ export const Caps = ({
 			{visibleVideos.length === 0 && archivedLink && (
 				<div className="flex justify-end mb-5">{archivedLink}</div>
 			)}
-			{visibleVideos.length > 0 && (
+			{(visibleVideos.length > 0 || (!isArchivedView && isUploading)) && (
 				<>
 					<CapListHeader
 						title={isArchivedView ? "Archived" : "Videos and screenshots"}
