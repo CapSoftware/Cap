@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -164,7 +165,9 @@ fun MainShell(
     var tab by rememberSaveable { mutableStateOf(AppTab.Caps) }
     var recorderOpen by rememberSaveable { mutableStateOf(false) }
     var recorderFolderId by rememberSaveable { mutableStateOf<String?>(null) }
-    var recorderLaunchRequest by remember { mutableStateOf<DeepLink.OpenRecorder?>(null) }
+    var recorderLaunchRequest by remember {
+        mutableStateOf<DeepLink.OpenRecorder?>(null, policy = referentialEqualityPolicy())
+    }
     val capsStack = rememberNavBackStack(Route.Caps)
     val studioRecording by StudioRecordingService.current.collectAsState()
     LaunchedEffect(studioRecording) {
@@ -579,7 +582,10 @@ fun MainShell(
         }
         val afterItem = recordings.afterItem()
         LaunchedEffect(afterItem != null) {
-            if (afterItem != null) recorderOpen = false
+            if (afterItem != null) {
+                recorderOpen = false
+                recorderLaunchRequest = null
+            }
         }
         AnimatedVisibility(
             visible = afterItem != null,

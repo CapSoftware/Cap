@@ -72,7 +72,7 @@ private fun ModeChoice(chosen: RecorderLaunchMode, onChoose: (RecorderLaunchMode
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
             style = MaterialTheme.typography.titleLarge,
         )
-        for (mode in RecorderLaunchMode.entries) {
+        for (mode in RecorderSurfaceAvailability.modes()) {
             Row(
                 Modifier.fillMaxWidth()
                     .clickable { onChoose(mode) }
