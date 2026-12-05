@@ -1,28 +1,26 @@
 package so.cap.mobile.features.auth
 
 import android.provider.Settings
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -38,24 +36,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
-import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -64,8 +54,6 @@ import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
-
-private const val DESIGN_WIDTH = 412f
 
 @Composable
 fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
@@ -81,12 +69,29 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
     val overlayGranted = remember(refresh, priming != null) { Settings.canDrawOverlays(context) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val topInset =
+            WindowInsets.safeDrawing
+                .only(WindowInsetsSides.Top)
+                .asPaddingValues()
+                .calculateTopPadding()
+        val scroll = rememberScrollState()
+        Box(
+            Modifier.fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                )
+        ) {
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                Modifier.fillMaxSize().verticalScroll(scroll),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                FirstRunHero(Modifier.fillMaxWidth().height(340.dp))
+                SkyHero(
+                    FirstRunSky,
+                    Modifier.fillMaxWidth().height(FIRST_RUN_HERO_HEIGHT + topInset),
+                    topInset,
+                )
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = CapTheme.pageMargin),
                     horizontalAlignment = Alignment.Start,
@@ -147,6 +152,7 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     Spacer(Modifier.height(32.dp))
                 }
             }
+            StatusBarScrim(scroll, topInset, FIRST_RUN_HERO_HEIGHT)
         }
     }
     RuntimePermissionPrimeSheet(requester)
@@ -219,127 +225,56 @@ private fun SmallAllowButton(title: String, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun FirstRunHero(modifier: Modifier = Modifier) {
-    BoxWithConstraints(modifier.clearAndSetSemantics {}) {
-        val scale = maxWidth.value / DESIGN_WIDTH
-        val background = MaterialTheme.colorScheme.background
-        Canvas(Modifier.fillMaxSize()) {
-            drawRect(
-                Brush.verticalGradient(
-                    colorStops =
-                        arrayOf(
-                            0f to CapColorTokens.SkyTop,
-                            0.45f to CapColorTokens.Sky,
-                            0.82f to CapColorTokens.SkyBottom,
-                            1f to background,
-                        )
-                )
-            )
-            val centre = Offset(size.width * (206f / DESIGN_WIDTH), size.height * (150f / 340f))
-            val ringScale = size.width / (DESIGN_WIDTH * density)
-            val stroke = 1.dp.toPx()
-            drawCircle(
-                Color.White.copy(alpha = 0.60f),
-                64f * density * ringScale,
-                centre,
-                style = Stroke(stroke),
-            )
-            drawCircle(
-                Color.White.copy(alpha = 0.45f),
-                112f * density * ringScale,
-                centre,
-                style = Stroke(stroke),
-            )
-            drawCircle(
-                Color.White.copy(alpha = 0.32f),
-                180f * density * ringScale,
-                centre,
-                style = Stroke(stroke),
-            )
-            drawCircle(
-                Color.White.copy(alpha = 0.22f),
-                270f * density * ringScale,
-                centre,
-                style = Stroke(stroke),
-            )
-        }
-        FirstRunCloud(
-            left = maxWidth * (262f / DESIGN_WIDTH),
-            top = 70.dp * scale,
-            width = maxWidth * (200f / DESIGN_WIDTH),
-            height = 96.dp * scale,
-            blur = 8.dp * scale,
-        ) {
-            CloudPart(0f, 52f, 200f, 44f, scale, Color(0xFFE6F4FF), pill = true)
-            CloudPart(20f, 30f, 70f, 66f, scale, Color.White)
-            CloudPart(66f, 0f, 96f, 96f, scale, Color.White)
-        }
-        FirstRunCloud(
-            left = maxWidth * (-70f / DESIGN_WIDTH),
-            top = 150.dp * scale,
-            width = maxWidth * (260f / DESIGN_WIDTH),
-            height = 120.dp * scale,
-            blur = 9.dp * scale,
-        ) {
-            CloudPart(10f, 66f, 240f, 54f, scale, Color(0xFFE6F4FF), pill = true)
-            CloudPart(36f, 36f, 90f, 84f, scale, Color.White)
-            CloudPart(100f, 0f, 120f, 116f, scale, Color.White)
-        }
-        FirstRunCloud(
-            left = maxWidth * (-60f / DESIGN_WIDTH),
-            top = 236.dp * scale,
-            width = maxWidth * (532f / DESIGN_WIDTH),
-            height = 150.dp * scale,
-            blur = 13.dp * scale,
-        ) {
-            CloudPart(0f, 56f, 532f, 94f, scale, background, rectangle = true)
-            CloudPart(20f, 22f, 150f, 120f, scale, Color.White)
-            CloudPart(140f, 36f, 170f, 110f, scale, Color.White)
-            CloudPart(270f, 8f, 150f, 130f, scale, Color.White)
-            CloudPart(390f, 34f, 130f, 110f, scale, Color.White)
-        }
-        Image(
-            painter = painterResource(R.drawable.cap_logo_large),
-            contentDescription = null,
-            modifier =
-                Modifier.align(Alignment.TopCenter).offset(y = 114.dp * scale).size(72.dp * scale),
-        )
-    }
-}
-
-@Composable
-private fun FirstRunCloud(
-    left: Dp,
-    top: Dp,
-    width: Dp,
-    height: Dp,
-    blur: Dp,
-    content: @Composable () -> Unit,
-) {
-    Box(Modifier.offset(left, top).size(width, height).blur(blur)) { content() }
-}
-
-@Composable
-private fun CloudPart(
-    x: Float,
-    y: Float,
-    width: Float,
-    height: Float,
-    scale: Float,
-    color: Color,
-    pill: Boolean = false,
-    rectangle: Boolean = false,
-) {
-    val shape: Shape =
-        when {
-            rectangle -> RoundedCornerShape(0.dp)
-            pill -> RoundedCornerShape(percent = 50)
-            else -> CircleShape
-        }
-    Box(
-        Modifier.offset(x.dp * scale, y.dp * scale)
-            .size(width.dp * scale, height.dp * scale)
-            .background(color, shape)
+private val FirstRunSky =
+    SkyScene(
+        width = 412f,
+        height = 340f,
+        skyStop = 0.45f,
+        paleStop = 0.82f,
+        ringCentreY = 150f,
+        ringRadii = listOf(64f, 112f, 180f, 270f),
+        clouds =
+            listOf(
+                SkyCloud(
+                    left = 262f,
+                    top = 70f,
+                    blur = 8f,
+                    puffs =
+                        listOf(
+                            SkyPuff(0f, 52f, 200f, 44f, CLOUD_SHADE),
+                            SkyPuff(20f, 30f, 70f, 66f),
+                            SkyPuff(66f, 0f, 96f, 96f),
+                        ),
+                ),
+                SkyCloud(
+                    left = -70f,
+                    top = 150f,
+                    blur = 9f,
+                    puffs =
+                        listOf(
+                            SkyPuff(10f, 66f, 240f, 54f, CLOUD_SHADE),
+                            SkyPuff(36f, 36f, 90f, 84f),
+                            SkyPuff(100f, 0f, 120f, 116f),
+                        ),
+                ),
+                SkyCloud(
+                    left = -60f,
+                    top = 236f,
+                    blur = 13f,
+                    meetsLightPage = true,
+                    puffs =
+                        listOf(
+                            SkyPuff(0f, 56f, 532f, 94f, CLOUD_BASE, rounded = false),
+                            SkyPuff(20f, 22f, 150f, 120f),
+                            SkyPuff(140f, 36f, 170f, 110f),
+                            SkyPuff(270f, 8f, 150f, 130f),
+                            SkyPuff(390f, 34f, 130f, 110f),
+                        ),
+                ),
+            ),
+        fadeFrom = 0.72f,
+        logoTop = 114f,
+        logoSize = 72f,
     )
-}
+
+private val FIRST_RUN_HERO_HEIGHT = 340.dp
