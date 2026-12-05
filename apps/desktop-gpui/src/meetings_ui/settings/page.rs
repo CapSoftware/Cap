@@ -1409,6 +1409,16 @@ impl SettingsWindow {
                 cx,
             ),
         ));
+        rows.push(self.setting_row(
+            tr::settings::meetings::notes::auto_share(),
+            Some(tr::settings::meetings::notes::auto_share_description()),
+            self.meetings_flag(
+                "meetings-auto-share",
+                tr::settings::meetings::notes::auto_share(),
+                Flag::AutoShare,
+                cx,
+            ),
+        ));
         self.section(
             tr::settings::meetings::notes::title(),
             None,

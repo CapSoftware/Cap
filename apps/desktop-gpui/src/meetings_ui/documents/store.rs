@@ -11,7 +11,10 @@ use gpui::{App, Context, EventEmitter, Subscription, Task};
 use super::{format, writer};
 use crate::i18n::tr;
 use crate::library_window::text::natural_cmp;
-use crate::meetings::{MeetingEvent, Meetings};
+use crate::meetings::{
+    MeetingEvent, Meetings,
+    share::{ShareState, Sharing, SharingEvent},
+};
 
 const REFRESH_COALESCE: Duration = Duration::from_millis(120);
 
@@ -205,6 +208,20 @@ impl DocStore {
                 }),
             );
         }
+        let sharing = Sharing::global(cx);
+        subscriptions.push(
+            cx.subscribe(&sharing, |this, _, event: &SharingEvent, cx| {
+                if let SharingEvent::Finished {
+                    doc_id,
+                    result: Ok(outcome),
+                    ..
+                } = event
+                    && let Some(state) = outcome.state()
+                {
+                    this.set_share(doc_id, state.clone(), cx);
+                }
+            }),
+        );
         let mut this = Self {
             library,
             snapshot: Arc::new(Snapshot::default()),
@@ -347,6 +364,19 @@ impl DocStore {
             .docs
             .sort_by(|a, b| b.sort_time().cmp(&a.sort_time()).then(b.id.cmp(&a.id)));
         self.reindex();
+    }
+
+    fn set_share(&mut self, id: &str, state: ShareState, cx: &mut Context<Self>) {
+        self.mutate_snapshot(|s| {
+            for doc in s.docs.iter_mut().chain(s.trashed.iter_mut()) {
+                if doc.id == id {
+                    state.store(doc);
+                    doc.updated_at = Utc::now();
+                }
+            }
+        });
+        cx.emit(StoreEvent::MetaChanged(id.to_string()));
+        cx.notify();
     }
 
     pub fn update_meta(
