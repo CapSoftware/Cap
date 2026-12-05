@@ -1,0 +1,21 @@
+# ninja log v6
+1	27	1796429370554492968	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-mkdir	c208a9066b76d1e3
+1	27	1796429370554492968	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-mkdir	c208a9066b76d1e3
+27	1618	1796429372147310930	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-download	8b3e7d3fc9d8c524
+27	1618	1796429372147310930	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-download	8b3e7d3fc9d8c524
+1618	1641	1796429372169939535	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-update	ea71d1c6c519fbed
+1618	1641	1796429372169939535	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-update	ea71d1c6c519fbed
+1641	1662	1796429372190558537	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-patch	dc2b17b019ba2f0c
+1641	1662	1796429372190558537	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-patch	dc2b17b019ba2f0c
+1662	1685	1796429372213796439	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-configure	b07df9a863bed35
+1662	1685	1796429372213796439	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-configure	b07df9a863bed35
+1685	1706	1796429372234613817	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-build	e16b748a6ebfafd0
+1685	1706	1796429372234613817	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-build	e16b748a6ebfafd0
+1706	1726	1796429372254866107	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-install	d21b95518bdf0c75
+1706	1726	1796429372254866107	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-install	d21b95518bdf0c75
+1726	1748	1796429372277268210	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-test	c0fa1d95577afa4d
+1726	1748	1796429372277268210	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-test	c0fa1d95577afa4d
+1748	1790	1796429372310906511	CMakeFiles/whisper-populate-complete	6ff3bd9f30536698
+1748	1790	1796429372310906511	whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-done	6ff3bd9f30536698
+1748	1790	1796429372310906511	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/CMakeFiles/whisper-populate-complete	6ff3bd9f30536698
+1748	1790	1796429372310906511	/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/whisper-populate-prefix/src/whisper-populate-stamp/whisper-populate-done	6ff3bd9f30536698
