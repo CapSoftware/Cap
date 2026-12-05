@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import so.cap.kit.NotificationPreferences
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.EmptyState
 import so.cap.mobile.designsystem.ErrorText
@@ -101,7 +101,7 @@ fun NotificationSettingsScreen(model: NotificationSettingsModel, onBack: () -> U
                                     style = CapType.caption,
                                 )
                             }
-                            Switch(checked = enabled, onCheckedChange = null)
+                            CapSwitchTrack(checked = enabled)
                         }
                     }
                 }
