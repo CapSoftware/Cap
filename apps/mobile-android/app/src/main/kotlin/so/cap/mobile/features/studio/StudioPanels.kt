@@ -937,14 +937,15 @@ internal fun ZoomSummary(zooms: List<ZoomSegment>) {
             color = CapTheme.colors.editorText,
             style = CapType.largeMetric.monospacedDigit(),
         )
+        val (one, many) =
+            when {
+                !found -> R.string.zoom_count_manual_one to R.string.zoom_count_manual
+                zooms.all { it.cause == ZoomCause.TAP } ->
+                    R.string.zoom_count_suggestions_one to R.string.zoom_count_suggestions
+                else -> R.string.zoom_count_found_one to R.string.zoom_count_found
+            }
         Text(
-            stringResource(
-                when {
-                    !found -> R.string.zoom_count_manual
-                    zooms.all { it.cause == ZoomCause.TAP } -> R.string.zoom_count_suggestions
-                    else -> R.string.zoom_count_found
-                }
-            ),
+            stringResource(if (zooms.size == 1) one else many),
             color = CapTheme.colors.textSecondary,
             style = CapType.body,
             modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
