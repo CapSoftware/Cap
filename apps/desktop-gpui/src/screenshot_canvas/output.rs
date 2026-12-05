@@ -49,11 +49,16 @@ fn card_hook(cx: &App) -> Option<CardHook> {
 
 /// Where Done writes the finished image inside the bundle.
 /// An edit as a number that changes whenever anything the output shows does.
-pub fn edit_key(project: &cap_project::ProjectConfiguration) -> Option<u64> {
+/// The canvas geometry (crop, rotation, flip, size) counts as well as the
+/// project.
+pub fn edit_key(
+    project: &cap_project::ProjectConfiguration,
+    canvas: Option<&super::model::CanvasEdit>,
+) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let bytes = serde_json::to_vec(project).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
+    serde_json::to_vec(project).ok()?.hash(&mut hasher);
+    serde_json::to_vec(&canvas).ok()?.hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -445,7 +450,10 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (done, written) = tokio::sync::oneshot::channel();
-        let edit = edit_key(&self.project);
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         let on_disk = edit.is_some() && edit == self.written_edit;
         // Undone back to the capture after an earlier write: the capture
         // is written again, as shown, rather than keeping the undone edit.
@@ -482,7 +490,10 @@ impl ScreenshotEditorWindow {
         }
         self.pending_save().borrow_mut().flush();
         let bundle = self.bundle.clone();
-        let edit = edit_key(&self.project);
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
