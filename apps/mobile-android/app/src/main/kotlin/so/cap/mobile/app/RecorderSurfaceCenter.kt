@@ -1,5 +1,6 @@
 package so.cap.mobile.app
 
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -15,8 +16,10 @@ import so.cap.mobile.features.record.RecordPhase
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.activeCapture
+import so.cap.mobile.features.record.recorderLaunchMode
 import so.cap.mobile.features.record.recorderSurfaceState
 import so.cap.mobile.features.record.timedActiveCapture
+import so.cap.mobile.services.RecorderSurfaceAvailability
 import so.cap.mobile.services.ScreenRecordingService
 
 class RecorderSurfaceCenter(
@@ -41,6 +44,21 @@ class RecorderSurfaceCenter(
 
     val state: StateFlow<RecorderSurfaceState> = current.asStateFlow()
 
+    private val pendingStarts = mutableMapOf<String, PendingStart>()
+
+    @Synchronized
+    fun prepareStart(mode: RecorderLaunchMode?): String {
+        val token = UUID.randomUUID().toString()
+        pendingStarts[token] = PendingStart(mode)
+        return token
+    }
+
+    @Synchronized
+    fun claimStart(token: String?, mode: RecorderLaunchMode?): Boolean {
+        if (token == null) return false
+        return pendingStarts.remove(token)?.mode == mode
+    }
+
     private var started = false
 
     fun start() {
@@ -59,13 +77,17 @@ class RecorderSurfaceCenter(
                     cameraState,
                     selection,
                     _ ->
+                    val storedMode =
+                        recorderLaunchMode(selection.mode)
+                            ?.takeIf(RecorderSurfaceAvailability::available)
+                            ?.name
                     recorderSurfaceState(
                         listOf(
                             timedActiveCapture(screenState, RecorderLaunchMode.INSTANT, now()),
                             timedActiveCapture(studioState, RecorderLaunchMode.STUDIO, now()),
                             cameraState,
                         ),
-                        selection.mode,
+                        storedMode,
                     )
                 }
                 .collect {
@@ -77,5 +99,11 @@ class RecorderSurfaceCenter(
 
     fun publishCamera(phase: RecordPhase?) {
         camera.value = phase?.activeCapture(now())
+    }
+
+    private data class PendingStart(val mode: RecorderLaunchMode?)
+
+    companion object {
+        const val EXTRA_START_TOKEN = "so.cap.mobile.extra.RECORDER_START_TOKEN"
     }
 }
