@@ -20,6 +20,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditTimeline
+import so.cap.mobile.features.edit.CAMERA_HOLD_MILLIS
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.edit.PreviewPlayback
 
@@ -86,7 +87,7 @@ class PausedFrames(
     private fun cameraTime(source: Double): Double? {
         val time = source - cameraOffset
         val end = cameraDuration ?: Double.MAX_VALUE
-        return time.takeIf { it >= 0 && it < end }
+        return time.takeIf { it >= -CAMERA_HOLD_MILLIS / 1000.0 && it < end }?.coerceAtLeast(0.0)
     }
 
     private class Frames(private val retriever: MediaMetadataRetriever, private val end: Double) {
