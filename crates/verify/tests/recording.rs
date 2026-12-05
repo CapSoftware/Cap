@@ -2072,6 +2072,61 @@ fn observer_silence_excuses_only_a_covered_window() {
 }
 
 #[test]
+fn startup_allowance_starts_with_the_recording() {
+    // Index 0 is on screen from the warm-up, 2.8 s before the recording
+    // starts at 3.0 s; index 1 follows at the start, then one every 50 ms.
+    let truth: Truth = std::iter::once((0u32, 0.2))
+        .chain((1..=20u32).map(|i| (i, 3.0 + f64::from(i - 1) * 0.05)))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    // The recording caught the warm-up picture: the allowance still covers
+    // the first second of the recording, not the first second of index 0.
+    assert!((check.startup_end(0) - 4.0).abs() < 1e-9);
+    // A first picture shown after the start keeps its own time.
+    assert!((check.startup_end(3) - 4.1).abs() < 1e-9);
+}
+
+/// A recording left with one picture (the "start one second late"
+/// self-check on a starved run) has nothing between its first and last
+/// recorded index, and must not panic on the empty range.
+#[test]
+fn a_single_recorded_picture_leaves_nothing_between() {
+    let truth: Truth = (1..=40u32)
+        .map(|i| (i, 3.0 + f64::from(i - 1) * 0.05))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    assert_eq!(check.unrecorded(|i| i == 40, 40, 40), Unrecorded::default());
+    // Pictures 6..=9, lost right after a track that starts at picture 5
+    // (3.2 s), fall in its start-up allowance; 36..=38 are counted.
+    let lost = check.unrecorded(|i| !(6..=9).contains(&i), 5, 10);
+    assert_eq!(lost.startup, vec![6, 7, 8, 9]);
+    let lost = check.unrecorded(|i| !(36..=38).contains(&i), 1, 40);
+    assert_eq!(lost.skipped, vec![36, 37, 38]);
+}
+
+#[test]
 fn post_hold_pictures_are_excused_only_when_the_reference_missed_them() {
     // 20 fps pictures, held from 0.5 s to 1.5 s: picture 10 stays on screen
     // and picture 31 is the first change after the hold.
@@ -3386,7 +3441,50 @@ struct VideoCheck<'a> {
 /// observer must have frames for its silence in between to count.
 const OBSERVER_COVER_SECS: f64 = 0.5;
 
+/// Produced pictures strictly between the first and last recorded ones that
+/// are not in the recording.
+#[derive(Debug, Default, PartialEq)]
+struct Unrecorded {
+    /// Counted against the budget.
+    skipped: Vec<u32>,
+    /// Inside the start-up allowance.
+    startup: Vec<u32>,
+    /// Shown too briefly for the capture rate to guarantee a sample.
+    explained: usize,
+}
+
 impl VideoCheck<'_> {
+    /// `lo` and `hi` are the first and last recorded indices; a recording
+    /// that holds a single picture has `lo == hi` and nothing between them.
+    fn unrecorded(&self, recorded: impl Fn(u32) -> bool, lo: u32, hi: u32) -> Unrecorded {
+        let mut out = Unrecorded::default();
+        let startup_end = self.startup_end(lo);
+        for (&index, &truth) in self.truth.range((lo + 1).min(hi)..hi) {
+            if recorded(index) || self.not_sent.contains(&index) {
+                continue;
+            }
+            if (self.may_skip)(index) {
+                out.explained += 1;
+            } else if truth < startup_end {
+                out.startup.push(index);
+            } else {
+                out.skipped.push(index);
+            }
+        }
+        out
+    }
+
+    /// End of the start-up allowance (`STARTUP_SECS` from when the track
+    /// starts): from its first recorded picture, or from the recording
+    /// start when that picture was already on screen before it (the
+    /// stimulus shows index 0 from its warm-up on).
+    fn startup_end(&self, first_recorded: u32) -> f64 {
+        self.truth
+            .get(&first_recorded)
+            .map_or(f64::MIN, |&shown| shown.max(self.window.0))
+            + STARTUP_SECS
+    }
+
     /// Whether the stimulus's own capture stream received a frame while
     /// `index` was on screen.
     fn observed_while_shown(&self, index: u32) -> bool {
@@ -3712,7 +3810,14 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 START_COVERAGE_SECS * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(
+            case,
+            check
+                .truth
+                .range(first_due..lo)
+                .filter(|(i, _)| countable(i))
+                .map(|(_, t)| *t),
+        );
     }
     if let Some((&last_due, &due_at)) = check
         .truth
@@ -3721,11 +3826,13 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
         .find(|(i, t)| **t <= end && **t >= start && countable(i))
         && hi < last_due
     {
-        let lost = check
+        let lost_at: Vec<f64> = check
             .truth
             .range(hi + 1..=last_due)
             .filter(|(i, _)| countable(i))
-            .count();
+            .map(|(_, t)| *t)
+            .collect();
+        let lost = lost_at.len();
         case.measure("coverage", &format!("{name}-end-lost"), lost as f64);
         case.problem(
             "coverage",
@@ -3734,24 +3841,13 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 (end - due_at) * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(case, lost_at);
     }
-    let mut skipped = Vec::new();
-    let mut startup = Vec::new();
-    let mut explained = 0;
-    let startup_end = check.truth.get(&lo).copied().unwrap_or(f64::MIN) + STARTUP_SECS;
-    for (&index, &truth) in check.truth.range(lo + 1..hi) {
-        if first_seen.contains_key(&index) || check.not_sent.contains(&index) {
-            continue;
-        }
-        if (check.may_skip)(index) {
-            explained += 1;
-        } else if truth < startup_end {
-            startup.push(index);
-        } else {
-            skipped.push(index);
-        }
-    }
+    let Unrecorded {
+        mut skipped,
+        startup,
+        explained,
+    } = check.unrecorded(|index| first_seen.contains_key(&index), lo, hi);
     // Pictures the capture service dropped for every client (approved
     // policy): counted and reported, never a threshold change.
     // The first picture after a hold that reached no client counts here too
