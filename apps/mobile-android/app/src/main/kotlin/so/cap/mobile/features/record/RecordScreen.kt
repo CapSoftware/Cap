@@ -226,6 +226,7 @@ fun RecordScreen(
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { refreshPermissions() }
+    LaunchedEffect(model) { refreshPermissions() }
     LaunchedEffect(model.phase, model.mode) {
         if (
             captureMode == CaptureMode.INSTANT &&
