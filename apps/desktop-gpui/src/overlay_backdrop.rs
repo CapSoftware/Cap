@@ -556,7 +556,7 @@ pub fn exclude_controls_from_grabs(window: Option<u32>) {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn controls_window() -> Option<u32> {
+pub fn controls_window() -> Option<u32> {
     CONTROLS.lock().ok().and_then(|controls| *controls)
 }
 
