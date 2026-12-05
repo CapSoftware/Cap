@@ -2072,6 +2072,32 @@ fn observer_silence_excuses_only_a_covered_window() {
 }
 
 #[test]
+fn startup_allowance_starts_with_the_recording() {
+    // Index 0 is on screen from the warm-up, 2.8 s before the recording
+    // starts at 3.0 s; index 1 follows at the start, then one every 50 ms.
+    let truth: Truth = std::iter::once((0u32, 0.2))
+        .chain((1..=20u32).map(|i| (i, 3.0 + f64::from(i - 1) * 0.05)))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    // The recording caught the warm-up picture: the allowance still covers
+    // the first second of the recording, not the first second of index 0.
+    assert!((check.startup_end(0) - 4.0).abs() < 1e-9);
+    // A first picture shown after the start keeps its own time.
+    assert!((check.startup_end(3) - 4.1).abs() < 1e-9);
+}
+
+#[test]
 fn post_hold_pictures_are_excused_only_when_the_reference_missed_them() {
     // 20 fps pictures, held from 0.5 s to 1.5 s: picture 10 stays on screen
     // and picture 31 is the first change after the hold.
@@ -3387,6 +3413,17 @@ struct VideoCheck<'a> {
 const OBSERVER_COVER_SECS: f64 = 0.5;
 
 impl VideoCheck<'_> {
+    /// End of the start-up allowance (`STARTUP_SECS` from when the track
+    /// starts): from its first recorded picture, or from the recording
+    /// start when that picture was already on screen before it (the
+    /// stimulus shows index 0 from its warm-up on).
+    fn startup_end(&self, first_recorded: u32) -> f64 {
+        self.truth
+            .get(&first_recorded)
+            .map_or(f64::MIN, |&shown| shown.max(self.window.0))
+            + STARTUP_SECS
+    }
+
     /// Whether the stimulus's own capture stream received a frame while
     /// `index` was on screen.
     fn observed_while_shown(&self, index: u32) -> bool {
@@ -3739,7 +3776,7 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
     let mut skipped = Vec::new();
     let mut startup = Vec::new();
     let mut explained = 0;
-    let startup_end = check.truth.get(&lo).copied().unwrap_or(f64::MIN) + STARTUP_SECS;
+    let startup_end = check.startup_end(lo);
     for (&index, &truth) in check.truth.range(lo + 1..hi) {
         if first_seen.contains_key(&index) || check.not_sent.contains(&index) {
             continue;
