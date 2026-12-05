@@ -16,13 +16,17 @@ use x11rb::rust_connection::RustConnection;
 struct Server {
     connection: RustConnection,
     root: Window,
+    /// The compositing manager's selection on this screen, `_NET_WM_CM_S<n>`.
+    compositor: Option<x11rb::protocol::xproto::Atom>,
     escape: Option<Keycode>,
+    space: Option<Keycode>,
 }
 
 /// `None` inside once a connection failed: it is not retried.
 static SERVER: Mutex<Option<Option<Server>>> = Mutex::new(None);
 
 const XK_ESCAPE: u32 = 0xff1b;
+const XK_SPACE: u32 = 0x0020;
 
 fn with_server<T>(query: impl FnOnce(&Server) -> Option<T>) -> Option<T> {
     if cap_recording::screenshot::uses_wayland_portal() {
@@ -39,10 +43,18 @@ fn connect() -> Option<Server> {
         .ok()?;
     let root = connection.setup().roots.get(screen)?.root;
     let escape = keycode_for(&connection, XK_ESCAPE);
+    let space = keycode_for(&connection, XK_SPACE);
+    let compositor = connection
+        .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.atom);
     Some(Server {
         connection,
         root,
+        compositor,
         escape,
+        space,
     })
 }
 
@@ -130,12 +142,39 @@ pub fn held() -> Option<Held> {
 
 /// Whichever window has the keyboard.
 pub fn escape_held() -> bool {
+    held_key(|server| server.escape)
+}
+
+/// Whichever window has the keyboard.
+pub fn space_held() -> bool {
+    held_key(|server| server.space)
+}
+
+fn held_key(key: impl FnOnce(&Server) -> Option<Keycode>) -> bool {
     with_server(|server| {
-        let escape = server.escape?;
+        let keycode = key(server)?;
         let keys = server.connection.query_keymap().ok()?.reply().ok()?.keys;
-        Some(key_down(&keys, escape))
+        Some(key_down(&keys, keycode))
     })
     .unwrap_or(false)
+}
+
+/// Whether a compositing manager runs on this X screen. Without one, a
+/// window's transparent parts are not see-through: a picker over the live
+/// screen would hide it.
+pub fn compositing() -> bool {
+    with_server(|server| {
+        let atom = server.compositor?;
+        let owner = server
+            .connection
+            .get_selection_owner(atom)
+            .ok()?
+            .reply()
+            .ok()?
+            .owner;
+        Some(owner != x11rb::NONE)
+    })
+    .unwrap_or(true)
 }
 
 fn key_down(keys: &[u8; 32], keycode: Keycode) -> bool {

@@ -57,6 +57,20 @@ pub fn freeze_supported() -> bool {
     crate::overlay_backdrop::still_supported()
 }
 
+/// X11 with no compositing manager cannot see through a picker: over the
+/// live screen it would show black. The picker shows the screen as it was
+/// grabbed instead, whatever the setting.
+pub fn still_required() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        freeze_supported() && !crate::x11_query::compositing()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The cursor is drawn into the image from the system's own cursor, which
 /// only macOS hands over here.
 pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
@@ -191,7 +205,7 @@ impl CaptureSettings {
     }
 
     pub fn freeze_enabled(&self) -> bool {
-        freeze_supported() && self.freeze
+        freeze_supported() && (self.freeze || still_required())
     }
 
     pub fn cursor_enabled(&self) -> bool {
@@ -907,7 +921,12 @@ fn space_held() -> bool {
     (unsafe { GetAsyncKeyState(VK_SPACE as i32) } as u16 & 0x8000) != 0
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn space_held() -> bool {
+    crate::x11_query::space_held()
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn space_held() -> bool {
     false
 }
