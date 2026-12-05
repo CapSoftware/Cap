@@ -1,0 +1,453 @@
+package so.cap.mobile.features.studio
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.min
+import so.cap.kit.CapFormat
+import so.cap.kit.StudioZoom
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapEditorToolItem
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPanelScaffold
+import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
+import so.cap.mobile.features.edit.Filmstrip
+
+private const val ROOT_PREVIEW_SCALE = 1.686f
+private const val PANEL_PREVIEW_SCALE = 1f
+private const val PREVIEW_TOP_FRACTION = 96f / 915f
+private const val TIME_TOP_FRACTION = 690f / 915f
+private const val TIMELINE_ROOT_TOP_FRACTION = 746f / 915f
+private const val TIMELINE_PANEL_TOP_FRACTION = 452f / 915f
+private const val PANEL_TOP_FRACTION = 500f / 915f
+private const val TOOLS_TOP_FRACTION = 824f / 915f
+
+@Composable
+fun StudioEditorScreen(
+    model: StudioEditorModel,
+    filmstrip: Filmstrip?,
+    onClose: () -> Unit,
+    onExport: () -> Unit,
+    export: StudioExportModel,
+    exportContent: @Composable (Modifier) -> Unit,
+    camera: (@Composable (Modifier) -> Unit)?,
+    screen: @Composable (Modifier) -> Unit,
+) {
+    val exportOpen = export.isOpen
+    val exporting = export.stage == StudioExportModel.Stage.EXPORTING
+    val panelOpen = model.tool != null || exportOpen
+    val clipSelected = model.selectedClip != null
+    BackHandler {
+        when {
+            exportOpen && exporting -> export.cancel()
+            exportOpen -> export.dismiss()
+            model.tool != null -> model.closePanel()
+            clipSelected -> model.clearSelection()
+            else -> onClose()
+        }
+    }
+    CapTheme(darkTheme = true) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
+                .background(Color(0xFF111111))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .testTag("studio-editor")
+        ) {
+            val designScale = min(maxWidth.value / 412f, maxHeight.value / 915f).coerceAtMost(1f)
+            val previewScale by
+                animateFloatAsState(
+                    targetValue = if (panelOpen) PANEL_PREVIEW_SCALE else ROOT_PREVIEW_SCALE,
+                    animationSpec = CapMotion.panel(),
+                    label = "studio preview panel scale",
+                )
+            val previewOpacity by
+                animateFloatAsState(
+                    targetValue = if (exporting) 0.45f else 1f,
+                    animationSpec = CapMotion.colour(),
+                    label = "studio preview export opacity",
+                )
+            StudioTopBar(
+                model,
+                onClose,
+                onExport,
+                editingVisible = !export.outputOpen,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            PreviewFrame(
+                model = model,
+                scale = previewScale,
+                opacity = previewOpacity,
+                cameraMovable = !export.outputOpen,
+                width = (194f * designScale).dp,
+                height = (344f * designScale).dp,
+                camera = camera,
+                screen = screen,
+                modifier =
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = maxHeight * PREVIEW_TOP_FRACTION),
+            )
+            if (!panelOpen) {
+                PlaybackRow(
+                    model = model,
+                    modifier =
+                        Modifier.align(Alignment.TopStart)
+                            .offset(y = maxHeight * TIME_TOP_FRACTION)
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, end = 12.dp),
+                )
+            }
+            val timelineTop by
+                animateDpAsState(
+                    targetValue =
+                        maxHeight *
+                            (if (panelOpen) TIMELINE_PANEL_TOP_FRACTION
+                            else TIMELINE_ROOT_TOP_FRACTION),
+                    animationSpec = CapMotion.panel(),
+                    label = "studio timeline top",
+                )
+            val timelineHeight by
+                animateDpAsState(
+                    targetValue = if (panelOpen) 36.dp else 56.dp,
+                    animationSpec = CapMotion.panel(),
+                    label = "studio timeline height",
+                )
+            if (!exportOpen) {
+                StudioTimeline(
+                    model = model,
+                    filmstrip = filmstrip,
+                    aspect = projectAspect(model),
+                    big = !panelOpen,
+                    modifier =
+                        Modifier.align(Alignment.TopStart)
+                            .padding(horizontal = 24.dp)
+                            .offset {
+                                androidx.compose.ui.unit.IntOffset(0, timelineTop.roundToPx())
+                            }
+                            .fillMaxWidth()
+                            .height(timelineHeight),
+                )
+            }
+            if (exportOpen) {
+                Box(
+                    Modifier.align(Alignment.TopStart)
+                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .fillMaxWidth()
+                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .testTag("studio-export-panel")
+                ) {
+                    exportContent(Modifier.fillMaxWidth())
+                }
+            } else if (panelOpen) {
+                Box(
+                    Modifier.align(Alignment.TopStart)
+                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .fillMaxWidth()
+                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .testTag("studio-panel")
+                ) {
+                    model.tool?.let { tool -> StudioPanel(model, tool) }
+                }
+            } else if (clipSelected) {
+                ClipActions(
+                    model = model,
+                    modifier =
+                        Modifier.align(Alignment.TopStart)
+                            .offset(y = maxHeight * TOOLS_TOP_FRACTION)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                )
+            } else {
+                RootToolRow(
+                    model = model,
+                    modifier =
+                        Modifier.align(Alignment.TopStart)
+                            .offset(y = maxHeight * TOOLS_TOP_FRACTION)
+                            .fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+private fun projectAspect(model: StudioEditorModel): Float =
+    model.project.recording.screen.width.toFloat() / model.project.recording.screen.height
+
+@Composable
+private fun StudioTopBar(
+    model: StudioEditorModel,
+    onClose: () -> Unit,
+    onExport: () -> Unit,
+    editingVisible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose) {
+            Icon(
+                painter = painterResource(R.drawable.ic_cap_close),
+                contentDescription = stringResource(R.string.studio_close),
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (editingVisible) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BarIcon(R.drawable.ic_cap_undo, R.string.studio_undo, model.canUndo, model::undo)
+                BarIcon(R.drawable.ic_cap_redo, R.string.studio_redo, model.canRedo, model::redo)
+                CapPrimaryButton(
+                    onClick = onExport,
+                    modifier = Modifier.padding(start = 8.dp).testTag("studio-export"),
+                    height = 44.dp,
+                ) {
+                    Text(stringResource(R.string.studio_export), style = CapType.bodyStrong)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarIcon(
+    @DrawableRes icon: Int,
+    label: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = stringResource(label),
+            modifier = Modifier.size(22.dp),
+            tint =
+                if (enabled) MaterialTheme.colorScheme.onSurface else CapTheme.colors.mutedControl,
+        )
+    }
+}
+
+@Composable
+private fun PreviewFrame(
+    model: StudioEditorModel,
+    scale: Float,
+    opacity: Float,
+    cameraMovable: Boolean,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+    camera: (@Composable (Modifier) -> Unit)?,
+    screen: @Composable (Modifier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val project = model.project
+    val zooming = model.tool == StudioEditorModel.Tool.ZOOM
+    val selectedZoom = model.selectedZoom?.let { project.zoomSegments.getOrNull(it) }
+    Box(modifier = modifier.requiredSize(width, height), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = opacity
+                transformOrigin = TransformOrigin(0.5f, 0f)
+            }
+        ) {
+            StudioStage(
+                project = project,
+                zoom =
+                    if (zooming && selectedZoom != null && !model.isPlaying) StudioZoom.NONE
+                    else model.zoom,
+                modifier = Modifier.fillMaxSize(),
+                focus = selectedZoom?.takeIf { zooming && !model.isPlaying },
+                onTapScreen = if (zooming && selectedZoom != null) model::focusZoom else null,
+                onDragScreen = if (zooming && selectedZoom != null) model::adjustZoom else null,
+                onDragFinished =
+                    if (zooming && selectedZoom != null) model::finishAdjusting else null,
+                onMoveCamera =
+                    if (cameraMovable) {
+                        { model.change(project.copy(camera = project.camera.copy(position = it))) }
+                    } else {
+                        null
+                    },
+                highlightCamera = model.tool == StudioEditorModel.Tool.CAMERA,
+                camera = camera,
+                screen = screen,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackRow(model: StudioEditorModel, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.height(48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                CapFormat.timestamp(model.outputTime),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = CapType.largeMetric.monospacedDigit(),
+            )
+            Text(
+                stringResource(
+                    R.string.studio_time_total,
+                    CapFormat.timestamp(model.timeline.outputDuration),
+                ),
+                modifier = Modifier.padding(start = 8.dp, bottom = 3.dp),
+                color = CapTheme.colors.textSecondary,
+                style = CapType.body.monospacedDigit(),
+            )
+        }
+        IconButton(onClick = model::togglePlay, enabled = !model.previewUnavailable) {
+            Icon(
+                painter =
+                    painterResource(
+                        if (model.isPlaying) R.drawable.ic_cap_pause else R.drawable.ic_cap_play
+                    ),
+                contentDescription =
+                    stringResource(
+                        if (model.isPlaying) R.string.player_pause else R.string.player_play
+                    ),
+                modifier = Modifier.size(26.dp).alpha(if (model.previewUnavailable) 0.35f else 1f),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RootToolRow(model: StudioEditorModel, modifier: Modifier = Modifier) {
+    Row(
+        modifier =
+            modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .testTag("studio-tool-row"),
+        horizontalArrangement = Arrangement.spacedBy(26.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StudioEditorModel.Tool.entries.forEach { tool ->
+            CapEditorToolItem(
+                label = toolLabel(tool),
+                selected = model.tool == tool,
+                onClick = { model.choose(tool) },
+                modifier = Modifier.testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClipActions(model: StudioEditorModel, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.height(48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+            CapEditorToolItem(
+                label =
+                    stringResource(R.string.studio_split_at, CapFormat.timestamp(model.outputTime)),
+                selected = false,
+                onClick = model::split,
+                modifier =
+                    Modifier.alpha(if (model.canSplit) 1f else 0.35f).testTag("studio-split"),
+            )
+            CapEditorToolItem(
+                label = stringResource(R.string.studio_delete_clip),
+                selected = false,
+                onClick = model::deleteSelected,
+                modifier =
+                    Modifier.alpha(if (model.canDelete) 1f else 0.35f)
+                        .testTag("studio-delete-clip"),
+            )
+        }
+        CapEditorToolItem(
+            label = stringResource(R.string.cap_done),
+            selected = false,
+            onClick = model::clearSelection,
+            modifier = Modifier.testTag("studio-clip-done"),
+        )
+    }
+}
+
+@Composable
+private fun StudioPanel(model: StudioEditorModel, tool: StudioEditorModel.Tool) {
+    CapPanelScaffold(title = toolLabel(tool), onDone = model::closePanel) {
+        val project = model.project
+        when (tool) {
+            StudioEditorModel.Tool.BACKGROUND ->
+                BackgroundPanel(
+                    background = project.background,
+                    onChange = { model.change(project.copy(background = it)) },
+                    onAdjust = { model.adjust(project.copy(background = it)) },
+                    onAdjusted = model::finishAdjusting,
+                    modifier = Modifier.fillMaxWidth(),
+                    aspectRatio = project.aspectRatio,
+                    onAspectRatio = { model.change(project.copy(aspectRatio = it)) },
+                )
+            StudioEditorModel.Tool.CAMERA ->
+                CameraPanel(
+                    camera = project.camera,
+                    hasCamera = project.recording.camera != null,
+                    onChange = { model.change(project.copy(camera = it)) },
+                    onAdjust = { model.adjust(project.copy(camera = it)) },
+                    onAdjusted = model::finishAdjusting,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun toolLabel(tool: StudioEditorModel.Tool): String =
+    when (tool) {
+        StudioEditorModel.Tool.BACKGROUND -> stringResource(R.string.studio_tool_background)
+        StudioEditorModel.Tool.CAMERA -> stringResource(R.string.studio_tool_camera)
+        StudioEditorModel.Tool.ZOOM -> stringResource(R.string.studio_tool_zoom)
+    }
