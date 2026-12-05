@@ -1,0 +1,467 @@
+//! The HTTP client Cap's desktop app and CLI use for every outbound request.
+//!
+//! Requests go out over rustls with the aws-lc-rs provider, so the TLS 1.3
+//! key exchange offers X25519MLKEM768 first, and server certificates are
+//! checked by the operating system's verifier (`rustls-platform-verifier`), so
+//! roots installed in the OS store keep working.
+//!
+//! If a connection cannot be set up on that stack, the request is retried once
+//! on the system TLS stack (native-tls), and every later request in the
+//! process goes there too. Setting `CAP_TLS_LEGACY=1` selects the system TLS
+//! stack from the start.
+
+use std::{
+    error::Error as _,
+    fmt,
+    net::SocketAddr,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+pub use reqwest::{
+    Body, Error, IntoUrl, Method, Response, Result, StatusCode, Url, header, multipart, redirect,
+};
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::Serialize;
+
+/// Environment variable that selects the system TLS stack for every request.
+pub const LEGACY_TLS_ENV: &str = "CAP_TLS_LEGACY";
+
+static FELL_BACK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+fn reset_fallback() {
+    FELL_BACK.store(false, Ordering::Relaxed);
+}
+
+/// Whether `CAP_TLS_LEGACY` asks for the system TLS stack.
+pub fn legacy_tls_forced() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let forced = std::env::var(LEGACY_TLS_ENV)
+            .map(|value| env_flag_enabled(&value))
+            .unwrap_or(false);
+        if forced {
+            tracing::info!("{LEGACY_TLS_ENV} is set: using the system TLS stack");
+        }
+        forced
+    })
+}
+
+fn env_flag_enabled(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
+
+/// Whether a connection failed on the default stack and the process now uses
+/// the system TLS stack.
+pub fn fell_back_to_system_tls() -> bool {
+    FELL_BACK.load(Ordering::Relaxed)
+}
+
+fn rustls_config() -> Option<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Option<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| match build_rustls_config() {
+            Ok(config) => Some(config),
+            Err(error) => {
+                tracing::warn!(%error, "TLS setup failed, using the system TLS stack");
+                None
+            }
+        })
+        .clone()
+}
+
+fn build_rustls_config() -> std::result::Result<rustls::ClientConfig, rustls::Error> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    // No ALPN, as with native-tls today: every connection stays HTTP/1.1.
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth())
+}
+
+/// True when `error` happened while the connection was being set up, at or
+/// after the TCP connect, in a way another TLS stack could get past. No byte
+/// of the request has been written when this is true.
+fn is_tls_setup_failure(error: &reqwest::Error) -> bool {
+    if !error.is_connect() {
+        return false;
+    }
+    if error.is_timeout() {
+        return true;
+    }
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if cause.downcast_ref::<rustls::Error>().is_some() {
+            return true;
+        }
+        let Some(io) = cause.downcast_ref::<std::io::Error>() else {
+            source = cause.source();
+            continue;
+        };
+        if matches!(
+            io.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::BrokenPipe
+        ) {
+            return true;
+        }
+        // `io::Error::source` skips the error it wraps, so look at that one
+        // directly.
+        source = match io.get_ref() {
+            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
+            None => cause.source(),
+        };
+    }
+    false
+}
+
+type Step = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
+
+/// Builds a [`Client`]. Takes the same settings as `reqwest::ClientBuilder`;
+/// they are applied to both TLS stacks.
+#[derive(Default)]
+#[must_use]
+pub struct ClientBuilder {
+    steps: Vec<Step>,
+}
+
+impl ClientBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn step(
+        mut self,
+        step: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.push(Arc::new(step));
+        self
+    }
+
+    pub fn timeout(self, timeout: Duration) -> Self {
+        self.step(move |builder| builder.timeout(timeout))
+    }
+
+    pub fn connect_timeout(self, timeout: Duration) -> Self {
+        self.step(move |builder| builder.connect_timeout(timeout))
+    }
+
+    pub fn read_timeout(self, timeout: Duration) -> Self {
+        self.step(move |builder| builder.read_timeout(timeout))
+    }
+
+    pub fn pool_idle_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
+        let timeout = timeout.into();
+        self.step(move |builder| builder.pool_idle_timeout(timeout))
+    }
+
+    pub fn tcp_keepalive(self, interval: impl Into<Option<Duration>>) -> Self {
+        let interval = interval.into();
+        self.step(move |builder| builder.tcp_keepalive(interval))
+    }
+
+    pub fn user_agent(self, user_agent: &'static str) -> Self {
+        self.step(move |builder| builder.user_agent(user_agent))
+    }
+
+    /// Takes a function rather than a policy because each TLS stack's client
+    /// needs its own.
+    pub fn redirect(self, policy: impl Fn() -> redirect::Policy + Send + Sync + 'static) -> Self {
+        self.step(move |builder| builder.redirect(policy()))
+    }
+
+    pub fn no_proxy(self) -> Self {
+        self.step(reqwest::ClientBuilder::no_proxy)
+    }
+
+    pub fn resolve(self, domain: &str, addr: SocketAddr) -> Self {
+        let domain = domain.to_string();
+        self.step(move |builder| builder.resolve(&domain, addr))
+    }
+
+    fn apply(steps: &[Step], mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        for step in steps {
+            builder = step(builder);
+        }
+        builder
+    }
+
+    fn build_system(steps: &[Step]) -> reqwest::Result<reqwest::Client> {
+        Self::apply(steps, reqwest::Client::builder().use_native_tls()).build()
+    }
+
+    pub fn build(self) -> reqwest::Result<Client> {
+        let rustls = if legacy_tls_forced() {
+            None
+        } else {
+            rustls_config()
+        };
+        let (primary, primary_is_rustls) = match rustls {
+            Some(config) => (
+                Self::apply(
+                    &self.steps,
+                    reqwest::Client::builder().use_preconfigured_tls(config),
+                )
+                .build()?,
+                true,
+            ),
+            None => (Self::build_system(&self.steps)?, false),
+        };
+        Ok(Client {
+            inner: Arc::new(Inner {
+                primary,
+                primary_is_rustls,
+                steps: self.steps,
+                system: OnceLock::new(),
+            }),
+        })
+    }
+}
+
+struct Inner {
+    primary: reqwest::Client,
+    primary_is_rustls: bool,
+    steps: Vec<Step>,
+    system: OnceLock<Option<reqwest::Client>>,
+}
+
+/// A cloneable HTTP client with the same request API as `reqwest::Client`.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("rustls", &self.inner.primary_is_rustls)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<reqwest::Client> for Client {
+    /// Wraps a client as is, with no second TLS stack to retry on.
+    fn from(client: reqwest::Client) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                primary: client,
+                primary_is_rustls: false,
+                steps: Vec::new(),
+                system: OnceLock::new(),
+            }),
+        }
+    }
+}
+
+impl Client {
+    /// Panics if the client cannot be built, like `reqwest::Client::new`.
+    pub fn new() -> Self {
+        ClientBuilder::new()
+            .build()
+            .expect("Client::new() failed to build an HTTP client")
+    }
+
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::new()
+    }
+
+    fn system(&self) -> Option<&reqwest::Client> {
+        self.inner
+            .system
+            .get_or_init(|| match ClientBuilder::build_system(&self.inner.steps) {
+                Ok(client) => Some(client),
+                Err(error) => {
+                    tracing::warn!(%error, "could not build a system TLS client");
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    fn active(&self) -> (&reqwest::Client, bool) {
+        if self.inner.primary_is_rustls
+            && fell_back_to_system_tls()
+            && let Some(system) = self.system()
+        {
+            return (system, false);
+        }
+        (&self.inner.primary, self.inner.primary_is_rustls)
+    }
+
+    pub fn request<U: IntoUrl>(&self, method: Method, url: U) -> RequestBuilder {
+        let (client, via_rustls) = self.active();
+        RequestBuilder {
+            inner: client.request(method, url),
+            client: self.clone(),
+            via_rustls,
+        }
+    }
+
+    pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::GET, url)
+    }
+
+    pub fn post<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::POST, url)
+    }
+
+    pub fn put<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::PUT, url)
+    }
+
+    pub fn patch<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::PATCH, url)
+    }
+
+    pub fn delete<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::DELETE, url)
+    }
+
+    pub fn head<U: IntoUrl>(&self, url: U) -> RequestBuilder {
+        self.request(Method::HEAD, url)
+    }
+}
+
+/// A request being built. Same methods as `reqwest::RequestBuilder`.
+#[must_use = "RequestBuilder does nothing until you 'send' it"]
+pub struct RequestBuilder {
+    inner: reqwest::RequestBuilder,
+    client: Client,
+    via_rustls: bool,
+}
+
+impl fmt::Debug for RequestBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl RequestBuilder {
+    fn map(self, f: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder) -> Self {
+        Self {
+            inner: f(self.inner),
+            ..self
+        }
+    }
+
+    pub fn header<K, V>(self, key: K, value: V) -> Self
+    where
+        HeaderName: TryFrom<K>,
+        <HeaderName as TryFrom<K>>::Error: Into<http::Error>,
+        HeaderValue: TryFrom<V>,
+        <HeaderValue as TryFrom<V>>::Error: Into<http::Error>,
+    {
+        self.map(|inner| inner.header(key, value))
+    }
+
+    pub fn headers(self, headers: HeaderMap) -> Self {
+        self.map(|inner| inner.headers(headers))
+    }
+
+    pub fn bearer_auth<T: fmt::Display>(self, token: T) -> Self {
+        self.map(|inner| inner.bearer_auth(token))
+    }
+
+    pub fn basic_auth<U: fmt::Display, P: fmt::Display>(
+        self,
+        username: U,
+        password: Option<P>,
+    ) -> Self {
+        self.map(|inner| inner.basic_auth(username, password))
+    }
+
+    pub fn body<T: Into<Body>>(self, body: T) -> Self {
+        self.map(|inner| inner.body(body))
+    }
+
+    pub fn json<T: Serialize + ?Sized>(self, json: &T) -> Self {
+        self.map(|inner| inner.json(json))
+    }
+
+    pub fn query<T: Serialize + ?Sized>(self, query: &T) -> Self {
+        self.map(|inner| inner.query(query))
+    }
+
+    pub fn form<T: Serialize + ?Sized>(self, form: &T) -> Self {
+        self.map(|inner| inner.form(form))
+    }
+
+    pub fn multipart(self, form: multipart::Form) -> Self {
+        self.map(|inner| inner.multipart(form))
+    }
+
+    pub fn timeout(self, timeout: Duration) -> Self {
+        self.map(|inner| inner.timeout(timeout))
+    }
+
+    pub fn build(self) -> reqwest::Result<reqwest::Request> {
+        self.inner.build()
+    }
+
+    pub fn try_clone(&self) -> Option<Self> {
+        Some(Self {
+            inner: self.inner.try_clone()?,
+            client: self.client.clone(),
+            via_rustls: self.via_rustls,
+        })
+    }
+
+    /// Sends the request. If the connection could not be set up on the
+    /// default stack, the process switches to the system TLS stack and the
+    /// request is sent once more there when its body can be replayed. A
+    /// streamed body cannot be, so that request returns the connect error
+    /// (nothing of it was sent) and the caller's next attempt uses the
+    /// system stack.
+    pub async fn send(self) -> reqwest::Result<Response> {
+        let Self {
+            inner,
+            client,
+            via_rustls,
+        } = self;
+        let (sender, request) = inner.build_split();
+        let request = request?;
+        if !via_rustls {
+            return sender.execute(request).await;
+        }
+
+        let retry = request.try_clone();
+        let host = request.url().host_str().unwrap_or_default().to_string();
+        let error = match sender.execute(request).await {
+            Err(error) if is_tls_setup_failure(&error) => error,
+            result => return result,
+        };
+
+        if !FELL_BACK.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                %host,
+                %error,
+                "connection setup failed on the default TLS stack, using the system TLS stack from now on"
+            );
+        }
+        match (retry, client.system()) {
+            (Some(retry), Some(system)) => system.execute(retry).await,
+            _ => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

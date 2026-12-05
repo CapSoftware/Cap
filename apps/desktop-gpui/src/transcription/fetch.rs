@@ -15,8 +15,8 @@ pub const STALL: Duration = Duration::from_secs(60);
 /// Tries per part: the first and four resumes.
 pub const ATTEMPTS: u32 = 5;
 
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+static CLIENT: LazyLock<cap_http::Client> = LazyLock::new(|| {
+    cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .build()
         .unwrap_or_default()
