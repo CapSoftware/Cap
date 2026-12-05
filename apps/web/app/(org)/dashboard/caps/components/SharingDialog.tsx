@@ -10,11 +10,9 @@ import {
 } from "@cap/ui";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { type ImageUpload, Space, type Video } from "@cap/web-domain";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faShareNodes } from "@fortawesome/free-solid-svg-icons/faShareNodes";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Globe2, Lock, Search } from "lucide-react";
+import { Check, Copy, Globe2, Lock, Search, Share2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -35,12 +33,12 @@ import {
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import type { Spaces } from "@/app/(org)/dashboard/dashboard-data";
 import type { CurrentUser } from "@/app/Layout/AuthContext";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	DEFAULT_EMBED_TOGGLES,
 	EmbedOptionsFields,
 	embedTogglesToOptions,
 } from "@/components/embed/EmbedOptionsFields";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { buildEmbedCode } from "@/lib/embed-code";
 import { videoShareUrl } from "@/lib/video-share-url";
@@ -427,9 +425,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border bg-gray-2 border-gray-4">
+			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto">
 				<DialogHeader
-					icon={<FontAwesomeIcon icon={faShareNodes} className="size-3.5" />}
+					icon={<Icon icon={Share2} size={16} />}
 					description={
 						activeTab === "Share"
 							? "Select how you would like to share the cap"
@@ -441,29 +439,26 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					</DialogTitle>
 				</DialogHeader>
 
-				<div className="flex w-full h-12 border-b bg-gray-1 border-gray-4">
+				<div
+					role="tablist"
+					className="flex gap-5 px-5 border-b border-app-line"
+				>
 					{tabs.map((tab) => (
 						<button
 							type="button"
+							role="tab"
+							aria-selected={activeTab === tab}
 							key={tab}
 							className={clsx(
-								"flex relative flex-1 justify-center items-center w-full min-w-0 text-sm font-medium transition-colors",
-								activeTab === tab
-									? "cursor-not-allowed bg-gray-3"
-									: "cursor-pointer",
+								"relative py-2.5 text-ui font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:text-fg-1",
+								activeTab === tab ? "text-fg-1" : "text-fg-3 hover:text-fg-2",
 							)}
 							onClick={() => setActiveTab(tab)}
 						>
-							<p
-								className={clsx(
-									activeTab === tab
-										? "text-gray-12 font-medium"
-										: "text-gray-10",
-									"text-sm",
-								)}
-							>
-								{tab}
-							</p>
+							{tab}
+							{activeTab === tab && (
+								<span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-fg-1" />
+							)}
 						</button>
 					))}
 				</div>
@@ -472,21 +467,21 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					{activeTab === "Share" ? (
 						<>
 							{/* Public sharing toggle */}
-							<div className="mb-4 rounded-lg border bg-gray-1 border-gray-4">
+							<div className="mb-4 rounded-xl border bg-app-surface border-app-line">
 								<div className="flex justify-between items-center p-3">
 									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-full bg-gray-3">
-											<Globe2 className="w-4 h-4 text-gray-11" />
+										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
+											<Globe2 className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
 										</div>
 										<div>
-											<p className="text-sm font-medium text-gray-12">
+											<p className="font-medium text-ui text-fg-1">
 												{!publicToggle
 													? "Private"
 													: linkRestricted
 														? "Restricted link access"
 														: "Anyone with the link"}
 											</p>
-											<p className="text-xs text-gray-10">
+											<p className="text-caption text-fg-3">
 												{!publicToggle
 													? "Only people with access can view"
 													: linkRestricted
@@ -501,7 +496,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 									/>
 								</div>
 								{publicToggle && canOverrideLink && (
-									<div className="grid grid-cols-2 gap-1 p-1 mx-3 mb-3 rounded-lg bg-gray-3">
+									<div className="grid grid-cols-2 gap-0.5 p-0.5 mx-3 mb-3 rounded-lg bg-app-sunken">
 										{[
 											{ anyone: false, label: "Matching emails only" },
 											{ anyone: true, label: "Anyone with the link" },
@@ -512,10 +507,10 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 												key={option.label}
 												onClick={() => setLinkAnyone(option.anyone)}
 												className={clsx(
-													"px-2 py-1.5 text-xs font-medium rounded-md transition-colors",
+													"h-7 px-2 text-caption font-medium rounded-md transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:shadow-app-ring",
 													linkAnyone === option.anyone
-														? "bg-gray-1 text-gray-12 shadow-sm"
-														: "text-gray-10 hover:text-gray-12",
+														? "bg-app-surface text-fg-1 shadow-app-xs"
+														: "text-fg-3 hover:text-fg-1",
 												)}
 											>
 												{option.label}
@@ -525,9 +520,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 								)}
 							</div>
 
-							<div className="p-3 mb-4 rounded-lg border bg-gray-1 border-gray-4">
+							<div className="p-3 mb-4 rounded-xl border bg-app-surface border-app-line">
 								<div className="flex items-center justify-between gap-2">
-									<p className="text-sm font-medium text-gray-12">
+									<p className="font-medium text-ui text-fg-1">
 										People with access
 									</p>
 									<Button
@@ -536,11 +531,11 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 										className="shrink-0 whitespace-nowrap"
 										onClick={copyShareUrl}
 									>
-										<FontAwesomeIcon icon={faCopy} className="size-3 mr-1" />
+										<Icon icon={Copy} size={14} />
 										Copy link
 									</Button>
 								</div>
-								<p className="mt-1 mb-2 text-xs text-gray-10">
+								<p className="mt-1 mb-2.5 text-caption text-fg-3">
 									Invite someone by email. They can view with a Cap account
 									using that address.
 								</p>
@@ -569,7 +564,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 									</Button>
 								</div>
 								{publicToggle !== initialPublicState && (
-									<p className="mt-2 text-xs text-gray-10">
+									<p className="mt-2 text-caption text-fg-3">
 										Save the link access change before inviting viewers.
 									</p>
 								)}
@@ -583,7 +578,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 										{viewerGrants.data.map(({ email }) => (
 											<div
 												key={email}
-												className="flex items-center justify-between gap-2 text-xs text-gray-11"
+												className="flex items-center justify-between gap-2 text-ui text-fg-2"
 											>
 												<span className="truncate">{email}</span>
 												<Button
@@ -601,16 +596,16 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 							</div>
 
 							{inheritedPasswordLabel && (
-								<div className="flex justify-between items-center p-3 mb-4 rounded-lg border bg-gray-1 border-gray-4">
+								<div className="flex justify-between items-center p-3 mb-4 rounded-xl border bg-app-surface border-app-line">
 									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-full bg-gray-3">
-											<Lock className="w-4 h-4 text-gray-11" />
+										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
+											<Lock className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
 										</div>
 										<div>
-											<p className="text-sm font-medium text-gray-12">
+											<p className="font-medium text-ui text-fg-1">
 												Password required
 											</p>
-											<p className="text-xs text-gray-10">
+											<p className="text-caption text-fg-3">
 												{inheritedPasswordLabel}
 											</p>
 										</div>
@@ -621,17 +616,17 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 							<div
 								className={clsx(
-									"mb-4 rounded-lg border bg-gray-1 border-gray-4",
+									"mb-4 rounded-xl border bg-app-surface border-app-line",
 									passwordEnabled && "overflow-hidden",
 								)}
 							>
 								<div className="flex justify-between items-center p-3">
 									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-full bg-gray-3">
-											<Lock className="w-4 h-4 text-gray-11" />
+										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
+											<Lock className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
 										</div>
 										<div>
-											<p className="text-sm font-medium text-gray-12">
+											<p className="font-medium text-ui text-fg-1">
 												{passwordEnabled
 													? initialPasswordEnabled
 														? "Password protected"
@@ -640,7 +635,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 														? "Add another password"
 														: "Add password"}
 											</p>
-											<p className="text-xs text-gray-10">
+											<p className="text-caption text-fg-3">
 												{passwordEnabled
 													? inheritedPasswordLabel
 														? "Viewers can use this password or a space password"
@@ -667,7 +662,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											onChange={(e) => setPasswordValue(e.target.value)}
 										/>
 										{initialPasswordEnabled && !passwordValue && (
-											<p className="mt-1.5 text-xs text-gray-9">
+											<p className="mt-1.5 text-caption text-fg-3">
 												Leave blank to keep existing password
 											</p>
 										)}
@@ -675,19 +670,19 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 								)}
 							</div>
 
-							<div className="rounded-lg border bg-gray-1 border-gray-4">
+							<div className="rounded-xl border bg-app-surface border-app-line">
 								<div
 									className={clsx(
 										libraryDoodleHost,
 										"flex gap-3 items-center p-3 pb-2",
 									)}
 								>
-									<span className="flex justify-center items-center rounded-full size-8 shrink-0 bg-gray-3">
+									<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken">
 										<SpaceDoodle size={20} />
 									</span>
 									<div className="min-w-0">
-										<p className="text-sm font-medium text-gray-12">Spaces</p>
-										<p className="text-xs text-gray-10 text-pretty">
+										<p className="font-medium text-ui text-fg-1">Spaces</p>
+										<p className="text-caption text-fg-3 text-pretty">
 											Members of a space can watch it there. It also stays in My
 											Caps. To file it in a folder, use Move.
 										</p>
@@ -695,7 +690,10 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 								</div>
 								{allShareableItems.length > SPACE_SEARCH_THRESHOLD && (
 									<div className="relative px-3 pb-2">
-										<Search className="absolute left-6 top-1/2 size-4 -translate-y-1/2 pointer-events-none text-gray-9" />
+										<Search
+											className="absolute left-6 top-1/2 size-4 -translate-y-1/2 pointer-events-none text-fg-3"
+											strokeWidth={1.5}
+										/>
 										<Input
 											type="text"
 											placeholder="Search spaces"
@@ -717,7 +715,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											/>
 										))
 									) : (
-										<p className="px-3 py-4 text-sm text-center text-gray-10">
+										<p className="px-3 py-4 text-center text-ui text-fg-3">
 											{allShareableItems.length > 0
 												? "No spaces match your search"
 												: "No spaces yet"}
@@ -728,8 +726,8 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 						</>
 					) : (
 						<div className="space-y-4">
-							<div className="p-3 rounded-lg border bg-gray-3 border-gray-4">
-								<code className="font-mono text-xs break-all text-gray-11">
+							<div className="p-3 rounded-lg border bg-app-sunken border-app-line">
+								<code className="font-mono break-all text-caption text-fg-2">
 									{embedCode}
 								</code>
 							</div>
@@ -743,14 +741,14 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 								variant="dark"
 								onClick={handleCopyEmbedCode}
 							>
-								<FontAwesomeIcon icon={faCopy} className="size-3.5 mr-1" />
+								<Icon icon={Copy} size={14} />
 								Copy embed code
 							</Button>
 						</div>
 					)}
 				</div>
 
-				<DialogFooter className="p-5 border-t border-gray-4">
+				<DialogFooter>
 					{activeTab === "Share" ? (
 						<>
 							<Button size="sm" variant="gray" onClick={onClose}>
@@ -814,7 +812,7 @@ const SpaceRow = ({
 		aria-pressed={selected}
 		title={space.name}
 		onClick={onToggle}
-		className="flex gap-3 items-center px-3 w-full h-11 text-left transition-colors hover:bg-gray-3"
+		className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover"
 	>
 		<SignedImageUrl
 			image={space.iconUrl}
@@ -822,7 +820,7 @@ const SpaceRow = ({
 			letterClass="text-[11px]"
 			className="flex-shrink-0 size-5"
 		/>
-		<span className="flex-1 min-w-0 text-sm truncate text-gray-12">
+		<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 			{space.name}
 		</span>
 		{space.hasPassword && (
@@ -833,11 +831,13 @@ const SpaceRow = ({
 		)}
 		<span
 			className={clsx(
-				"flex justify-center items-center rounded-md border transition-colors size-5 shrink-0",
-				selected ? "bg-blue-10 border-blue-10" : "border-gray-6 bg-gray-1",
+				"flex justify-center items-center rounded border transition-colors duration-150 size-4 shrink-0",
+				selected
+					? "bg-app-accent border-app-accent"
+					: "border-app-line-strong bg-app-surface",
 			)}
 		>
-			{selected && <Check className="text-white" size={12} strokeWidth={3} />}
+			{selected && <Check className="text-white" size={11} strokeWidth={3} />}
 		</span>
 	</button>
 );
