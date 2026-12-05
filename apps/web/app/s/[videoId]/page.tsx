@@ -115,6 +115,7 @@ import { PasswordGate } from "./_components/PasswordGate";
 import { PendingRecordingShare } from "./_components/PendingRecordingShare";
 import { ShareHeader } from "./_components/ShareHeader";
 import { Share } from "./Share";
+import { getSeenBy } from "./seen-by";
 
 const VIEW_NOTIFICATION_DELAY_MS = 2 * 60 * 1000;
 const VIDEO_ID_PATTERN = /^[0-9abcdefghjkmnpqrstvwxyz]+$/;
@@ -894,6 +895,14 @@ async function AuthorizedContent({
 	}).pipe(EffectRuntime.runPromise);
 
 	const viewsPromise = getVideoViewCount(videoId).then((v) => v.count);
+	// Owner-only, streamed into the title line; a failure just hides it.
+	const seenByPromise =
+		user?.id === video.owner.id
+			? getSeenBy(videoId, video.owner.id).catch((error) => {
+					console.warn("Failed to load seen-by list:", error);
+					return [];
+				})
+			: null;
 
 	const videoOrganizationRolePromise = (async () => {
 		if (!userId) return null;
@@ -1218,6 +1227,7 @@ async function AuthorizedContent({
 				titleBlock={
 					<ShareHeader
 						part="title"
+						seenBy={seenByPromise}
 						canMoveToFolder={
 							user?.id === video.owner.id && videoOrganizationRole !== null
 						}

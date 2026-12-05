@@ -60,9 +60,11 @@ import {
 } from "@/lib/video-share-clipboard";
 import { usePublicEnv } from "@/utils/public-env";
 import { navigateWithTransition } from "@/utils/view-transition";
+import type { SeenByViewer } from "../seen-by-types";
 import type { SharePageBranding, VideoData } from "../types";
 import { DashboardBackLink } from "./DashboardBackLink";
 import { RelativeTime } from "./RelativeTime";
+import { SeenBy } from "./SeenBy";
 import { describeShareAudience } from "./share-audience";
 import { useVideoDownload } from "./use-video-download";
 import { fromNow } from "./utils/from-now";
@@ -172,8 +174,11 @@ export const ShareHeader = ({
 	hasEdits = false,
 	views,
 	dashboardDestination = null,
+	seenBy = null,
 	part = "bar",
 }: {
+	/** Owner-only list of signed-in viewers; null for everyone else. */
+	seenBy?: Promise<SeenByViewer[]> | null;
 	part?: "bar" | "title";
 	data: VideoData;
 	customDomain?: string | null;
@@ -903,6 +908,11 @@ export const ShareHeader = ({
 							</Suspense>
 						)}
 					</span>
+					{seenBy && (
+						<Suspense fallback={null}>
+							<SeenBy viewers={seenBy} />
+						</Suspense>
+					)}
 					{(data.hasPassword || data.hasInheritedPassword) && (
 						<span title="Password protected" className="inline-flex shrink-0">
 							<Icon icon={Lock} size={14} className="text-amber-600" />
