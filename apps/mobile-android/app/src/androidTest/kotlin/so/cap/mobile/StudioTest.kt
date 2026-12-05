@@ -449,7 +449,7 @@ class StudioTest {
         StudioRecordingService.finished("missing")
 
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("My Caps")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasContentDescription("Start recording")).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
