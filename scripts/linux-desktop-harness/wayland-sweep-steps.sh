@@ -254,7 +254,7 @@ if scenario 8 && [[ $input == yes ]]; then
   }
   for run in controls edit; do
     pointer_before_launch
-    launch "s8-$run" CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000
+    launch "s8-$run" ${SWEEP_TRACE:+WAYLAND_DEBUG=client} CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000
     px=""
     if wait_log "screenshot pinned" 30; then
       sleep 1.5
@@ -273,6 +273,12 @@ if scenario 8 && [[ $input == yes ]]; then
     still "s8-$run-bar" 1
     result "s8_${run}_bar" "$(bar_at "$sweep/s8-$run-bar.png" bar)"
     result "s8_${run}_windows" "$(cap_window_dump)"
+    # Off the pin and back: the bar shows again at its measured width.
+    pointer "move-to 100 900"
+    sleep 1.5
+    pointer "move-to $((px + 150)) $((py + 100))"
+    still "s8-$run-bar-again" 1.5
+    result "s8_${run}_bar_again" "$(bar_at "$sweep/s8-$run-bar-again.png" bar)"
     if [[ $run == controls ]]; then
       # Opacity: the slider near its low end fades the pin.
       read -r ox oy < <(bar_at "$sweep/s8-$run-bar.png" opacity)
@@ -317,6 +323,7 @@ print("pin changed by %.1f" % ImageStat.Stat(ImageChops.difference(a, b)).mean[0
       fi
     fi
     stop
+    [[ -n ${SWEEP_TRACE:-} ]] && cp "$profile/logs/cap-gpui.log.stderr" "$sweep/s8-$run-wayland-debug.log" 2>/dev/null
   done
 fi
 
