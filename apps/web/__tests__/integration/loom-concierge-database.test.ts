@@ -39,6 +39,7 @@ const fixture = vi.hoisted(() => {
 	if (url) {
 		process.env.DATABASE_URL = url;
 		process.env.NEXT_PUBLIC_WEB_URL ??= "http://localhost";
+		process.env.NEXT_PUBLIC_IS_CAP ??= "true";
 		process.env.WEB_URL ??= "http://localhost";
 		process.env.NEXTAUTH_URL ??= "http://localhost";
 		process.env.NEXTAUTH_SECRET ??= "synthetic-test-secret-that-is-long-enough";
