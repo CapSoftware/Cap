@@ -42,6 +42,8 @@ cp -R $HERE/fx/clean.cap ~/j1ed/rig/fx/
 ln -sfh $A ~/j1ed/app/CapJ1Fix.app
 cd ~/j1ed/rig
 sed -i '' "s|~/edaudit|~/j1ed|g" edrig.sh s2common.sh
+sed -i '' "s|^if \[ -x /Users/Shared/shots064/tools/g.sh \]; then G=.*$|G=()|" edrig.sh
+grep -n "^G=" edrig.sh
 swiftc -O ev2.swift -o ev2 2>&1 | grep -v warning || true
 swiftc -O winid.swift -o winid 2>&1 | grep -v warning || true
 db="/Library/Application Support/com.apple.TCC/TCC.db"
