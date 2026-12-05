@@ -1,0 +1,81 @@
+package so.cap.mobile.app
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import so.cap.kit.RecorderLaunchMode
+import so.cap.mobile.features.record.ActiveCapture
+import so.cap.mobile.features.record.RecordPhase
+import so.cap.mobile.features.record.RecorderSurfaceState
+import so.cap.mobile.features.record.RecorderSurfaceStatus
+import so.cap.mobile.features.record.activeCapture
+import so.cap.mobile.features.record.recorderSurfaceState
+import so.cap.mobile.features.record.timedActiveCapture
+import so.cap.mobile.services.ScreenRecordingService
+
+class RecorderSurfaceCenter(
+    private val capture: CapturePreferences,
+    private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val screen: Flow<Any?> = ScreenRecordingService.current,
+    private val studio: Flow<Any?> = flowOf(null),
+    private val changed: (RecorderSurfaceState) -> Unit = {},
+) {
+    private val camera = MutableStateFlow<ActiveCapture?>(null)
+    private val ticks = MutableStateFlow(0)
+    private val current =
+        MutableStateFlow(
+            RecorderSurfaceState(
+                RecorderSurfaceStatus.Idle,
+                RecorderLaunchMode.INSTANT,
+                modeChosen = false,
+                active = null,
+            )
+        )
+
+    val state: StateFlow<RecorderSurfaceState> = current.asStateFlow()
+
+    private var started = false
+
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            while (true) {
+                delay(1_000)
+                if (current.value.status == RecorderSurfaceStatus.Live) ticks.value++
+            }
+        }
+        scope.launch {
+            combine(screen, studio, camera, capture.selectionUpdates, ticks) {
+                    screenState,
+                    studioState,
+                    cameraState,
+                    selection,
+                    _ ->
+                    recorderSurfaceState(
+                        listOf(
+                            timedActiveCapture(screenState, RecorderLaunchMode.INSTANT, now()),
+                            timedActiveCapture(studioState, RecorderLaunchMode.STUDIO, now()),
+                            cameraState,
+                        ),
+                        selection.mode,
+                    )
+                }
+                .collect {
+                    current.value = it
+                    changed(it)
+                }
+        }
+    }
+
+    fun publishCamera(phase: RecordPhase?) {
+        camera.value = phase?.activeCapture(now())
+    }
+}

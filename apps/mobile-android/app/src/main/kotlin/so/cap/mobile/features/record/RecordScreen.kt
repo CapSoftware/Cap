@@ -43,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -85,13 +86,16 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.DeepLink
 import so.cap.kit.OverlayPermissionFlow
 import so.cap.kit.OverlayStep
+import so.cap.kit.RecorderLaunchMode
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
+import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.ScreenshotProjects
@@ -137,6 +141,8 @@ fun RecordScreen(
     screenshotProjects: ScreenshotProjects,
     settings: SettingsPreferences,
     firstRun: FirstRunPreferences,
+    launch: DeepLink.OpenRecorder?,
+    surfaces: RecorderSurfaceCenter,
     onClose: () -> Unit,
     onOpenCap: (String) -> Unit,
     onOpenStudio: (String) -> Unit,
@@ -394,10 +400,12 @@ fun RecordScreen(
                 }
             }
     }
+    LaunchedEffect(model.phase) { surfaces.publishCamera(model.phase) }
     DisposableEffect(model) {
         coordinator.isRecorderVisible = true
         onDispose {
             coordinator.isRecorderVisible = false
+            surfaces.publishCamera(null)
             model.teardown()
             recorder.release()
         }
@@ -585,6 +593,80 @@ fun RecordScreen(
         }
     }
 
+    var handledLaunch by remember {
+        mutableStateOf<DeepLink.OpenRecorder?>(null, policy = referentialEqualityPolicy())
+    }
+    LaunchedEffect(
+        launch,
+        model.phase,
+        model.mode,
+        model.screen,
+        captureMode,
+        studio,
+        screenshot,
+        countdown.remaining,
+    ) {
+        val request = launch ?: return@LaunchedEffect
+        if (handledLaunch === request) return@LaunchedEffect
+        val target =
+            request.mode ?: recorderLaunchMode(capture.mode()) ?: RecorderLaunchMode.INSTANT
+        capture.setMode(target.name)
+        val captureStarting =
+            countdown.remaining != null ||
+                model.screen is ScreenRecordingState.Counting ||
+                studio is StudioRecordingState.Counting
+        if (surfaces.state.value.active == null && !captureStarting) {
+            val targetCaptureMode =
+                when (target) {
+                    RecorderLaunchMode.INSTANT -> CaptureMode.INSTANT
+                    RecorderLaunchMode.STUDIO -> CaptureMode.STUDIO
+                    RecorderLaunchMode.SCREENSHOT -> CaptureMode.SCREENSHOT
+                }
+            if (captureMode != targetCaptureMode) {
+                chooseMode(targetCaptureMode)
+                return@LaunchedEffect
+            }
+        }
+        if (!request.start || surfaces.state.value.active != null || captureStarting) {
+            handledLaunch = request
+            return@LaunchedEffect
+        }
+        when (target) {
+            RecorderLaunchMode.INSTANT -> {
+                val recordMode =
+                    if (capture.instantMode() == RecordMode.SCREEN.name) {
+                        RecordMode.SCREEN
+                    } else {
+                        RecordMode.CAMERA
+                    }
+                if (model.mode != recordMode) {
+                    model.choose(recordMode)
+                    return@LaunchedEffect
+                }
+                when (recordMode) {
+                    RecordMode.CAMERA ->
+                        if (model.phase == RecordPhase.Ready) {
+                            startCameraRecording()
+                            handledLaunch = request
+                        }
+                    RecordMode.SCREEN ->
+                        if (model.screen == ScreenRecordingState.Idle) {
+                            startScreenRecording()
+                            handledLaunch = request
+                        }
+                }
+            }
+            RecorderLaunchMode.STUDIO -> {
+                if (studio == StudioRecordingState.Idle) startStudioCapture()
+                handledLaunch = request
+            }
+            RecorderLaunchMode.SCREENSHOT -> {
+                if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(Unit)
+                handledLaunch = request
+            }
+        }
+    }
+
     CapTheme(darkTheme = recorderDark) {
         if (confirmingDiscard) {
             AlertDialog(
@@ -661,6 +743,7 @@ fun RecordScreen(
                 cancelCountdown,
                 startCameraRecording,
                 startScreenRecording,
+                capture,
                 permissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
@@ -736,6 +819,7 @@ private fun Controls(
     onCancelCountdown: () -> Unit,
     startCameraRecording: () -> Unit,
     startScreenRecording: () -> Unit,
+    capture: CapturePreferences,
     permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
     cameraPreview: (@Composable (Modifier) -> Unit)?,
 ) {
@@ -1018,6 +1102,7 @@ private fun Controls(
                     model.mode,
                     { mode ->
                         onCancelCountdown()
+                        capture.setInstantMode(mode.name)
                         model.choose(mode)
                     },
                     Modifier,

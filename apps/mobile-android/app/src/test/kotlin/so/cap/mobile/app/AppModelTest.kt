@@ -32,6 +32,8 @@ import so.cap.kit.CapApiException
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapJson
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.DeepLink
+import so.cap.kit.RecorderLaunchMode
 import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.kit.UploadEngine
@@ -362,6 +364,18 @@ class AppModelTest {
         assertEquals("abc123", link.id.rawValue)
         assertEquals(30.0, checkNotNull(link.startTime), 0.0)
         assertEquals("cmt_1", link.commentId)
+    }
+
+    @Test
+    fun aRecorderLinkWaitsForTheRecorderToOpen() {
+        val model = model(SessionFiles(folder.root).vault())
+
+        model.open("cap://record/instant/start")
+
+        assertEquals(
+            DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true),
+            model.pendingRecorderLaunch,
+        )
     }
 
     @Test
