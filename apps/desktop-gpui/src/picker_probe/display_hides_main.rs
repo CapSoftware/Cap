@@ -1,4 +1,4 @@
-//! `CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN=1`: Display from the menu with the
+//! `CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN=1`: the Display shortcut with the
 //! main window up leaves the window out of the capture and puts it back.
 //! The fixture is a Display capture of the same screen with the window
 //! hidden; the main window's region must match it.
@@ -9,11 +9,7 @@ use std::path::Path;
 use gpui::AsyncApp;
 
 use super::sleep;
-use crate::{
-    app_windows,
-    screenshot_card::settings,
-    screenshot_entry::{self, ShotAction},
-};
+use crate::{app_windows, screenshot_card::settings};
 
 /// A channel difference above this counts as a changed pixel.
 const TOLERANCE: u8 = 24;
@@ -83,7 +79,7 @@ fn main_frame(cx: &mut gpui::App) -> Option<(f64, f64, f64, f64)> {
 
 async fn capture(directory: &Path, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
     let before: HashSet<String> = display_captures(directory).into_iter().collect();
-    cx.update(|cx| screenshot_entry::run(ShotAction::Fullscreen, cx));
+    cx.update(|cx| crate::hotkeys::dispatch_for_harness("screenshotDisplay", cx));
     for _ in 0..40 {
         sleep(cx, 250).await;
         let taken: Vec<_> = display_captures(directory)
