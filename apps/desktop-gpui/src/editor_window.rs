@@ -8558,10 +8558,19 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = self.focus_handle_for_menu();
-        window.focus(&focus, cx);
         self.add_track = None;
         let items = self.toolbar_menu_items(kind);
+        let pick = cx.listener(ui::native_menu::follow_row(
+            &items,
+            move |this: &Self| this.toolbar_menu_items(kind),
+            move |this, index, window, cx| this.choose_toolbar_menu(kind, index, window, cx),
+        ));
+        if ui::native_menu::pop_up_items(trigger_bounds, &items, window, cx, pick) {
+            cx.notify();
+            return;
+        }
+        let focus = self.focus_handle_for_menu();
+        window.focus(&focus, cx);
         self.toolbar_menu = Some(OpenToolbarMenu {
             kind,
             state: ui::MenuState::anchored(trigger_bounds, &items),
