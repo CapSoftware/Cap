@@ -55,7 +55,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import so.cap.kit.DeepLink
 import so.cap.kit.RecorderLaunchMode
@@ -146,6 +145,11 @@ fun RecordScreen(
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
+    var cameraGranted by remember { mutableStateOf(RuntimeAppPermission.Camera.granted(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        cameraGranted = RuntimeAppPermission.Camera.granted(context)
+    }
+    var studioStarting by remember { mutableStateOf(false) }
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (
@@ -153,6 +157,7 @@ fun RecordScreen(
                     captureMode == CaptureMode.STUDIO &&
                     studio == StudioRecordingState.Idle
             ) {
+                studioStarting = true
                 StudioRecordingService.start(
                     context,
                     granted,
@@ -164,6 +169,9 @@ fun RecordScreen(
                 )
             }
         }
+    LaunchedEffect(studio) {
+        if (studio != StudioRecordingState.Idle) studioStarting = false
+    }
     var lastProject by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(captureMode, studio) {
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
@@ -357,12 +365,14 @@ fun RecordScreen(
     }
     val toggleStudioCamera = camera@{
         if (studio is StudioRecordingState.Recording) return@camera
-        if (studioCamera) {
+        cameraGranted = RuntimeAppPermission.Camera.granted(context)
+        if (studioCamera && cameraGranted) {
             studioCamera = false
-        } else if (RuntimeAppPermission.Camera.granted(context)) {
+        } else if (cameraGranted) {
             studioCamera = true
         } else {
             permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                cameraGranted = RuntimeAppPermission.Camera.granted(context)
                 if (outcome == PermissionOutcome.Granted) studioCamera = true
             }
         }
@@ -488,7 +498,7 @@ fun RecordScreen(
                 captureMode,
                 chooseMode,
                 studio,
-                studioCamera,
+                studioCamera && cameraGranted,
                 studioMicrophone,
                 lastProject,
                 toggleStudioCamera,
@@ -508,6 +518,12 @@ fun RecordScreen(
                 permissions,
                 refreshPermissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
+                studioPreview = { modifier ->
+                    LiveCameraBubble(
+                        active = studio == StudioRecordingState.Idle && !studioStarting,
+                        modifier = modifier,
+                    )
+                },
             )
         }
         RuntimePermissionPrimeSheet(permissions)
@@ -546,6 +562,7 @@ private fun Controls(
     permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
     refreshPermissions: () -> Unit,
     cameraPreview: @Composable (Modifier) -> Unit,
+    studioPreview: @Composable (Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -774,7 +791,7 @@ private fun Controls(
                 else -> model.screenMicrophone && model.hasMicrophone
             },
         cameraOn = if (captureMode == CaptureMode.STUDIO) studioCamera else cameraOn,
-        cameraVisible = cameraMode || captureMode == CaptureMode.STUDIO,
+        cameraVisible = cameraMode || (captureMode == CaptureMode.STUDIO && open),
         cameraInteractive = captureMode == CaptureMode.STUDIO && studioRecording == null,
         readoutWarning = readoutWarning,
         accessoryVisible = open || (cameraMode && model.isRecording),
@@ -824,7 +841,12 @@ private fun Controls(
         accountImageUrl = session.bootstrap?.user?.imageUrl,
         notice = notice,
         preparing = cameraMode && phase == RecordPhase.Preparing,
-        cameraPreview = if (cameraMode) cameraPreview else null,
+        cameraPreview =
+            when {
+                cameraMode -> cameraPreview
+                captureMode == CaptureMode.STUDIO -> studioPreview
+                else -> null
+            },
     ) {
         val cameraFlipVisible = cameraMode && cameraOn && (open || model.isRecording)
         if (open || cameraFlipVisible) {
