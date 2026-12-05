@@ -521,25 +521,35 @@ private fun edits(tool: ScreenshotEditorModel.Tool, annotation: Annotation): Boo
 @Composable
 private fun AnnotationColours(model: ScreenshotEditorModel) {
     val scrollState = rememberScrollState()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
-                .horizontalScroll(scrollState)
-                .padding(top = 2.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Screenshots.COLORS.forEachIndexed { index, rgb ->
-            CapColorSwatch(
-                label = stringResource(colourName(index)),
-                selected = (model.selectedAnnotation?.strokeColor ?: model.color) == rgb,
-                onClick = { model.pick(rgb) },
-                color = Color(rgb.argb),
-                size = 40,
-                borderColor =
-                    if (index == Screenshots.COLORS.lastIndex) Color(0xFF606060)
-                    else Color.Unspecified,
-            )
+    val spacing = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fittedSize =
+            ((maxWidth - spacing * (Screenshots.COLORS.size - 1)) /
+                        Screenshots.COLORS.size.toFloat() -
+                        4.dp)
+                .value
+                .toInt()
+                .coerceAtMost(40)
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                    .horizontalScroll(scrollState)
+                    .padding(top = 2.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            Screenshots.COLORS.forEachIndexed { index, rgb ->
+                CapColorSwatch(
+                    label = stringResource(colourName(index)),
+                    selected = (model.selectedAnnotation?.strokeColor ?: model.color) == rgb,
+                    onClick = { model.pick(rgb) },
+                    color = Color(rgb.argb),
+                    size = fittedSize,
+                    borderColor =
+                        if (index == Screenshots.COLORS.lastIndex) Color(0xFF606060)
+                        else Color.Unspecified,
+                )
+            }
         }
     }
 }
@@ -821,29 +831,38 @@ private fun GradientSwatches(model: ScreenshotEditorModel) {
 @Composable
 private fun ColourSwatches(model: ScreenshotEditorModel) {
     val scrollState = rememberScrollState()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
-                .horizontalScroll(scrollState)
-                .padding(top = 6.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Studio.COLORS.forEachIndexed { index, rgb ->
-            val source = BackgroundSource.Color(rgb)
-            CapColorSwatch(
-                label = stringResource(R.string.screenshot_colour_name, index + 1),
-                selected = model.project.background.source == source,
-                onClick = {
-                    model.change(
-                        model.project.copy(
-                            background = model.project.background.copy(source = source)
+    val spacing = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fittedSize =
+            ((maxWidth - spacing * (Studio.COLORS.size - 1)) / Studio.COLORS.size.toFloat() -
+                        4.dp)
+                .value
+                .toInt()
+                .coerceAtMost(48)
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                    .horizontalScroll(scrollState)
+                    .padding(top = 6.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            Studio.COLORS.forEachIndexed { index, rgb ->
+                val source = BackgroundSource.Color(rgb)
+                CapColorSwatch(
+                    label = stringResource(R.string.screenshot_colour_name, index + 1),
+                    selected = model.project.background.source == source,
+                    onClick = {
+                        model.change(
+                            model.project.copy(
+                                background = model.project.background.copy(source = source)
+                            )
                         )
-                    )
-                },
-                color = Color(rgb.argb),
-                size = 48,
-            )
+                    },
+                    color = Color(rgb.argb),
+                    size = fittedSize,
+                )
+            }
         }
     }
 }
