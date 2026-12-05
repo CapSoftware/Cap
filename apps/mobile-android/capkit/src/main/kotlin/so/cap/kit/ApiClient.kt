@@ -340,6 +340,9 @@ class CapApi(
         return fetch(mobile(HttpMethod.PATCH, "caps", id.rawValue, "sharing", body = body))
     }
 
+    suspend fun sharingAudience(id: CapId): SharingAudience =
+        fetch(mobile(HttpMethod.GET, "caps", id.rawValue, "sharing", "audience"))
+
     suspend fun updateTitle(id: CapId, title: String): CapSummary {
         val body = buildJsonObject { put("title", title) }
         return fetch(mobile(HttpMethod.PATCH, "caps", id.rawValue, "title", body = body))
