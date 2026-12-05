@@ -61,6 +61,7 @@ class RecordingCoordinator(
         private set
 
     private val links = mutableMapOf<String, Pair<String, String>>()
+    private val durations = mutableMapOf<String, Double?>()
     private var started = false
     private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
 
@@ -80,7 +81,7 @@ class RecordingCoordinator(
                 RecentStatus.Uploading(0.0),
                 link?.first,
                 link?.second,
-                durationSeconds = recordings.job(jobId)?.durationSeconds,
+                durationSeconds = recordings.job(jobId)?.durationSeconds ?: durations.remove(jobId),
             )
         )
         afterJobId = jobId
@@ -130,6 +131,7 @@ class RecordingCoordinator(
         if (item.status !is RecentStatus.Failed) return
         update(item.jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
         recordings.retry(item.jobId)
+        startUploads()
     }
 
     fun renameAfter(title: String) {
@@ -138,13 +140,20 @@ class RecordingCoordinator(
             try {
                 api.updateTitle(capId, title)
                 session?.refreshLibraries()
-            } catch (_: CapApiException) {}
+            } catch (_: CapApiException) {
+                session?.toasts?.show(
+                    "Couldn't rename the recording",
+                    R.drawable.ic_warning,
+                    Toast.Style.Error,
+                )
+            }
         }
     }
 
     private fun discardFailed(jobId: String) {
+        val capId = recordings.job(jobId)?.capId ?: recent.firstOrNull { it.jobId == jobId }?.capId
         recordings.dismissFailed(jobId)
-        recent.firstOrNull { it.jobId == jobId }?.capId?.let(::deleteCap)
+        capId?.let(::deleteCap)
     }
 
     private fun handle(event: RecordingUploadEvent) {
@@ -177,6 +186,8 @@ class RecordingCoordinator(
                 }
             }
             is RecordingUploadEvent.Completed -> {
+                if (recent.any { it.jobId == event.job.id }) durations.remove(event.job.id)
+                else durations[event.job.id] = event.job.durationSeconds
                 update(event.job.id) { it.copy(status = RecentStatus.Ready) }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
