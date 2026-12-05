@@ -98,6 +98,13 @@ impl EditorButton {
         self
     }
 
+    /// A pressed toggle that reads as on: accent fill, white glyph.
+    pub fn accent(mut self, theme: &Theme) -> Self {
+        self.pressed_bg = Hsla::from(theme.blue_9);
+        self.pressed_text = gpui::white();
+        self
+    }
+
     /// The "text" ghost: the resting label is `text-1` rather than `text-2`.
     pub fn text(mut self, theme: &Theme) -> Self {
         self.text = Hsla::from(theme.editor.text_1);

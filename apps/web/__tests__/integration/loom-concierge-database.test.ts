@@ -36,7 +36,24 @@ const databaseUrl = process.env.CAP_LOOM_CONCIERGE_TEST_DATABASE_URL;
 
 const fixture = vi.hoisted(() => {
 	const url = process.env.CAP_LOOM_CONCIERGE_TEST_DATABASE_URL;
-	if (url) process.env.DATABASE_URL = url;
+	if (url) {
+		process.env.DATABASE_URL = url;
+		process.env.NEXT_PUBLIC_WEB_URL ??= "http://localhost";
+		process.env.NEXT_PUBLIC_IS_CAP ??= "true";
+		process.env.WEB_URL ??= "http://localhost";
+		process.env.NEXTAUTH_URL ??= "http://localhost";
+		process.env.NEXTAUTH_SECRET ??= "synthetic-test-secret-that-is-long-enough";
+	}
+	const s3Endpoint = process.env.CAP_LOOM_CONCIERGE_TEST_S3_ENDPOINT;
+	if (s3Endpoint) {
+		process.env.CAP_AWS_ENDPOINT = s3Endpoint;
+		process.env.CAP_AWS_BUCKET = process.env.CAP_LOOM_CONCIERGE_TEST_S3_BUCKET;
+		process.env.CAP_AWS_REGION = "us-east-1";
+		process.env.CAP_AWS_ACCESS_KEY = process.env.CAP_LOOM_CONCIERGE_TEST_S3_KEY;
+		process.env.CAP_AWS_SECRET_KEY =
+			process.env.CAP_LOOM_CONCIERGE_TEST_S3_SECRET;
+		process.env.S3_PATH_STYLE = "true";
+	}
 	return {
 		currentUserId: null as string | null,
 		sendEmail: vi.fn(async (_input: unknown) => ({})),
@@ -1013,6 +1030,10 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 			await connection.query(
 				"INSERT INTO video_uploads (video_id, phase, mode) VALUES (?, 'uploading', 'singlepart')",
 				[videoId],
+			);
+			await connection.query(
+				"INSERT INTO imported_videos (id, orgId, source, source_id) VALUES (?, ?, 'loom', ?)",
+				[videoId, organizationId, id()],
 			);
 			await connection.query(
 				"INSERT INTO loom_migration_imports (videoId, requestId, createdAt) VALUES (?, ?, NOW())",

@@ -44,6 +44,12 @@ function createServerEnv() {
 			CAP_INFRA_BILLING_EMAILS: boolString(false).describe(
 				"Sends the Cap Infra out of credit and failed auto top-up emails when set to 'true'",
 			),
+			CHECKOUT_RECOVERY_EMAILS: boolString(false).describe(
+				"Sends the Loops checkout recovery event after an expired Cap Pro checkout when set to 'true'",
+			),
+			CAP_PAYMENT_RECOVERY: boolString(false).describe(
+				"Sends the failed payment email sequence with a one-click card update and shows the past due banner when set to 'true'",
+			),
 
 			/// S3 configuration
 			// Though they are prefixed with `CAP_AWS`, these don't have to be
@@ -126,6 +132,30 @@ function createServerEnv() {
 			CAP_VIDEOS_DEFAULT_PUBLIC: boolString(true).describe(
 				"Should videos be public or private by default",
 			),
+			CAP_TEAM_PATH_CARD: boolString(false).describe(
+				"Show the shared workspace card to people whose work domain already has other Cap users",
+			),
+			CAP_WORKSPACE_DISCOVERY: boolString(false).describe(
+				"Let admins make a workspace findable by people with a verified email on its domain",
+			),
+			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
+				"Email workspace admins when someone asks to join through discovery",
+			),
+			CAP_SEAT_REQUESTS: boolString(false).describe(
+				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
+			),
+			CAP_CANCEL_FLOW: boolString(false).describe(
+				"Ask why before a Cap Pro owner cancels, offer a pause, discount, yearly switch or help, and email help requests to the team",
+			),
+			CAP_PAUSE_REMINDER_EMAILS: boolString(false).describe(
+				"Email paused Cap Pro owners three days before their plan resumes",
+			),
+			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
+				.string()
+				.optional()
+				.describe(
+					"Comma-separated email domains that never get team suggestions or workspace discovery",
+				),
 			CAP_CHROME_EXTENSION_ID: z
 				.string()
 				.optional()

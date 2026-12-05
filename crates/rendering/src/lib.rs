@@ -4316,6 +4316,9 @@ impl ProjectUniforms {
             AspectRatio::Vertical => 9.0 / 16.0,
             AspectRatio::Classic => 4.0 / 3.0,
             AspectRatio::Tall => 3.0 / 4.0,
+            AspectRatio::FiveByFour => 5.0 / 4.0,
+            AspectRatio::ThreeByTwo => 3.0 / 2.0,
+            AspectRatio::FourByFive => 4.0 / 5.0,
         }
     }
 
@@ -4387,6 +4390,15 @@ impl ProjectUniforms {
             }
             Some(AspectRatio::Tall) => {
                 Self::fixed_aspect_base_size(&crop, 3.0 / 4.0, padding_factor)
+            }
+            Some(AspectRatio::FiveByFour) => {
+                Self::fixed_aspect_base_size(&crop, 5.0 / 4.0, padding_factor)
+            }
+            Some(AspectRatio::ThreeByTwo) => {
+                Self::fixed_aspect_base_size(&crop, 3.0 / 2.0, padding_factor)
+            }
+            Some(AspectRatio::FourByFive) => {
+                Self::fixed_aspect_base_size(&crop, 4.0 / 5.0, padding_factor)
             }
         }
     }
@@ -6670,6 +6682,9 @@ mod tests {
             AspectRatio::Vertical,
             AspectRatio::Classic,
             AspectRatio::Tall,
+            AspectRatio::FiveByFour,
+            AspectRatio::ThreeByTwo,
+            AspectRatio::FourByFive,
         ] {
             let (output, offset, size) =
                 layout_at_base(&options, &even_project(10.0, Some(aspect.clone())));
