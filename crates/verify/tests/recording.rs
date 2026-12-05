@@ -1745,7 +1745,7 @@ async fn run_case(
         let mut reclassified = None;
         let excuse = match (frozen, encoder_probe.as_ref()) {
             (Some(reason), _) => Some(reason),
-            (None, Some(probe)) if !product_failed => frozen_failures(
+            (None, Some(probe)) if !product_failed && screen_only(case, before.problems()) => frozen_failures(
                 case,
                 before.problems(),
                 &implicated,
@@ -2106,6 +2106,29 @@ fn describe_intervals(intervals: &[(f64, f64)]) -> Option<String> {
 /// unknown frames) are never attributed to a freeze, and a case without a
 /// freeze keeps every failure. `cause` opens the reason, the freezes close
 /// it.
+/// Problems added since `from` with a class the case has no xfail for.
+fn unexpected_problems(case: &Case, from: usize) -> Vec<usize> {
+    let expected: Vec<String> = report::xfails_for(&case.id)
+        .into_iter()
+        .map(|x| x.class)
+        .collect();
+    (from..case.problems.len())
+        .filter(|&i| {
+            case.problem_classes[i]
+                .split(',')
+                .any(|class| !expected.iter().any(|e| e == class))
+        })
+        .collect()
+}
+
+/// A stalled video encoder explains lost screen pictures only, never a lost
+/// audio marker, camera frame or export picture.
+fn screen_only(case: &Case, from: usize) -> bool {
+    unexpected_problems(case, from)
+        .iter()
+        .all(|&i| case.problems[i].starts_with("screen:"))
+}
+
 fn frozen_failures(
     case: &Case,
     from: usize,
@@ -2116,17 +2139,7 @@ fn frozen_failures(
     if freezes.is_empty() {
         return None;
     }
-    let expected: Vec<String> = report::xfails_for(&case.id)
-        .into_iter()
-        .map(|x| x.class)
-        .collect();
-    let unexpected: Vec<usize> = (from..case.problems.len())
-        .filter(|&i| {
-            case.problem_classes[i]
-                .split(',')
-                .any(|class| !expected.iter().any(|e| e == class))
-        })
-        .collect();
+    let unexpected = unexpected_problems(case, from);
     if unexpected.is_empty() {
         return None;
     }
@@ -2767,6 +2780,14 @@ fn encoder_probe_stalls_excuse_only_losses_inside_them() {
     assert!(excuse(vec![3.0, 3.5, 5.0]).is_none());
     // Under the stall threshold nothing is excused.
     assert!(excuse(vec![6.05, 6.1]).is_none());
+
+    // Only lost screen pictures qualify, not audio inside the same stall.
+    let mut case = Case::new("recording/studio-screen/gated");
+    case.problem("missing", "screen: 33 produced frames missing");
+    assert!(screen_only(&case, 0));
+    case.problem("missing", "mic: 2 markers missing");
+    assert!(!screen_only(&case, 0));
+    assert!(screen_only(&case, 2));
 }
 
 /// A probe stall counts as idle, evidence that the machine stalls the shared
