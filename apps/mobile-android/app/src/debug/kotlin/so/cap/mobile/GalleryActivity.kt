@@ -1,0 +1,341 @@
+package so.cap.mobile
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import java.time.Instant
+import so.cap.kit.CapApiError
+import so.cap.kit.CapEnvironment
+import so.cap.kit.CapSummary
+import so.cap.kit.UploadPhase
+import so.cap.kit.UploadProgress
+import so.cap.mobile.app.ImageRequestInterceptor
+import so.cap.mobile.app.Toast
+import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.app.imageHttpClient
+import so.cap.mobile.app.imageLoader
+import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapPrimaryButton
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapThumbnail
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.EmptyState
+import so.cap.mobile.designsystem.ErrorText
+import so.cap.mobile.designsystem.InkButton
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.designsystem.OrganizationIcon
+import so.cap.mobile.designsystem.ProviderButton
+import so.cap.mobile.designsystem.ScrimBadge
+import so.cap.mobile.designsystem.SectionHeader
+import so.cap.mobile.designsystem.SkeletonBlock
+import so.cap.mobile.designsystem.SkeletonText
+import so.cap.mobile.designsystem.StatLabel
+import so.cap.mobile.designsystem.ToastHost
+import so.cap.mobile.designsystem.TonalButton
+import so.cap.mobile.designsystem.shimmering
+
+class GalleryActivity : ComponentActivity() {
+    private val imageServer = GalleryImageServer()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val section =
+            intent.getStringExtra(EXTRA_SECTION)?.let { name ->
+                GallerySection.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            }
+        val theme = intent.getStringExtra(EXTRA_THEME)
+        val fontScale = intent.getFloatExtra(EXTRA_FONT_SCALE, 0f)
+        val environment =
+            checkNotNull(CapEnvironment.parse(imageServer.origin, allowInsecureLocalhost = true))
+        val images =
+            imageLoader(
+                this,
+                imageHttpClient(ImageRequestInterceptor(environment) { null }),
+                (application as CapApplication).services.imageCache,
+            )
+        setContent {
+            val darkTheme =
+                when (theme) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> isSystemInDarkTheme()
+                }
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides
+                    if (fontScale > 0f) Density(density.density, fontScale) else density,
+                LocalImageLoader provides images,
+                LocalCapEnvironment provides environment,
+            ) {
+                CapTheme(darkTheme = darkTheme) {
+                    Gallery(sections = section?.let(::listOf) ?: GallerySection.entries)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        imageServer.close()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_SECTION = "section"
+        const val EXTRA_THEME = "theme"
+        const val EXTRA_FONT_SCALE = "fontScale"
+    }
+}
+
+enum class GallerySection(val title: String, val content: @Composable (ToastCenter) -> Unit) {
+    Foundations("Design tokens, type and icons", { FoundationSamples() }),
+    Controls("Buttons and controls", { ControlSamples() }),
+    Panels("Panels, tools and sheets", { PanelSamples() }),
+    Buttons("Buttons", { ButtonSamples() }),
+    Text("Error text, section header and stat label", { TextSamples() }),
+    Badges("Badges", { BadgeSamples() }),
+    Toasts("Toasts", { ToastSamples(it) }),
+    Images("Avatar and organisation icon", { ImageSamples() }),
+    Thumbnails("Thumbnails", { ThumbnailSamples() }),
+    EmptyStates("Empty state", { EmptyStateSamples() }),
+    Skeletons("Skeleton", { SkeletonSamples() }),
+}
+
+@Composable
+private fun Gallery(sections: List<GallerySection>) {
+    val scope = rememberCoroutineScope()
+    val toasts = remember(scope) { ToastCenter(scope) }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier =
+                Modifier.verticalScroll(rememberScrollState())
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(CapTheme.spacing),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            for (section in sections) {
+                Column(
+                    modifier = Modifier.testTag(section.name),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(text = section.title, style = CapType.caption)
+                    section.content(toasts)
+                }
+            }
+        }
+        Box(contentAlignment = Alignment.TopCenter) { ToastHost(toasts) }
+    }
+}
+
+@Composable
+private fun ButtonSamples() {
+    InkButton(onClick = {}) {
+        Icon(painterResource(R.drawable.ic_gallery_mail), contentDescription = null)
+        Text("Continue with email")
+    }
+    InkButton(onClick = {}, enabled = false) { Text("Verify and sign in") }
+    ProviderButton(title = "Continue with Google", isLoading = false, onClick = {}) {
+        Image(
+            painterResource(R.drawable.ic_gallery_google),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+    ProviderButton(title = "Continue with Google", isLoading = true, onClick = {}) {}
+    TonalButton(onClick = {}) { Text("Try again") }
+}
+
+@Composable
+private fun TextSamples() {
+    ErrorText("That code didn't work. Check it and try again.")
+    SectionHeader(title = "Caps", trailing = "128")
+    CompositionLocalProvider(
+        LocalTextStyle provides CapType.footnote.copy(fontWeight = FontWeight.Medium),
+        LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        StatLabel(value = 1200, icon = R.drawable.ic_gallery_visibility, noun = "views")
+    }
+}
+
+@Composable
+private fun BadgeSamples() {
+    FlowRow(
+        modifier =
+            Modifier.background(CapTheme.colors.blue, RoundedCornerShape(CapTheme.controlRadius))
+                .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ScrimBadge(text = "12:34")
+        ScrimBadge(text = "Protected", icon = R.drawable.ic_lock)
+    }
+}
+
+@Composable
+private fun ToastSamples(center: ToastCenter) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TonalButton(onClick = { center.show("Link copied") }) { Text("Success") }
+        TonalButton(onClick = { center.show(CapApiError.Offline) }) { Text("Error") }
+        TonalButton(
+            onClick = {
+                center.show(
+                    "Recording was too short",
+                    icon = R.drawable.ic_gallery_visibility,
+                    style = Toast.Style.Info,
+                )
+            }
+        ) {
+            Text("Info")
+        }
+    }
+}
+
+@Composable
+private fun ImageSamples() {
+    val image = LocalCapEnvironment.current.url("avatar.png")
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(name = "Richie McIlroy", imageUrl = null)
+        Avatar(name = "", imageUrl = null)
+        Avatar(name = "Richie McIlroy", imageUrl = null, size = 56.dp)
+        Avatar(name = "Richie McIlroy", imageUrl = image, size = 56.dp)
+        OrganizationIcon(name = "Cap", iconUrl = null)
+        OrganizationIcon(name = "Cap", iconUrl = null, size = 56.dp)
+        OrganizationIcon(name = "Cap", iconUrl = image, size = 56.dp)
+    }
+}
+
+@Composable
+private fun ThumbnailSamples() {
+    val image = LocalCapEnvironment.current.url("thumbnail.png")
+    CapThumbnail(cap = sampleCap("loaded", image, durationSeconds = 754.0, isProtected = true))
+    CapThumbnail(cap = sampleCap("placeholder", null, durationSeconds = 42.0))
+    CapThumbnail(
+        cap =
+            sampleCap(
+                "uploading",
+                null,
+                upload =
+                    UploadProgress(
+                        uploaded = 42.0,
+                        total = 100.0,
+                        phase = UploadPhase.UPLOADING,
+                        processingMessage = null,
+                        processingError = null,
+                    ),
+            )
+    )
+    CapThumbnail(
+        cap =
+            sampleCap(
+                "failed",
+                null,
+                upload =
+                    UploadProgress(
+                        phase = UploadPhase.ERROR,
+                        processingMessage = null,
+                        processingError = null,
+                    ),
+            )
+    )
+}
+
+@Composable
+private fun EmptyStateSamples() {
+    EmptyState(
+        icon = R.drawable.ic_warning,
+        title = "Couldn't load Caps",
+        description = "You're offline. Check your connection and try again.",
+    ) {
+        CapPrimaryButton("Try again", onClick = {})
+    }
+    EmptyState(icon = R.drawable.ic_smart_display, title = "No Caps yet")
+    EmptyState(
+        icon = R.drawable.ic_warning,
+        title = "Couldn't open this link",
+        description =
+            "https://cap.so/s/0123456789abcdefghjkmnpqrstvwxyz0123456789abcdefghjkmnpqrstvwxyz",
+    )
+}
+
+@Composable
+private fun SkeletonSamples() {
+    Column(
+        modifier = Modifier.shimmering().semantics { contentDescription = "Loading Caps" },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SkeletonBlock(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        SkeletonText("A placeholder Cap title", CapType.headline)
+        SkeletonText("2 hours ago · 120 views", CapType.subheadline)
+    }
+}
+
+private fun sampleCap(
+    id: String,
+    thumbnailUrl: String?,
+    durationSeconds: Double? = null,
+    isProtected: Boolean = false,
+    upload: UploadProgress? = null,
+) =
+    CapSummary(
+        id = id,
+        shareUrl = "https://cap.so/s/$id",
+        title = "Walkthrough",
+        createdAt = Instant.EPOCH,
+        updatedAt = Instant.EPOCH,
+        ownerId = null,
+        durationSeconds = durationSeconds,
+        thumbnailUrl = thumbnailUrl,
+        thumbnailCacheKey = null,
+        folderId = null,
+        isPublic = true,
+        isProtected = isProtected,
+        upload = upload,
+        ownedByCurrentUser = true,
+    )
