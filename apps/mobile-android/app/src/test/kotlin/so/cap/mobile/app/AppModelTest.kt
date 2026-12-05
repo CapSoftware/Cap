@@ -1,0 +1,471 @@
+package so.cap.mobile.app
+
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.lifecycle.SavedStateHandle
+import java.io.File
+import java.io.IOException
+import javax.crypto.KeyGenerator
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import so.cap.kit.ApiKeySession
+import so.cap.kit.AuthCallback
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
+import so.cap.kit.CapEnvironment
+import so.cap.kit.CredentialSnapshot
+import so.cap.mobile.features.auth.SignInModel
+
+class AppModelTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val session = ApiKeySession("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")
+    private val credentials = CredentialSnapshot(session.apiKey, session.userId)
+    private val callback = "cap://auth?api_key=${session.apiKey}&user_id=${session.userId}"
+    private val clock = ModelClock()
+
+    private var server: LoopbackServer? = null
+
+    @After
+    fun stopTheServer() {
+        server?.close()
+    }
+
+    private fun serve(handler: (RecordedRequest) -> Reply): CapEnvironment {
+        val started = LoopbackServer.http(handler)
+        server = started
+        return checkNotNull(CapEnvironment.parse(started.origin, allowInsecureLocalhost = true))
+    }
+
+    private fun json(body: String, status: Int = 200) =
+        Reply(status, mapOf("Content-Type" to "application/json"), body.toByteArray())
+
+    private val rejectedSessions = Channel<CredentialSnapshot>(capacity = 4)
+    private var removals = 0
+    private val removed = CompletableDeferred<Unit>()
+
+    private fun api(vault: CredentialVault, environment: CapEnvironment) =
+        CapApi(
+            environment,
+            "Cap-Android/test",
+            credentials = { vault.credentials },
+            onUnauthorized = { rejectedSessions.trySend(it) },
+        )
+
+    private val saved = SavedStateHandle()
+    private var wallClock = 1_800_000_000_000L
+
+    private fun model(
+        vault: CredentialVault,
+        api: CapApi = api(vault, CapEnvironment.PRODUCTION),
+    ) =
+        AppModel(
+            vault,
+            api,
+            clock.scope,
+            rejectedSessions.receiveAsFlow(),
+            removeLocalData = {
+                removals += 1
+                removed.complete(Unit)
+            },
+            saved = saved,
+            now = { wallClock },
+        )
+
+    private fun signIn(model: AppModel) = (model.phase.value as Phase.SignedOut).signIn
+
+    private fun model(vault: CredentialVault, environment: CapEnvironment) =
+        model(vault, api(vault, environment))
+
+    private fun emailSignIn(request: RecordedRequest): Reply =
+        if (request.path.endsWith("/verify")) {
+            json("""{"type":"api_key","apiKey":"${session.apiKey}","userId":"${session.userId}"}""")
+        } else {
+            json("""{"success":true}""")
+        }
+
+    private suspend fun typeTheCode(model: AppModel): SignInModel {
+        val signIn = (model.phase.value as Phase.SignedOut).signIn
+        signIn.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        checkNotNull(signIn.sendCode()).join()
+        signIn.code.setTextAndPlaceCursorAtEnd("123456")
+        checkNotNull(signIn.verify()).join()
+        return signIn
+    }
+
+    @Test
+    fun startsSignedOutWithNoSavedSession() {
+        val model = model(SessionFiles(folder.root).vault())
+
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+    }
+
+    @Test
+    fun startsSignedInWithTheSavedSession() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+
+        val model = model(files.vault())
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+    }
+
+    @Test
+    fun completingSignInSavesTheSessionAndSignsIn() {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+
+        runBlocking { model.completeSignIn(session) }
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(Phase.SignedIn(credentials), model(files.vault()).phase.value)
+    }
+
+    @Test
+    fun theSessionIsSavedAwayFromTheCallingThread() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val keyThreads = mutableListOf<Thread>()
+        val store =
+            CredentialStore(File(folder.root, "session"), "https://cap.so") {
+                synchronized(keyThreads) { keyThreads += Thread.currentThread() }
+                key
+            }
+        val model = model(CredentialVault(store))
+
+        runBlocking { model.completeSignIn(session) }
+
+        val saver = synchronized(keyThreads) { keyThreads.last() }
+        assertTrue(saver != Thread.currentThread())
+        assertTrue(saver.name, saver.name.startsWith("DefaultDispatcher-worker"))
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+    }
+
+    @Test
+    fun aSessionThatCannotBeSavedLeavesTheAppSignedOut() {
+        val files = SessionFiles(File(folder.root, "missing"))
+        val vault = files.vault()
+        val model = model(vault)
+
+        assertThrows(IOException::class.java) { runBlocking { model.completeSignIn(session) } }
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(vault.credentials)
+    }
+
+    @Test
+    fun anEmailCodeSignsTheAppInAndSavesTheSession() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault(), serve(::emailSignIn))
+
+        typeTheCode(model)
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun anEmailCodeWhoseSessionCannotBeSavedStaysSignedOutWithTheMessage() = runBlocking {
+        val vault = SessionFiles(File(folder.root, "missing")).vault()
+        val model = model(vault, serve(::emailSignIn))
+
+        val signIn = typeTheCode(model)
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertEquals("Cap couldn't save your session securely. Try again.", signIn.errorMessage)
+        assertNull(vault.credentials)
+    }
+
+    @Test
+    fun anAuthCallbackSignsInWhileAProviderSignInIsPending() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+        val url = checkNotNull(signIn(model).startProvider("google"))
+
+        checkNotNull(model.open("$callback&state=${AuthCallback.state(url)}")).join()
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun anAuthTabResultIsTrustedButALinkNeedsTheState() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+        for (link in listOf(callback, "$callback&state=wrong-state-0123456789")) {
+            signIn(model).startProvider("google")
+            assertNull(model.open(link))
+            assertNull(signIn(model).activity)
+            assertEquals(
+                "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
+                    "or sign in with your email.",
+                signIn(model).errorMessage,
+            )
+        }
+        assertNull(files.store().load())
+
+        signIn(model).startProvider("google")
+        checkNotNull(model.finishAuthTab(callback)).join()
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aSavedProviderWithoutAStateIsNotRestored() {
+        saved["pendingProvider"] = "google"
+        saved["pendingProviderSince"] = wallClock
+
+        val model = model(SessionFiles(folder.root).vault())
+        model.open(callback)
+
+        assertNull(signIn(model).activity)
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInSurvivesTheProcessBeingRecreated() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val url = checkNotNull(signIn(model(files.vault())).startProvider("google"))
+        wallClock += 9.minutes.inWholeMilliseconds
+
+        val recreated = model(files.vault())
+        assertEquals(SignInModel.Activity.Provider("google"), signIn(recreated).activity)
+        checkNotNull(recreated.open("$callback&state=${AuthCallback.state(url)}")).join()
+
+        assertEquals(Phase.SignedIn(credentials), recreated.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInOlderThanTenMinutesIsNotRestored() {
+        val files = SessionFiles(folder.root)
+        val url = checkNotNull(signIn(model(files.vault())).startProvider("google"))
+        wallClock += 10.minutes.inWholeMilliseconds + 1
+
+        val recreated = model(files.vault())
+        recreated.open("$callback&state=${AuthCallback.state(url)}")
+
+        assertNull(signIn(recreated).activity)
+        assertTrue(recreated.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun aProviderSignInStampedInTheFutureIsNotRestored() {
+        val files = SessionFiles(folder.root)
+        signIn(model(files.vault())).startProvider("google")
+        wallClock -= 1
+
+        val recreated = model(files.vault())
+
+        assertNull(signIn(recreated).activity)
+        assertTrue(saved.keys().isEmpty())
+    }
+
+    @Test
+    fun theSavedProviderIsClearedWhenTheSignInEnds() {
+        val model = model(SessionFiles(folder.root).vault())
+        val signIn = signIn(model)
+
+        val url = checkNotNull(signIn.startProvider("google"))
+        assertEquals("google", saved.get<String>("pendingProvider"))
+        assertEquals(AuthCallback.state(url), saved.get<String>("pendingProviderState"))
+        assertEquals(wallClock, saved.get<Long>("pendingProviderSince"))
+        signIn.cancelProvider()
+        assertTrue(saved.keys().isEmpty())
+
+        signIn.startProvider("apple")
+        signIn.failProvider()
+        assertTrue(saved.keys().isEmpty())
+
+        signIn.startProvider("google")
+        model.finishAuthTab("cap://auth?error_description=Access%20denied")
+        assertTrue(saved.keys().isEmpty())
+        assertNull(model(SessionFiles(folder.root).vault()).let(::signIn).activity)
+    }
+
+    @Test
+    fun anAuthCallbackNobodyAskedForIsIgnored() {
+        val files = SessionFiles(folder.root)
+        val model = model(files.vault())
+
+        model.open(callback)
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun anAuthCallbackWhileSignedInDoesNotReplaceTheSession() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+
+        model.open("cap://auth?api_key=1f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e&user_id=user_empty")
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    @Test
+    fun aLinkThatIsNotAnAuthCallbackDoesNotEndAPendingSignIn() {
+        val model = model(SessionFiles(folder.root).vault())
+        val signIn = (model.phase.value as Phase.SignedOut).signIn
+        signIn.startProvider("google")
+
+        model.open("cap://s/abc123?api_key=${session.apiKey}&user_id=${session.userId}")
+        model.open("https://cap.so/auth?api_key=${session.apiKey}&user_id=${session.userId}")
+
+        assertEquals(SignInModel.Activity.Provider("google"), signIn.activity)
+        assertTrue(model.phase.value is Phase.SignedOut)
+    }
+
+    @Test
+    fun aSessionTheServerRejectsSignsOutWithTheNotice() = runBlocking {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val vault = files.vault()
+        val api = api(vault, serve { json("{}", status = 401) })
+        val model = model(vault, api)
+
+        val failure = runCatching { api.bootstrap() }.exceptionOrNull()
+
+        assertEquals(CapApiError.Unauthorized, (failure as CapApiException).error)
+        val phase = model.phase.value as Phase.SignedOut
+        assertEquals("Your session expired. Sign in again.", phase.notice)
+        assertEquals(
+            "Bearer ${session.apiKey}",
+            checkNotNull(server).requests.single().headers["authorization"],
+        )
+        assertNull(vault.credentials)
+        assertNull(files.store().load())
+        assertEquals(1, removals)
+    }
+
+    @Test
+    fun aRejectionOfAnEarlierSessionLeavesTheCurrentOneAlone() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+
+        rejectedSessions.trySend(
+            CredentialSnapshot("1f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_empty")
+        )
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+        assertEquals(0, removals)
+    }
+
+    @Test
+    fun signingInAgainAfterARejectedSessionWorks() {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        val model = model(files.vault())
+        rejectedSessions.trySend(credentials)
+        assertTrue(model.phase.value is Phase.SignedOut)
+
+        runBlocking { model.completeSignIn(session) }
+
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+    }
+
+    private fun signedIn(handler: (RecordedRequest) -> Reply): Pair<AppModel, SessionFiles> {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        return model(files.vault(), serve(handler)) to files
+    }
+
+    @Test
+    fun signingOutRevokesTheSessionAndForgetsIt() = runBlocking {
+        val (model, files) = signedIn { json("""{"success":true}""") }
+
+        checkNotNull(model.signOut()).join()
+        removed.await()
+
+        val request = checkNotNull(server).requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mobile/session/revoke", request.path)
+        assertEquals("Bearer ${session.apiKey}", request.headers["authorization"])
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+        assertNull(files.store().load())
+        assertFalse(model.isSigningOut)
+        assertEquals(1, removals)
+    }
+
+    @Test
+    fun signingOutDoesNotDependOnTheServer() = runBlocking {
+        val (model, files) = signedIn { json("{}", status = 500) }
+
+        checkNotNull(model.signOut()).join()
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun signingOutOfASessionTheServerAlreadyRejectedShowsNoNotice() = runBlocking {
+        val (model, files) = signedIn { json("{}", status = 401) }
+
+        checkNotNull(model.signOut()).join()
+
+        assertNull((model.phase.value as Phase.SignedOut).notice)
+        assertNull(files.store().load())
+    }
+
+    @Test
+    fun aRevokeTheServerNeverAnswersIsGivenFourSeconds() = runBlocking {
+        val arrived = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val (model, files) =
+            signedIn {
+                arrived.complete(Unit)
+                runBlocking { release.await() }
+                json("""{"success":true}""")
+            }
+
+        val signingOut = checkNotNull(model.signOut())
+        arrived.await()
+        assertTrue(model.isSigningOut)
+        assertNull(model.signOut())
+        clock.advance(3999.milliseconds)
+        assertEquals(Phase.SignedIn(credentials), model.phase.value)
+        assertEquals(credentials, files.store().load())
+
+        clock.advance(1.milliseconds)
+        signingOut.join()
+        release.complete(Unit)
+
+        assertTrue(model.phase.value is Phase.SignedOut)
+        assertNull(files.store().load())
+        assertFalse(model.isSigningOut)
+    }
+
+    @Test
+    fun signingOutWhileSignedOutDoesNothing() {
+        val model = model(SessionFiles(folder.root).vault(), serve { json("{}") })
+
+        assertNull(model.signOut())
+
+        assertTrue(checkNotNull(server).requests.isEmpty())
+        assertEquals(0, removals)
+    }
+}
