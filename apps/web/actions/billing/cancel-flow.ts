@@ -208,7 +208,8 @@ async function quoteDiscount(
 	const base: DiscountQuote = {
 		interval,
 		percentOff: RETENTION_PERCENT_OFF,
-		months: interval === "month" ? coupon.duration_in_months : null,
+		months:
+			interval === "month" ? RETENTION_COUPONS.month.duration_in_months : null,
 		nextAmount: null,
 		regularAmount: null,
 		currency: owned.subscription.currency,

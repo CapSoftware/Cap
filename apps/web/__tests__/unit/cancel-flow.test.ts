@@ -208,8 +208,9 @@ describe("proEntitlementStatus", () => {
 		status: "active",
 		current_period_start: currentPeriodStart,
 		pause_collection: { resumes_at: currentPeriodStart + 60 * DAY },
-		metadata:
-			startsAt === undefined ? {} : { cap_pause_starts_at: String(startsAt) },
+		metadata: (startsAt === undefined
+			? {}
+			: { cap_pause_starts_at: String(startsAt) }) as Record<string, string>,
 	});
 
 	it("keeps Pro until the paid period ends, then reports paused", () => {

@@ -112,12 +112,16 @@ const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), list: vi.fn() },
 };
 
-vi.mock("@cap/utils", () => ({
-	stripe: () => mockStripe,
-	isProSubscription: () => true,
-	isSsoSubscription: () => false,
-	isStandaloneScimSubscription: () => false,
-}));
+vi.mock("@cap/utils", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@cap/utils")>();
+	return {
+		stripe: () => mockStripe,
+		isProSubscription: () => true,
+		isSsoSubscription: () => false,
+		isStandaloneScimSubscription: () => false,
+		proEntitlementStatus: actual.proEntitlementStatus,
+	};
+});
 
 const completed = (
 	metadata: Record<string, string>,
