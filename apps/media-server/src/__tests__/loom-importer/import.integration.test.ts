@@ -186,6 +186,48 @@ describe("runLoomImport", () => {
 				'<S d="0" /></SegmentTimeline>',
 			),
 		);
+		const highLevel = join(root, "hls-high-level");
+		await mkdir(highLevel);
+		ffmpeg(
+			[
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc2=size=320x240:rate=30",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-t",
+				"4",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-profile:v",
+				"baseline",
+				"-level:v",
+				"6.1",
+				"-g",
+				"30",
+				"-c:a",
+				"aac",
+				"-f",
+				"hls",
+				"-hls_time",
+				"2",
+				"-hls_playlist_type",
+				"vod",
+				"-master_pl_name",
+				"master.m3u8",
+				"-var_stream_map",
+				"v:0,a:0",
+				"-hls_segment_filename",
+				"stream%v-%03d.ts",
+				"stream%v.m3u8",
+			],
+			highLevel,
+		);
 		const emptyPlaylist = [
 			"#EXTM3U",
 			"#EXT-X-VERSION:3",
@@ -459,6 +501,64 @@ describe("runLoomImport", () => {
 		);
 		expect(complete?.phase).toBe("complete");
 		expect(complete?.metadata).toMatchObject({ width: 320, fps: 30 });
+	}, 60_000);
+
+	test("lowers an H.264 level phones refuse without changing the frames", async () => {
+		const job = await run(
+			request(
+				"hls-high-level",
+				`${base}/media/hls-high-level/master.m3u8?${SIGNATURE}`,
+			),
+		);
+		expect(job?.phase).toBe("complete");
+		const imported = join(root, "high-level.mp4");
+		await writeFile(
+			imported,
+			uploads.get("hls-high-level/result.mp4") ?? new Uint8Array(),
+		);
+		const source = `${base}/open/hls-high-level/master.m3u8`;
+		const level = (input: string) =>
+			spawnSync({
+				cmd: [
+					"ffprobe",
+					"-v",
+					"error",
+					"-protocol_whitelist",
+					"file,http,tcp",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"stream=level",
+					"-of",
+					"default=nw=1:nk=1",
+					input,
+				],
+			})
+				.stdout.toString()
+				.trim();
+		const frames = (input: string) =>
+			spawnSync({
+				cmd: [
+					"ffmpeg",
+					"-v",
+					"error",
+					"-protocol_whitelist",
+					"file,http,tcp",
+					"-i",
+					input,
+					"-map",
+					"0:v:0",
+					"-f",
+					"md5",
+					"-",
+				],
+			})
+				.stdout.toString()
+				.trim();
+		expect(level(source)).toBe("61");
+		expect(level(imported)).toBe("42");
+		expect(frames(imported)).toMatch(/^MD5=/);
+		expect(frames(imported)).toBe(frames(source));
 	}, 60_000);
 
 	test("stores VP9 DASH as the original WebM and reports it for deferred processing", async () => {

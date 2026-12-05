@@ -10,6 +10,7 @@ import {
 	buildRemuxArgs,
 	chooseContainer,
 	isAudioCopyFailure,
+	mobileSafeH264LevelFor,
 	resolveFps,
 } from "../../loom-importer/media";
 import {
@@ -278,6 +279,48 @@ describe("media decisions", () => {
 				" ",
 			),
 		).toContain("-c copy");
+	});
+
+	test("rewrites the H.264 level only for MP4 when one is given", () => {
+		const args = buildRemuxArgs(
+			[],
+			"in.m3u8",
+			"out.mp4",
+			"mp4",
+			true,
+			"copy",
+			"4.2",
+		).join(" ");
+		expect(args).toContain(
+			"-c copy -bsf:v h264_metadata=level=4.2 -movflags +faststart",
+		);
+		expect(
+			buildRemuxArgs([], "in.m3u8", "out.mp4", "mp4", true).join(" "),
+		).not.toContain("h264_metadata");
+		expect(
+			buildRemuxArgs([], "in.m3u8", "out.webm", "webm", true, "copy", "4.2")
+				.join(" "),
+		).not.toContain("h264_metadata");
+	});
+
+	test("picks a phone-safe level for H.264 sources that claim too high a level", () => {
+		const stream = { codec_name: "h264", width: 1658, height: 1078 };
+		expect(mobileSafeH264LevelFor({ ...stream, level: 61 })).toBe("4.2");
+		expect(mobileSafeH264LevelFor({ ...stream, level: 42 })).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, level: 31 })).toBeNull();
+		expect(
+			mobileSafeH264LevelFor({
+				codec_name: "h264",
+				width: 3840,
+				height: 2160,
+				level: 61,
+			}),
+		).toBe("5.1");
+		expect(
+			mobileSafeH264LevelFor({ ...stream, codec_name: "vp9", level: 61 }),
+		).toBeNull();
+		expect(mobileSafeH264LevelFor({ ...stream, level: undefined })).toBeNull();
+		expect(mobileSafeH264LevelFor({ codec_name: "h264", level: 61 })).toBeNull();
 	});
 
 	test("re-encodes AAC in an audio-only source when asked to", () => {
