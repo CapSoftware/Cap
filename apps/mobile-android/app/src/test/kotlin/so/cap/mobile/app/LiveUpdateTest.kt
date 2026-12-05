@@ -97,7 +97,10 @@ class LiveUpdateTest {
             "Saving your recording",
             RecordingCopy.title(withCamera = true, stopping = true),
         )
-        assertEquals("Tap to stop and open your link", RecordingCopy.detail(stopping = false))
+        assertEquals(
+            "Recording your screen. Stop here or from the pill.",
+            RecordingCopy.detail(stopping = false),
+        )
         assertEquals("Saving your recording", RecordingCopy.detail(stopping = true))
     }
 

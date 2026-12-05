@@ -52,7 +52,15 @@ class UploadActionReceiver : BroadcastReceiver() {
             try {
                 val services = (context.applicationContext as CapApplication).services
                 val record = services.pendingUploads.records.firstOrNull { it.capId == capId }
-                if (record != null) {
+                val recording = services.recordingUploads.jobs.firstOrNull { it.capId == capId }
+                if (recording != null) {
+                    services.recordingUploads.discard(recording.id)
+                    CapId.parse(capId)?.let { id ->
+                        try {
+                            services.api.deleteCap(id)
+                        } catch (_: CapApiException) {}
+                    }
+                } else if (record != null) {
                     services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
                     services.pendingUploads.remove(capId)
                     CapId.parse(capId)?.let { id ->
