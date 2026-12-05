@@ -651,7 +651,7 @@ impl WindowsFragmentedM4SMuxer {
                         if let Err(e) =
                             super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                         {
-                            let discarded = readback.note_failed_final_submit();
+                            let discarded = readback.discarded_total();
                             warn!(discarded, "Failed to encode flushed frame: {e}");
                         }
                         break;
@@ -685,7 +685,7 @@ impl WindowsFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                let discarded = readback.note_failed_final_submit();
+                                let discarded = readback.discarded_total();
                                 if is_encoder_mutex_poisoned(&e) {
                                     error!(
                                         discarded,
@@ -726,7 +726,7 @@ impl WindowsFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                let discarded = readback.note_failed_final_submit();
+                                let discarded = readback.discarded_total();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
                             }
 

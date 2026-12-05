@@ -83,10 +83,10 @@ impl FramePacer {
         loop {
             let is_paused = paused.load(Ordering::Acquire);
             if !is_paused {
-                if let Some(since) = self.paused_since.take() {
-                    if let Some(last) = self.last.as_mut() {
-                        last.arrived += since.elapsed();
-                    }
+                if let Some(since) = self.paused_since.take()
+                    && let Some(last) = self.last.as_mut()
+                {
+                    last.arrived += since.elapsed();
                 }
                 self.pause_announced = false;
             } else if !self.pause_announced {

@@ -495,7 +495,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                let discarded = readback.note_failed_final_submit();
+                                let discarded = readback.discarded_total();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
                                 if tracker_finalized.get() {
                                     return Err(e);
@@ -520,7 +520,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                let discarded = readback.note_failed_final_submit();
+                                let discarded = readback.discarded_total();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
                                 if tracker_finalized.get() {
                                     return Err(e);
@@ -557,7 +557,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                             if let Err(e) =
                                 super::win_readback::submit_batch(&mut readback, batch, &mut submit)
                             {
-                                let discarded = readback.note_failed_final_submit();
+                                let discarded = readback.discarded_total();
                                 warn!(discarded, "Failed to encode flushed frame: {e}");
                                 if tracker_finalized.get() {
                                     return Err(e);

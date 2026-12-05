@@ -81,8 +81,8 @@ impl SoftwareFrameReadback {
         Some(timestamp)
     }
 
-    pub(super) fn note_failed_final_submit(&mut self) -> u64 {
-        self.count_discard()
+    pub(super) fn discarded_total(&self) -> u64 {
+        self.discarded.load(Ordering::Relaxed)
     }
 
     pub(super) fn on_frame(&mut self, frame: ScreenFrame, timestamp: Duration) -> ReadbackBatch {
@@ -238,10 +238,23 @@ pub(super) fn submit_batch(
         let Some(delivered) = frames.next() else {
             break Ok(());
         };
+        let timestamp = delivered.timestamp;
         if let Err(error) = submit(delivered) {
+            let discarded = readback.count_discard();
+            warn!(
+                ?timestamp,
+                discarded, "discarded frame that failed to encode"
+            );
             break Err(error);
         }
     };
+    if let Some((timestamp, _)) = &batch.failed {
+        let discarded = readback.count_discard();
+        warn!(
+            ?timestamp,
+            discarded, "discarded frame that failed readback"
+        );
+    }
     let result = match (submit_result, batch.failed) {
         (Err(error), _) => Err(error),
         (Ok(()), Some((_, error))) => Err(anyhow!(error)).context("frame readback"),
