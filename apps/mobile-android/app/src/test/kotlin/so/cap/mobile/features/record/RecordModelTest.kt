@@ -250,6 +250,20 @@ class RecordModelTest {
     }
 
     @Test
+    fun missingMicrophonePermissionDoesNotBecomeTheRecordingPreference() {
+        val world = world()
+        world.model.prepare(cameraGranted = true, microphoneGranted = false)
+
+        assertFalse(world.model.hasMicrophone)
+        assertTrue(world.model.screenMicrophone)
+
+        world.model.updateMicrophonePermission(true)
+
+        assertTrue(world.model.hasMicrophone)
+        assertTrue(world.model.screenMicrophone)
+    }
+
+    @Test
     fun theMicrophoneCanBeMutedAndRestoredDuringACameraRecording() {
         val world = world()
         world.record()
