@@ -144,6 +144,18 @@ impl Capturer {
         self.stream.stop().await
     }
 
+    /// Keeps the stream, output queue, and delegate alive through the native
+    /// stop callback, even if the caller stops waiting for it.
+    pub fn stop_with_completion(self, complete: impl FnOnce(Option<&ns::Error>) + Send + 'static) {
+        let stream = self.stream.retained();
+        let mut pending = Some((self, complete));
+        stream.stop_with_ch(move |error| {
+            if let Some((_capturer, complete)) = pending.take() {
+                complete(error);
+            }
+        });
+    }
+
     /// Starts replacing what the running stream captures; resolves once
     /// ScreenCaptureKit has applied the new filter.
     pub fn update_content_filter(
