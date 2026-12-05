@@ -465,6 +465,7 @@ private fun cameraSequence(
 
 /** The camera's first frame as a still image, since a sequence cannot repeat a video's frame. */
 internal class CameraHold private constructor(private val file: File) {
+    @OptIn(UnstableApi::class)
     fun item(durationMs: Long): MediaItem =
         MediaItem.Builder().setUri(file.toURI().toString()).setImageDurationMs(durationMs).build()
 
