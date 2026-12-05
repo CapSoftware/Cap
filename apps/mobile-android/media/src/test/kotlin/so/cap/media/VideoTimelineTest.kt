@@ -119,6 +119,18 @@ class VideoTimelineTest {
     }
 
     @Test
+    fun anOpenPauseCountsAsElapsedPausedTime() {
+        timeline.ticks(1_000_000)
+        timeline.pause(2_000_000)
+
+        assertEquals(3_000_000L, timeline.pausedUsAt(5_000_000))
+        assertEquals(0L, timeline.pausedUs)
+
+        timeline.resume(5_000_000)
+        assertEquals(3_000_000L, timeline.pausedUsAt(6_000_000))
+    }
+
+    @Test
     fun aFrameCapturedBeforeThePauseIsKeptWhenItArrivesDuringIt() {
         timeline.ticks(1_000_000)
         timeline.pause(1_100_000)
