@@ -147,6 +147,27 @@ describe("multipart upload", () => {
 		);
 	});
 
+	it("asks again only for a refused part's link and keeps each block of 50 links whole", async () => {
+		const file = await files.write("refused.mp4", 129_500);
+		stub.state.failParts.set(7, 1);
+		const uploaded = await session.call("videos_upload", { path: file.path });
+		expect(uploaded.isError).toBe(false);
+		const video = stub.videos.get(String(uploaded.body.videoId));
+		expect(video?.file?.equals(file.content)).toBe(true);
+
+		const block = (first: number, last: number) =>
+			Array.from({ length: last - first + 1 }, (_, index) => first + index);
+		expect(
+			partNumbersAsked()
+				.map((batch) => batch.join(","))
+				.sort(),
+		).toEqual(
+			[block(1, 50), [7], block(51, 100), block(101, 127)]
+				.map((batch) => batch.join(","))
+				.sort(),
+		);
+	});
+
 	it("reports the video id when a part keeps failing, then retries into the same video", async () => {
 		const file = await files.write("stuck.mp4", 20_000);
 		stub.state.failParts.set(7, 99);

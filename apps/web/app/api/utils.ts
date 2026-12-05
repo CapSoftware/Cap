@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import type { getCurrentUser } from "@cap/database/auth/session";
@@ -491,7 +492,7 @@ export async function getAuth(c: Context) {
 			.select()
 			.from(users)
 			.leftJoin(authApiKeys, eq(users.id, authApiKeys.userId))
-			.where(eq(authApiKeys.id, authHeader));
+			.where(authApiKeyRowFor(authHeader));
 		user = res[0]?.users;
 		if (user && isBlockedAccountEmail(user.email)) user = undefined;
 	} else if (!isCrossSiteCookieWrite(c.req.raw)) {
