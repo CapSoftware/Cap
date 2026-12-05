@@ -182,6 +182,34 @@ async fn silent_server() -> (SocketAddr, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
+async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .unwrap();
+    assert_eq!(
+        Client::builder()
+            .timeout(Duration::from_millis(800))
+            .default_stack_connect_timeout(),
+        Duration::from_millis(400)
+    );
+
+    let error = client
+        .get(format!("https://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    // The default stack gave up on the handshake and the system stack tried.
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    reset_fallback();
+}
+
+#[tokio::test]
 async fn only_the_first_connect_timeout_is_retried() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
