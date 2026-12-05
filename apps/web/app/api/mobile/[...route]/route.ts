@@ -19,6 +19,7 @@ import { OTPEmail } from "@cap/database/emails/otp-email";
 import { nanoId } from "@cap/database/helpers";
 import { resolveOrCreateActiveOrganization } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { buildEnv, serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
@@ -203,11 +204,18 @@ const getAffectedRows = (result: unknown) => {
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
 
-const hashEmailCode = (code: string) =>
-	crypto
-		.createHash("sha256")
-		.update(`${code}${serverEnv().NEXTAUTH_SECRET}`)
-		.digest("hex");
+const hashEmailCode = (
+	code: string,
+	secret: ServerSecret = serverSecrets("mobile-email-code").sign,
+) =>
+	typeof secret === "string"
+		? crypto.createHash("sha256").update(`${code}${secret}`).digest("hex")
+		: crypto.createHmac("sha256", secret).update(code).digest("hex");
+
+const emailCodeHashes = (code: string) =>
+	serverSecrets("mobile-email-code").verify.map((secret) =>
+		hashEmailCode(code, secret),
+	);
 
 const sendMobileEmailCode = async (email: string, code: string) => {
 	const emailStatus = getEmailDeliveryStatus();
@@ -667,7 +675,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 	yield* ensureNotDisposableSignup(email);
 
 	const database = yield* Database;
-	const token = hashEmailCode(code);
+	const tokens = emailCodeHashes(code);
 	const identifier = getMobileEmailVerificationIdentifier(email);
 	const verificationStatus = yield* database.use(async (db) => {
 		const [verificationToken] = await db
@@ -691,7 +699,7 @@ const verifyEmailSession = Effect.fn("Mobile.verifyEmailSession")(function* (
 		if (verificationToken.expires.valueOf() < Date.now()) {
 			return "expired" as const;
 		}
-		if (verificationToken.token !== token) return "invalid" as const;
+		if (!tokens.includes(verificationToken.token)) return "invalid" as const;
 		return "verified" as const;
 	});
 
