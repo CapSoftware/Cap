@@ -95,9 +95,9 @@ fun RecorderHome(
     microphoneOn: Boolean,
     cameraOn: Boolean,
     cameraVisible: Boolean,
-    cameraInteractive: Boolean = true,
-    readoutWarning: Boolean = false,
-    accessoryVisible: Boolean? = null,
+    cameraInteractive: Boolean,
+    readoutWarning: Boolean,
+    accessoryVisible: Boolean,
     shutterEnabled: Boolean,
     screenshot: Boolean,
     saved: Boolean,
@@ -293,7 +293,7 @@ fun RecorderHome(
             onClick = onMicrophone,
             modifier = Modifier.offset(x = centerX + 92.dp, y = accessoriesTop).alpha(dialAlpha),
         )
-        if (accessory != null && (accessoryVisible ?: open)) {
+        if (accessory != null && accessoryVisible) {
             Box(
                 Modifier.align(Alignment.TopCenter)
                     .padding(top = 92.dp)
