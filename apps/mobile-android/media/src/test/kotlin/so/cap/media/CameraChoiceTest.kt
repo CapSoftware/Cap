@@ -1,7 +1,6 @@
 package so.cap.media
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CameraChoiceTest {
@@ -41,7 +40,21 @@ class CameraChoiceTest {
     }
 
     @Test
-    fun aCameraThatNeverEndsAtThirtyKeepsItsDefault() {
-        assertNull(CameraChoice.frameRate(listOf(15 to 15, 60 to 60, 30 to 60)))
+    fun aCappedRateUsesTheNarrowestRangeThatIncludesIt() {
+        val ranges = listOf(15 to 30, 30 to 60, 60 to 60)
+
+        assertEquals(30 to 60, CameraChoice.frameRate(ranges, 45))
+    }
+
+    @Test
+    fun aRateAboveEveryRangeUsesTheFastestAvailableRange() {
+        val ranges = listOf(15 to 15, 15 to 30)
+
+        assertEquals(15 to 30, CameraChoice.frameRate(ranges, 45))
+    }
+
+    @Test
+    fun aRangeStartingAtThirtyCanStillServeThirtyFramesPerSecond() {
+        assertEquals(30 to 60, CameraChoice.frameRate(listOf(15 to 15, 60 to 60, 30 to 60)))
     }
 }
