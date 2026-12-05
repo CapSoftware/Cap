@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "6d5eaf69-eb52-486c-8d67-3ee4c40ee515",
+	"id": "a5a5d766-fa34-4e4c-ae9d-d6e74ce6e52a",
 	"prevId": "a23886a6-2ae1-4f19-a9f1-926e2945e255",
 	"tables": {
 		"accounts": {
@@ -3103,6 +3103,34 @@
 					"primaryKey": false,
 					"notNull": false,
 					"autoincrement": false
+				},
+				"payerSubscriptionId": {
+					"name": "payerSubscriptionId",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"payerPaidAt": {
+					"name": "payerPaidAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"payerRenewsAt": {
+					"name": "payerRenewsAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"payerRevision": {
+					"name": "payerRevision",
+					"type": "int",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
 				}
 			},
 			"indexes": {
@@ -5937,107 +5965,6 @@
 				"storage_objects_id": {
 					"name": "storage_objects_id",
 					"columns": ["id"]
-				}
-			},
-			"uniqueConstraints": {},
-			"checkConstraint": {}
-		},
-		"subscription_retention": {
-			"name": "subscription_retention",
-			"columns": {
-				"userId": {
-					"name": "userId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"discountOfferedAt": {
-					"name": "discountOfferedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"discountClaimedAt": {
-					"name": "discountClaimedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"discountRedeemedAt": {
-					"name": "discountRedeemedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"discountCouponId": {
-					"name": "discountCouponId",
-					"type": "varchar(64)",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"pauseSubscriptionId": {
-					"name": "pauseSubscriptionId",
-					"type": "varchar(255)",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"pauseStartsAt": {
-					"name": "pauseStartsAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"pauseResumesAt": {
-					"name": "pauseResumesAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"pauseReminderSentAt": {
-					"name": "pauseReminderSentAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"createdAt": {
-					"name": "createdAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": "(now())"
-				},
-				"updatedAt": {
-					"name": "updatedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"onUpdate": true,
-					"default": "(now())"
-				}
-			},
-			"indexes": {
-				"subscription_retention_pause_reminder_idx": {
-					"name": "subscription_retention_pause_reminder_idx",
-					"columns": ["pauseReminderSentAt", "pauseResumesAt"],
-					"isUnique": false
-				}
-			},
-			"foreignKeys": {},
-			"compositePrimaryKeys": {
-				"subscription_retention_userId": {
-					"name": "subscription_retention_userId",
-					"columns": ["userId"]
 				}
 			},
 			"uniqueConstraints": {},
