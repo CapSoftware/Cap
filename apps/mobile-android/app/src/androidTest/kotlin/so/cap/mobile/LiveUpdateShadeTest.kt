@@ -158,14 +158,25 @@ class LiveUpdateShadeTest {
 
         device.openNotification()
         assertNotNull(device.wait(Until.findObject(By.text("64%")), SHADE_OPENS))
+        device
+            .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text("64%")))
+            ?.findObject(By.res(EXPAND_BUTTON))
+            ?.click()
         assertNotNull(
-            device.findObject(By.text("Uploading Checkout bug repro. The link is already copied."))
+            device.wait(
+                Until.findObject(
+                    By.text("Uploading Checkout bug repro. The link is already copied.")
+                ),
+                SHADE_OPENS,
+            )
         )
-        assertNotNull(device.findObject(By.text("Share")))
-        assertNotNull(device.findObject(By.text("Cancel upload")))
+        assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
+        assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
     }
 
     private companion object {
         const val SHADE_OPENS = 5_000L
+        const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
+        const val EXPAND_BUTTON = "android:id/expand_button"
     }
 }
