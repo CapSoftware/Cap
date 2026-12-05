@@ -21,6 +21,6 @@
 		"@cap/web-domain": "workspace:*",
 		"tsconfig": "workspace:*",
 		"typescript": "^5.8.3",
-		"vitest": "^3.2.0"
+		"vitest": "^4.1.11"
 	}
 }
