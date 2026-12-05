@@ -558,10 +558,21 @@ fn init() {
     let cap_log = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(|| CapLogWriter)
-        .with_filter(tracing_subscriber::filter::Targets::new().with_target(
-            "cap_recording",
-            tracing_subscriber::filter::LevelFilter::INFO,
-        ));
+        .with_filter(
+            tracing_subscriber::filter::Targets::new()
+                .with_target(
+                    "cap_recording",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_enc_ffmpeg",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_recording::sources::screen_capture",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
+                ),
+        );
     let registry = tracing_subscriber::registry().with(cap_log);
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = registry
@@ -603,8 +614,9 @@ impl std::io::Write for CapLogWriter {
     }
 }
 
-/// One repetition's recorder log (`cap_recording` at info): a file under
-/// `CAP_VERIFY_DUMP`, removed again unless the repetition fails.
+/// One repetition's recorder log (`cap_recording` and `cap_enc_ffmpeg` at
+/// info, the screen capture source at debug for its per-gap lines): a file
+/// under `CAP_VERIFY_DUMP`, removed again unless the repetition fails.
 struct CapLog {
     path: PathBuf,
     writer: std::thread::JoinHandle<()>,
@@ -674,10 +686,12 @@ impl CapFrames {
         }
     }
 
-    /// Which of the recorder's loss counters account for `missing` pictures
-    /// absent from the recording. Every missing picture is at least one
-    /// frame that was never written, so counters that sum to fewer frames
-    /// than that leave the rest as frames the recorder never counted.
+    /// Whether the recorder's loss counters count enough frames for
+    /// `missing` pictures absent from the recording, and which ones. The
+    /// totals cover the whole recording, so this compares counts and does
+    /// not place a loss in time. Every missing picture is at least one frame
+    /// that was never written, so counters that sum to fewer frames than
+    /// that leave the rest as frames the recorder never counted.
     fn covering(&self, missing: usize) -> String {
         let totals = match self {
             CapFrames::Totals(totals) => totals,
@@ -700,10 +714,12 @@ impl CapFrames {
         if lost == 0 {
             "none of Cap's counters: not delivered to Cap".to_string()
         } else if lost >= missing as u64 {
-            format!("Cap's counters cover them: {named} (whole-recording totals)")
+            format!(
+                "Cap counted enough lost frames to cover them: {named} (whole-recording totals)"
+            )
         } else {
             format!(
-                "Cap's counters cover at most {lost} of them: {named} (whole-recording totals); the rest not delivered to Cap"
+                "Cap counted {lost} lost frames, fewer than the missing pictures: {named} (whole-recording totals); the rest not delivered to Cap"
             )
         }
     }
@@ -726,15 +742,15 @@ fn missing_pictures_name_the_recorder_counters_that_cover_them() {
     );
     assert_eq!(
         totals(36, 0, 0).covering(12),
-        "Cap's counters cover them: lost in capture 36 (whole-recording totals)"
+        "Cap counted enough lost frames to cover them: lost in capture 36 (whole-recording totals)"
     );
     assert_eq!(
         totals(0, 2, 1).covering(3),
-        "Cap's counters cover them: lost before the encoder 2, lost in the encoder 1 (whole-recording totals)"
+        "Cap counted enough lost frames to cover them: lost before the encoder 2, lost in the encoder 1 (whole-recording totals)"
     );
     assert_eq!(
         totals(0, 2, 0).covering(12),
-        "Cap's counters cover at most 2 of them: lost before the encoder 2 (whole-recording totals); the rest not delivered to Cap"
+        "Cap counted 2 lost frames, fewer than the missing pictures: lost before the encoder 2 (whole-recording totals); the rest not delivered to Cap"
     );
     assert_eq!(
         CapFrames::Unavailable("the Instant recorder returns none").covering(3),
