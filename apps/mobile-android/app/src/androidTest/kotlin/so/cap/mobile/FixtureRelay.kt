@@ -95,6 +95,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var sharingAudienceStatus: Int? = null
 
+    @Volatile var planBody: String? = null
+
+    @Volatile var planStatus: Int? = null
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -250,6 +254,14 @@ class FixtureRelay(private val fixture: String) : Closeable {
                     "{}"
                 }
             return Reply(status, "application/json", response.toByteArray())
+        }
+        if (method == "GET" && target == "/api/desktop/plan") {
+            val status = planStatus
+            val replacement = planBody
+            if (status != null || replacement != null) {
+                val response = if (status == null || status == 200) replacement.orEmpty() else "{}"
+                return Reply(status ?: 200, "application/json", response.toByteArray())
+            }
         }
         val forwarded =
             Request.Builder()
