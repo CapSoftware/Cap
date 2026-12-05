@@ -100,7 +100,7 @@ const useFolderViewPreferences = (scope: string) => {
 };
 
 const controlClass =
-	"flex items-center justify-center h-8 text-[13px] font-medium rounded-lg border transition-colors duration-200 text-gray-11 bg-gray-1 border-gray-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-gray-2 hover:border-gray-5 hover:text-gray-12";
+	"flex items-center justify-center h-8 text-[13px] font-medium rounded-lg border transition-colors duration-200 text-gray-11 bg-gray-1 border-gray-4 shadow-app-xs hover:bg-gray-2 hover:border-gray-5 hover:text-gray-12";
 
 type FolderItem = Omit<FolderDataType, "layout" | "canMove" | "moveRootLabel">;
 
@@ -137,19 +137,19 @@ export const FoldersSection = ({
 			<div
 				className={clsx(
 					"flex flex-wrap gap-3 justify-between items-center w-full",
-					!collapsed && "mb-6",
+					!collapsed && "mb-4 sm:mb-6",
 				)}
 			>
 				<button
 					type="button"
 					onClick={toggleCollapsed}
 					aria-expanded={!collapsed}
-					className="flex gap-2 items-center py-0.5 pr-2 pl-1.5 -ml-1.5 min-w-0 text-left rounded-lg transition-colors group hover:bg-gray-3"
+					className="flex gap-2 items-center py-0.5 pr-2 pl-1.5 -ml-1.5 min-w-0 text-left rounded-lg transition-colors group hover:bg-app-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
 				>
 					<h2
 						className={clsx(
-							"font-semibold tracking-tight truncate text-gray-12",
-							headingSize === "lg" ? "text-lg" : "text-base",
+							"font-semibold tracking-[-0.01em] truncate text-gray-12",
+							headingSize === "lg" ? "text-[15px]" : "text-sm",
 						)}
 					>
 						{title}

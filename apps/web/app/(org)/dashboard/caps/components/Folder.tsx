@@ -444,9 +444,13 @@ const FolderCard = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 			className={clsx(
-				"flex relative justify-between items-center w-full h-auto min-w-0 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-200 bg-gray-1 hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)]",
-				isList ? "gap-3 px-3 py-2" : "gap-2 px-4 py-3.5 min-h-[94px]",
-				isDragOver ? "border-transparent bg-gray-2" : "border-gray-3",
+				"flex relative justify-between items-center w-full h-auto min-w-0 rounded-xl border transition-[border-color,box-shadow,background-color,opacity] duration-200 ease-app bg-app-surface hover:shadow-app-md",
+				isList
+					? "gap-3 px-3 py-2"
+					: "gap-2 px-3.5 py-3 min-h-[72px] sm:px-4 sm:py-3.5 sm:min-h-[94px]",
+				isDragOver
+					? "border-transparent bg-gray-2"
+					: "border-app-line hover:border-transparent",
 				isMovingVideo && "opacity-70",
 				isDraggingSelf && "opacity-50",
 			)}
@@ -490,7 +494,7 @@ const FolderCard = ({
 				<div className="shrink-0 pointer-events-none">
 					<FolderRive
 						key={`${theme}folder${id}`}
-						className={isList ? "size-9" : "w-[50px] h-[50px]"}
+						className={isList ? "size-9" : "size-10 sm:size-[50px]"}
 					/>
 				</div>
 				<div

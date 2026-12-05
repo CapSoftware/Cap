@@ -69,7 +69,7 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer | null }) {
 			{offer && !hidden && (
 				<section
 					aria-label="Shared workspace"
-					className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
+					className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-app-xs animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
 				>
 					<div className="flex flex-1 gap-3 items-start min-w-0 sm:items-center">
 						<span className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-gray-3 text-gray-11">

@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -21,6 +21,7 @@ interface CapContentProps {
 	hideSharedStatus?: boolean;
 	isOwner: boolean;
 	setIsSharingDialogOpen: (isSharingDialogOpen: boolean) => void;
+	metaEnd?: ReactNode;
 }
 
 export const CapCardContent: React.FC<CapContentProps> = ({
@@ -30,6 +31,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	hideSharedStatus,
 	isOwner,
 	setIsSharingDialogOpen,
+	metaEnd,
 }) => {
 	const router = useRouter();
 	const effectiveDate = cap.metadata?.customCreatedAt
@@ -221,7 +223,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 				) : (
 					<p
 						title={title}
-						className="p-0 m-0 text-sm font-medium tracking-normal leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere]"
+						className="p-0 m-0 text-sm font-medium tracking-[-0.006em] leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere]"
 						onClick={() => {
 							if (!sharedCapCard) {
 								if (userId === cap.ownerId) {
@@ -264,6 +266,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						</p>
 					</Tooltip>
 				)}
+				{metaEnd && <div className="ml-auto shrink-0 pl-2">{metaEnd}</div>}
 			</div>
 		</div>
 	);

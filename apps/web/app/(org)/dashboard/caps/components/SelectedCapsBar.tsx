@@ -76,7 +76,7 @@ export const SelectedCapsBar = ({
 			{selectedCaps.length > 0 && (
 				<>
 					<motion.div
-						className="flex flex-wrap fixed inset-x-3 bottom-[152px] z-50 gap-x-3 gap-y-2 justify-between items-center p-3 mx-auto max-w-2xl rounded-xl border shadow-lg sm:inset-x-0 sm:bottom-12 sm:max-lg:max-w-[min(42rem,calc(100vw-200px))] border-gray-2 bg-gray-1"
+						className="flex flex-wrap fixed inset-x-3 bottom-[152px] z-50 gap-x-3 gap-y-2 justify-between items-center p-3 mx-auto max-w-2xl rounded-2xl shadow-app-pop sm:inset-x-0 sm:bottom-10 sm:max-lg:max-w-[min(42rem,calc(100vw-200px))] bg-app-raised"
 						initial={{ opacity: 0, y: 10, scale: 0.9 }}
 						animate={
 							dragging

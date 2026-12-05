@@ -10,7 +10,7 @@ import { UploadCapButton } from "./UploadCapButton";
 import { WebRecorderDialog } from "./web-recorder-dialog/web-recorder-dialog";
 
 const tileClass =
-	"group flex flex-col gap-2.5 items-start p-3 w-full min-w-0 text-left rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color,box-shadow] duration-200 border-gray-3 bg-gray-1 hover:border-gray-5 hover:shadow-[0_4px_14px_-6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 sm:flex-row sm:gap-3 sm:items-center";
+	"group flex flex-row gap-2.5 items-center p-2.5 w-full min-w-0 text-left rounded-xl border transition-[border-color,box-shadow] duration-200 ease-app border-app-line bg-app-surface hover:border-transparent hover:shadow-app-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 sm:gap-3 sm:p-3";
 
 type TileBodyProps = {
 	icon: ReactNode;
@@ -24,16 +24,16 @@ function TileBody({ icon, title, hint, accent }: TileBodyProps) {
 		<>
 			<span
 				className={clsx(
-					"flex justify-center items-center rounded-lg transition-colors size-9 shrink-0",
+					"flex justify-center items-center rounded-lg transition-colors size-8 shrink-0 sm:size-9",
 					accent
-						? "text-white bg-blue-9 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+						? "text-white bg-app-record shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
 						: "bg-gray-3 text-gray-11 group-hover:text-gray-12",
 				)}
 			>
 				{icon}
 			</span>
 			<span className="flex flex-col min-w-0 max-w-full">
-				<span className="text-sm font-medium leading-5 text-gray-12">
+				<span className="text-[13px] font-medium leading-[18px] text-gray-12 sm:text-sm sm:leading-5">
 					{title}
 				</span>
 				<span className="hidden text-[13px] leading-5 text-gray-10 sm:block">
@@ -104,7 +104,7 @@ function ChromeTile() {
 
 export function QuickActions({ onNewFolder }: { onNewFolder: () => void }) {
 	return (
-		<div className="grid grid-cols-2 gap-3 mb-10 w-full xl:grid-cols-4">
+		<div className="grid grid-cols-2 gap-2 mb-8 w-full sm:gap-3 sm:mb-10 xl:grid-cols-4">
 			<WebRecorderDialog
 				trigger={
 					<QuickActionTile

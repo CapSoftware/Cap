@@ -101,7 +101,7 @@ export function WorkspaceDiscoveryCard({
 	return (
 		<section
 			aria-label="Workspaces you can join"
-			className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] animate-in fade-in border-gray-3 bg-gray-1"
+			className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-app-xs animate-in fade-in border-gray-3 bg-gray-1"
 		>
 			<ul className="flex flex-col gap-3">
 				{visible.map((workspace) => (

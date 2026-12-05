@@ -453,12 +453,7 @@ export const CapCard = ({
 				onDragStart={handleDragStart}
 				onDragEnd={handleDragEnd}
 				className={clsx(
-					"flex relative overflow-hidden flex-col w-full h-full rounded-xl cursor-default bg-gray-1 border border-gray-3 group z-10 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-200",
-					isSelected
-						? "!border-blue-9 ring-1 ring-blue-9"
-						: anyCapSelected
-							? "hover:border-blue-9"
-							: "hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)]",
+					"flex relative flex-col w-full h-full min-w-0 rounded-xl cursor-default group z-10",
 					isDragging && "opacity-50",
 					dragEnabled && "cursor-grab active:cursor-grabbing",
 				)}
@@ -799,7 +794,16 @@ export const CapCard = ({
 					</button>
 				)}
 
-				<div className="overflow-hidden relative w-full aspect-video">
+				<div
+					className={clsx(
+						"overflow-hidden relative w-full rounded-xl aspect-video bg-gray-3 transition-[box-shadow] duration-200 ease-app",
+						isSelected
+							? "ring-2 ring-blue-9 ring-offset-2 ring-offset-app-surface"
+							: anyCapSelected
+								? "ring-1 ring-app-line group-hover:ring-2 group-hover:ring-blue-8"
+								: "ring-1 ring-app-line group-hover:shadow-app-md",
+					)}
+				>
 					<Link
 						className={clsx(
 							"relative block w-full h-full",
@@ -961,7 +965,7 @@ export const CapCard = ({
 				</div>
 				<div
 					className={clsx(
-						"flex flex-col flex-grow gap-3 px-3.5 pt-3 pb-3.5 w-full",
+						"flex flex-col flex-grow gap-2 px-0.5 pt-3 pb-1 w-full",
 						!sharedCapCard ? "cursor-pointer" : "cursor-default",
 					)}
 				>
@@ -972,15 +976,17 @@ export const CapCard = ({
 						hideSharedStatus={hideSharedStatus}
 						isOwner={isOwner}
 						setIsSharingDialogOpen={setIsSharingDialogOpen}
+						metaEnd={
+							<CapCardAnalytics
+								capId={cap.id}
+								displayCount={analytics}
+								isLoadingAnalytics={isLoadingAnalytics}
+								totalComments={cap.totalComments}
+								totalReactions={cap.totalReactions}
+							/>
+						}
 					/>
 					{children}
-					<CapCardAnalytics
-						capId={cap.id}
-						displayCount={analytics}
-						isLoadingAnalytics={isLoadingAnalytics}
-						totalComments={cap.totalComments}
-						totalReactions={cap.totalReactions}
-					/>
 				</div>
 			</fieldset>
 		</>
