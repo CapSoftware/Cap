@@ -22,6 +22,11 @@ import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
 import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 
+const signedSizeLimit = (size: unknown) =>
+	typeof size === "number" && Number.isFinite(size) && size >= 0
+		? Math.min(size, MAX_MEDIA_OBJECT_BYTES)
+		: MAX_MEDIA_OBJECT_BYTES;
+
 export async function newMediaComment(data: {
 	videoId: Video.VideoId;
 	commentId: Comment.CommentId;
@@ -91,7 +96,7 @@ export async function newMediaComment(data: {
 		const head = yield* bucket.headObject(claims.key);
 		// Upload targets are signed for their size; this backs that up for
 		// providers that do not enforce it.
-		if ((head.ContentLength ?? 0) > MAX_MEDIA_OBJECT_BYTES) {
+		if ((head.ContentLength ?? 0) > signedSizeLimit(claims.size)) {
 			yield* bucket
 				.deleteObject(claims.key)
 				.pipe(Effect.catchAll(Effect.logError));
@@ -104,7 +109,8 @@ export async function newMediaComment(data: {
 			// A missing thumbnail degrades the card, it doesn't block the comment.
 			const thumbnail = yield* bucket.headObject(thumbnailKey).pipe(
 				Effect.map((thumbnailHead) =>
-					(thumbnailHead.ContentLength ?? 0) > MAX_MEDIA_OBJECT_BYTES
+					(thumbnailHead.ContentLength ?? 0) >
+					signedSizeLimit(claims.thumbnailSize)
 						? ("too-large" as const)
 						: ("ok" as const),
 				),

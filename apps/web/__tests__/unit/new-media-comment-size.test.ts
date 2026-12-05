@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	thumbnailSize: 0,
 	insert: vi.fn(),
 	deleteObject: vi.fn(),
+	claims: {} as { size?: number; thumbnailSize?: number },
 }));
 
 const video = { id: "video-1", ownerId: "owner-1" };
@@ -36,6 +37,7 @@ vi.mock("@cap/web-backend", () => ({
 		key: mediaKey,
 		thumbnailKey,
 		contentType: "video/webm",
+		...mocks.claims,
 	}),
 	VideosRepo: Effect.succeed({
 		getById: () => Effect.succeed(Option.some([video])),
@@ -84,6 +86,7 @@ const postComment = () =>
 beforeEach(() => {
 	mocks.mediaSize = 12_000_000;
 	mocks.thumbnailSize = 90_000;
+	mocks.claims = {};
 	mocks.insert.mockReset().mockResolvedValue(undefined);
 	mocks.deleteObject.mockReset().mockReturnValue(Effect.void);
 });
@@ -116,6 +119,35 @@ describe("newMediaComment stored size", () => {
 
 		expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(thumbnailKey);
 		expect(mocks.insert).toHaveBeenCalledOnce();
+		expect(
+			mocks.insert.mock.calls[0]?.[0]?.mediaMeta?.thumbnailKey,
+		).toBeUndefined();
+	});
+
+	it("saves a comment whose objects match their signed sizes", async () => {
+		mocks.claims = { size: 12_000_000, thumbnailSize: 90_000 };
+
+		await postComment();
+
+		expect(mocks.insert).toHaveBeenCalledOnce();
+		expect(mocks.deleteObject).not.toHaveBeenCalled();
+	});
+
+	it("deletes a recording larger than its signed size", async () => {
+		mocks.claims = { size: 1_000, thumbnailSize: 90_000 };
+
+		await expect(postComment()).rejects.toThrow("Recording is too large");
+
+		expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(mediaKey);
+		expect(mocks.insert).not.toHaveBeenCalled();
+	});
+
+	it("drops a thumbnail larger than its signed size", async () => {
+		mocks.claims = { size: 12_000_000, thumbnailSize: 1_000 };
+
+		await postComment();
+
+		expect(mocks.deleteObject).toHaveBeenCalledExactlyOnceWith(thumbnailKey);
 		expect(
 			mocks.insert.mock.calls[0]?.[0]?.mediaMeta?.thumbnailKey,
 		).toBeUndefined();

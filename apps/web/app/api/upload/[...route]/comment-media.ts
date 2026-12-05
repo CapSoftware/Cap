@@ -221,6 +221,10 @@ app.post(
 				thumbnailKey,
 				contentType,
 				kind,
+				size,
+				...(thumbnailKey && thumbnailSize !== undefined
+					? { thumbnailSize }
+					: {}),
 			});
 
 			// Deliberately no Db.videoUploads row: that table drives the parent
