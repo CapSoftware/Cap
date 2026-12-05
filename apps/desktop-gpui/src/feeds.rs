@@ -1654,52 +1654,150 @@ pub(crate) fn camera_preview_image(
         None => return None,
     };
 
-    let mut converted = ffmpeg::frame::Video::empty();
-    let source = if frame.format() == ffmpeg::format::Pixel::BGRA
+    let pixels = if frame.format() == ffmpeg::format::Pixel::BGRA
         && width == source_width
         && height == source_height
     {
-        frame
+        cap_gpui_kernels::frame::copy_rows(
+            frame.data(0),
+            (width as usize).checked_mul(4)?,
+            frame.stride(0),
+            height as usize,
+            mirrored,
+        )
     } else {
-        let definition = scaler.as_ref().map(|context| context.input());
-        let output = scaler.as_ref().map(|context| context.output());
-        if definition.is_none_or(|input| {
-            input.format != frame.format()
-                || input.width != source_width
-                || input.height != source_height
-        }) || output.is_none_or(|output| output.width != width || output.height != height)
-        {
-            *scaler = Some(
-                ffmpeg::software::scaling::Context::get(
-                    frame.format(),
-                    source_width,
-                    source_height,
-                    ffmpeg::format::Pixel::BGRA,
-                    width,
-                    height,
-                    ffmpeg::software::scaling::Flags::BILINEAR,
-                )
-                .ok()?,
-            );
-        }
-        scaler.as_mut()?.run(frame, &mut converted).ok()?;
-        &converted
-    };
+        scale_camera_bgra(frame, scaler, (width, height), mirrored, Vec::new())
+    }?;
+    camera_render_image(width, height, pixels)
+}
 
-    let width = width as usize;
-    let height = height as usize;
-    let pixels = cap_gpui_kernels::frame::copy_rows(
-        source.data(0),
-        width.checked_mul(4)?,
-        source.stride(0),
-        height,
-        mirrored,
-    )?;
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+#[cfg(any(not(target_os = "macos"), test))]
+fn camera_render_image(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Option<(Arc<gpui::RenderImage>, (usize, usize))> {
+    let image = image::RgbaImage::from_raw(width, height, pixels)?;
     let image = Arc::new(gpui::RenderImage::new(smallvec::smallvec![
         image::Frame::new(image)
     ]));
-    Some((image, (width, height)))
+    Some((image, (width as usize, height as usize)))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+const CAMERA_SCALE_ALIGN: usize = 64;
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn scale_camera_bgra(
+    frame: &ffmpeg::frame::Video,
+    scaler: &mut Option<ffmpeg::software::scaling::Context>,
+    (width, height): (u32, u32),
+    mirrored: bool,
+    mut pixels: Vec<u8>,
+) -> Option<Vec<u8>> {
+    if !mirrored && try_scale_camera_bgra_direct(frame, scaler, (width, height), &mut pixels)? {
+        return Some(pixels);
+    }
+    let context = camera_preview_scaler(frame, scaler, width, height)?;
+    let row_bytes = i32::try_from(width.checked_mul(4)?).ok()? as usize;
+    let height = height as usize;
+    let len = row_bytes.checked_mul(height)?;
+    let mut converted = ffmpeg::frame::Video::empty();
+    context.run(frame, &mut converted).ok()?;
+    let rows = converted.data(0);
+    let source_stride = converted.stride(0);
+    if mirrored {
+        return cap_gpui_kernels::frame::copy_rows(rows, row_bytes, source_stride, height, true);
+    }
+    if source_stride < row_bytes {
+        return None;
+    }
+    if source_stride == row_bytes {
+        pixels.extend_from_slice(rows.get(..len)?);
+    } else {
+        let rows = rows.get(..source_stride.checked_mul(height)?)?;
+        for row in rows.chunks_exact(source_stride) {
+            pixels.extend_from_slice(&row[..row_bytes]);
+        }
+    }
+    Some(pixels)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn try_scale_camera_bgra_direct(
+    frame: &ffmpeg::frame::Video,
+    scaler: &mut Option<ffmpeg::software::scaling::Context>,
+    (width, height): (u32, u32),
+    pixels: &mut Vec<u8>,
+) -> Option<bool> {
+    let stride = i32::try_from(width.checked_mul(4)?).ok()?;
+    let len = (stride as usize).checked_mul(height as usize)?;
+    pixels
+        .try_reserve_exact(len.checked_add(CAMERA_SCALE_ALIGN)?)
+        .ok()?;
+    let destination = pixels.spare_capacity_mut();
+    // Vec<u8> guarantees only byte alignment. SIMD stores also need space past the last row.
+    if !(stride as usize).is_multiple_of(CAMERA_SCALE_ALIGN)
+        || destination.as_ptr().align_offset(CAMERA_SCALE_ALIGN) != 0
+    {
+        return Some(false);
+    }
+    let context = camera_preview_scaler(frame, scaler, width, height)?;
+    let mut output = [std::ptr::null_mut(); 4];
+    output[0] = destination.as_mut_ptr().cast();
+    let written = unsafe {
+        let input = &*frame.as_ptr();
+        ffmpeg::ffi::sws_scale(
+            context.as_mut_ptr(),
+            input.data.as_ptr().cast(),
+            input.linesize.as_ptr(),
+            0,
+            i32::try_from(frame.height()).ok()?,
+            output.as_ptr(),
+            [stride, 0, 0, 0].as_ptr(),
+        )
+    };
+    if u32::try_from(written).ok()? != height {
+        return None;
+    }
+    // A full-height BGRA result initializes exactly len visible bytes at the old end.
+    unsafe { pixels.set_len(pixels.len() + len) };
+    Some(true)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn camera_preview_scaler<'a>(
+    frame: &ffmpeg::frame::Video,
+    scaler: &'a mut Option<ffmpeg::software::scaling::Context>,
+    width: u32,
+    height: u32,
+) -> Option<&'a mut ffmpeg::software::scaling::Context> {
+    let source_width = frame.width();
+    let source_height = frame.height();
+    if scaler.as_ref().is_none_or(|context| {
+        let input = context.input();
+        let output = context.output();
+        input.format != frame.format()
+            || input.width != source_width
+            || input.height != source_height
+            || output.format != ffmpeg::format::Pixel::BGRA
+            || output.width != width
+            || output.height != height
+    }) {
+        *scaler = Some(
+            ffmpeg::software::scaling::Context::get(
+                frame.format(),
+                source_width,
+                source_height,
+                ffmpeg::format::Pixel::BGRA,
+                width,
+                height,
+                ffmpeg::software::scaling::Flags::BILINEAR,
+            )
+            .ok()?,
+        );
+    }
+    scaler.as_mut()
 }
 
 /// The quietest level any meter draws: `bar_level` bottoms out at -60 dB and
@@ -2380,6 +2478,121 @@ mod tests {
         assert_eq!(bar_level(-60.0), 0.0);
         assert_eq!(bar_level(0.0), 1.0);
         assert!((bar_level(-30.0) - 0.5).abs() < 1e-9);
+    }
+
+    fn camera_test_frame(
+        format: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(format, width, height);
+        for plane in 0..frame.planes() {
+            for (i, byte) in frame.data_mut(plane).iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_mul(17).wrapping_add(plane as u8);
+            }
+        }
+        frame
+    }
+
+    fn reference_camera_pixels(
+        frame: &ffmpeg::frame::Video,
+        width: u32,
+        height: u32,
+        mirrored: bool,
+    ) -> Vec<u8> {
+        let mut converted = ffmpeg::frame::Video::empty();
+        ffmpeg::software::scaling::Context::get(
+            frame.format(),
+            frame.width(),
+            frame.height(),
+            ffmpeg::format::Pixel::BGRA,
+            width,
+            height,
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
+        .unwrap()
+        .run(frame, &mut converted)
+        .unwrap();
+        cap_gpui_kernels::frame::copy_rows(
+            converted.data(0),
+            width as usize * 4,
+            converted.stride(0),
+            height as usize,
+            mirrored,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn camera_preview_reuses_aligned_and_misaligned_destinations() {
+        use ffmpeg::format::Pixel;
+
+        let cases = [
+            ((64, 32), (64, 32)),
+            ((128, 64), (64, 32)),
+            ((64, 32), (32, 16)),
+        ];
+        for format in [Pixel::NV12, Pixel::YUYV422] {
+            for ((width, height), dims) in cases {
+                let frame = camera_test_frame(format, width, height);
+                let expected = reference_camera_pixels(&frame, dims.0, dims.1, false);
+                let mut scaler = None;
+                let mut storage = Vec::<u8>::with_capacity(expected.len() + 2 * CAMERA_SCALE_ALIGN);
+                let allocation = storage.as_ptr();
+                let aligned = allocation.align_offset(CAMERA_SCALE_ALIGN);
+                for offset in [aligned + 1, aligned] {
+                    storage.resize(offset, 0x5a);
+                    let direct =
+                        try_scale_camera_bgra_direct(&frame, &mut scaler, dims, &mut storage)
+                            .unwrap();
+                    assert_eq!(
+                        direct,
+                        offset == aligned,
+                        "{format:?} {width}x{height} -> {dims:?}"
+                    );
+                    if !direct {
+                        assert_eq!(storage.len(), offset);
+                        storage =
+                            scale_camera_bgra(&frame, &mut scaler, dims, false, storage).unwrap();
+                    }
+                    assert_eq!(storage.as_ptr(), allocation);
+                    assert!(storage[..offset].iter().all(|&byte| byte == 0x5a));
+                    assert_eq!(
+                        &storage[offset..],
+                        expected.as_slice(),
+                        "{format:?} {width}x{height} -> {dims:?}"
+                    );
+                    storage.clear();
+                }
+                let pixels = scale_camera_bgra(&frame, &mut scaler, dims, false, storage).unwrap();
+                let (image, _) = camera_render_image(dims.0, dims.1, pixels).unwrap();
+                let bytes = image.as_bytes(0).unwrap();
+                assert_eq!(bytes.as_ptr(), allocation);
+                assert_eq!(bytes, expected.as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn camera_preview_matches_ffmpeg_rows_across_format_size_and_mirror_changes() {
+        use ffmpeg::format::Pixel;
+
+        let mut scaler = None;
+        for format in [Pixel::NV12, Pixel::YUYV422] {
+            for (width, height) in [(64, 32), (46, 18)] {
+                let frame = camera_test_frame(format, width, height);
+                for (w, h) in [(width, height), (width / 2, height / 2)] {
+                    let max_dims = (w != width).then_some((w, h));
+                    for mirrored in [false, true, false] {
+                        let expected = reference_camera_pixels(&frame, w, h, mirrored);
+                        let (image, dims) =
+                            camera_preview_image(&frame, &mut scaler, mirrored, max_dims).unwrap();
+                        assert_eq!(dims, (w as usize, h as usize));
+                        assert_eq!(image.as_bytes(0).unwrap(), expected.as_slice());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
