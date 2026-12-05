@@ -282,7 +282,7 @@ class SignInTest {
         compose.onNode(hasText("Sign out of Cap on this device?")).assertIsDisplayed()
         compose.onNode(hasText("Cancel")).performClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertDoesNotExist()
-        compose.onNode(hasText("Settings") and isHeading()).assertIsDisplayed()
+        compose.onNode(hasText("Settings") and isHeading()).performScrollTo().assertIsDisplayed()
 
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog())).performClick()
