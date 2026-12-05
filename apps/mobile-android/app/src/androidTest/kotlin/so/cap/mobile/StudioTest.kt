@@ -51,18 +51,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
+import so.cap.kit.CaptionSettings
+import so.cap.kit.CaptionStyle
+import so.cap.kit.CaptionTrack
 import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceFrames
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
 import so.cap.kit.SocialAspect
+import so.cap.kit.SpokenWord
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioSize
 import so.cap.kit.ZoomSegment
 import so.cap.kit.reframed
+import so.cap.mobile.features.studio.CaptionPainter
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioBatchItem
@@ -397,6 +402,62 @@ class StudioTest {
     }
 
     @Test
+    fun theDefaultSkyBackgroundIsExported() {
+        val recorded = record()
+        scenario.close()
+
+        val output = export(recorded, "default-background.mp4", motionBlur = false)
+
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(output.path)
+        val frame = frame(retriever, 0.5)
+        retriever.release()
+        assertColour(Rgb(0x00, 0x90, 0xFF), frame.getPixel(frame.width / 2, 4))
+        assertColour(
+            Rgb(0xC5, 0xEA, 0xFF),
+            frame.getPixel(frame.width / 2, frame.height - 5),
+        )
+        val row = (frame.height * 0.18).toInt()
+        val reds =
+            ((frame.width * 0.72).toInt() until frame.width).map {
+                frame.getPixel(it, row) shr 16 and 0xFF
+            }
+        assertTrue(
+            "The exported upper cloud was not soft enough: ${reds.min()}..${reds.max()}",
+            reds.max() - reds.min() > 30,
+        )
+    }
+
+    @Test
+    fun anExportBurnsInCaptionsOnlyWhileTheyAreSpoken() {
+        val recorded = record()
+        scenario.close()
+        val output = recorded.timeline.outputDuration
+        val spoken = output / 2
+        val words =
+            listOf(
+                SpokenWord("Hello", spoken - 0.6, spoken - 0.2, 0.9),
+                SpokenWord("from", spoken - 0.2, spoken + 0.2, 0.9),
+                SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
+            )
+        val captioned =
+            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
+        val plain = export(captioned, "plain.mp4")
+        val burned =
+            export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))
+
+        val withCaptions = MediaMetadataRetriever().apply { setDataSource(burned.path) }
+        val without = MediaMetadataRetriever().apply { setDataSource(plain.path) }
+        val during = changedInCaptionBand(frame(without, spoken), frame(withCaptions, spoken))
+        val quiet = changedInCaptionBand(frame(without, 0.1), frame(withCaptions, 0.1))
+        withCaptions.release()
+        without.release()
+
+        assertTrue("$during", during > 0.1)
+        assertTrue("$quiet", quiet < 0.02)
+    }
+
+    @Test
     fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
         val recorded = record()
         scenario.close()
@@ -522,6 +583,7 @@ class StudioTest {
                 projects.camera(styled.id),
                 ExportQuality.HD,
                 motionBlur = true,
+                null,
                 items,
                 scope,
                 onProgress = { index, _ -> if (seen.lastOrNull() != index) seen += index },
@@ -599,6 +661,7 @@ class StudioTest {
                     projects.camera(recorded.id),
                     ExportQuality.HD,
                     motionBlur = true,
+                    null,
                     items,
                     scope,
                     onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
@@ -635,6 +698,7 @@ class StudioTest {
                 projects.camera(recorded.id),
                 ExportQuality.HD,
                 motionBlur = true,
+                null,
                 items,
                 scope,
                 onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
@@ -671,6 +735,7 @@ class StudioTest {
                 null,
                 ExportQuality.HD,
                 motionBlur = true,
+                null,
                 File(app.cacheDir, "failed.mp4"),
                 scope,
                 onProgress = {},
@@ -725,7 +790,10 @@ class StudioTest {
         StudioRecordingService.finished("missing")
 
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasContentDescription("Start recording")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasContentDescription("Start recording"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
     }
 
@@ -819,7 +887,12 @@ class StudioTest {
         return app.services.studioProjects.all().single()
     }
 
-    private fun export(project: StudioProject, name: String, motionBlur: Boolean = true): File {
+    private fun export(
+        project: StudioProject,
+        name: String,
+        motionBlur: Boolean = true,
+        captions: CaptionTrack? = null,
+    ): File {
         val projects = app.services.studioProjects
         val out = File(app.cacheDir, name)
         val result = CompletableDeferred<StudioExportResult>()
@@ -832,6 +905,7 @@ class StudioTest {
                 projects.camera(project.id).takeIf { project.recording.camera != null },
                 ExportQuality.HD,
                 motionBlur,
+                captions,
                 out,
                 scope,
                 onProgress = {},
@@ -865,6 +939,26 @@ class StudioTest {
                 MediaMetadataRetriever.OPTION_CLOSEST,
             )
         )
+
+    private fun changedInCaptionBand(before: Bitmap, after: Bitmap): Double {
+        val top = (before.height * 0.78).toInt()
+        val bottom = (before.height * (1 - CaptionPainter.BOTTOM_MARGIN)).toInt()
+        val left = (before.width * 0.35).toInt()
+        val right = (before.width * 0.65).toInt()
+        var changed = 0
+        for (y in top until bottom) {
+            for (x in left until right) {
+                val a = before.getPixel(x, y)
+                val b = after.getPixel(x, y)
+                val difference =
+                    abs((a shr 16 and 0xFF) - (b shr 16 and 0xFF)) +
+                        abs((a shr 8 and 0xFF) - (b shr 8 and 0xFF)) +
+                        abs((a and 0xFF) - (b and 0xFF))
+                if (difference > CHANGED) changed++
+            }
+        }
+        return changed.toDouble() / ((bottom - top) * (right - left))
+    }
 
     private fun assertColour(expected: Rgb, pixel: Int) =
         assertTrue(
@@ -966,6 +1060,7 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+        const val CHANGED = 60
         const val CAMERA_ONLY_MIN = 16.0
         const val ZOOM_START = 0.5
         const val MAX_FRAME_GAP_US = 100_000L
