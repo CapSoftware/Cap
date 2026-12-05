@@ -255,7 +255,7 @@ export function BillingSummaryCard({
 					>
 						{billingLoading ? "Loading..." : "Manage billing"}
 					</Button>
-					{canCancelInApp ? (
+					{cancelFlow ? (
 						<CancelPlanDialog
 							open={cancelOpen}
 							onOpenChange={setCancelOpen}

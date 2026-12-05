@@ -88,6 +88,7 @@ export function CancelPlanDialog({
 	const [pauseMonths, setPauseMonths] = useState<PauseMonths>(1);
 	const [pending, setPending] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [changed, setChanged] = useState(false);
 	const ids = useId();
 
 	const reset = () => {
@@ -100,12 +101,18 @@ export function CancelPlanDialog({
 		setPauseMonths(1);
 		setPending(null);
 		setError(null);
+		setChanged(false);
 	};
 
+	// The plan is refreshed once the dialog closes, so the confirmation stays
+	// on screen instead of the card re-rendering underneath it.
 	const close = (next: boolean) => {
 		if (pending) return;
 		onOpenChange(next);
-		if (!next) reset();
+		if (!next) {
+			if (changed) onChanged();
+			reset();
+		}
 	};
 
 	const loss = useQuery({
@@ -186,7 +193,7 @@ export function CancelPlanDialog({
 	};
 
 	const finish = (title: string, body: string) => {
-		onChanged();
+		setChanged(true);
 		setStep({ name: "done", title, body });
 	};
 
