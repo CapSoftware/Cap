@@ -1,6 +1,8 @@
 export interface ReactionBurst {
 	emoji: string;
 	name: string;
+	/** Viewport x of the button that sent it, so it launches from there. */
+	originX?: number;
 }
 
 type Listener = (burst: ReactionBurst) => void;

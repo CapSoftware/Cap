@@ -1073,22 +1073,18 @@ export const Share = ({
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
 											>
 												<div className="flex flex-col gap-4">
-													<div className="flex flex-col gap-4 lg:flex-row lg:gap-6 lg:justify-between lg:items-start">
-														{titleBlock && (
-															<div className="min-w-0 lg:flex-1">
-																{titleBlock}
-															</div>
-														)}
-														<Toolbar
-															onOptimisticComment={handleOptimisticComment}
-															onCommentSuccess={handleCommentSuccess}
-															disableComments={areCommentStampsDisabled}
-															disableReactions={areReactionStampsDisabled}
-															canRecordMedia={canRecordMedia && !isScreenshot}
-															data={data}
-															reactionCounts={reactionCounts}
-														/>
-													</div>
+													<Toolbar
+														onOptimisticComment={handleOptimisticComment}
+														onCommentSuccess={handleCommentSuccess}
+														disableComments={areCommentStampsDisabled}
+														disableReactions={areReactionStampsDisabled}
+														canRecordMedia={canRecordMedia && !isScreenshot}
+														data={data}
+														reactionCounts={reactionCounts}
+													/>
+													{titleBlock && (
+														<div className="min-w-0">{titleBlock}</div>
+													)}
 													{(timelineAvailable ||
 														(showRail && railCollapsed)) && (
 														<div className="flex gap-2 justify-between items-center">
