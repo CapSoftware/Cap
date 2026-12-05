@@ -51,7 +51,16 @@
     <string name="background_gradient_name">Gradient %1$d</string>
     <string name="background_colour_name">Colour %1$d</string>
     <string name="zoom_count_manual">zooms in your edit</string>
-    <string name="zoom_manual_label">Manual zoom</string>
+    <string name="zoom_manual_label">Your zoom, %1$s</string>
+    <string name="zoom_place_top_left">top left</string>
+    <string name="zoom_place_top">top</string>
+    <string name="zoom_place_top_right">top right</string>
+    <string name="zoom_place_left">left</string>
+    <string name="zoom_place_centre">centre</string>
+    <string name="zoom_place_right">right</string>
+    <string name="zoom_place_bottom_left">bottom left</string>
+    <string name="zoom_place_bottom">bottom</string>
+    <string name="zoom_place_bottom_right">bottom right</string>
     <string name="zoom_add_at">Add one at %1$s</string>
     <string name="zoom_keep_switch">Keep the zoom at %1$s</string>
     <string name="export_title">Export</string>
