@@ -4,10 +4,7 @@ import {
 	randomUUID,
 	timingSafeEqual,
 } from "node:crypto";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { Video } from "@cap/web-domain";
 import { Option, Schema } from "effect";

@@ -42,6 +42,7 @@ import {
 	verifyPasskeySignIn,
 	verifyPasskeyStepUp,
 } from "../../../../packages/database/auth/passkeys";
+import { serverSecrets } from "../../../../packages/database/server-secrets";
 
 const RP_ID = "cap.test";
 const ORIGIN = "https://cap.test";
@@ -1799,7 +1800,8 @@ describe.runIf(Boolean(databaseUrl))(
 						Array.from({ length: 25 }, () => verifyStepUpCode(user.id, wrong)),
 					);
 					expect(compare.mock.calls.length).toBeLessThanOrEqual(
-						STEP_UP_CODE_MAX_ATTEMPTS,
+						STEP_UP_CODE_MAX_ATTEMPTS *
+							serverSecrets("step-up-code").verify.length,
 					);
 				} finally {
 					compare.mockRestore();

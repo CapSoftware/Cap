@@ -1,8 +1,5 @@
 import { createHmac } from "node:crypto";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
 const hmacHex = (secret: ServerSecret, key: string) =>
 	createHmac("sha256", secret).update(key).digest("hex");

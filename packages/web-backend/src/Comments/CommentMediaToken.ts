@@ -1,8 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
 export type CommentMediaUploadClaims = {
 	userId: string;

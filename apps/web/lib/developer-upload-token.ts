@@ -1,8 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { z } from "zod";
 import { apiErrorBody } from "@/lib/api-errors";

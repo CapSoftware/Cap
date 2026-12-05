@@ -3,7 +3,6 @@ import { domainToUnicode } from "node:url";
 import { buildEnv, serverEnv } from "@cap/env";
 import { STRIPE_AVAILABLE, stripe } from "@cap/utils";
 import type { User } from "@cap/web-domain";
-import { type ServerSecret, serverSecrets } from "../server-secrets.ts";
 import {
 	and,
 	desc,
@@ -30,6 +29,7 @@ import {
 	sessions,
 	users,
 } from "../schema.ts";
+import { type ServerSecret, serverSecrets } from "../server-secrets.ts";
 import { isDisposableEmail } from "./disposable-email.ts";
 import {
 	isEmailAllowedForSignup,

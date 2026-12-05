@@ -7,10 +7,7 @@ import {
 	storageObjects,
 	videos,
 } from "@cap/database/schema";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { userIsPro } from "@cap/utils";
 import {
 	ensureGoogleDriveFolder,

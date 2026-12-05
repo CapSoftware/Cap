@@ -51,8 +51,7 @@ export const verifyOgSignature = (
 	return keys.verify.some((key) => {
 		const expected = Buffer.from(signWith(key, params));
 		return (
-			expected.length === provided.length &&
-			timingSafeEqual(expected, provided)
+			expected.length === provided.length && timingSafeEqual(expected, provided)
 		);
 	});
 };

@@ -328,7 +328,6 @@ async function findDeveloperSecretKey(
 		.select({
 			appId: developerApps.id,
 			keyId: developerApiKeys.id,
-			keyHash: developerApiKeys.keyHash,
 			ownerId: developerApps.ownerId,
 			ownerEmail: users.email,
 		})
@@ -350,7 +349,7 @@ async function findDeveloperSecretKey(
 		)
 		.limit(1);
 	if (!row || isBlockedAccountEmail(row.ownerEmail)) return null;
-	debouncedLastUsedUpdate(row.keyHash);
+	debouncedLastUsedUpdate(row.keyId);
 	return { appId: row.appId, keyId: row.keyId, ownerId: row.ownerId };
 }
 
@@ -470,15 +469,15 @@ export const developerUploadRateLimiter = createMiddleware(async (c, next) => {
 const LAST_USED_DEBOUNCE_MS = 5 * 60 * 1000;
 const lastUsedWriteTimes = new Map<string, number>();
 
-function debouncedLastUsedUpdate(keyHash: string) {
+function debouncedLastUsedUpdate(keyId: string) {
 	const now = Date.now();
-	const lastWrite = lastUsedWriteTimes.get(keyHash);
+	const lastWrite = lastUsedWriteTimes.get(keyId);
 	if (lastWrite && now - lastWrite < LAST_USED_DEBOUNCE_MS) return;
-	lastUsedWriteTimes.set(keyHash, now);
+	lastUsedWriteTimes.set(keyId, now);
 	db()
 		.update(developerApiKeys)
 		.set({ lastUsedAt: new Date() })
-		.where(eq(developerApiKeys.keyHash, keyHash))
+		.where(eq(developerApiKeys.id, keyId))
 		.catch((err) => console.error("Failed to update lastUsedAt:", err));
 }
 

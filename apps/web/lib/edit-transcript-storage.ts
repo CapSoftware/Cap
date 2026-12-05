@@ -6,10 +6,7 @@ import {
 	createHmac,
 	randomBytes,
 } from "node:crypto";
-import {
-	type ServerSecret,
-	serverSecrets,
-} from "@cap/database/server-secrets";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
 const FORMAT_VERSION = "cap-edit-transcript-v1";
 const IV_BYTES = 12;
