@@ -32,6 +32,8 @@ class LiveState(
     fraction: Double = 0.0,
     val message: String? = null,
     val capId: String? = null,
+    val shareUrl: String? = null,
+    val linkCopied: Boolean = false,
 ) {
     val fraction = fraction.coerceIn(0.0, 1.0)
 
@@ -62,6 +64,24 @@ object LiveCopy {
             LivePhase.Done -> "Ready to share"
             LivePhase.Failed -> state.message ?: "Upload failed"
         }
+
+    fun headline(title: String, state: LiveState): String =
+        when (state.phase) {
+            LivePhase.Uploading,
+            LivePhase.Importing -> "${state.percent}%"
+            else -> title
+        }
+
+    fun body(title: String, kind: LiveKind, state: LiveState, stale: Boolean): String {
+        val moving = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
+        if (stale || !moving || kind == LiveKind.Loom) return status(kind, state, stale)
+        val name = title.ifEmpty { "Cap" }
+        return if (state.linkCopied) {
+            "Uploading $name. The link is already copied."
+        } else {
+            "Uploading $name."
+        }
+    }
 }
 
 fun capLink(id: CapId): String = "cap://s/${id.rawValue}"
@@ -78,7 +98,7 @@ object RecordingCopy {
         when {
             stopping -> "Saving your recording"
             paused -> "Paused"
-            else -> "Tap to stop and open your link"
+            else -> "Recording your screen. Stop here or from the pill."
         }
 }
 

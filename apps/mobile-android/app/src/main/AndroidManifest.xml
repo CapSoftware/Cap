@@ -77,6 +77,9 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <receiver
+            android:name=".services.UploadActionReceiver"
+            android:exported="false" />
         <service
             android:name=".services.ScreenRecordingService"
             android:exported="false"
