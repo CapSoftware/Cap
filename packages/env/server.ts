@@ -156,6 +156,9 @@ function createServerEnv() {
 			CAP_CANCEL_FLOW: boolString(false).describe(
 				"Ask why before a Cap Pro owner cancels, offer a pause, discount, yearly switch or help, and email help requests to the team",
 			),
+			CAP_STRONGER_PASSWORD_HASHES: boolString(false).describe(
+				"Hash newly set share passwords with PBKDF2-SHA256 at 600,000 iterations",
+			),
 			CAP_PAUSE_REMINDER_EMAILS: boolString(false).describe(
 				"Email paused Cap Pro owners three days before their plan resumes",
 			),
