@@ -44,35 +44,33 @@ export const FilterTabs = ({
 	return (
 		<div
 			ref={scrollContainerRef}
-			className="flex isolate overflow-x-auto relative gap-4 items-center px-5 border-b hide-scroll border-gray-3"
+			className="flex isolate overflow-x-auto relative gap-3.5 items-center px-4 border-b hide-scroll border-app-line [mask-image:linear-gradient(to_right,black_88%,transparent)]"
 		>
 			{Filters.map((filter) => (
 				<div key={filter} className="relative min-w-fit">
 					<button
 						type="button"
 						onClick={() => setActiveFilter(filter)}
-						className="flex relative gap-2 items-center py-4 cursor-pointer group bg-transparent border-0"
+						className="flex relative gap-1.5 items-center py-3 cursor-pointer group bg-transparent border-0 focus-visible:outline-none"
 					>
 						<p
 							className={clsx(
-								"text-[13px] transition-colors",
+								"text-ui font-medium transition-colors",
 								activeFilter === filter
-									? "text-gray-12"
-									: "text-gray-10 group-hover:text-gray-11",
+									? "text-fg-1"
+									: "text-fg-3 group-hover:text-fg-2",
 							)}
 						>
 							{FilterLabels[filter]}
 						</p>
-						<div className="flex justify-center items-center rounded-md size-4 bg-gray-4">
+						<div className="flex justify-center items-center px-1 h-4 rounded min-w-4 bg-app-sunken">
 							{loading ? (
 								<span className="size-1.5 rounded-full bg-gray-10" />
 							) : (
 								<p
 									className={clsx(
-										"text-[10px] transition-colors",
-										activeFilter === filter
-											? "text-gray-12"
-											: "text-gray-10 group-hover:text-gray-11",
+										"text-[10px] font-medium tabular-nums transition-colors",
+										activeFilter === filter ? "text-fg-1" : "text-fg-3",
 									)}
 								>
 									{filter === "all" ? totalCount : (count?.[filter] ?? 0)}
@@ -85,7 +83,7 @@ export const FilterTabs = ({
 					{activeFilter === filter && (
 						<motion.div
 							layoutId="indicator"
-							className="absolute right-0 bottom-0 w-full h-px rounded-full bg-gray-12"
+							className="absolute right-0 bottom-0 w-full h-0.5 rounded-full bg-fg-1"
 							transition={{ ease: "easeOut", duration: 0.2 }}
 						/>
 					)}
