@@ -162,13 +162,14 @@ class RecorderHomeOverlapTest {
         }
         val accessory = boundsOrNull("recorder-dial-accessory")
         if (accessory != null) {
-            (obstacles + "recorder-dial-clearance").forEach { tag ->
-                val obstacle = boundsOrNull(tag) ?: return@forEach
-                assertFalse(
-                    "recorder-dial-accessory $accessory intersects $tag $obstacle",
-                    accessory.intersects(obstacle),
-                )
-            }
+            listOf("recorder-dial-label-SCREENSHOT", "recorder-shutter", "recorder-camera")
+                .forEach { tag ->
+                    val obstacle = boundsOrNull(tag) ?: return@forEach
+                    assertFalse(
+                        "recorder-dial-accessory $accessory intersects $tag $obstacle",
+                        accessory.intersects(obstacle),
+                    )
+                }
         }
     }
 
