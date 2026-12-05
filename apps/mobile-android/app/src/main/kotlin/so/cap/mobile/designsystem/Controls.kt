@@ -101,7 +101,32 @@ fun CapTickSlider(
     modifier: Modifier = Modifier,
 ) {
     val currentOnValueChange by rememberUpdatedState(onValueChange)
-    Column(modifier) {
+    Column(
+        modifier
+            .semantics {
+                progressBarRangeInfo =
+                    ProgressBarRangeInfo(
+                        value.toFloat(),
+                        range.first.toFloat()..range.last.toFloat(),
+                    )
+                stateDescription = value.toString()
+                setProgress { target ->
+                    onValueChange(target.roundToInt().coerceIn(range.first, range.last))
+                    true
+                }
+            }
+            .pointerInput(range) {
+                detectTapGestures { offset ->
+                    currentOnValueChange(tickSliderValue(offset.x, size.width, range))
+                }
+            }
+            .pointerInput(range) {
+                detectHorizontalDragGestures { change, _ ->
+                    currentOnValueChange(tickSliderValue(change.position.x, size.width, range))
+                    change.consume()
+                }
+            }
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -114,44 +139,12 @@ fun CapTickSlider(
                 style = CapType.sliderValue,
             )
         }
-        Box(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .height(CapTheme.touchTarget)
-                    .semantics {
-                        progressBarRangeInfo =
-                            ProgressBarRangeInfo(
-                                value.toFloat(),
-                                range.first.toFloat()..range.last.toFloat(),
-                            )
-                        stateDescription = value.toString()
-                        setProgress { target ->
-                            onValueChange(target.roundToInt().coerceIn(range.first, range.last))
-                            true
-                        }
-                    }
-                    .pointerInput(range) {
-                        detectTapGestures { offset ->
-                            currentOnValueChange(tickSliderValue(offset.x, size.width, range))
-                        }
-                    }
-                    .pointerInput(range) {
-                        detectHorizontalDragGestures { change, _ ->
-                            currentOnValueChange(
-                                tickSliderValue(change.position.x, size.width, range)
-                            )
-                            change.consume()
-                        }
-                    },
-            contentAlignment = Alignment.BottomStart,
-        ) {
-            CapTickStrip(
-                fraction =
-                    ((value - range.first).toFloat() / (range.last - range.first).coerceAtLeast(1))
-                        .coerceIn(0f, 1f),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        CapTickStrip(
+            fraction =
+                ((value - range.first).toFloat() / (range.last - range.first).coerceAtLeast(1))
+                    .coerceIn(0f, 1f),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
