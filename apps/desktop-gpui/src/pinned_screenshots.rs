@@ -3415,10 +3415,10 @@ impl Render for PinView {
         } else {
             px(0.)
         };
-        let chrome = crate::motion::frame_value(&mut self.chrome, cx);
-        let dim = crate::motion::frame_value(&mut self.locked_dim, cx);
-        let scale = crate::motion::frame_value(&mut self.scale, cx);
-        let alpha = crate::motion::frame_value(&mut self.alpha, cx);
+        let chrome = self.driver.frame_value(&mut self.chrome, cx);
+        let dim = self.driver.frame_value(&mut self.locked_dim, cx);
+        let scale = self.driver.frame_value(&mut self.scale, cx);
+        let alpha = self.driver.frame_value(&mut self.alpha, cx);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(shadow) = &mut self.shadow_window {
             let radius = if self.settings.rounded_corners {

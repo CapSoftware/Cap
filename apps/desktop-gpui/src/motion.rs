@@ -7,9 +7,10 @@
 //! keeps frames coming while it moves and honours Reduce Motion.
 //!
 //! In a window that is not key (a floating panel, a card, a HUD) gpui caps
-//! frames requested that way at 30 fps. There, read values with [`value`] and
-//! keep a [`Driver`] in the view: [`Driver::follow`] redraws the view at the
-//! display rate until its tweens settle.
+//! frames requested that way at 30 fps. There, read values with [`value`] (or
+//! [`Driver::frame_value`]) and keep a [`Driver`] in the view:
+//! [`Driver::follow`] redraws the view at the display rate until its tweens
+//! settle.
 
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,8 @@ use gpui::{App, Context, Task, Window};
 /// How often a [`Driver`] marks its view dirty: under one 120 Hz frame, so
 /// every display refresh has a new frame to draw.
 const DRIVE_INTERVAL: Duration = Duration::from_millis(4);
-/// How long a [`Driver`] keeps going past the last tween's end, so a tween
-/// that starts on its first drawn frame (a few frames after it was set) still
-/// gets its last frames.
+/// How long a [`Driver`] keeps going past the last tween's end, for a frame
+/// or two of scheduling slack.
 const DRIVE_MARGIN: Duration = Duration::from_millis(80);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,16 +118,13 @@ impl Curve {
     }
 }
 
-/// A value easing toward `target`, restarting from its current value each
-/// time the target changes.
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
     from: f32,
     target: f32,
     since: Option<Instant>,
     curve: Curve,
-    /// Restart the clock on the next sampled frame: see
-    /// [`Tween::start_on_next_frame`].
+    /// See [`Tween::start_on_next_frame`].
     pending: bool,
 }
 
@@ -146,7 +143,6 @@ impl Tween {
         self.target
     }
 
-    /// The value at `now`, and whether it is still moving.
     pub fn sample(&self, now: Instant) -> (f32, bool) {
         let Some(since) = self.since else {
             return (self.target, false);
@@ -164,12 +160,15 @@ impl Tween {
         (self.from + (self.target - self.from) * eased, true)
     }
 
-    /// Head for `target` along `curve`, starting from the value at `now`.
     pub fn set(&mut self, target: f32, curve: Curve, now: Instant) {
         if (target - self.target).abs() < f32::EPSILON {
             return;
         }
-        self.from = self.sample(now).0;
+        // A transition still waiting for its first frame has not moved on
+        // screen, however long ago it was set.
+        if !self.pending {
+            self.from = self.sample(now).0;
+        }
         self.target = target;
         self.curve = curve;
         self.since = Some(now);
@@ -186,22 +185,24 @@ impl Tween {
         }
     }
 
-    fn begin_frame(&mut self, now: Instant) {
-        if self.pending {
-            self.pending = false;
-            self.since = Some(now);
+    /// Whether this frame started a pending transition's clock.
+    fn begin_frame(&mut self, now: Instant) -> bool {
+        if !self.pending {
+            return false;
         }
+        self.pending = false;
+        self.since = Some(now);
+        true
     }
 
-    /// When the tween stops moving, or `None` if it is at rest.
     pub fn settles_at(&self, now: Instant) -> Option<Instant> {
         let since = self.since?;
-        let end = since + self.curve.total();
+        // Not started yet: it ends no sooner than a full run from now.
+        let start = if self.pending { now } else { since };
+        let end = start + self.curve.total();
         (end > now).then_some(end)
     }
 
-    /// Jump straight to `value` (Reduce Motion, or a state with no
-    /// transition).
     pub fn snap(&mut self, value: f32) {
         *self = Self::at(value);
     }
@@ -231,13 +232,6 @@ pub fn value(tween: &Tween, cx: &App) -> f32 {
     tween.sample(Instant::now()).0
 }
 
-/// Like [`value`], for a tween that may be waiting to start on this frame
-/// ([`Tween::start_on_next_frame`]).
-pub fn frame_value(tween: &mut Tween, cx: &App) -> f32 {
-    tween.begin_frame(Instant::now());
-    value(tween, cx)
-}
-
 /// Redraws a view at the display rate while its tweens move. Plain dirty
 /// redraws are not throttled in windows that are not key, unlike frames asked
 /// for with `request_animation_frame`.
@@ -251,6 +245,15 @@ pub struct Driver {
     moving_task: Option<Task<()>>,
 }
 
+/// When a [`Driver`] following `tweens` may stop.
+fn drive_until(tweens: &[&Tween], now: Instant) -> Option<Instant> {
+    tweens
+        .iter()
+        .filter_map(|tween| tween.settles_at(now))
+        .max()
+        .map(|until| until + DRIVE_MARGIN)
+}
+
 impl Driver {
     /// Keep the view redrawing until every tween in `tweens` has settled. Call
     /// it after changing any of them.
@@ -258,13 +261,7 @@ impl Driver {
         if cx.reduce_motion() {
             return;
         }
-        let now = Instant::now();
-        let Some(until) = tweens
-            .iter()
-            .filter_map(|tween| tween.settles_at(now))
-            .max()
-            .map(|until| until + DRIVE_MARGIN)
-        else {
+        let Some(until) = drive_until(tweens, Instant::now()) else {
             return;
         };
         if self.task.is_some() && self.until.is_some_and(|current| current >= until) {
@@ -281,6 +278,16 @@ impl Driver {
             }
         }));
         cx.notify();
+    }
+
+    /// [`value`] for a tween that may be waiting to start on this frame
+    /// ([`Tween::start_on_next_frame`]). Its clock starts here, however late
+    /// the frame, so the driver is re-armed to run to its real end.
+    pub fn frame_value<V: 'static>(&mut self, tween: &mut Tween, cx: &mut Context<V>) -> f32 {
+        if tween.begin_frame(Instant::now()) {
+            self.follow(&[&*tween], cx);
+        }
+        value(tween, cx)
     }
 
     /// For motion timed by hand rather than by a [`Tween`]: call it from a
@@ -384,9 +391,55 @@ mod tests {
         tween.set(1., Curve::new(100, Easing::Linear), set_at);
         tween.start_on_next_frame();
         let first_frame = set_at + Duration::from_millis(40);
-        tween.begin_frame(first_frame);
+        assert!(tween.begin_frame(first_frame));
         let (value, moving) = tween.sample(first_frame + Duration::from_millis(50));
         assert!(close(value, 0.5) && moving);
+    }
+
+    #[test]
+    fn a_late_first_frame_keeps_the_driver_to_the_real_end() {
+        let set_at = Instant::now();
+        let mut tween = Tween::at(0.);
+        tween.set(1., Curve::new(100, Easing::Linear), set_at);
+        tween.start_on_next_frame();
+        let armed = drive_until(&[&tween], set_at).unwrap();
+        let first_frame = set_at + Duration::from_millis(200);
+        assert!(tween.begin_frame(first_frame));
+        let real_end = first_frame + Duration::from_millis(100);
+        // The deadline taken when it was set passes with the value still short.
+        assert!(armed < real_end);
+        let (short, moving) = tween.sample(armed);
+        assert!(short < 1. && moving);
+        // The first frame re-arms the driver to the tween's real end.
+        let rearmed = drive_until(&[&tween], first_frame).unwrap();
+        assert!(rearmed >= real_end);
+        assert_eq!(tween.sample(real_end), (1., false));
+    }
+
+    #[test]
+    fn a_pending_tween_settles_no_sooner_than_a_full_run() {
+        let set_at = Instant::now();
+        let mut tween = Tween::at(0.);
+        tween.set(1., Curve::new(100, Easing::Linear), set_at);
+        tween.start_on_next_frame();
+        let later = set_at + Duration::from_millis(300);
+        assert_eq!(tween.settles_at(later), Some(later + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn a_reversal_before_the_first_frame_starts_from_where_it_was() {
+        let set_at = Instant::now();
+        let mut tween = Tween::at(0.);
+        tween.set(1., Curve::new(100, Easing::Linear), set_at);
+        tween.start_on_next_frame();
+        let reverse = set_at + Duration::from_millis(50);
+        tween.set(0., Curve::new(100, Easing::Linear), reverse);
+        assert_eq!(tween.sample(reverse).0, 0.);
+        // Back the other way again before any frame: still from 0, not 0.5.
+        tween.set(1., Curve::new(100, Easing::Linear), reverse);
+        tween.start_on_next_frame();
+        assert!(tween.begin_frame(reverse));
+        assert_eq!(tween.sample(reverse), (0., true));
     }
 
     #[test]
