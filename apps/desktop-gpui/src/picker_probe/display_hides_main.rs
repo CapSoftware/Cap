@@ -11,6 +11,7 @@ use gpui::AsyncApp;
 use super::sleep;
 use crate::{
     app_windows,
+    screenshot_card::settings,
     screenshot_entry::{self, ShotAction},
 };
 
@@ -22,6 +23,16 @@ const ALLOWED: f64 = 0.005;
 const INSET: f64 = 16.;
 
 pub async fn run(cx: &mut AsyncApp) -> serde_json::Value {
+    // A fresh profile opens the editor after a capture, which keeps the main
+    // window away and would be in the next capture. Copy leaves nothing on
+    // screen.
+    let copy_only = settings::AfterCapture {
+        copy: true,
+        ..settings::AfterCapture::NONE
+    };
+    if !settings::set_after_capture(copy_only) {
+        return serde_json::json!({ "passed": false, "error": "could not set the after-capture choice" });
+    }
     let directory = crate::library::screenshots_dir();
     cx.update(app_windows::hide_main_window);
     sleep(cx, 1500).await;
