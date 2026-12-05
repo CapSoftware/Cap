@@ -46,6 +46,7 @@ class RecordingCoordinator(
             if (value?.credentials?.userId != field?.credentials?.userId) {
                 recent = emptyList()
                 links.clear()
+                completions.clear()
                 afterJobId = null
             }
             field = value
@@ -61,8 +62,16 @@ class RecordingCoordinator(
         private set
 
     private val links = mutableMapOf<String, Pair<String, String>>()
-    private val durations = mutableMapOf<String, Double?>()
+    private val completions =
+        object : LinkedHashMap<String, CompletedUpload>() {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CompletedUpload>?
+            ) = size > KEPT
+        }
     private var started = false
+
+    private data class CompletedUpload(val durationSeconds: Double?)
+
     private val uploadUpdates = Channel<RecordingUploadUpdate>(Channel.UNLIMITED)
 
     override fun updates(): Flow<RecordingUploadUpdate> = uploadUpdates.receiveAsFlow()
@@ -75,13 +84,15 @@ class RecordingCoordinator(
 
     fun cameraRecordingStopped(jobId: String) {
         val link = links.remove(jobId)
+        val completion = completions.remove(jobId)
         insert(
             RecentRecording(
                 jobId,
-                RecentStatus.Uploading(0.0),
+                if (completion != null) RecentStatus.Ready else RecentStatus.Uploading(0.0),
                 link?.first,
                 link?.second,
-                durationSeconds = recordings.job(jobId)?.durationSeconds ?: durations.remove(jobId),
+                durationSeconds =
+                    recordings.job(jobId)?.durationSeconds ?: completion?.durationSeconds,
             )
         )
         afterJobId = jobId
@@ -188,8 +199,8 @@ class RecordingCoordinator(
                 }
             }
             is RecordingUploadEvent.Completed -> {
-                if (recent.any { it.jobId == event.job.id }) durations.remove(event.job.id)
-                else durations[event.job.id] = event.job.durationSeconds
+                if (recent.any { it.jobId == event.job.id }) completions.remove(event.job.id)
+                else completions[event.job.id] = CompletedUpload(event.job.durationSeconds)
                 update(event.job.id) { it.copy(status = RecentStatus.Ready) }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
