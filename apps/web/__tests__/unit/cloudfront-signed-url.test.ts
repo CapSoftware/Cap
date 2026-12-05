@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	cloudFrontExpiresAt,
+	cloudFrontSigningAlgorithm,
 	createCloudFrontSignedUrl,
 	getCloudFrontObjectUrl,
 	isCloudFrontSignedUrl,
