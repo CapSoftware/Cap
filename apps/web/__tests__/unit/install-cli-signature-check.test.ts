@@ -114,6 +114,7 @@ const runMacInstall = (
 			input: script,
 			encoding: "utf8",
 			env: {
+				NODE_ENV: "test",
 				PATH: `${bin}:/usr/bin:/bin`,
 				HOME: home,
 				TMPDIR: root,
