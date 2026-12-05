@@ -1758,3 +1758,43 @@ async fn real_app_automation_preset_is_saved_before_the_next_action() {
         "the preset never ran:\n{log}"
     );
 }
+
+/// Opens the camera picture picker and has a task update the app while it is
+/// up. The panel's modal loop keeps running the app's tasks, so the picker
+/// must not hold the app while it is open, or that update aborts the app.
+#[cfg(target_os = "macos")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_camera_picture_picker_keeps_the_app_running() {
+    let mock = MockCap::start(Vec::new()).await;
+    let sandbox = Sandbox::new(&mock.url, 0);
+    let mut app = sandbox.launch("picker", &[("CAP_GPUI_AUTO_PANEL", "camera-picture")]);
+    let exited = |app: &mut App| {
+        app.0
+            .as_mut()
+            .is_some_and(|child| child.try_wait().ok().flatten().is_some())
+    };
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let log = without_ansi(&sandbox.log("picker"));
+        if log.contains("updated the app while choosing a camera picture picking=true") {
+            break;
+        }
+        assert!(
+            !exited(&mut app),
+            "the app exited while the picker was open:\n{log}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "no update reached the app while the picker was open:\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !exited(&mut app),
+        "the app exited after the update:\n{}",
+        without_ansi(&sandbox.log("picker"))
+    );
+    kill(app);
+}
