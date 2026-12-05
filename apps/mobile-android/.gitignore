@@ -5,3 +5,6 @@ local.properties
 captures/
 .cxx/
 *.iml
+
+.cxx/
+**/.cxx/
