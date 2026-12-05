@@ -29,7 +29,7 @@ services:
       MEDIA_SERVER_WEBHOOK_SECRET: fe337b52749070bb7b5d2c78cff9948439ea73cbc1869ba39d350e6c24db53b1
 
     ports:
-      - 3000:3000
+      - "127.0.0.1:3000:3000"
 
   ps-mysql:
     container_name: cap-primary-db
@@ -46,7 +46,7 @@ services:
         "--default-authentication-plugin=mysql_native_password",
       ]
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - ps-mysql:/var/lib/mysql
 
@@ -60,7 +60,7 @@ services:
       PORT: 3456
       MEDIA_SERVER_WEBHOOK_SECRET: fe337b52749070bb7b5d2c78cff9948439ea73cbc1869ba39d350e6c24db53b1
     ports:
-      - "3456:3456"
+      - "127.0.0.1:3456:3456"
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3456/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -74,8 +74,8 @@ services:
     image: "bitnami/minio:latest"
     restart: unless-stopped
     ports:
-      - "3902:3902"
-      - "3903:3903"
+      - "127.0.0.1:3902:3902"
+      - "127.0.0.1:3903:3903"
     environment:
       - MINIO_API_PORT_NUMBER=3902
       - MINIO_CONSOLE_PORT_NUMBER=3903
