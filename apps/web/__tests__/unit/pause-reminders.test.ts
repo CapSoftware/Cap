@@ -51,7 +51,7 @@ beforeEach(() => {
 				],
 			};
 		}
-		return { rows: [] };
+		return { rows: [{ affectedRows: 1, insertId: 0 }] };
 	});
 	mocks.retrieve.mockReset().mockResolvedValue({
 		status: "active",
@@ -83,6 +83,9 @@ describe("sendPauseReminders", () => {
 			}),
 		);
 		expect(updates()).toHaveLength(1);
+		expect(String(updates()[0]?.[0])).toContain(
+			"`subscription_retention`.`pauseResumesAt` = ?",
+		);
 	});
 
 	it("leaves the reminder unmarked when sending fails or throws", async () => {

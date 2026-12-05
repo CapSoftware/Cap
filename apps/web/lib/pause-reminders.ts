@@ -96,10 +96,11 @@ export async function sendPauseReminders(now = new Date()) {
 
 		await db()
 			.update(subscriptionRetention)
-			.set({ pauseReminderSentAt: now, pauseResumesAt: resumesOn })
+			.set({ pauseReminderSentAt: now })
 			.where(
 				and(
 					eq(subscriptionRetention.userId, row.userId),
+					eq(subscriptionRetention.pauseResumesAt, row.resumesAt),
 					isNull(subscriptionRetention.pauseReminderSentAt),
 				),
 			);
