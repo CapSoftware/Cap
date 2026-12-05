@@ -124,5 +124,39 @@ describe("sendPauseReminders", () => {
 		});
 		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
+		expect(updates()).toHaveLength(3);
+		for (const [sql] of updates()) {
+			expect(String(sql)).toContain("set `pauseReminderSentAt` = ?");
+		}
+	});
+
+	it("moves a pause Stripe resumes later out of the due window", async () => {
+		const later = RESUMES + 20 * 86400;
+		mocks.retrieve.mockResolvedValueOnce({
+			status: "active",
+			cancel_at_period_end: false,
+			pause_collection: { behavior: "void", resumes_at: later },
+			metadata: CAP_PAUSE,
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		const [sql, params] = updates()[0] ?? [];
+		expect(String(sql)).toContain("set `pauseResumesAt` = ?");
+		expect(String(sql)).toContain(
+			"`subscription_retention`.`pauseResumesAt` = ?",
+		);
+		expect(params).toContain("2027-03-23 12:00:00.000");
+	});
+
+	it("marks a reminder done when its subscription no longer exists", async () => {
+		mocks.retrieve.mockRejectedValueOnce(
+			Object.assign(new Error("No such subscription"), {
+				code: "resource_missing",
+			}),
+		);
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		expect(updates()).toHaveLength(1);
+		mocks.retrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		expect(updates()).toHaveLength(1);
 	});
 });

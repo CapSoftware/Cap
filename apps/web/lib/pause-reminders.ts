@@ -7,6 +7,7 @@ import { subscriptionRetention, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import { capPauseStartsAt, stripe } from "@cap/utils";
 import { and, asc, eq, gt, isNull, lte } from "drizzle-orm";
+import type Stripe from "stripe";
 
 const REMINDER_LEAD_MS = 3 * 24 * 60 * 60 * 1000;
 const BATCH_SIZE = 50;
@@ -50,18 +51,49 @@ export async function sendPauseReminders(now = new Date()) {
 	let skipped = 0;
 	for (const row of due) {
 		if (!row.subscriptionId || !row.resumesAt) continue;
-		const subscription = await stripe().subscriptions.retrieve(
-			row.subscriptionId,
-		);
+		const rowResumesAt = row.resumesAt;
+		// A row that will never be sent is moved out of the due window, so a
+		// batch of stale rows cannot hold back reminders that are due.
+		const settle = (set: {
+			pauseReminderSentAt?: Date;
+			pauseResumesAt?: Date;
+		}) =>
+			db()
+				.update(subscriptionRetention)
+				.set(set)
+				.where(
+					and(
+						eq(subscriptionRetention.userId, row.userId),
+						eq(subscriptionRetention.pauseResumesAt, rowResumesAt),
+						isNull(subscriptionRetention.pauseReminderSentAt),
+					),
+				);
+
+		let subscription: Stripe.Subscription;
+		try {
+			subscription = await stripe().subscriptions.retrieve(row.subscriptionId);
+		} catch (error) {
+			if ((error as { code?: string }).code === "resource_missing") {
+				await settle({ pauseReminderSentAt: now });
+			}
+			skipped += 1;
+			continue;
+		}
+
 		const resumesAt = subscription.pause_collection?.resumes_at;
 		if (
 			subscription.status !== "active" ||
 			subscription.cancel_at_period_end ||
 			capPauseStartsAt(subscription) === null ||
 			!resumesAt ||
-			resumesAt * 1000 <= now.getTime() ||
-			resumesAt * 1000 > now.getTime() + REMINDER_LEAD_MS
+			resumesAt * 1000 <= now.getTime()
 		) {
+			await settle({ pauseReminderSentAt: now });
+			skipped += 1;
+			continue;
+		}
+		if (resumesAt * 1000 > now.getTime() + REMINDER_LEAD_MS) {
+			await settle({ pauseResumesAt: new Date(resumesAt * 1000) });
 			skipped += 1;
 			continue;
 		}
