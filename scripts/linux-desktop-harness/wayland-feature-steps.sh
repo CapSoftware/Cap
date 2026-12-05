@@ -358,13 +358,13 @@ if want timer && [[ $input == yes ]]; then
     sleep 1.5
     pointer "drag $((tx - 20)) $((ty - 20)) $((tx + tw + 20)) $((ty + th + 20))"
     sleep 1
-    # The capsule sits centred above the selection.
-    pointer "click-at $((tx + tw / 2)) $((ty - 20 - 24 - 32))"
-    result timer_capsule_cancel "$(wait_log "self-timer cancelled from its capsule" 5 && echo yes || echo no)"
+    # The countdown's ring sits in the middle of the selection.
+    pointer "click-at $((tx + tw / 2)) $((ty + th / 2))"
+    result timer_ring_cancel "$(wait_log "self-timer cancelled from its ring" 5 && echo yes || echo no)"
     sleep 6
     result timer_cancel_took_nothing "$([[ $(count "screenshot captured") == 0 ]] && echo yes || echo no)"
   else
-    result timer_capsule_cancel no-picker
+    result timer_ring_cancel no-picker
   fi
   stop
   kill "$target" 2>/dev/null
