@@ -433,14 +433,16 @@ else:
       at=$(python3 "$here/find-pin.py" "$out/shots/pin-locked.png" "$HOME/pin.png" | sed -n 's/^at=\([0-9]*\),\([0-9]*\).*/\1 \2/p')
       if [[ -n $at ]]; then
         read -r px py <<<"$at"
-        note "locked pin pick: $(picked_at $((px + 150)) $((py + 100)))"
-        pointer "click-at $((px + 150)) $((py + 100))"
+        # The pin's lower part: the pin's hover bar opens as a window of its
+        # own in the middle of the screen on Wayland and takes clicks there.
+        note "locked pin pick: $(picked_at $((px + 150)) $((py + 170)))"
+        pointer "click-at $((px + 150)) $((py + 170))"
         sleep 1
         result pin_locked_click_through "$(grep -c 'target window clicked' "$out/target-lock.log")"
         # Hidden, then unlocked: the hidden pin still lets clicks through.
         if wait_log "pin lock changed id=1 locked=false" 20; then
           sleep 1
-          pointer "click-at $((px + 150)) $((py + 120))"
+          pointer "click-at $((px + 150)) $((py + 180))"
           sleep 1
           result pin_hidden_unlocked_click_through "$(grep -c 'target window clicked' "$out/target-lock.log")"
         else
