@@ -124,12 +124,11 @@ private fun ExportChoices(
             )
         }
     ) {
-        AspectChips(
-            options = ExportFormat.entries,
+        ExportFormatChoices(
             selected = exports.format,
             tag = "export-aspect",
             onSelect = exports::choose,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            modifier = Modifier.padding(bottom = 8.dp),
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
