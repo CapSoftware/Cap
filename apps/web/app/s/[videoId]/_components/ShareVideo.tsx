@@ -412,9 +412,13 @@ export const ShareVideo = forwardRef<
 			setConfirmStoppedError(null);
 
 			try {
-				await finalizeDesktopSegmentsRecording({
+				const finalized = await finalizeDesktopSegmentsRecording({
 					videoId: data.id,
 				});
+				if (!finalized.success) {
+					setConfirmStoppedError(finalized.error);
+					return;
+				}
 				setUserConfirmedStopped(true);
 				const url = new URL(window.location.href);
 				url.searchParams.set("recordingStopped", "1");
@@ -424,11 +428,9 @@ export const ShareVideo = forwardRef<
 					`${url.pathname}${url.search}${url.hash}`,
 				);
 				router.refresh();
-			} catch (error) {
+			} catch {
 				setConfirmStoppedError(
-					error instanceof Error
-						? error.message
-						: "Recording could not be finalized",
+					"Recording could not be finalized. Try again in a moment.",
 				);
 			} finally {
 				setIsConfirmingStopped(false);
