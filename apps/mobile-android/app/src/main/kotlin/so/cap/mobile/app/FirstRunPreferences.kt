@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import android.content.Context
+import androidx.core.content.edit
 
 class FirstRunPreferences(context: Context) {
     private val preferences =
@@ -9,14 +10,14 @@ class FirstRunPreferences(context: Context) {
     fun completed(): Boolean = preferences.getBoolean(COMPLETED, false)
 
     fun setCompleted(completed: Boolean) {
-        preferences.edit().putBoolean(COMPLETED, completed).apply()
+        preferences.edit { putBoolean(COMPLETED, completed) }
     }
 
     fun permissionAsked(permission: String): Boolean =
         preferences.getBoolean("$PERMISSION_ASKED.$permission", false)
 
     fun setPermissionAsked(permission: String) {
-        preferences.edit().putBoolean("$PERMISSION_ASKED.$permission", true).apply()
+        preferences.edit { putBoolean("$PERMISSION_ASKED.$permission", true) }
     }
 
     private companion object {
