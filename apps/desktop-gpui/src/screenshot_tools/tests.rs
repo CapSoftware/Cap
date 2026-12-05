@@ -999,3 +999,71 @@ fn a_grouped_button_shows_the_active_tool_then_the_last_used() {
     assert_eq!(loaded.last_in(ToolGroup::Pens), Tool::Highlighter);
     assert_eq!(loaded.last_in(ToolGroup::Shapes), Tool::Rectangle);
 }
+
+fn sized(tool: Tool, x: f64, y: f64, width: f64, height: f64) -> Annotation {
+    let mut annotation = create(tool, (x, y));
+    annotation.x = x;
+    annotation.y = y;
+    annotation.width = width;
+    annotation.height = height;
+    annotation
+}
+
+#[test]
+fn a_drawing_press_inside_an_object_draws_and_its_edge_grabs() {
+    let filled = sized(Tool::FilledRectangle, 100., 100., 200., 100.);
+    assert!(
+        !edge_hit(&filled, (200., 150.), 8.),
+        "inside a filled box: text and shapes draw"
+    );
+    assert!(
+        edge_hit(&filled, (100., 150.), 8.),
+        "its edge still grabs it"
+    );
+
+    let outline = sized(Tool::Rectangle, 100., 100., 200., 100.);
+    assert!(
+        !edge_hit(&outline, (150., 130.), 8.),
+        "an arrow starts inside a rectangle"
+    );
+    assert!(edge_hit(&outline, (300., 150.), 8.));
+
+    let spotlight = sized(Tool::Spotlight, 100., 100., 200., 100.);
+    for point in [(200., 150.), (100., 150.), (300., 100.)] {
+        assert!(
+            !edge_hit(&spotlight, point, 8.),
+            "a spotlight never takes a press: {point:?}"
+        );
+    }
+
+    let redaction = sized(Tool::Mask, 100., 100., 200., 100.);
+    assert!(!edge_hit(&redaction, (200., 150.), 8.));
+
+    let mut arrow = create(Tool::Arrow, (100., 100.));
+    arrow.width = 200.;
+    arrow.height = 0.;
+    assert!(edge_hit(&arrow, (200., 100.), 8.), "an arrow is all edge");
+}
+
+#[test]
+fn saved_colours_keep_their_order_once_the_writer_has_written_them() {
+    let ops = [
+        FavoriteOp::Replace("#AAAAAA".into(), "#BBBBBB".into()),
+        FavoriteOp::Replace("#CCCCCC".into(), "#AAAAAA".into()),
+    ];
+    let mut favorites = None;
+    record_favorite_ops(&mut favorites, || vec!["#CCCCCC".to_string()], &ops);
+    let want = vec!["#BBBBBB".to_string(), "#AAAAAA".to_string()];
+    assert_eq!(favorites.as_deref(), Some(&want[..]));
+    // Replaying the same changes over the file the writer already wrote would swap them.
+    let mut replayed = want.clone();
+    apply_favorite_ops(&mut replayed, &ops);
+    assert_eq!(replayed, ["#AAAAAA", "#BBBBBB"]);
+    // A later change builds on the recorded list, not the file.
+    record_favorite_ops(
+        &mut favorites,
+        || unreachable!(),
+        &[FavoriteOp::Remove("#BBBBBB".into())],
+    );
+    assert_eq!(favorites.as_deref(), Some(&["#AAAAAA".to_string()][..]));
+}
