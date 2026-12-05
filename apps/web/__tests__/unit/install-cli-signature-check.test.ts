@@ -84,6 +84,13 @@ describe("install-cli.ps1 signature check flag", () => {
 		expect(on.body).toContain(
 			"$signature = Get-AuthenticodeSignature -FilePath $path",
 		);
+		const importModule = on.body.indexOf(
+			'Import-Module (Join-Path $PSHOME "Modules\\Microsoft.PowerShell.Security")',
+		);
+		expect(importModule).toBeGreaterThan(0);
+		expect(importModule).toBeLessThan(
+			on.body.indexOf("Get-AuthenticodeSignature -FilePath"),
+		);
 		expect(on.body).toContain('$signature.Status -ne "Valid"');
 		expect(on.body).toContain("CN=SignPath Foundation");
 		expect(on.body).toContain('$productName -ne "Cap"');

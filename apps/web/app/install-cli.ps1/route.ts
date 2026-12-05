@@ -3,6 +3,7 @@ const programFilesX86 = "$" + "{env:ProgramFiles(x86)}";
 const windowsSignatureCheck = String.raw`
 
 function Assert-CapInstallerSignature($path) {
+	Import-Module (Join-Path $PSHOME "Modules\Microsoft.PowerShell.Security")
 	$signature = Get-AuthenticodeSignature -FilePath $path
 	$subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { "" }
 	$productName = (Get-Item $path).VersionInfo.ProductName
