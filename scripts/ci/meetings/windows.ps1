@@ -113,9 +113,13 @@ function WarmCallPage {
   $R = "$Work\warm-up"; New-Item -ItemType Directory -Force $R | Out-Null
   $started = Epoch
   $server = CallPage $R $started
-  for ($i = 0; $i -lt 600; $i++) { if (Select-String -Quiet -Path "$R\page_started.log" -Pattern '^started ' -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 200 }
+  $ready = $false
+  for ($i = 0; $i -lt 600 -and -not $ready; $i++) {
+    $ready = Select-String -Quiet -Path "$R\page_started.log" -Pattern '^started ' -ErrorAction SilentlyContinue
+    if (-not $ready) { Start-Sleep -Milliseconds 200 }
+  }
   EndCallPage $R $server
-  "call page warm-up $((Epoch) - $started) ms"
+  if ($ready) { "call page warm-up $((Epoch) - $started) ms" } else { "call page warm-up: no audio after $((Epoch) - $started) ms" }
 }
 
 function Meeting($Case, $Engine, $Ask) {
