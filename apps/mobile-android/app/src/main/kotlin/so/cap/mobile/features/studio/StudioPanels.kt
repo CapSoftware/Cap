@@ -764,7 +764,9 @@ internal fun ZoomSummary(zooms: List<ZoomSegment>) {
         Text(
             stringResource(
                 when {
-                    !found -> R.string.zoom_count_manual
+                    !found ->
+                        if (zooms.size == 1) R.string.zoom_count_manual_one
+                        else R.string.zoom_count_manual
                     zooms.all { it.cause == ZoomCause.TAP } -> R.string.zoom_count_suggestions
                     else -> R.string.zoom_count_found
                 }
