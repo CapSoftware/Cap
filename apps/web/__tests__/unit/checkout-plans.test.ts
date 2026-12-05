@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	checkoutPath,
 	parseCheckoutSeats,
+	parseCheckoutSource,
 	pickCheckoutCurrency,
 	planForPriceId,
 	planPriceId,
@@ -48,6 +49,16 @@ describe("checkout plans", () => {
 		expect(checkoutPath({ plan: "yearly", seats: 1, onboarding: true })).toBe(
 			"/checkout?plan=yearly&seats=1&onboarding=1",
 		);
+	});
+
+	it("carries only known checkout sources", () => {
+		expect(
+			checkoutPath({ plan: "monthly", seats: 4, source: "team_path" }),
+		).toBe("/checkout?plan=monthly&seats=4&source=team_path");
+		expect(parseCheckoutSource("team_path")).toBe("team_path");
+		for (const value of [undefined, null, "", "other", ["team_path"]]) {
+			expect(parseCheckoutSource(value)).toBeNull();
+		}
 	});
 
 	it("only presents a local currency every plan price supports", () => {

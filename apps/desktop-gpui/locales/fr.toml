@@ -3573,6 +3573,7 @@ paused = "Envoi en pause ; l'enregistrement local est conservé"
 worker_failed = "Le processus d'envoi a échoué ; l'enregistrement local est conservé"
 deleted_on_web = "Cet enregistrement a été supprimé sur le web ; l'enregistrement local est conservé"
 empty = "L'enregistrement sauvegardé est vide"
+drive_full = "Votre Google Drive est plein. Libérez de l'espace dans Google Drive, puis relancez l'envoi."
 no_resumable_state = "Cet enregistrement n'a pas d'envoi pouvant reprendre"
 verification_failed = "La vérification de l'enregistrement a échoué : {status}"
 
