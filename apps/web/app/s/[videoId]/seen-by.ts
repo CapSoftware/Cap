@@ -2,17 +2,14 @@ import { db } from "@cap/database";
 import { notifications, users } from "@cap/database/schema";
 import { ImageUploads } from "@cap/web-backend";
 import type { User } from "@cap/web-domain";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { runPromise } from "@/lib/server";
 import { jsonExtractString } from "@/utils/sql";
 import { SEEN_BY_LIMIT, type SeenByViewer } from "./seen-by-types";
 
-/**
- * Signed-in people who opened the owner's Cap, newest first. Reads the view
- * notifications the share page already writes (one per viewer per Cap), so it
- * costs one indexed read and no new bookkeeping.
- */
+// Reads the view notifications the share page already writes rather than
+// keeping a second record of who watched.
 export async function getSeenBy(
 	videoId: string,
 	ownerId: User.UserId,
@@ -22,7 +19,9 @@ export async function getSeenBy(
 			id: users.id,
 			name: users.name,
 			image: users.image,
-			seenAt: notifications.createdAt,
+			seenAt: sql<Date>`max(${notifications.createdAt})`.mapWith(
+				notifications.createdAt,
+			),
 		})
 		.from(notifications)
 		.innerJoin(
@@ -36,7 +35,9 @@ export async function getSeenBy(
 				eq(notifications.videoId, videoId),
 			),
 		)
-		.orderBy(desc(notifications.createdAt))
+		// Concurrent opens can leave two view rows for one person.
+		.groupBy(users.id, users.name, users.image)
+		.orderBy(desc(sql`max(${notifications.createdAt})`))
 		.limit(SEEN_BY_LIMIT);
 
 	if (rows.length === 0) return [];
