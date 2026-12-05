@@ -86,6 +86,7 @@ private val DialFaceRadius = 252.dp
 private val DialLabelRadius = 214.dp
 private val CrownRadius = 288.dp
 private val LabelHeight = 46.dp
+private val AccountTop = 34.dp
 
 enum class RecorderVisualPhase {
     Idle,
@@ -244,7 +245,9 @@ fun RecorderHome(
         val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
         val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
         val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
-        val upperMinTop = if (accessory != null && accessoryVisible) 146.dp else 92.dp
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val topShift = (statusBarTop - AccountTop).coerceAtLeast(0.dp)
+        val upperMinTop = topShift + if (accessory != null && accessoryVisible) 146.dp else 92.dp
         val upperPreferredTop = if (height < 700.dp) height * 0.18f else 196.dp
         UpperContent(
             minimumTop = upperMinTop,
@@ -270,14 +273,13 @@ fun RecorderHome(
             }
         }
 
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         AccountButton(
             name = accountName,
             imageUrl = accountImageUrl,
             onClick = onSettings,
             modifier =
                 Modifier.align(Alignment.TopEnd)
-                    .padding(end = 14.dp, top = maxOf(34.dp, statusBarTop + 8.dp))
+                    .padding(end = 14.dp, top = AccountTop + topShift)
                     .alpha(dialAlpha),
         )
 
@@ -363,7 +365,7 @@ fun RecorderHome(
         if (accessory != null && accessoryVisible) {
             Box(
                 Modifier.align(Alignment.TopCenter)
-                    .padding(top = 92.dp)
+                    .padding(top = topShift + 92.dp)
                     .alpha(if (open) dialAlpha else 1f)
             ) {
                 accessory()
