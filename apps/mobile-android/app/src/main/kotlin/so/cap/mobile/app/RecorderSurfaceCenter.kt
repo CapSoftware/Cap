@@ -18,6 +18,7 @@ import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.activeCapture
 import so.cap.mobile.features.record.recorderLaunchMode
 import so.cap.mobile.features.record.recorderSurfaceState
+import so.cap.mobile.features.record.refreshElapsed
 import so.cap.mobile.features.record.timedActiveCapture
 import so.cap.mobile.services.RecorderSurfaceAvailability
 import so.cap.mobile.services.ScreenRecordingService
@@ -77,15 +78,16 @@ class RecorderSurfaceCenter(
                     cameraState,
                     selection,
                     _ ->
+                    val nowMillis = now()
                     val storedMode =
                         recorderLaunchMode(selection.mode)
                             ?.takeIf(RecorderSurfaceAvailability::available)
                             ?.name
                     recorderSurfaceState(
                         listOf(
-                            timedActiveCapture(screenState, RecorderLaunchMode.INSTANT, now()),
-                            timedActiveCapture(studioState, RecorderLaunchMode.STUDIO, now()),
-                            cameraState,
+                            timedActiveCapture(screenState, RecorderLaunchMode.INSTANT, nowMillis),
+                            timedActiveCapture(studioState, RecorderLaunchMode.STUDIO, nowMillis),
+                            cameraState?.refreshElapsed(nowMillis),
                         ),
                         storedMode,
                     )
