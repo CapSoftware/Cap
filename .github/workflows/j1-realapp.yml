@@ -1,0 +1,41 @@
+# Scratch real-app pass for #4952 (never merged). Pushed to shots064-probe/j1-realapp only.
+name: J1 real-app pass
+
+on:
+  push:
+    branches:
+      - "shots064-probe/j1-realapp"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  realapp:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: j1realapp
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-macos-debug
+          path: ${{ runner.temp }}/build
+          run-id: 47539954052
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -dimsu -t 3000 &
+          zsh j1realapp/ci-setup.sh "$RUNNER_TEMP/build"
+      - name: Real-app pass
+        run: |
+          cd ~/j1ed/rig
+          OWNER="Cap J1 Fix" zsh jp8.sh fix1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: j1-realapp
+          path: /Users/runner/j1ed/out
+          retention-days: 7
