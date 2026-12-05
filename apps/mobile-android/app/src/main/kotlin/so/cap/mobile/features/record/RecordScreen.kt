@@ -365,7 +365,8 @@ fun RecordScreen(
             askCamera()
         }
     }
-    val toggleStudioCamera = {
+    val toggleStudioCamera = camera@{
+        if (studio is StudioRecordingState.Recording) return@camera
         if (studioCamera) {
             studioCamera = false
         } else if (RuntimeAppPermission.Camera.granted(context)) {
