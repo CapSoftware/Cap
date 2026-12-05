@@ -28,6 +28,7 @@ memmap2 = "0.9"
 cap-audio = { path = "../../crates/audio" }
 cap-cli-install = { path = "../../crates/cli-install" }
 cap-http = { path = "../../crates/http" }
+cap-updater-signature = { path = "../../crates/updater-signature" }
 cap-gpui-kernels = { path = "kernels" }
 cap-glass = { path = "glass" }
 cap-meetings = { path = "meetings" }

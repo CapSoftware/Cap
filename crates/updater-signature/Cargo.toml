@@ -1,0 +1,18 @@
+[package]
+name = "cap-updater-signature"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "cap-updater-mldsa"
+path = "src/main.rs"
+
+[dependencies]
+# ML-DSA is part of the stable API from 1.18.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+base64 = "0.22"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[lints]
+workspace = true
