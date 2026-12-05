@@ -109,8 +109,6 @@ import so.cap.mobile.services.ScreenshotState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
-private val Glass = Color.White.copy(alpha = 0.16f)
-
 private val OverlayFlowSaver =
     Saver<OverlayPermissionFlow?, BooleanArray>(
         save = { flow -> flow?.let { booleanArrayOf(it.declined, it.inSettings) } },
@@ -1294,12 +1292,14 @@ private fun MicrophoneChip(on: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun Chip(@DrawableRes icon: Int, label: String, role: Role, onClick: () -> Unit) {
+    val colors = CapTheme.colors
     Row(
-        Modifier.padding(bottom = 18.dp)
+        Modifier.height(40.dp)
             .clip(CircleShape)
-            .background(Glass)
+            .background(colors.quietFill)
+            .border(1.dp, colors.hairline, CircleShape)
             .clickable(role = role, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1307,13 +1307,13 @@ private fun Chip(@DrawableRes icon: Int, label: String, role: Role, onClick: () 
             painterResource(icon),
             contentDescription = null,
             modifier = Modifier.size(16.dp),
-            tint = Color.White,
+            tint = colors.text,
         )
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            color = colors.text,
         )
     }
 }
