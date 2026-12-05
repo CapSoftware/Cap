@@ -100,7 +100,7 @@ pointer_before_launch
 after_capture '{"showCard": true, "copy": false, "save": false, "upload": false, "openEditor": false, "pin": false}'
 python3 "$here/fixture-png.py" "$HOME/pin.png" 300 200 1000 1000 invert
 launch s2 CAP_GPUI_AUTO_PIN="$HOME/pin.png" CAP_GPUI_AUTO_PIN_DELAY=2000 \
-  CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
+  CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea CAP_GPUI_AUTO_SCREENSHOT_CARD=wait,wait,wait,wait,wait,wait,close
 if wait_log "overlays opened" 30; then
   still s2-picker-over-main-and-pin 1
   result s2_windows_with_picker "$(cap_window_dump)"
@@ -113,6 +113,11 @@ if wait_log "overlays opened" 30; then
     press_key Escape
     still s2-after-escape 1
     result s2_windows_after_escape "$(cap_window_dump)"
+    # The card closes (the card's own step): a main window held back for it
+    # comes back.
+    wait_log "the cards are gone" 15
+    still s2-after-card-closed 1.5
+    result s2_windows_after_card_closed "$(cap_window_dump)"
   fi
 fi
 result s2_area_captured "$(count "screenshot captured")"
