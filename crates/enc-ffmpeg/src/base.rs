@@ -121,6 +121,14 @@ impl EncoderBase {
         }
     }
 
+    /// Keeps capture timestamps that already start at the beginning of the take.
+    /// `last_stream_dts` is the last dts written on this stream, in the stream
+    /// time base, so the next packet cannot move backwards.
+    pub(crate) fn continue_after(&mut self, last_stream_dts: Option<i64>) {
+        self.first_pts = Some(0);
+        self.last_written_dts = last_stream_dts;
+    }
+
     pub fn frames_in_codec(&self) -> u64 {
         self.frames_sent.saturating_sub(self.packets_received)
     }
