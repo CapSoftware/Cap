@@ -652,6 +652,9 @@ trait ShareOps {
         video_id: Option<String>,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String>;
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
+    /// Before an upload into the saved record `id`: see
+    /// [`crate::recordings_overlay::distrust_share_link`].
+    fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String>;
 }
 
 struct AppShare(gpui::AsyncApp);
@@ -685,6 +688,10 @@ impl ShareOps for AppShare {
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
         crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
     }
+
+    fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
+        crate::recordings_overlay::distrust_share_link(bundle, id)
+    }
 }
 
 fn current_edit_fingerprint(bundle: &Path) -> Option<String> {
@@ -712,10 +719,14 @@ async fn share_turn(
     use crate::recordings_overlay::ScreenshotUpload;
     let ticket = slot.latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let _turn = slot.turn.lock().await;
-    // A record uploaded into without saving: by this turn after its image went
-    // stale, or by an overtaken one. What it holds is unknown, so its saved
-    // link is never trusted and the next upload goes into it.
-    let mut record = slot.pending().take();
+    // A record uploaded into without its result being saved, by this turn or
+    // an earlier one: what it holds is unknown, so its saved link is never
+    // trusted and the next upload goes into it. It is marked before every
+    // upload into a record, here and on disk, and cleared only once an
+    // upload of the capture's current edit has landed and been saved, so
+    // every other way out of a turn (failure, sign-in, upgrade, overtaken,
+    // out of attempts) leaves it marked.
+    let mut record = slot.pending().clone();
     for _ in 0..SHARE_ATTEMPTS {
         if slot.overtaken(ticket) {
             *slot.pending() = record;
@@ -728,21 +739,28 @@ async fn share_turn(
             return Ok(Shared::Link(link));
         }
         let video_id = source.saved_id.or(record.take());
+        if let Some(id) = &video_id {
+            *slot.pending() = Some(id.clone());
+            ops.distrust(bundle, id)?;
+        }
         let (id, link) = match ops.upload(source.image, video_id).await? {
             ScreenshotUpload::Uploaded { id, link } => (id, link),
             ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
             ScreenshotUpload::Upgrade => return Ok(Shared::Upgrade),
         };
         if ops.current(bundle).await != source.content_hash {
-            record = Some(id);
+            record = Some(id.clone());
+            *slot.pending() = Some(id);
             continue;
         }
         ops.save(bundle, id, link.clone(), source.content_hash);
+        *slot.pending() = None;
         if slot.overtaken(ticket) {
             return Ok(Shared::Superseded);
         }
         return Ok(Shared::Link(link));
     }
+    *slot.pending() = record;
     Err("The screenshot kept changing while it uploaded.".to_string())
 }
 
@@ -3901,6 +3919,10 @@ mod share_turn_tests {
         uploads: Mutex<Vec<(String, Option<String>)>>,
         started: tokio::sync::Notify,
         release: tokio::sync::Notify,
+        /// The upload (1-based) that fails, as a dropped connection would.
+        fail: Mutex<Option<usize>>,
+        /// Marking the saved record fails, as a read-only metadata file would.
+        distrust_fails: Mutex<bool>,
     }
 
     impl FakeShare {
@@ -3909,6 +3931,8 @@ mod share_turn_tests {
                 uploads: Mutex::new(Vec::new()),
                 started: tokio::sync::Notify::new(),
                 release: tokio::sync::Notify::new(),
+                fail: Mutex::new(None),
+                distrust_fails: Mutex::new(false),
             }
         }
     }
@@ -3937,6 +3961,9 @@ mod share_turn_tests {
                 self.started.notify_one();
                 self.release.notified().await;
             }
+            if *self.fail.lock().unwrap() == Some(number) {
+                return Err("The network connection was lost.".into());
+            }
             let id = video_id.unwrap_or_else(|| format!("shot{number}"));
             Ok(ScreenshotUpload::Uploaded {
                 link: format!("https://cap.link/{id}"),
@@ -3946,6 +3973,13 @@ mod share_turn_tests {
 
         fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
             crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+        }
+
+        fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
+            if *self.distrust_fails.lock().unwrap() {
+                return Err("read-only".into());
+            }
+            crate::recordings_overlay::distrust_share_link(bundle, id)
         }
     }
 
@@ -4032,6 +4066,62 @@ mod share_turn_tests {
         assert_eq!(record.content_hash, edit_fingerprint(&edited));
     }
 
+    /// A capture with a saved link: the card's upload of edit B into that
+    /// record starts, the capture is redacted again (C) and Done, and a pin's
+    /// Get link comes while B's upload is still running. The two never upload
+    /// at once, the older one steps aside, and the last upload into the
+    /// saved record, its fingerprint and the link handed out are all C.
+    #[tokio::test]
+    async fn an_older_upload_into_a_saved_record_never_lands_after_the_redaction() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 120);
+        let b_bytes = std::fs::read(&b).unwrap();
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let card = share_turn(&slot, bundle, &b, &ops);
+        let pin = async {
+            ops.started.notified().await;
+            let c = edit(bundle, 240);
+            share_turn(&slot, bundle, &c, &ops).await
+        };
+        let release = async {
+            while slot.latest.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+            ops.release.notify_one();
+        };
+        let (card, pin, ()) = tokio::join!(card, pin, release);
+
+        let c_bytes = std::fs::read(crate::screenshot_canvas::output::edited_path(bundle)).unwrap();
+        assert_eq!(card, Ok(Shared::Superseded));
+        assert_eq!(pin, Ok(Shared::Link("https://cap.link/saved".into())));
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![
+                (sha(&b_bytes), Some("saved".into())),
+                (sha(&c_bytes), Some("saved".into())),
+            ],
+            "one record, the redaction last"
+        );
+        let record = saved(bundle);
+        assert_eq!(record.id, "saved");
+        assert_eq!(
+            record.content_hash,
+            edit_fingerprint(&crate::screenshot_canvas::output::edited_path(bundle))
+        );
+        assert_eq!(*slot.pending(), None);
+    }
+
     /// The capture is edited again while its upload runs: nothing is saved
     /// or handed out until the new edit is uploaded into the same record.
     #[tokio::test]
@@ -4097,6 +4187,81 @@ mod share_turn_tests {
         assert_eq!(record.id, "saved");
         assert_eq!(record.content_hash, edit_fingerprint(&a));
         assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+    }
+
+    /// Edit A has a saved link; edit B goes up into its record, A is restored
+    /// while it does, and the upload of A that should put the record right
+    /// fails. The record holds B, so A's link must not be handed out: not by
+    /// this request, and not by the next, which uploads A into the record
+    /// again before giving out the link.
+    #[tokio::test]
+    async fn a_failed_retry_leaves_the_record_untrusted() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        let a_bytes = std::fs::read(&a).unwrap();
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 180);
+        let ops = FakeShare::new();
+        *ops.fail.lock().unwrap() = Some(2);
+        let slot = UploadSlot::new();
+
+        let request = share_turn(&slot, bundle, &b, &ops);
+        let restore = async {
+            ops.started.notified().await;
+            std::fs::write(&a, &a_bytes).unwrap();
+            ops.release.notify_one();
+        };
+        let (result, ()) = tokio::join!(request, restore);
+
+        assert!(result.is_err(), "{result:?}");
+        // The saved link no longer counts as showing A, and the record is
+        // still due an upload.
+        assert_eq!(saved(bundle).content_hash, None);
+        let source = share_source(bundle, &a);
+        assert_eq!(source.link, None);
+        assert_eq!(source.video_id.as_deref(), Some("saved"));
+        assert_eq!(slot.pending().as_deref(), Some("saved"));
+
+        // The next Get link puts A back into the record before the link goes out.
+        *ops.fail.lock().unwrap() = None;
+        let result = share_turn(&slot, bundle, &a, &ops).await;
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(uploads.len(), 3, "{uploads:?}");
+        assert_eq!(uploads[2], (sha(&a_bytes), Some("saved".into())));
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&a));
+        assert_eq!(*slot.pending(), None);
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/saved".into())));
+    }
+
+    /// The saved record cannot be marked untrusted: nothing is uploaded into
+    /// it, so the image behind its trusted link never changes.
+    #[tokio::test]
+    async fn an_unmarkable_record_is_never_uploaded_into() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 180);
+        let ops = FakeShare::new();
+        *ops.distrust_fails.lock().unwrap() = true;
+        let slot = UploadSlot::new();
+
+        let result = share_turn(&slot, bundle, &b, &ops).await;
+
+        assert!(result.is_err(), "{result:?}");
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        assert_eq!(slot.pending().as_deref(), Some("saved"));
     }
 
     /// An upload goes stale (the edit changed) and a newer request takes
