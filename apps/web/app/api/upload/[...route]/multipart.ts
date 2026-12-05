@@ -343,9 +343,7 @@ app.post(
 										userId: user.id,
 										inputExtension: `.${subpath.slice("raw-upload.".length)}`,
 										...urls,
-										...(maxOutputSeconds === null
-											? {}
-											: { maxOutputSeconds }),
+										...(maxOutputSeconds === null ? {} : { maxOutputSeconds }),
 									}),
 								)
 								.catch((error: unknown) => {
