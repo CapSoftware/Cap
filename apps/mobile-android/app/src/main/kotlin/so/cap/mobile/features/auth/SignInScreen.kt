@@ -20,11 +20,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -105,7 +108,19 @@ private val body16 = CapType.rowTitle.copy(fontWeight = FontWeight.Normal, lineH
 fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Unit) {
     LaunchedEffect(model) { model.loadConfig() }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val topInset =
+            WindowInsets.safeDrawing
+                .only(WindowInsetsSides.Top)
+                .asPaddingValues()
+                .calculateTopPadding()
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                )
+        ) {
             AnimatedContent(
                 targetState = model.step,
                 modifier = Modifier.fillMaxSize(),
@@ -127,9 +142,12 @@ fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Un
                 },
             ) { step ->
                 when (step) {
-                    SignInModel.Step.Start -> StartStep(model, notice, onProvider, maxHeight)
-                    SignInModel.Step.Email -> EmailStep(model, onProvider)
-                    is SignInModel.Step.Code -> CodeStep(model, step.email)
+                    SignInModel.Step.Start ->
+                        StartStep(model, notice, onProvider, maxHeight - topInset, topInset)
+                    SignInModel.Step.Email ->
+                        Box(Modifier.padding(top = topInset)) { EmailStep(model, onProvider) }
+                    is SignInModel.Step.Code ->
+                        Box(Modifier.padding(top = topInset)) { CodeStep(model, step.email) }
                 }
             }
         }
@@ -142,64 +160,75 @@ private fun StartStep(
     notice: String?,
     onProvider: (String) -> Unit,
     viewport: Dp,
+    topInset: Dp,
 ) {
-    StartLayout(viewport, Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        SignInHero()
-        AuthHeader(
-            title = stringResource(R.string.sign_in_title),
-            subtitle = stringResource(R.string.sign_in_subtitle),
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            val message = model.errorMessage ?: notice
-            if (message != null) AuthStatusMessage(message, error = true)
-            if (model.config.googleAuthAvailable) {
-                CapPrimaryButton(
-                    onClick = { onProvider(GOOGLE) },
+    val scroll = rememberScrollState()
+    Box {
+        StartLayout(viewport, topInset, Modifier.fillMaxWidth().verticalScroll(scroll)) {
+            SignInHero(topInset = topInset)
+            AuthHeader(
+                title = stringResource(R.string.sign_in_title),
+                subtitle = stringResource(R.string.sign_in_subtitle),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val message = model.errorMessage ?: notice
+                if (message != null) AuthStatusMessage(message, error = true)
+                if (model.config.googleAuthAvailable) {
+                    CapPrimaryButton(
+                        onClick = { onProvider(GOOGLE) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = model.activity == null,
+                        height = 56.dp,
+                    ) {
+                        if (model.activity == SignInModel.Activity.Provider(GOOGLE)) ButtonSpinner()
+                        Text(stringResource(R.string.sign_in_google))
+                    }
+                }
+                CapSecondaryButton(
+                    onClick = model::showEmail,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = model.activity == null,
                     height = 56.dp,
                 ) {
-                    if (model.activity == SignInModel.Activity.Provider(GOOGLE)) ButtonSpinner()
-                    Text(stringResource(R.string.sign_in_google))
+                    Text(stringResource(R.string.sign_in_continue_email))
                 }
             }
-            CapSecondaryButton(
-                onClick = model::showEmail,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = model.activity == null,
-                height = 56.dp,
-            ) {
-                Text(stringResource(R.string.sign_in_continue_email))
-            }
+            Legal()
         }
-        Legal()
+        StatusBarScrim(scroll, topInset, viewport * (START_HERO_HEIGHT / START_HEIGHT))
     }
 }
 
 @Composable
-private fun StartLayout(viewport: Dp, modifier: Modifier, content: @Composable () -> Unit) {
+private fun StartLayout(
+    viewport: Dp,
+    topInset: Dp,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
     Layout(content, modifier) { measurables, constraints ->
         val width = constraints.maxWidth
         val margin = 24.dp.roundToPx()
         val contentWidth = minOf(width - margin * 2, 364.dp.roundToPx()).coerceAtLeast(1)
         val left = (width - contentWidth) / 2
         val viewportPx = viewport.roundToPx()
+        val top = topInset.roundToPx()
         val heroHeight = (viewportPx * (START_HERO_HEIGHT / START_HEIGHT)).toInt()
-        val hero = measurables[0].measure(Constraints.fixed(width, heroHeight))
+        val hero = measurables[0].measure(Constraints.fixed(width, heroHeight + top))
         val header = measurables[1].measure(Constraints.fixedWidth(contentWidth))
         val actions = measurables[2].measure(Constraints.fixedWidth(contentWidth))
         val legal = measurables[3].measure(Constraints.fixedWidth(contentWidth))
-        val headerY = (viewportPx * (604f / START_HEIGHT)).toInt()
+        val headerY = top + (viewportPx * (604f / START_HEIGHT)).toInt()
         val actionGap = 10.dp.roundToPx()
         val legalGap = 4.dp.roundToPx()
         val bottom = 32.dp.roundToPx()
         val actionsY =
             maxOf(
-                (viewportPx * (722f / START_HEIGHT)).toInt(),
+                top + (viewportPx * (722f / START_HEIGHT)).toInt(),
                 headerY + header.height + actionGap,
             )
         val legalY = actionsY + actions.height + legalGap
-        val height = maxOf(viewportPx, legalY + legal.height + bottom)
+        val height = maxOf(top + viewportPx, legalY + legal.height + bottom)
         layout(width, height) {
             hero.place(0, 0)
             header.place(left, headerY)
