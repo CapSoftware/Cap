@@ -25,6 +25,9 @@ const MAX_FLOATS = 8;
 const FRESH_MS = 10_000;
 // A jump bigger than this between samples is a seek, not playback.
 const MAX_STEP_S = 1.5;
+// Starting a pass just under the playhead lets a reaction sitting exactly at
+// the start (0:00, or a chip you jumped to) rise once.
+const START_EPSILON_S = 0.001;
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 
@@ -102,11 +105,6 @@ function FloatingReaction({
 	);
 }
 
-/**
- * Emoji that rise over the video: yours the moment you tap, everyone else's
- * as playback reaches the second they reacted at. Polls the clock four times a
- * second while playing and not at all while paused.
- */
 export const ReactionLayer = memo(function ReactionLayer({
 	reactions,
 }: {
@@ -159,8 +157,10 @@ export const ReactionLayer = memo(function ReactionLayer({
 
 		const sync = () => {
 			if (store.getPlaying()) {
-				last = store.getCurrentTime();
-				if (timer === null) timer = setInterval(tick, 250);
+				if (timer === null) {
+					last = store.getCurrentTime() - START_EPSILON_S;
+					timer = setInterval(tick, 250);
+				}
 			} else if (timer !== null) {
 				clearInterval(timer);
 				timer = null;
