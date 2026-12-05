@@ -662,12 +662,7 @@ export const ShareHeader = ({
 				</Button>
 			)}
 			{showCopyOptions && (
-				<div
-					className={clsx(
-						"absolute top-full z-50 p-1 mt-1.5 min-w-full w-max overflow-hidden rounded-xl bg-white shadow-app-pop",
-						variant === "link" ? "right-0" : "left-1/2 -translate-x-1/2",
-					)}
-				>
+				<div className="overflow-hidden absolute right-0 top-full z-50 p-1 mt-1.5 w-max min-w-full bg-white rounded-xl shadow-app-pop">
 					<button
 						type="button"
 						className="flex gap-2 items-center px-2 w-full h-8 text-[13px] rounded-lg transition-colors text-gray-12 hover:bg-gray-3"
@@ -991,9 +986,6 @@ export const ShareHeader = ({
 					)}
 				</>
 			)}
-			{/* One bar above both panes: who made it and what it is on the left,
-			    everything you can do with it on the right, in the same place on
-			    every Cap. */}
 			<div className="flex flex-col gap-3 py-3 lg:flex-row lg:gap-6 lg:items-center lg:py-0 lg:min-h-[4.5rem]">
 				<div className="flex flex-col gap-3 min-w-0 sm:flex-row sm:items-center lg:flex-1">
 					{(dashboardDestination || branding) && (
@@ -1126,7 +1118,7 @@ export const ShareHeader = ({
 				</div>
 				{user !== null ? (
 					<div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:shrink-0">
-						<div className="flex -ml-2 min-w-0 max-w-full sm:ml-0">
+						<div className="flex -ml-2 min-w-0 max-w-full sm:ml-0 sm:max-w-[14rem] xl:max-w-xs">
 							{renderSharedStatus()}
 						</div>
 						<div className="flex flex-1 gap-2 items-center lg:flex-none">
@@ -1165,8 +1157,6 @@ export const ShareHeader = ({
 											sideOffset={6}
 											className="min-w-56"
 										>
-											{/* Edit has its own header button from `sm` up, so the
-												    menu only offers it on phones. */}
 											{canEditVideo && (
 												<DropdownMenuItem
 													onClick={handleEditVideo}
