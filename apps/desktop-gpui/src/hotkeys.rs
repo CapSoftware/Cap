@@ -1285,9 +1285,8 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
         HotkeyAction::ScreenshotDisplay => {
             let display = scap_targets::Display::get_containing_cursor()
                 .unwrap_or_else(scap_targets::Display::primary);
-            app_windows::take_display_screenshot(
+            crate::screenshot::take_screenshot(
                 ScreenCaptureTarget::Display { id: display.id() },
-                Default::default(),
                 cx,
             );
         }

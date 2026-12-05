@@ -899,7 +899,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
 fn take_display_screenshot(cx: &mut App) {
     let display = scap_targets::Display::get_containing_cursor()
         .unwrap_or_else(scap_targets::Display::primary);
-    app_windows::take_display_screenshot(
+    crate::screenshot::take_screenshot_with(
         cap_recording::sources::screen_capture::ScreenCaptureTarget::Display { id: display.id() },
         crate::screenshot_wiring::held_capture_options(),
         cx,

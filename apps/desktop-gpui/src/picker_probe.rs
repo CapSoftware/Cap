@@ -10,6 +10,7 @@ use crate::{
 
 mod area_recording;
 mod area_window_click;
+mod display_hides_main;
 
 pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
     let Some(output) = std::env::var_os("CAP_PICKER_PROBE_OUTPUT") else {
@@ -41,6 +42,18 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
                 format!("{{\"passed\":{passed},\"areaWindowClick\":{report}}}"),
             ) {
                 tracing::error!(%error, "Could not write area window click probe results");
+            }
+            cx.update(|cx| cx.quit());
+            return;
+        }
+        if std::env::var("CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN").is_ok_and(|value| value == "1") {
+            let report = display_hides_main::run(cx).await;
+            let passed = report["passed"].as_bool() == Some(true);
+            if let Err(error) = std::fs::write(
+                &output,
+                format!("{{\"passed\":{passed},\"displayHidesMain\":{report}}}"),
+            ) {
+                tracing::error!(%error, "Could not write display hides main probe results");
             }
             cx.update(|cx| cx.quit());
             return;
