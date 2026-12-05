@@ -2227,6 +2227,7 @@ impl ScreenshotEditorWindow {
         self.toast_update(toast, ToastKind::Error, message, window, cx);
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
         cx.notify();
     }
 
@@ -2250,6 +2251,7 @@ impl ScreenshotEditorWindow {
         );
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
         cx.notify();
     }
 
@@ -2259,7 +2261,9 @@ impl ScreenshotEditorWindow {
     /// capture never overlap, and a link is handed out or saved only while it
     /// shows the edit the bundle holds.
     pub(crate) fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exporting || self.export_tx.is_none() {
+        // An upload still running does not drop this one: its write queues
+        // behind it, so the newest edit is the one on disk and shared next.
+        if self.export_tx.is_none() {
             return;
         }
         // Always from the project as it stands: a reopened capture has no
@@ -2287,7 +2291,7 @@ impl ScreenshotEditorWindow {
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
-                Ok(None) => this.finish_share_superseded(toast, cx),
+                Ok(None) => this.finish_share_superseded(toast, window, cx),
                 Err(error) => this.finish_share_error(toast, error, window, cx),
             })
             .ok();
@@ -2296,10 +2300,11 @@ impl ScreenshotEditorWindow {
     }
 
     /// A newer Get link for the same capture took over; it hands out the link.
-    fn finish_share_superseded(&mut self, toast: u64, cx: &mut Context<Self>) {
+    fn finish_share_superseded(&mut self, toast: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.toasts.retain(|existing| existing.id != toast);
         self.exporting = false;
         self.export_status = ExportStatus::Idle;
+        self.drain_queued_writes(window, cx);
         cx.notify();
     }
 

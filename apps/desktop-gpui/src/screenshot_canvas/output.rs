@@ -104,7 +104,17 @@ pub struct OutputState {
     fade_task: Option<gpui::Task<()>>,
     pub(crate) drag_file: Option<(u64, PathBuf)>,
     pub(crate) drag_task: Option<gpui::Task<()>>,
+    /// A write of `edited.png` is on its way: from its render until the file
+    /// and `written_edit` are in place. Writes never overlap, so an older one
+    /// cannot land last.
+    writing: bool,
+    /// Writes asked for while one was on its way (or a render or export held
+    /// the output). They run as one write of the edit as it is once that ends.
+    queued_writes: Vec<(bool, QueuedWrite)>,
 }
+
+type QueuedWrite =
+    Box<dyn FnOnce(&mut ScreenshotEditorWindow, PathBuf, &mut Window, &mut Context<ScreenshotEditorWindow>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveFormat {
@@ -399,6 +409,18 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, RgbaImage, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.render_output_image(window, cx, then, |_, _, _| {});
+    }
+
+    /// [`Self::with_output_image`], with `failed` run when the render fails.
+    /// Writes waiting on the output start once it is free again.
+    fn render_output_image(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, RgbaImage, &mut Window, &mut Context<Self>) + 'static,
+        failed: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.canvas.output.busy || self.exporting {
             return;
         }
@@ -420,13 +442,31 @@ impl ScreenshotEditorWindow {
                             native.set(1.);
                         }
                         this.toast_error(error, window, cx);
+                        failed(this, window, cx);
                     }
                 }
+                this.drain_queued_writes(window, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The writes asked for while the output was taken, as one write of the
+    /// edit as it is now; each asker's follow-up runs once it is on disk.
+    pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &self.canvas.output;
+        if output.queued_writes.is_empty() || output.writing || output.busy || self.exporting {
+            return;
+        }
+        let queued = std::mem::take(&mut self.canvas.output.queued_writes);
+        let hide = queued.iter().any(|(hide, _)| *hide);
+        self.write_edit(hide, window, cx, move |this, path, window, cx| {
+            for (_, then) in queued {
+                then(this, path.clone(), window, cx);
+            }
+        });
     }
 
 
@@ -453,17 +493,17 @@ impl ScreenshotEditorWindow {
             &self.project,
             self.canvas.info.as_ref().map(|info| &info.edit),
         );
-        let on_disk = edit.is_some() && edit == self.written_edit;
+        // A write still on its way may be of another edit: only a settled
+        // file counts as already written.
+        let on_disk = !self.write_pending() && edit.is_some() && edit == self.written_edit;
         // Undone back to the capture after an earlier write: the capture
         // is written again, as shown, rather than keeping the undone edit.
         let nothing_written = edited_image(&self.bundle).is_none();
         if on_disk || (!self.canvas_has_changes() && nothing_written) {
             let _ = done.send(true);
-        } else if self.export_tx.is_some()
-            && !self.canvas.output.busy
-            && !self.exporting
-            && !self.canvas.reloading
-        {
+        } else if self.export_tx.is_some() && !self.canvas.reloading {
+            // A write already on its way, or a render or export: this one
+            // queues behind it and still writes the edit as it is then.
             self.commit_edit(false, window, cx, move |_, _, _, _| {
                 let _ = done.send(true);
             });
@@ -502,11 +542,15 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
+        if self.export_tx.is_none() {
             return;
         }
         if hide && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
+        }
+        if self.canvas.output.writing || self.canvas.output.busy || self.exporting {
+            self.canvas.output.queued_writes.push((hide, Box::new(then)));
+            return;
         }
         self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
@@ -514,36 +558,41 @@ impl ScreenshotEditorWindow {
             &self.project,
             self.canvas.info.as_ref().map(|info| &info.edit),
         );
-        self.with_output_image(window, cx, move |_this, image, window, cx| {
+        self.canvas.output.writing = true;
+        self.render_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
                 let written = cx
                     .background_executor()
                     .spawn(async move { write_image(&image, SaveFormat::Png, &target).map(|()| target) })
                     .await;
-                this.update_in(cx, |this, window, cx| match written {
-                    Ok(path) => {
-                        this.written_edit = edit;
-                        if let (Some(hook), Some(original)) = (
-                            card_hook(cx),
-                            crate::screenshot_editor::bundle_image_path(&bundle),
-                        ) {
-                            hook(&original, &path, cx);
+                this.update_in(cx, |this, window, cx| {
+                    this.canvas.output.writing = false;
+                    match written {
+                        Ok(path) => {
+                            this.written_edit = edit;
+                            if let (Some(hook), Some(original)) = (
+                                card_hook(cx),
+                                crate::screenshot_editor::bundle_image_path(&bundle),
+                            ) {
+                                hook(&original, &path, cx);
+                            }
+                            then(this, path, window, cx);
                         }
-                        then(this, path, window, cx);
-                    }
-                    Err(error) => {
-                        tracing::error!("saving the edited screenshot failed: {error}");
-                        if hide && let Some(native) = super::window::fade_handle(window) {
-                            native.set(1.);
+                        Err(error) => {
+                            tracing::error!("saving the edited screenshot failed: {error}");
+                            if hide && let Some(native) = super::window::fade_handle(window) {
+                                native.set(1.);
+                            }
+                            this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
                         }
-                        this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
                     }
+                    this.drain_queued_writes(window, cx);
                 })
                 .ok();
             })
             .detach();
-        });
+        }, |this, _, _| this.canvas.output.writing = false);
     }
 
     pub(crate) fn commit_save_as_menu(
@@ -805,6 +854,7 @@ impl ScreenshotEditorWindow {
 
     /// `export_image` finished, one way or the other.
     pub(crate) fn canvas_export_settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drain_queued_writes(window, cx);
         if !self.canvas.output.close_after_copy {
             return;
         }
@@ -1014,11 +1064,18 @@ impl ScreenshotEditorWindow {
     }
 
     pub(crate) fn can_save_edits_now(&self) -> bool {
-        self.canvas_has_changes()
+        // A render, export or write on its way does not stop the save: it
+        // queues behind it (`write_edit`). A write still on its way is also
+        // followed by one of the edit as it is now, so the file never ends on
+        // an edit that was undone after it started.
+        (self.canvas_has_changes() || self.write_pending())
             && self.export_tx.is_some()
-            && !self.canvas.output.busy
-            && !self.exporting
             && !self.canvas.reloading
+    }
+
+    /// A write of `edited.png` on its way or waiting to start.
+    pub(crate) fn write_pending(&self) -> bool {
+        self.canvas.output.writing || !self.canvas.output.queued_writes.is_empty()
     }
 
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
@@ -1086,6 +1143,143 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two saves of `edited.png` close together: the first is still
+    /// rendering when a second redaction is added and saved again. The second
+    /// waits for the first instead of racing it, then writes the newest edit,
+    /// so the file ends on both redactions whatever finishes first; both
+    /// askers hear back.
+    #[gpui::test]
+    fn a_save_during_a_save_ends_on_the_newest_edit(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+        fn mask(id: &str, x: f64) -> cap_project::Annotation {
+            cap_project::Annotation {
+                id: id.into(),
+                annotation_type: cap_project::AnnotationType::Mask,
+                x,
+                y: 10.,
+                width: 60.,
+                height: 60.,
+                stroke_color: "#000000".into(),
+                stroke_width: 0.,
+                fill_color: "transparent".into(),
+                opacity: 1.,
+                rotation: 0.,
+                text: None,
+                mask_type: Some(cap_project::MaskType::Pixelate),
+                mask_level: Some(16.),
+                points: None,
+                style: None,
+            }
+        }
+
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let original = RgbaImage::from_fn(200, 100, |x, y| {
+            image::Rgba([(x % 256) as u8, (y * 2) as u8, ((x ^ y) % 256) as u8, 255])
+        });
+        original.save(bundle.join("original.png")).unwrap();
+        let path = bundle.clone();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+        // A renderer stand-in that holds the first render until released and
+        // answers every render with the capture's pixels.
+        let (export_tx, mut export_rx) = tokio::sync::mpsc::channel::<ExportRequest>(4);
+        let (release, held) = flume::bounded::<()>(1);
+        let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pixels = original.clone().into_raw();
+        let counted = renders.clone();
+        cx.executor()
+            .spawn(async move {
+                while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
+                    let number = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if number == 1 {
+                        let _ = held.recv_async().await;
+                    }
+                    let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
+                        rgba: pixels.clone(),
+                        width: 200,
+                        height: 100,
+                        base_width: 200,
+                        base_height: 100,
+                    }));
+                }
+            })
+            .detach();
+
+        let heard = Rc::new(Cell::new(0));
+        let (first, second) = (heard.clone(), heard.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.project.background.padding = 0.;
+            editor.project.background.crop = None;
+            editor.project.aspect_ratio = None;
+            editor.image_size = Some((200, 100));
+            editor.frame_size = (200., 100.);
+            editor.pending_save().borrow_mut().path = Some(bundle.clone());
+            editor.export_tx = Some(export_tx);
+            editor.project.annotations.push(mask("first", 10.));
+            editor.write_edit(false, window, cx, move |_, _, _, _| first.set(first.get() + 1));
+        });
+        cx.run_until_parked();
+        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 1, "the first save is rendering");
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(mask("second", 120.));
+            editor.write_edit(false, window, cx, move |_, _, _, _| second.set(second.get() + 1));
+            assert!(editor.write_pending(), "the second save waits");
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            renders.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "no second render while the first is on its way"
+        );
+
+        release.send(()).unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(renders.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(heard.get(), 2, "both saves report back");
+        let newest = editor.read_with(cx, |editor, _| editor.project.clone());
+        assert_eq!(newest.annotations.len(), 2);
+        let raw = crate::screenshot_export::RawFrame {
+            rgba: original.clone().into_raw(),
+            width: 200,
+            height: 100,
+            base_width: 200,
+            base_height: 100,
+        };
+        let expected = crate::screenshot_export::composite(&raw, &newest);
+        let written = image::open(edited_path(&bundle)).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &expected.rgba, "edited.png is the newest edit");
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.write_pending());
+            assert_eq!(
+                editor.written_edit,
+                edit_key(&editor.project, editor.canvas.info.as_ref().map(|info| &info.edit))
+            );
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
 
     /// ⇧⌘C right after drawing, the arrow's release not in yet: the copy
     /// commits the arrow, and the close that follows writes it into
