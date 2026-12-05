@@ -5,12 +5,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,7 +106,15 @@ private fun ExportChoices(
     duration: String,
     onExport: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    PinnedAction(
+        action = {
+            CapPrimaryButton(
+                text = stringResource(R.string.export_action, duration),
+                onClick = onExport,
+                modifier = Modifier.fillMaxWidth().testTag("export-start"),
+            )
+        }
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(30.dp),
@@ -133,11 +144,6 @@ private fun ExportChoices(
             modifier = Modifier.padding(bottom = 20.dp),
             color = CapTheme.colors.textSecondary,
             style = CapType.metadata,
-        )
-        CapPrimaryButton(
-            text = stringResource(R.string.export_action, duration),
-            onClick = onExport,
-            modifier = Modifier.fillMaxWidth().testTag("export-start"),
         )
     }
 }
@@ -232,7 +238,31 @@ private fun ExportDone(
     onShare: () -> Unit,
     onSave: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    PinnedAction(
+        action = {
+            CapPrimaryButton(
+                text = stringResource(R.string.export_upload),
+                onClick = onUpload,
+                modifier = Modifier.fillMaxWidth().testTag("export-upload"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DoneAction(
+                    text = stringResource(R.string.export_share),
+                    onClick = onShare,
+                    modifier = Modifier.testTag("export-share"),
+                )
+                DoneAction(
+                    text = stringResource(R.string.export_save),
+                    onClick = onSave,
+                    modifier = Modifier.testTag("export-save"),
+                )
+            }
+        }
+    ) {
         CapLargeNumericReadout(
             value = duration,
             size = CapNumericSize.Count,
@@ -245,27 +275,24 @@ private fun ExportDone(
             color = CapTheme.colors.textSecondary,
             style = CapType.body,
         )
-        CapPrimaryButton(
-            text = stringResource(R.string.export_upload),
-            onClick = onUpload,
-            modifier = Modifier.fillMaxWidth().testTag("export-upload"),
+    }
+}
+
+/**
+ * Keeps [action] in view: the content above it scrolls when the panel is too short for both, and
+ * the action follows the content directly when there is room.
+ */
+@Composable
+private fun PinnedAction(
+    action: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            content = content,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            horizontalArrangement = Arrangement.spacedBy(26.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DoneAction(
-                text = stringResource(R.string.export_share),
-                onClick = onShare,
-                modifier = Modifier.testTag("export-share"),
-            )
-            DoneAction(
-                text = stringResource(R.string.export_save),
-                onClick = onSave,
-                modifier = Modifier.testTag("export-save"),
-            )
-        }
+        action()
     }
 }
 
