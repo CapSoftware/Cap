@@ -22,23 +22,28 @@ export interface NeedsReplyItem {
 	ago: string;
 }
 
-/**
- * The comments waiting on you, where you land. Reply jumps straight to the
- * comment on the Cap; Done clears it here and in the bell.
- */
 export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
-	const [open, setOpen] = useState(items);
+	// Dismissals live apart from the server's list, so a fresh list after a
+	// refresh or a workspace switch replaces the cards instead of being ignored.
+	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
+		() => new Set(),
+	);
+	const open = items.filter((item) => !dismissed.has(item.id));
 	const reduceMotion = useReducedMotion() ?? false;
 	const titleId = useId();
 
 	const done = (id: string) => {
-		const previous = open;
-		setOpen((current) => current.filter((item) => item.id !== id));
+		setDismissed((current) => new Set(current).add(id));
 		markAsRead(id).catch(() => {
-			setOpen(previous);
+			setDismissed((current) => {
+				const next = new Set(current);
+				next.delete(id);
+				return next;
+			});
 			toast.error("Couldn't mark that as done. Please try again.");
 		});
 	};
+
 
 	if (open.length === 0) return null;
 
