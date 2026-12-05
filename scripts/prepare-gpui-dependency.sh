@@ -15,6 +15,7 @@ patch_paths=(
 	"apps/desktop-gpui/patches/zed-glass.patch"
 	"apps/desktop-gpui/patches/zed-perf.patch"
 	"apps/desktop-gpui/patches/zed-device-lost.patch"
+	"apps/desktop-gpui/patches/zed-scroll-rubber-banding.patch"
 	"apps/desktop-gpui/patches/zed-quiet-show.patch"
 	"apps/desktop-gpui/patches/zed-warp-atlas.patch"
 )
