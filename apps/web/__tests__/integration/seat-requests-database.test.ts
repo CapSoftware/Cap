@@ -23,6 +23,7 @@ const fixture = vi.hoisted(() => ({
 	stripeQuantity: new Map<string, number>(),
 	stripeFails: false,
 	purchases: [] as { organizationId: string; quantity: number }[],
+	purchaseGate: null as null | { started: () => void; release: Promise<void> },
 	env: {
 		CAP_SEAT_REQUESTS: true,
 		WEB_URL: "https://cap.example",
@@ -97,7 +98,10 @@ vi.mock("@/actions/organization/update-seat-quantity", async () => {
 	const { eq } = await import("drizzle-orm");
 	return {
 		updateSeatQuantity: async (organizationId: string, quantity: number) => {
-			await new Promise((resolve) => setTimeout(resolve, 150));
+			if (fixture.purchaseGate) {
+				fixture.purchaseGate.started();
+				await fixture.purchaseGate.release;
+			}
 			const database = fixture.database as MySql2Database;
 			const [organization] = await database
 				.select({ ownerId: Db.organizations.ownerId })
@@ -143,6 +147,11 @@ const {
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
 const database = () => fixture.database as MySql2Database;
+let testPool: Pool | undefined;
+const pool = () => {
+	if (!testPool) throw new Error("Test database is not connected.");
+	return testPool;
+};
 const as = (userId: User.UserId | null) => {
 	fixture.currentUserId = userId;
 };
@@ -235,6 +244,16 @@ const seat = async (
 	return { hasProSeat: row?.hasProSeat ?? null, thirdParty: user?.thirdParty };
 };
 
+const waitForLockWait = async () => {
+	for (let attempt = 0; attempt < 2000; attempt++) {
+		const [rows] = (await pool().query(
+			"SELECT COUNT(*) AS waiting FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'",
+		)) as unknown as [{ waiting: number }[]];
+		if (Number(rows[0]?.waiting) > 0) return;
+	}
+	throw new Error("The second approval never waited on the first.");
+};
+
 const requestFor = async (
 	organizationId: Organisation.OrganisationId,
 	userId: User.UserId,
@@ -260,8 +279,6 @@ const requestFor = async (
 describe.runIf(Boolean(databaseUrl))(
 	"seat requests against a real database",
 	() => {
-		let pool: Pool;
-
 		beforeAll(async () => {
 			if (!databaseUrl) throw new Error("Missing isolated test database URL.");
 			const url = new URL(databaseUrl);
@@ -271,8 +288,8 @@ describe.runIf(Boolean(databaseUrl))(
 				!/^\/cap_infra_[a-z0-9_]+$/.test(url.pathname)
 			)
 				throw new Error("These tests require a session-scoped local database.");
-			pool = createPool({ uri: databaseUrl, connectionLimit: 6 });
-			fixture.database = drizzle(pool);
+			testPool = createPool({ uri: databaseUrl, connectionLimit: 6 });
+			fixture.database = drizzle(testPool);
 		});
 
 		beforeEach(() => {
@@ -281,12 +298,13 @@ describe.runIf(Boolean(databaseUrl))(
 			fixture.sent = [];
 			fixture.events = [];
 			fixture.purchases = [];
+			fixture.purchaseGate = null;
 			fixture.currentUserId = null;
 			fixture.env.CAP_SEAT_REQUESTS = true;
 		});
 
 		afterAll(async () => {
-			await pool?.end();
+			await testPool?.end();
 		});
 
 		it("offers a seat only to free members of a paying workspace", async () => {
@@ -457,10 +475,25 @@ describe.runIf(Boolean(databaseUrl))(
 			).toEqual({ ok: false, reason: "quantity_changed" });
 			expect(fixture.purchases).toEqual([]);
 
-			const results = await Promise.all([
+			let started = () => {};
+			let release = () => {};
+			const purchaseStarted = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			fixture.purchaseGate = {
+				started,
+				release: new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+			};
+			const pending = Promise.all([
 				approveSeatRequest({ requestId: request.id, seatQuantity: 2 }),
 				approveSeatRequest({ requestId: request.id, seatQuantity: 2 }),
 			]);
+			await purchaseStarted;
+			await waitForLockWait();
+			release();
+			const results = await pending;
 			expect(results).toContainEqual({
 				ok: true,
 				status: "approved",
