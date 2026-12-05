@@ -2097,6 +2097,35 @@ fn startup_allowance_starts_with_the_recording() {
     assert!((check.startup_end(3) - 4.1).abs() < 1e-9);
 }
 
+/// A recording left with one picture (the "start one second late"
+/// self-check on a starved run) has nothing between its first and last
+/// recorded index, and must not panic on the empty range.
+#[test]
+fn a_single_recorded_picture_leaves_nothing_between() {
+    let truth: Truth = (1..=40u32)
+        .map(|i| (i, 3.0 + f64::from(i - 1) * 0.05))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    assert_eq!(check.unrecorded(|i| i == 40, 40, 40), Unrecorded::default());
+    // Pictures 6..=9, lost right after a track that starts at picture 5
+    // (3.2 s), fall in its start-up allowance; 36..=38 are counted.
+    let lost = check.unrecorded(|i| !(6..=9).contains(&i), 5, 10);
+    assert_eq!(lost.startup, vec![6, 7, 8, 9]);
+    let lost = check.unrecorded(|i| !(36..=38).contains(&i), 1, 40);
+    assert_eq!(lost.skipped, vec![36, 37, 38]);
+}
+
 #[test]
 fn post_hold_pictures_are_excused_only_when_the_reference_missed_them() {
     // 20 fps pictures, held from 0.5 s to 1.5 s: picture 10 stays on screen
@@ -3412,7 +3441,39 @@ struct VideoCheck<'a> {
 /// observer must have frames for its silence in between to count.
 const OBSERVER_COVER_SECS: f64 = 0.5;
 
+/// Produced pictures strictly between the first and last recorded ones that
+/// are not in the recording.
+#[derive(Debug, Default, PartialEq)]
+struct Unrecorded {
+    /// Counted against the budget.
+    skipped: Vec<u32>,
+    /// Inside the start-up allowance.
+    startup: Vec<u32>,
+    /// Shown too briefly for the capture rate to guarantee a sample.
+    explained: usize,
+}
+
 impl VideoCheck<'_> {
+    /// `lo` and `hi` are the first and last recorded indices; a recording
+    /// that holds a single picture has `lo == hi` and nothing between them.
+    fn unrecorded(&self, recorded: impl Fn(u32) -> bool, lo: u32, hi: u32) -> Unrecorded {
+        let mut out = Unrecorded::default();
+        let startup_end = self.startup_end(lo);
+        for (&index, &truth) in self.truth.range((lo + 1).min(hi)..hi) {
+            if recorded(index) || self.not_sent.contains(&index) {
+                continue;
+            }
+            if (self.may_skip)(index) {
+                out.explained += 1;
+            } else if truth < startup_end {
+                out.startup.push(index);
+            } else {
+                out.skipped.push(index);
+            }
+        }
+        out
+    }
+
     /// End of the start-up allowance (`STARTUP_SECS` from when the track
     /// starts): from its first recorded picture, or from the recording
     /// start when that picture was already on screen before it (the
@@ -3782,22 +3843,11 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
         );
         implicate(case, lost_at);
     }
-    let mut skipped = Vec::new();
-    let mut startup = Vec::new();
-    let mut explained = 0;
-    let startup_end = check.startup_end(lo);
-    for (&index, &truth) in check.truth.range((lo + 1).min(hi)..hi) {
-        if first_seen.contains_key(&index) || check.not_sent.contains(&index) {
-            continue;
-        }
-        if (check.may_skip)(index) {
-            explained += 1;
-        } else if truth < startup_end {
-            startup.push(index);
-        } else {
-            skipped.push(index);
-        }
-    }
+    let Unrecorded {
+        mut skipped,
+        startup,
+        explained,
+    } = check.unrecorded(|index| first_seen.contains_key(&index), lo, hi);
     // Pictures the capture service dropped for every client (approved
     // policy): counted and reported, never a threshold change.
     // The first picture after a hold that reached no client counts here too
