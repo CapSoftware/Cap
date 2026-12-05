@@ -919,10 +919,18 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
         .unwrap_or_default();
     let dir = drag_dir().join(bundle_key);
     let named = dir.join(drag_name(&item.name));
-    let copied = std::fs::create_dir_all(&dir).and_then(|_| {
-        let _ = std::fs::remove_file(&named);
-        std::fs::copy(&file, &named)
-    });
+    // Each writer copies to its own file and renames it into place, so the
+    // named path only ever holds a whole image, even when a drag and the
+    // background copy race.
+    static WRITER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let writer = WRITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
+    let copied = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::copy(&file, &part))
+        .and_then(|_| std::fs::rename(&part, &named));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
     match copied {
         Ok(_) => Some(named),
         Err(error) => {
@@ -3605,6 +3613,45 @@ mod tests {
         );
         assert_ne!(file.file_name().unwrap(), "edited.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn racing_drag_copies_only_ever_show_a_whole_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join(format!("race-{}.cap", std::process::id()));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        let image = vec![7u8; 4 << 20];
+        std::fs::write(&original, &image).unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Race".into(),
+        };
+        let named = make_drag_copy(&shot).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let shot = shot.clone();
+                std::thread::spawn(move || make_drag_copy(&shot).unwrap())
+            })
+            .collect();
+        for _ in 0..50 {
+            assert_eq!(std::fs::metadata(&named).unwrap().len(), image.len() as u64);
+        }
+        for writer in writers {
+            assert_eq!(writer.join().unwrap(), named);
+        }
+        assert_eq!(std::fs::read(&named).unwrap(), image);
+        let left: Vec<_> = std::fs::read_dir(named.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, vec![named.file_name().unwrap().to_owned()]);
+        std::fs::remove_dir_all(named.parent().unwrap()).unwrap();
     }
 
     #[test]
