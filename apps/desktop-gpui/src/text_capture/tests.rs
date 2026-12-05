@@ -697,7 +697,7 @@ fn english_strings_read_as_written() {
         (t::settings::title(), "Text from screen"),
         (
             t::settings::description(),
-            "How Capture Text reads a selection. Recognition runs on this device.",
+            "How Copy Text from Screen reads a selection. Recognition runs on this device.",
         ),
         (t::settings::language(), "Language"),
         (t::settings::automatic_language(), "Detect language"),
