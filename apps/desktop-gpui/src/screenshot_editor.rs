@@ -2249,8 +2249,8 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// Get Link: the edit goes into the bundle as Done writes it (the window
-    /// stays open), then the capture takes its turn in the same upload step
+    /// Get Link: the project goes into the bundle as Done writes it (the
+    /// window stays open), then the capture takes its turn in the same upload step
     /// the card and pin use (`screenshot_card::share_link`). Uploads of one
     /// capture never overlap, and a link is handed out or saved only while it
     /// shows the edit the bundle holds.
@@ -2258,11 +2258,10 @@ impl ScreenshotEditorWindow {
         if self.exporting || self.export_tx.is_none() {
             return;
         }
-        if self.canvas_has_changes() {
-            self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
-        } else {
-            self.share_bundle(window, cx);
-        }
+        // Always from the project as it stands: a reopened capture has no
+        // changes yet, but its saved edits (a redaction) may be newer than
+        // the `edited.png` on disk, or that file may be missing.
+        self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
     }
 
     fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
