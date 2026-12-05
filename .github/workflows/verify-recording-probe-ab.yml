@@ -1,13 +1,8 @@
 name: Encoder probe A/B (report only)
 
-# Report-only experiment; nothing gates on it and it changes no oracle: does
-# running the encoder probe (scripts/verify/encoder-probe.swift, a second
-# hardware H.264 session) next to Cap's recordings add holes on a runner VM?
-# One job builds once and runs the real-capture oracle twice on the same VM,
-# back to back: probe first on even run numbers, probe off first on odd
-# ones. scripts/verify/probe_ab.py then lines up holes, Cap's own slow
-# encode calls and the probe's stalls per case, uploads one JSON line per
-# case and arm, and writes the job summary.
+# Report only: nothing gates on it. Measures whether the encoder probe, a
+# second hardware H.264 session, adds holes to Cap's recordings on a runner
+# VM; both arms share one VM so the VM's own stalls hit both.
 on:
   schedule:
     # 05:23, 09:23 and 22:23 UTC: the hours with the fewest Blacksmith macOS
@@ -210,7 +205,7 @@ jobs:
         env:
           RUNNER: ${{ inputs.runner || 'blacksmith-6vcpu-macos-26' }}
         run: |
-          python3 scripts/verify/probe_ab.py --order "$ORDER" --exits "$EXITS" \
+          python3 scripts/verify/probe-ab.py --order "$ORDER" --exits "$EXITS" \
             --run-id "$GITHUB_RUN_ID" --run-number "$GITHUB_RUN_NUMBER" --runner "$RUNNER" \
             --image "$IMAGE" --cpu "$CPU" --jsonl "$GITHUB_WORKSPACE/probe-ab/probe-ab.jsonl" \
             "$GITHUB_WORKSPACE/probe-ab/on" "$GITHUB_WORKSPACE/probe-ab/off" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -228,4 +223,5 @@ jobs:
             probe-ab/*/dump/cap-log
             probe-ab/*/dump/encoder-probe.log
             probe-ab/*/dump/sources/*.json
+            probe-ab/*/scratch/*/attempt-*/stimulus.jsonl
           if-no-files-found: ignore

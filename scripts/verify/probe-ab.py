@@ -17,10 +17,11 @@ first and last recorded one that are not in the recording (pictures on
 screen under SHORT_SECS left out, as the oracle leaves out pictures the
 capture rate cannot guarantee); its length runs from its first picture to
 the next recorded one. Probe stalls are encodes over STALL_SECS, merged
-when they overlap: in a recording window, near one (NEAR_BEFORE_SECS before,
+when they overlap, counted only when the probe got a hardware encoder: in a
+recording window, near one (NEAR_BEFORE_SECS before,
 NEAR_AFTER_SECS after: start-up, stop, finalize, export) or idle.
 
-Usage: probe_ab.py --order on,off --exits on=N,off=N --run-id ID
+Usage: probe-ab.py --order on,off --exits on=N,off=N --run-id ID
                    --run-number N --runner R --image I --cpu C
                    --jsonl OUT <on dir> <off dir>
 Writes one JSON line per case and arm plus one per arm to OUT and prints
@@ -125,23 +126,27 @@ def windows_of(sources, stem):
 
 
 def probe_stalls(log_path, ns_per_tick):
-    if not os.path.exists(log_path):
+    """None unless the probe got a hardware encoder ("ready")."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            lines = [line.split() for line in f]
+    except OSError:
         return None
-    spans = []
-    with open(log_path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            parts = line.split()
-            if len(parts) == 3 and parts[0] == "slow":
-                spans.append((int(parts[1]), int(parts[2])))
-    spans.sort()
+    if ["ready"] not in lines:
+        return None
+    floor = STALL_SECS * 1e9 / ns_per_tick
+    spans = sorted(
+        (int(parts[1]), int(parts[2]))
+        for parts in lines
+        if len(parts) == 3 and parts[0] == "slow" and int(parts[2]) - int(parts[1]) > floor
+    )
     merged = []
     for start, end in spans:
         if merged and start <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    floor = STALL_SECS * 1e9 / ns_per_tick
-    return [(s, e) for s, e in merged if e - s > floor]
+    return merged
 
 
 def tally(values):
@@ -242,7 +247,7 @@ def row(arm_line, cases):
     stalls = (
         f"{probe['recording']['n']}, {probe['recording']['longest_ms']} | {probe['idle']['n']}, {probe['idle']['longest_ms']}"
         if probe
-        else ("off | off" if arm_line["arm"] == "off" else "no log | no log")
+        else ("off | off" if arm_line["arm"] == "off" else "probe unavailable | probe unavailable")
     )
     unread = len(cases) - len(known)
     return (
