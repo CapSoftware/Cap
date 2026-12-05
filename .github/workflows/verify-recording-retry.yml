@@ -10,11 +10,8 @@ on:
   workflow_run:
     workflows: ["Verify recording (real capture)"]
     types: [completed]
-  workflow_dispatch:
-    inputs:
-      run_id:
-        description: "Verify recording run to decide for (dry run: never re-runs)"
-        required: true
+  push:
+    branches: [ci/vr-retry-proof]
 
 permissions:
   actions: write
@@ -22,7 +19,11 @@ permissions:
 
 jobs:
   retry:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        run_id: ["47529423223", "47529417488", "47529420176", "47529427979", "47529425550", "47529414937"]
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -39,14 +40,14 @@ jobs:
         with:
           pattern: verify-recording-*
           path: ${{ runner.temp }}/reports
-          run-id: ${{ inputs.run_id || github.event.workflow_run.id }}
+          run-id: ${{ matrix.run_id }}
           github-token: ${{ github.token }}
 
       - name: Decide
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          RUN_ID: ${{ matrix.run_id }}
+          DRY_RUN: true
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
