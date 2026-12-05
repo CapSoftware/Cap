@@ -359,6 +359,17 @@ private fun LoadedContent(
             }
             val feed: @Composable (Modifier) -> Unit = { modifier ->
                 Column(modifier) {
+                    val loadedTranscript = model.transcript as? CapDetailModel.Transcript.Loaded
+                    if (current == Section.Transcript && loadedTranscript != null) {
+                        TranscriptSearch(
+                            model,
+                            loadedTranscript.cues,
+                            session.toasts,
+                            transcriptQuery,
+                            { transcriptQuery = it },
+                            Modifier.padding(horizontal = CapTheme.spacing),
+                        )
+                    }
                     PullToRefreshBox(
                         isRefreshing = isRefreshing,
                         onRefresh = {
