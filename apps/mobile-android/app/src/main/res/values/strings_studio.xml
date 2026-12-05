@@ -70,7 +70,9 @@
     <string name="zoom_none_found">No zoom moments found. Add one at the playhead.</string>
     <string name="zoom_analysis_failed">Cap couldn\'t analyse this recording. Add zooms yourself or try again.</string>
     <string name="zoom_count_suggestions">zooms found from your taps</string>
+    <string name="zoom_count_suggestions_one">zoom found from your tap</string>
     <string name="zoom_count_found">zooms found in your recording</string>
+    <string name="zoom_count_found_one">zoom found in your recording</string>
     <string name="zoom_suggested_label">Suggested, %1$s</string>
     <string name="zoom_tap_label">Tap, %1$s</string>
     <string name="zoom_activity_label">Activity, %1$s</string>
