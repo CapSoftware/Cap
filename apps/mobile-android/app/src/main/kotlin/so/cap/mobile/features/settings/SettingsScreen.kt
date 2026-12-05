@@ -609,8 +609,9 @@ internal fun SettingsDetailSwitchLine(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    bottomHairline: Boolean = true,
 ) {
-    CapHairlineRow(minHeight = 64.dp, topHairline = true, bottomHairline = true) {
+    CapHairlineRow(minHeight = 64.dp, topHairline = true, bottomHairline = bottomHairline) {
         Text(
             text = label,
             modifier = Modifier.weight(1f),
