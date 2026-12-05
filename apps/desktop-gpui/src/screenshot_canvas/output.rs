@@ -912,7 +912,12 @@ impl ScreenshotEditorWindow {
 
     fn finish_copy_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let output = &self.canvas.output;
-        if output.close_after_copy && output.fade_done && output.copy_succeeded && !self.exporting {
+        if output.close_after_copy && output.fade_done && output.copy_succeeded {
+            if self.exporting {
+                // A Get Link upload started as the copy ended: close after it.
+                self.after_export(window, cx, |this, window, cx| this.finish_copy_close(window, cx));
+                return;
+            }
             self.canvas.output.close_after_copy = false;
             // Like every other close: the edit goes into `edited.png`, which
             // the card, Recent and Get link read.
