@@ -1,8 +1,8 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "168044d2-0813-4329-984d-22f89e2215d2",
-	"prevId": "a5a5d766-fa34-4e4c-ae9d-d6e74ce6e52a",
+	"id": "311c9931-221e-4b74-968f-9d6327944935",
+	"prevId": "630e2afb-d5f6-49cf-8e9c-57dd771c2939",
 	"tables": {
 		"accounts": {
 			"name": "accounts",
@@ -4958,6 +4958,146 @@
 				"organizations_id": {
 					"name": "organizations_id",
 					"columns": ["id"]
+				}
+			},
+			"uniqueConstraints": {},
+			"checkConstraint": {}
+		},
+		"payment_recoveries": {
+			"name": "payment_recoveries",
+			"columns": {
+				"invoiceId": {
+					"name": "invoiceId",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"userId": {
+					"name": "userId",
+					"type": "varchar(15)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"customerId": {
+					"name": "customerId",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"subscriptionId": {
+					"name": "subscriptionId",
+					"type": "varchar(255)",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"firstFailedAt": {
+					"name": "firstFailedAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"nextStepAt": {
+					"name": "nextStepAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"firstSentAt": {
+					"name": "firstSentAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"reminderSentAt": {
+					"name": "reminderSentAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"finalSentAt": {
+					"name": "finalSentAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"leaseUntil": {
+					"name": "leaseUntil",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"clicks": {
+					"name": "clicks",
+					"type": "int",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": 0
+				},
+				"lastClickedAt": {
+					"name": "lastClickedAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"recoveredAt": {
+					"name": "recoveredAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"recoveredAfterStep": {
+					"name": "recoveredAfterStep",
+					"type": "varchar(16)",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"closedAt": {
+					"name": "closedAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"createdAt": {
+					"name": "createdAt",
+					"type": "timestamp",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": "(now())"
+				}
+			},
+			"indexes": {
+				"payment_recovery_next_step_idx": {
+					"name": "payment_recovery_next_step_idx",
+					"columns": ["nextStepAt"],
+					"isUnique": false
+				},
+				"payment_recovery_user_idx": {
+					"name": "payment_recovery_user_idx",
+					"columns": ["userId"],
+					"isUnique": false
+				}
+			},
+			"foreignKeys": {},
+			"compositePrimaryKeys": {
+				"payment_recoveries_invoiceId": {
+					"name": "payment_recoveries_invoiceId",
+					"columns": ["invoiceId"]
 				}
 			},
 			"uniqueConstraints": {},

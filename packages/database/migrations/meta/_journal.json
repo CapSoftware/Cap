@@ -514,9 +514,16 @@
 			"breakpoints": true
 		},
 		{
+			"idx": 73,
+			"version": "5",
+			"when": 1796479835767,
+			"tag": "0073_payment_recoveries",
+			"breakpoints": true
+		},
+		{
 			"idx": 74,
 			"version": "5",
-			"when": 1796476020593,
+			"when": 1796480780461,
 			"tag": "0074_subscription_retention",
 			"breakpoints": true
 		}
