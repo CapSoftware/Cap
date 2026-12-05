@@ -1574,6 +1574,15 @@ async fn run_case(
         let attempt_scratch = scratch.join(format!("attempt-{tries}"));
         std::fs::create_dir_all(&attempt_scratch)?;
         let reference = host_now();
+        if std::env::var("CAP_VERIFY_DEMO_DROP").is_ok_and(|id| id == spec.id) {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(4500));
+                cap_fail::set_fail("cap-recording::screen_capture video frame skip", true);
+                eprintln!("[demo] dropping Cap's screen frames for 600 ms");
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                cap_fail::set_fail("cap-recording::screen_capture video frame skip", false);
+            });
+        }
         let recorded = record(spec, capture, shareable, &attempt_scratch, reference, case).await?;
         let window = (recorded.started, recorded.stopped);
         let verdicts: Vec<SourceVerdict> = recorded

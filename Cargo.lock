@@ -1869,6 +1869,7 @@ dependencies = [
  "cap-enc-avfoundation",
  "cap-enc-ffmpeg",
  "cap-export",
+ "cap-fail",
  "cap-media-info",
  "cap-mediafoundation-utils",
  "cap-project",

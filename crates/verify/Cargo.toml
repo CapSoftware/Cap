@@ -30,6 +30,7 @@ cap-enc-avfoundation = { path = "../enc-avfoundation" }
 cidre = { workspace = true }
 
 [dev-dependencies]
+cap-fail = { path = "../fail" }
 cap-recording = { path = "../recording", features = ["test-utils"] }
 cap-editor = { path = "../editor", features = ["test-hooks"] }
 cap-audio = { path = "../audio" }

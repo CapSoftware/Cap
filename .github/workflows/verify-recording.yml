@@ -189,6 +189,7 @@ jobs:
       CAP_VERIFY_REPORT_DIR: ${{ github.workspace }}/verify-report
       CAP_VERIFY_DUMP: ${{ github.workspace }}/verify-dump
       CAP_VERIFY_HOST: ${{ startsWith(matrix.runner, 'blacksmith-') && 'blacksmith' || 'github-hosted' }}
+      CAP_VERIFY_DEMO_DROP: recording/studio-screen/fragmented
       # A case this runner cannot run fails, except system audio as the only
       # audio while the stimulus stays silent (see below).
       CAP_VERIFY_REQUIRE_SUPPORTED: "1"
