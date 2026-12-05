@@ -83,7 +83,9 @@ class RecorderHomeOverlapTest {
                             cameraVisible = true,
                             cameraInteractive = false,
                             readoutWarning = false,
-                            accessoryVisible = true,
+                            accessoryVisible =
+                                phase == RecorderVisualPhase.Idle ||
+                                    phase == RecorderVisualPhase.Saved,
                             shutterEnabled = true,
                             screenshot = true,
                             saved = false,
