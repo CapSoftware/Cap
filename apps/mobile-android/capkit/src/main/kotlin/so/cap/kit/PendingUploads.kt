@@ -24,6 +24,7 @@ data class PendingUpload(
     val isImage: Boolean,
     val sourceFile: String,
     val temporaryBody: String?,
+    val linkCopied: Boolean = false,
     val state: State = State.UPLOADING,
     val createdAt: Instant = Instant.now(),
 ) {
