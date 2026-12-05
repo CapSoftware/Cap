@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Process
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -124,7 +125,7 @@ class RecordingNotificationsTest {
         await { app.services.recordingUploads.jobs.any { (it.recordedDuration ?: 0.0) >= 2.0 } }
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Camera recording")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
         }
         assertFalse(device.hasObject(permissionDialog))
 
