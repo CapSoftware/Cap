@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -18,6 +20,9 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -30,7 +35,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.record.RecorderCameraFlipButton
 import so.cap.mobile.features.record.RecorderDialMode
 import so.cap.mobile.features.record.RecorderHome
 import so.cap.mobile.features.record.RecorderNotice
@@ -131,7 +138,12 @@ class RecorderHomeOverlapTest {
                                 )
                             },
                         ) {
-                            Box(Modifier.width(40.dp).height(40.dp))
+                            RecorderCameraFlipButton(
+                                visible = notice == null,
+                                facingBack = false,
+                                enabled = true,
+                                onClick = {},
+                            )
                         }
                     }
                 }
@@ -147,6 +159,7 @@ class RecorderHomeOverlapTest {
         }
         assertClearOfDial("recorder-timer-caption")
         assertCameraBubbleKeepsItsDesignPosition()
+        assertCameraFlipControlIsAccessible(darkTheme)
 
         RecorderVisualPhase.entries.forEach { nextPhase ->
             compose.runOnIdle {
@@ -171,8 +184,73 @@ class RecorderHomeOverlapTest {
         }
         compose.waitForIdle()
         compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
+        compose.onNodeWithTag("recorder-camera-flip").assertDoesNotExist()
         assertClearOfDial("recorder-permission")
         assertEveryTextNodeIsFullyDrawn()
+    }
+
+    private fun assertCameraFlipControlIsAccessible(darkTheme: Boolean) {
+        val node = compose.onNodeWithTag("recorder-camera-flip", useUnmergedTree = true)
+        node.assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Switch to back camera"), useUnmergedTree = true)
+            .assertIsDisplayed()
+        val density =
+            InstrumentationRegistry.getInstrumentation()
+                .targetContext
+                .resources
+                .displayMetrics
+                .density
+        val bounds = node.fetchSemanticsNode().boundsInRoot
+        assertEquals(
+            "camera flip width is not a 48 dp touch target",
+            (48f * density).toDouble(),
+            (bounds.right - bounds.left).toDouble(),
+            1.0,
+        )
+        assertEquals(
+            "camera flip height is not a 48 dp touch target",
+            (48f * density).toDouble(),
+            (bounds.bottom - bounds.top).toDouble(),
+            1.0,
+        )
+        val icon =
+            if (darkTheme) CapColorTokens.TextDark.toArgb() else CapColorTokens.TextLight.toArgb()
+        val background =
+            if (darkTheme) CapColorTokens.BackgroundDark.toArgb()
+            else CapColorTokens.BackgroundLight.toArgb()
+        val pixels = node.captureToImage().toPixelMap()
+        var iconPixels = 0
+        for (x in 0 until pixels.width) {
+            for (y in 0 until pixels.height) {
+                if (pixels[x, y].toArgb() == icon) iconPixels++
+            }
+        }
+        assertTrue(
+            "camera flip icon does not use the theme text colour; only $iconPixels exact pixels were drawn",
+            iconPixels >= 20,
+        )
+        val contrast = contrastRatio(icon, background)
+        assertTrue(
+            "camera flip icon contrast is ${"%.2f".format(contrast)}:1",
+            contrast >= 3.0,
+        )
+    }
+
+    private fun contrastRatio(first: Int, second: Int): Double {
+        val brighter = maxOf(luminance(first), luminance(second))
+        val darker = minOf(luminance(first), luminance(second))
+        return (brighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun luminance(argb: Int): Double {
+        fun channel(value: Int): Double {
+            val srgb = value / 255.0
+            return if (srgb <= 0.03928) srgb / 12.92 else Math.pow((srgb + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel((argb shr 16) and 0xff) +
+            0.7152 * channel((argb shr 8) and 0xff) +
+            0.0722 * channel(argb and 0xff)
     }
 
     private fun assertCameraBubbleKeepsItsDesignPosition() {

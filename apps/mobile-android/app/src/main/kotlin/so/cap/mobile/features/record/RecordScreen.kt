@@ -12,8 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -45,10 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalConfiguration
@@ -58,8 +54,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1121,7 +1115,7 @@ private fun Controls(
                 }
             } else null,
     ) {
-        val cameraFlipVisible = cameraMode && (open || model.isRecording)
+        val cameraFlipVisible = cameraMode && cameraOn && (open || model.isRecording)
         if (instant && (open || cameraFlipVisible)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1135,26 +1129,13 @@ private fun Controls(
                         onClick = overlay.onTurnOnOverlay,
                     )
                 }
-                if (cameraFlipVisible) {
-                    val turn by
-                        animateFloatAsState(
-                            if (model.facing == Facing.BACK) 180f else 0f,
-                            spring(stiffness = 300f),
-                        )
-                    GlassIconButton(
-                        icon = R.drawable.ic_cameraswitch,
-                        label =
-                            stringResource(
-                                if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
-                                else R.string.recorder_flip_to_front
-                            ),
-                        size = 40,
-                        enabled =
-                            !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
-                        turn = turn,
-                        onClick = model::flip,
-                    )
-                }
+                RecorderCameraFlipButton(
+                    visible = cameraFlipVisible,
+                    facingBack = model.facing == Facing.BACK,
+                    enabled =
+                        !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                    onClick = model::flip,
+                )
             }
         }
     }
@@ -1219,33 +1200,6 @@ private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
             }
         },
     )
-}
-
-@Composable
-private fun GlassIconButton(
-    @DrawableRes icon: Int,
-    label: String,
-    size: Int,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    turn: Float = 0f,
-) {
-    Box(
-        Modifier.size(size.dp)
-            .clip(CircleShape)
-            .background(Glass)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label }
-            .alpha(if (enabled) 1f else 0.5f),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painterResource(icon),
-            contentDescription = null,
-            modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
-            tint = Color.White,
-        )
-    }
 }
 
 @Composable
