@@ -9,13 +9,12 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -117,8 +116,6 @@ class SignInTest {
 
     private fun error(message: String) = compose.onNode(hasContentDescription("Error: $message"))
 
-    private fun tab(title: String) = compose.onNode(hasText(title) and isSelectable())
-
     private fun SemanticsNodeInteraction.scrollToAndClick() =
         performScrollTo().assertIsDisplayed().performClick()
 
@@ -164,7 +161,7 @@ class SignInTest {
         compose.onNode(code).performTextInput("123456")
 
         completeFirstRun()
-        tab("Caps").assertIsSelected()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(richie, app.services.vault.credentials)
         assertEquals(richie, credentialStore(app, app.services.environment).load())
     }
@@ -266,26 +263,26 @@ class SignInTest {
         reachTheCodeStep()
         compose.onNode(code).performTextInput("123456")
         completeFirstRun()
-        tab("Caps").assertIsSelected()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         compose.unregisterIdlingResource(requests)
         compose.unregisterIdlingResource(keyboard)
         scenario.close()
 
         launch()
 
-        tab("Caps").assertIsSelected()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(Phase.SignedIn(richie), model.phase.value)
     }
 
     @Test
     fun signingOutReturnsToSignIn() {
         launch(session = "$key:user_richie")
-        tab("Settings").performClick()
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertIsDisplayed()
         compose.onNode(hasText("Cancel")).performClick()
         compose.onNode(hasText("Sign out of Cap on this device?")).assertDoesNotExist()
-        tab("Settings").assertIsSelected()
+        compose.onNode(hasText("Settings") and isHeading()).assertIsDisplayed()
 
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog())).performClick()
@@ -332,7 +329,7 @@ class SignInTest {
         deliver("$callback&state=${AuthCallback.state(url)}")
 
         completeFirstRun()
-        tab("Caps").assertIsSelected()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(richie, app.services.vault.credentials)
     }
 

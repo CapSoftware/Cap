@@ -100,7 +100,7 @@ fun LibraryDisplay(
             val sidebar = (maxWidth * SIDEBAR_FRACTION).coerceIn(300.dp, 380.dp)
             Row(Modifier.fillMaxSize()) {
                 NavDisplay(
-                    backStack = path.library,
+                    backStack = path.library.filterNot { it is Route.Main },
                     modifier = Modifier.width(sidebar).fillMaxHeight(),
                     entryDecorators = entryDecorators,
                     onBack = { backStack.removeAt(path.library.lastIndex) },
@@ -112,7 +112,7 @@ fun LibraryDisplay(
                 } else {
                     BackHandler(enabled = path.trailing.isEmpty()) { backStack.remove(cap) }
                     NavDisplay(
-                        backStack = listOf(cap) + path.trailing,
+                        backStack = (listOf(cap) + path.trailing).filterNot { it is Route.Main },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
