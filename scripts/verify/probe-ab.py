@@ -113,9 +113,6 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
 
 
 def slow_calls(log_path):
-    """Per encoder ("screen", "camera"): the logged slow calls' ms and the
-    true count from the end-of-recording timing summaries (None when no
-    summary was logged), or None without a log."""
     calls = {"screen": [], "camera": []}
     totals = {"screen": None, "camera": None}
     try:
