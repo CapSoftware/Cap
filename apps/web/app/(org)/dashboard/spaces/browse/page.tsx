@@ -122,7 +122,7 @@ export default function BrowseSpacesPage() {
 					</Button>
 				</div>
 			</div>
-			<div className="overflow-x-auto rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] border-gray-3 bg-gray-1">
+			<div className="overflow-x-auto rounded-xl border shadow-app-xs border-gray-3 bg-gray-1">
 				<table className="min-w-full">
 					<thead className="bg-gray-2">
 						<tr className="text-xs text-left text-gray-10">

@@ -219,8 +219,8 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 					className={clsx(
 						"relative border border-transparent transition z-3",
 						sidebarCollapsed
-							? "flex justify-center px-0 mb-0.5 items-center w-full size-9"
-							: "h-9 w-full px-3 mb-0.5",
+							? "flex justify-center px-0 mb-0.5 items-center w-full size-8"
+							: "h-8 w-full px-2.5 mb-0.5",
 						pathname.includes("/dashboard/spaces/browse")
 							? "dashboard-nav-active pointer-events-none"
 							: "dashboard-nav-hover",
@@ -234,11 +234,11 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 								? "text-gray-12"
 								: "text-gray-10",
 						)}
-						size={sidebarCollapsed ? 18 : 16}
+						size={sidebarCollapsed ? 17 : 15}
 					/>
 					<p
 						className={clsx(
-							"text-sm truncate",
+							"text-[13px] truncate",
 							pathname.includes("/dashboard/spaces/browse")
 								? "font-medium text-gray-12"
 								: "text-gray-11",
@@ -302,10 +302,10 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 								<Link
 									href={`/dashboard/spaces/${space.id}`}
 									className={clsx(
-										"flex relative z-10 px-3 rounded-lg transition-colors group/space",
+										"flex relative z-10 px-2.5 rounded-lg transition-colors group/space",
 										sidebarCollapsed
-											? "justify-center items-center px-0 h-9"
-											: "items-start py-2 min-h-9",
+											? "justify-center items-center px-0 h-8"
+											: "items-start py-1.5 min-h-8",
 										!activeSpaceParams(space.id) && "dashboard-nav-hover",
 									)}
 								>
@@ -324,7 +324,7 @@ const SpacesList = ({ toggleMobileNav }: { toggleMobileNav?: () => void }) => {
 										<>
 											<span
 												className={clsx(
-													"ml-2.5 min-w-0 text-sm leading-5 line-clamp-2 transition-colors [overflow-wrap:anywhere] group-hover/space:text-gray-12",
+													"ml-2.5 min-w-0 text-[13px] leading-5 line-clamp-2 transition-colors [overflow-wrap:anywhere] group-hover/space:text-gray-12",
 													activeSpaceParams(space.id)
 														? "font-medium text-gray-12"
 														: "text-gray-11",
@@ -419,9 +419,11 @@ const SpaceToggleControl = ({
 			<button
 				type="button"
 				onClick={() => setShowAllSpaces(true)}
-				className="flex justify-between items-center px-3 w-full h-9 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
+				className="flex justify-between items-center px-2.5 w-full h-8 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
 			>
-				<span className="text-sm text-gray-10">+ {hiddenSpacesCount} more</span>
+				<span className="text-[13px] text-gray-10">
+					+ {hiddenSpacesCount} more
+				</span>
 				<ChevronDown size={16} className="ml-2" />
 			</button>
 		);
@@ -431,9 +433,9 @@ const SpaceToggleControl = ({
 			<button
 				type="button"
 				onClick={() => setShowAllSpaces(false)}
-				className="flex justify-between items-center px-3 w-full h-9 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
+				className="flex justify-between items-center px-2.5 w-full h-8 truncate rounded-lg transition-colors cursor-pointer text-gray-10 hover:text-gray-12 dashboard-nav-hover"
 			>
-				<span className="text-sm text-gray-10">Show less</span>
+				<span className="text-[13px] text-gray-10">Show less</span>
 				<ChevronUp size={16} className="ml-2" />
 			</button>
 		);

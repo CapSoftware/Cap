@@ -24,7 +24,7 @@ export const ImportPage = ({
 			<div className="grid grid-cols-1 gap-5 max-w-4xl sm:grid-cols-2 lg:grid-cols-3">
 				<Link
 					href="/dashboard/import/file"
-					className="flex overflow-hidden relative flex-col w-full rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all duration-200 group border-gray-3 bg-gray-1 hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+					className="flex overflow-hidden relative flex-col w-full rounded-xl border shadow-app-xs transition-all duration-200 group border-gray-3 bg-gray-1 hover:border-gray-5 hover:shadow-app-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
 				>
 					<div className="flex justify-center items-center w-full h-28 border-b transition-colors duration-200 bg-gray-2 border-gray-3">
 						<div className="flex justify-center items-center rounded-xl border shadow-sm transition-all duration-200 size-12 border-gray-4 bg-gray-1 text-gray-11 group-hover:text-gray-12 group-hover:-translate-y-0.5">
@@ -43,7 +43,7 @@ export const ImportPage = ({
 
 				<Link
 					href={loomImportPageHref(initialDestination, "loom")}
-					className="flex overflow-hidden relative flex-col w-full rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all duration-200 group border-gray-3 bg-gray-1 hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+					className="flex overflow-hidden relative flex-col w-full rounded-xl border shadow-app-xs transition-all duration-200 group border-gray-3 bg-gray-1 hover:border-gray-5 hover:shadow-app-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
 				>
 					<div className="flex justify-center items-center w-full h-28 border-b transition-colors duration-200 bg-gray-2 border-gray-3">
 						<div className="flex justify-center items-center rounded-xl border shadow-sm transition-all duration-200 size-12 border-gray-4 bg-gray-1 group-hover:-translate-y-0.5">

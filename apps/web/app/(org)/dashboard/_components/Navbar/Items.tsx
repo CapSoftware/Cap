@@ -59,10 +59,10 @@ import {
 	CodeIcon,
 	CogIcon,
 	ImportIcon,
-	RecordIcon,
 } from "../AnimatedIcons";
 import type { CogIconHandle } from "../AnimatedIcons/Cog";
 import { MemberAvatars } from "./MemberAvatars";
+import { NewCapMenu } from "./NewCapMenu";
 import SpacesList from "./SpacesList";
 import { updateActiveOrganization } from "./server";
 
@@ -94,19 +94,6 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 			href: `/dashboard/analytics`,
 			matchChildren: true,
 			icon: <ChartLineIcon />,
-			subNav: [],
-		},
-		{
-			name: "Record a Cap",
-			href: `/dashboard/caps/record`,
-			icon: <RecordIcon />,
-			subNav: [],
-		},
-		{
-			name: "Import Media",
-			href: loomImportPageHref(loomImportDestinationFromPathname(pathname)),
-			matchChildren: true,
-			icon: <ImportIcon />,
 			subNav: [],
 		},
 		{
@@ -405,6 +392,13 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 						</Tooltip>
 					</Popover>
 					<MemberAvatars />
+					<NewCapMenu
+						collapsed={sidebarCollapsed}
+						importHref={loomImportPageHref(
+							loomImportDestinationFromPathname(pathname),
+						)}
+						onNavigate={toggleMobileNav}
+					/>
 				</div>
 				<nav
 					className="flex flex-col flex-1 w-full min-h-0"
@@ -424,7 +418,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 						<div
 							ref={contentRef}
 							className={clsx(
-								"pt-4",
+								"pt-3",
 								sidebarCollapsed ? "flex flex-col items-center" : "",
 							)}
 						>
@@ -452,7 +446,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 													},
 												}}
 												layoutId="navlinks"
-												className="absolute w-full h-9 rounded-lg pointer-events-none dashboard-nav-active"
+												className="absolute w-full h-8 rounded-lg pointer-events-none dashboard-nav-active"
 											/>
 										)}
 
@@ -587,7 +581,7 @@ const NavItem = ({
 					isPathActive(href, matchChildren)
 						? "bg-transparent pointer-events-none"
 						: "dashboard-nav-hover",
-					"flex overflow-hidden justify-start items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-gray-6",
+					"flex overflow-hidden justify-start items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-blue-8",
 				)}
 			>
 				{cloneElement(icon, {
@@ -596,11 +590,11 @@ const NavItem = ({
 						sidebarCollapsed && "mx-auto",
 						isPathActive(href, matchChildren) ? "text-gray-12" : "text-gray-10",
 					),
-					size: sidebarCollapsed ? 18 : 16,
+					size: sidebarCollapsed ? 17 : 15,
 				})}
-				<p
+				<span
 					className={clsx(
-						"text-sm truncate",
+						"text-[13px] leading-5 truncate",
 						isPathActive(href, matchChildren)
 							? "font-medium text-gray-12"
 							: "text-gray-11",
@@ -608,11 +602,11 @@ const NavItem = ({
 					)}
 				>
 					{name}
-				</p>
-				{extraText !== null && !sidebarCollapsed && (
-					<p className="ml-auto text-xs tabular-nums text-gray-10">
-						{extraText}
-					</p>
+				</span>
+				{extraText !== null && extraText !== undefined && !sidebarCollapsed && (
+					<span className="ml-auto text-xs leading-5 tabular-nums text-gray-10">
+						{extraText.toLocaleString("en-US")}
+					</span>
 				)}
 			</Link>
 		</Tooltip>

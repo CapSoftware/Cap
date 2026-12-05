@@ -133,7 +133,7 @@ const Top = () => {
 		<div
 			ref={rowRef}
 			className={clsx(
-				"flex relative z-40 gap-3 justify-between items-center py-3 pr-2 pl-5 w-full border-b border-gray-3 shrink-0 lg:h-14 lg:py-0 lg:pl-8 lg:pr-3",
+				"flex relative z-40 gap-3 justify-between items-center py-3 pr-2 pl-5 w-full border-b border-gray-3 shrink-0 lg:h-14 lg:py-0 lg:pl-8 lg:pr-3 lg:border-transparent",
 				"bg-gray-1 lg:bg-transparent",
 				toggleNotifications && "lg:z-[60]",
 			)}

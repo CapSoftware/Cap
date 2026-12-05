@@ -38,7 +38,7 @@ interface HeaderProps {
 }
 
 const chip =
-	"flex items-center gap-2 h-9 rounded-full border border-gray-4 bg-gray-1 px-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] outline-none transition-colors hover:bg-gray-2 focus-visible:ring-2 focus-visible:ring-blue-9/40";
+	"flex items-center gap-2 h-9 rounded-full border border-gray-4 bg-gray-1 px-3.5 shadow-app-xs outline-none transition-colors hover:bg-gray-2 focus-visible:ring-2 focus-visible:ring-blue-9/40";
 
 export default function Header({
 	options,
@@ -228,7 +228,7 @@ export default function Header({
 				</SelectPrimitive.Root>
 			)}
 
-			<fieldset className="flex items-center gap-0.5 p-0.5 h-9 rounded-full border shadow-[0_1px_2px_rgba(0,0,0,0.04)] border-gray-4 bg-gray-1 m-0 min-w-0">
+			<fieldset className="flex items-center gap-0.5 p-0.5 h-9 rounded-full border shadow-app-xs border-gray-4 bg-gray-1 m-0 min-w-0">
 				<legend className="sr-only">Date range</legend>
 				{options.map((option) => {
 					const selected = option.value === value;
