@@ -75,6 +75,7 @@ class CapPlayer(
     private var ticker: Job? = null
 
     private var presentations = 0
+    private var released = false
 
     var isFullscreen by mutableStateOf(false)
 
@@ -209,6 +210,7 @@ class CapPlayer(
     }
 
     fun togglePlay() {
+        if (released) return
         if (isPlaying || (isBuffering && player.playWhenReady)) {
             player.pause()
         } else {
@@ -268,8 +270,12 @@ class CapPlayer(
     }
 
     fun release() {
+        if (released) return
+        released = true
         scope.cancel()
         player.release()
+        isPlaying = false
+        isBuffering = false
     }
 
     private companion object {

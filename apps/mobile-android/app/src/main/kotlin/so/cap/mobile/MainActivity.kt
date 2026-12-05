@@ -221,9 +221,8 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_SCREENSHOT)?.let(ScreenshotService::reopen)
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
-            if (link == DeepLink.StopScreenRecording) {
-                ScreenRecordingService.stop(this)
-            }
+            // Any app can fire this public link, so only the explicit non-exported component
+            // above is trusted to stop a recording.
             if (link is DeepLink.OpenRecorder) {
                 val token = intent.getStringExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN)
                 val trusted = services.recorderSurfaces.claimStart(token, link.mode)
