@@ -10,11 +10,21 @@ import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoEndOfInput
 import so.cap.media.VideoFormat
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.RuntimePermissionControl
 import so.cap.mobile.services.StudioWriterFactory
 import so.cap.mobile.services.StudioWriterTrack
 
 class DebugCapApplication :
-    CapApplication(), Application.ActivityLifecycleCallbacks, StudioWriterFactory {
+    CapApplication(),
+    Application.ActivityLifecycleCallbacks,
+    StudioWriterFactory,
+    RuntimePermissionControl {
+    @Volatile var deniedRuntimePermissions = emptySet<RuntimeAppPermission>()
+
+    override fun permissionDenied(permission: RuntimeAppPermission): Boolean =
+        permission in deniedRuntimePermissions
+
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(this)
