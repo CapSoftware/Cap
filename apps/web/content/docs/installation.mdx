@@ -4,7 +4,7 @@ summary: "Install Cap Desktop and grant recording permissions"
 tags: "Getting Started, Desktop"
 ---
 
-Cap Desktop release builds are available for Apple Silicon and Intel Macs, 64-bit Windows, and 64-bit Linux through a Debian package.
+Cap Desktop release builds are available for Apple Silicon and Intel Macs, 64-bit Windows, and 64-bit Linux through DEB, RPM, AppImage, and Arch packages.
 
 Download the current build from [cap.so/download](https://cap.so/download). The download page detects common platforms, and the [versions page](https://cap.so/download/versions) lists the available installers directly.
 
@@ -35,7 +35,7 @@ Windows manages camera and microphone access under **Settings > Privacy** on Win
 
 ## Linux
 
-Cap's release workflow currently publishes an x86_64 `.deb` package for Debian-compatible distributions. Install the package with your system's package manager, then launch Cap from the application menu.
+Cap publishes x86_64 packages for Linux: a `.deb` for Debian and Ubuntu, an `.rpm` for Fedora and other RPM-based distributions, an AppImage, and an Arch package. Install the package with your system's package manager and launch Cap from the application menu, or make the AppImage executable and run it. The [download page](https://cap.so/download) lists the minimum glibc version for the current release.
 
 The package declares the GTK, WebKit, app-indicator, VA, PipeWire, and ALSA runtime dependencies it needs. Linux environments vary, so capture source and audio availability can depend on the desktop session and installed system services.
 

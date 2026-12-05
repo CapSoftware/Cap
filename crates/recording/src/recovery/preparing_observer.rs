@@ -491,6 +491,8 @@ mod tests {
             meta: studio.as_ref().clone(),
             cursor_data: Default::default(),
             clean_stopped: CleanStoppedStudio::for_test(metadata, ProjectConfiguration::default()),
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 

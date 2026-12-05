@@ -3,6 +3,7 @@
 import { Button } from "@cap/ui";
 import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
@@ -143,6 +144,17 @@ export function BillingSummaryCard() {
 					) : (
 						<>Next billing date: {nextBillingDate}</>
 					)}
+					{subscription.canSwitchToYearly ? (
+						<>
+							{" · "}
+							<Link
+								href="/checkout?plan=yearly"
+								className="font-medium underline underline-offset-4 text-gray-12 hover:text-gray-11"
+							>
+								Switch to yearly billing and save
+							</Link>
+						</>
+					) : null}
 				</>
 			}
 			control={

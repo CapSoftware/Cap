@@ -99,7 +99,7 @@ export default async function DocPage(props: DocPageProps) {
 	const headings = extractHeadings(doc.content);
 
 	return (
-		<div className="flex gap-10">
+		<div className="flex gap-10 xl:grid xl:grid-cols-[minmax(0,1fr)_240px]">
 			<div className="mx-auto w-full min-w-0 max-w-3xl py-10 sm:px-6 lg:px-10">
 				<DocsBreadcrumbs currentSlug={slug} pageTitle={doc.metadata.title} />
 				<h1 className="text-[28px] font-medium leading-9 tracking-[-0.02em] text-gray-12 sm:text-[32px] sm:leading-10">
