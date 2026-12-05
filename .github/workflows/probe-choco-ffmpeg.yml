@@ -1,0 +1,28 @@
+name: Probe choco ffmpeg
+on:
+  push:
+    branches: [ci/probe-choco-ffmpeg]
+jobs:
+  choco:
+    strategy:
+      fail-fast: false
+      matrix:
+        i: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: choco install ffmpeg
+        shell: pwsh
+        run: |
+          $choco = if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else { 'C:\ProgramData\chocolatey' }
+          Write-Host "before: $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          choco --version
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          choco install ffmpeg -y --no-progress 2>&1 | Out-String | Write-Host
+          $code = $LASTEXITCODE
+          Write-Host "PROBE exit=$code secs=$([int]$sw.Elapsed.TotalSeconds)"
+          Write-Host "PROBE shim=$(Test-Path "$choco\bin\ffmpeg.exe") getcmd=$((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          Get-ChildItem "$choco\lib\ffmpeg" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 30 FullName | Format-Table -HideTableHeaders | Out-String | Write-Host
+          Get-ChildItem "$choco\lib-bad","$choco\lib-bkp" -ErrorAction SilentlyContinue | Out-String | Write-Host
+          if (Test-Path "$choco\logs\chocolatey.log") { Get-Content "$choco\logs\chocolatey.log" -Tail 60 | Write-Host }
+          if (-not (Test-Path "$choco\bin\ffmpeg.exe")) { Write-Host "PROBE MISSING"; exit 1 }
