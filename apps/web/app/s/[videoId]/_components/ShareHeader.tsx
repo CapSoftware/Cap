@@ -177,7 +177,6 @@ export const ShareHeader = ({
 	seenBy = null,
 	part = "bar",
 }: {
-	/** Owner-only list of signed-in viewers; null for everyone else. */
 	seenBy?: Promise<SeenByViewer[]> | null;
 	part?: "bar" | "title";
 	data: VideoData;

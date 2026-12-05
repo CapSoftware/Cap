@@ -20,10 +20,6 @@ function summary(viewers: SeenByViewer[]) {
 	return `Seen by ${firstName(first.name)} and ${others}${full ? "+" : ""} others`;
 }
 
-/**
- * Owner-only: which signed-in teammates have opened this Cap. The avatars sit
- * in the meta line; the full list opens on click.
- */
 export function SeenBy({ viewers }: { viewers: Promise<SeenByViewer[]> }) {
 	const list = use(viewers);
 	if (list.length === 0) return null;

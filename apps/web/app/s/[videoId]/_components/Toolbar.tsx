@@ -62,7 +62,6 @@ interface EmojiButtonProps {
 const MAGNIFY_RADIUS = 96;
 const MAGNIFY_PEAK = 1.5;
 
-/** Seven small copies of the emoji thrown out of the button, then gone. */
 function burstFrom(button: HTMLElement, emoji: string) {
 	if (typeof button.animate !== "function") return;
 	const count = 7;
@@ -100,9 +99,7 @@ function burstFrom(button: HTMLElement, emoji: string) {
 	}
 }
 
-// Dock-style: the emoji under the pointer swells and its neighbours lean in.
-// Driven by motion values, so moving the mouse re-renders nothing. Touch
-// screens never set the pointer position, so they keep a still row.
+// Touch screens never move the pointer value, so they keep a still row.
 const EmojiButton = ({
 	label,
 	emoji,

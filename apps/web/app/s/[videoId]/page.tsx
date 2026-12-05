@@ -895,7 +895,6 @@ async function AuthorizedContent({
 	}).pipe(EffectRuntime.runPromise);
 
 	const viewsPromise = getVideoViewCount(videoId).then((v) => v.count);
-	// Owner-only, streamed into the title line; a failure just hides it.
 	const seenByPromise =
 		user?.id === video.owner.id
 			? getSeenBy(videoId, video.owner.id).catch((error) => {

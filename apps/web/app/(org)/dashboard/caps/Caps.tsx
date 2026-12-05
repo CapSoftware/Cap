@@ -105,7 +105,6 @@ export const Caps = ({
 	archivedCount?: number;
 	view?: "library" | "archived";
 	teamPath?: ReactNode;
-	/** Comments waiting on a reply, streamed in above the folders. */
 	inbox?: ReactNode;
 }) => {
 	const router = useRouter();

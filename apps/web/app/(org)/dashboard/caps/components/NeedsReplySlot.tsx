@@ -21,11 +21,6 @@ function ago(date: Date, now: number) {
 	return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-/**
- * Unread comments and replies from teammates, newest first. One indexed read
- * of the notifications the bell already shows, streamed in under the page
- * header so it never holds up the library.
- */
 export async function NeedsReplySlot() {
 	const user = await getCurrentUser();
 	if (!user?.activeOrganizationId) return null;

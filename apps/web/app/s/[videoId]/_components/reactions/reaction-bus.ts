@@ -1,6 +1,5 @@
 export interface ReactionBurst {
 	emoji: string;
-	/** Who reacted, shown under the emoji as it rises. */
 	name: string;
 }
 
@@ -8,11 +7,8 @@ type Listener = (burst: ReactionBurst) => void;
 
 const listeners = new Set<Listener>();
 
-/**
- * The reaction bar and the layer over the video live in different subtrees,
- * and a tap should not re-render either of them. A module-level set is all
- * the wiring that needs.
- */
+// A module-level set, so a tap reaches the video layer without re-rendering
+// the bar or the page between them.
 export function emitReaction(burst: ReactionBurst) {
 	for (const listener of listeners) listener(burst);
 }
