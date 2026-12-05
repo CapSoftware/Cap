@@ -46,6 +46,14 @@ class RecorderDeepLinkTest {
                 Manifest.permission.POST_NOTIFICATIONS,
             )
         }
+        val fixtureLaunch =
+            Intent(app, MainActivity::class.java)
+                .putExtra(LaunchArguments.API_BASE_URL, fixture)
+                .putExtra(
+                    LaunchArguments.DEBUG_SESSION,
+                    "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
+                )
+        ActivityScenario.launch<MainActivity>(fixtureLaunch).close()
         scenario =
             ActivityScenario.launch(
                 Intent(
