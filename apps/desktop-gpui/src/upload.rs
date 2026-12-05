@@ -2773,22 +2773,77 @@ pub async fn upload_rendered_screenshot(
 }
 
 /// Tells the server the existing screenshot record `video_id` now holds a
-/// new image, so the copy its CDN serves is refreshed. Best effort: a server
-/// without the route, or any failure, only leaves the old copy until it
-/// expires there.
+/// new image, so the copy its CDN serves is refreshed. Fire and forget: it
+/// never holds up or fails the upload, and a failure only leaves the old copy
+/// until it expires there.
 pub async fn screenshot_replaced(video_id: String) {
-    match auth::authed_request(
-        reqwest::Method::POST,
-        "/api/desktop/screenshot/replaced",
-        Some(json!({ "videoId": video_id })),
-    )
-    .await
-    {
-        Ok(response) if response.status().is_success() => {}
-        Ok(response) => {
-            tracing::debug!(status = %response.status(), "screenshot replace not announced")
+    announce_replaced(|| async move {
+        auth::authed_request(
+            reqwest::Method::POST,
+            "/api/desktop/screenshot/replaced",
+            Some(json!({ "videoId": video_id })),
+        )
+        .await
+        .map(|response| response.status())
+        .map_err(|error| error.to_string())
+    })
+    .await;
+}
+
+/// What telling the server about a replaced image ended with.
+#[derive(Debug, PartialEq, Eq)]
+enum Announced {
+    Done,
+    /// A 404: the server has no such route yet (a web deploy before it).
+    NotDeployed,
+    Failed,
+}
+
+async fn announce_replaced<F, Fut>(request: F) -> Announced
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<StatusCode, String>>,
+{
+    match request().await {
+        Ok(status) if status.is_success() => Announced::Done,
+        Ok(StatusCode::NOT_FOUND) => {
+            tracing::debug!("the server cannot refresh screenshot copies yet");
+            Announced::NotDeployed
         }
-        Err(error) => tracing::debug!(%error, "screenshot replace not announced"),
+        Ok(status) => {
+            tracing::warn!(%status, "refreshing the replaced screenshot's CDN copy failed");
+            Announced::Failed
+        }
+        Err(error) => {
+            tracing::warn!(
+                error,
+                "refreshing the replaced screenshot's CDN copy failed"
+            );
+            Announced::Failed
+        }
+    }
+}
+
+#[cfg(test)]
+mod replaced_tests {
+    use super::*;
+
+    async fn answered(status: Result<StatusCode, String>) -> Announced {
+        announce_replaced(|| async move { status }).await
+    }
+
+    #[tokio::test]
+    async fn a_missing_route_is_not_deployed_yet_and_nothing_else() {
+        assert_eq!(answered(Ok(StatusCode::OK)).await, Announced::Done);
+        assert_eq!(
+            answered(Ok(StatusCode::NOT_FOUND)).await,
+            Announced::NotDeployed
+        );
+        assert_eq!(
+            answered(Ok(StatusCode::INTERNAL_SERVER_ERROR)).await,
+            Announced::Failed
+        );
+        assert_eq!(answered(Err("offline".into())).await, Announced::Failed);
     }
 }
 

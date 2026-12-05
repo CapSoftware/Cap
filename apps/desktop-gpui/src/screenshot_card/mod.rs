@@ -4740,6 +4740,8 @@ mod share_turn_tests {
         ops.release.notify_one();
         let result = share_turn(&slot, bundle, &original, &ops).await;
         assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
+        // A brand new record replaced nothing, so no CDN copy is refreshed.
+        assert!(ops.replaced.lock().unwrap().is_empty());
     }
 
     /// Done on a capture that was never shared uploads nothing.
