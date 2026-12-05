@@ -469,6 +469,11 @@ export const MobileCapSharingInput = Schema.Struct({
 	linkAccess: Schema.optional(MobileLinkAccess),
 });
 
+export const MobileCapSharingAudience = Schema.Struct({
+	hasOrganizationRestriction: Schema.Boolean,
+	canOpenToAnyone: Schema.Boolean,
+});
+
 export const MobileCapTitleInput = Schema.Struct({
 	title: Schema.String,
 });
@@ -913,6 +918,14 @@ export class MobileHttpApi extends HttpApiGroup.make("mobile")
 		HttpApiEndpoint.get("getCapThumbnail", "/caps/:id/thumbnail")
 			.setPath(MobileVideoPath)
 			.addSuccess(Schema.String)
+			.middleware(HttpAuthMiddleware)
+			.addError(HttpApiError.Forbidden)
+			.addError(HttpApiError.NotFound),
+	)
+	.add(
+		HttpApiEndpoint.get("getCapSharingAudience", "/caps/:id/sharing/audience")
+			.setPath(MobileVideoPath)
+			.addSuccess(MobileCapSharingAudience)
 			.middleware(HttpAuthMiddleware)
 			.addError(HttpApiError.Forbidden)
 			.addError(HttpApiError.NotFound),
