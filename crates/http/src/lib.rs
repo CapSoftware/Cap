@@ -27,7 +27,6 @@ pub use reqwest::{
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 
-/// Environment variable that selects the system TLS stack for every request.
 pub const LEGACY_TLS_ENV: &str = "CAP_TLS_LEGACY";
 
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
@@ -43,9 +42,17 @@ fn reset_fallback() {
 
 fn fall_back(host: &str, error: &reqwest::Error) {
     if !FELL_BACK.swap(true, Ordering::Relaxed) {
+        // The causes only: the error's own text includes the URL, which can
+        // carry signed query parameters.
+        let cause = causes(error)
+            .skip(1)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
         tracing::warn!(
             %host,
-            %error,
+            timeout = error.is_timeout(),
+            %cause,
             "connection setup failed on the default TLS stack, using the system TLS stack from now on"
         );
     }
@@ -72,7 +79,6 @@ fn has_rustls_error(error: &reqwest::Error) -> bool {
     causes(error).any(|cause| cause.downcast_ref::<rustls::Error>().is_some())
 }
 
-/// Whether `CAP_TLS_LEGACY` asks for the system TLS stack.
 pub fn legacy_tls_forced() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
     *FORCED.get_or_init(|| {
@@ -93,8 +99,6 @@ fn env_flag_enabled(value: &str) -> bool {
     )
 }
 
-/// Whether a connection failed on the default stack and the process now uses
-/// the system TLS stack.
 pub fn fell_back_to_system_tls() -> bool {
     FELL_BACK.load(Ordering::Relaxed)
 }
@@ -123,11 +127,11 @@ fn build_rustls_config() -> std::result::Result<rustls::ClientConfig, rustls::Er
         .with_no_client_auth())
 }
 
-/// True when `error` happened while the connection was being set up, at or
-/// after the TCP connect, in a way another TLS stack could get past. No byte
-/// of the request has been written when this is true.
-fn is_tls_setup_failure(error: &reqwest::Error) -> bool {
-    if !error.is_connect() {
+/// True when setting up a TLS connection to `url` failed in a way another TLS
+/// stack could get past. An error for a different URL came from a redirect
+/// after the request was sent, so it does not count.
+fn is_tls_setup_failure(error: &reqwest::Error, url: &Url) -> bool {
+    if !error.is_connect() || url.scheme() != "https" || error.url() != Some(url) {
         return false;
     }
     error.is_timeout()
@@ -147,8 +151,7 @@ fn is_tls_setup_failure(error: &reqwest::Error) -> bool {
 
 type Step = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
-/// Builds a [`Client`]. Takes the same settings as `reqwest::ClientBuilder`;
-/// they are applied to both TLS stacks.
+/// Every setting is applied to both TLS stacks' clients.
 #[derive(Default)]
 #[must_use]
 pub struct ClientBuilder {
@@ -277,7 +280,6 @@ struct Inner {
     system: OnceLock<Option<reqwest::Client>>,
 }
 
-/// A cloneable HTTP client with the same request API as `reqwest::Client`.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -294,20 +296,6 @@ impl fmt::Debug for Client {
 impl Default for Client {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl From<reqwest::Client> for Client {
-    /// Wraps a client as is, with no second TLS stack to retry on.
-    fn from(client: reqwest::Client) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                primary: client,
-                primary_is_rustls: false,
-                steps: Vec::new(),
-                system: OnceLock::new(),
-            }),
-        }
     }
 }
 
@@ -380,7 +368,6 @@ impl Client {
     }
 }
 
-/// A request being built. Same methods as `reqwest::RequestBuilder`.
 #[must_use = "RequestBuilder does nothing until you 'send' it"]
 pub struct RequestBuilder {
     inner: reqwest::RequestBuilder,
@@ -485,9 +472,10 @@ impl RequestBuilder {
         }
 
         let retry = request.try_clone();
-        let host = request.url().host_str().unwrap_or_default().to_string();
+        let url = request.url().clone();
+        let host = url.host_str().unwrap_or_default().to_string();
         let error = match sender.execute(request).await {
-            Err(error) if is_tls_setup_failure(&error) => error,
+            Err(error) if is_tls_setup_failure(&error, &url) => error,
             result => return result,
         };
         if error.is_timeout() && TIMEOUT_RETRIED.swap(true, Ordering::Relaxed) {
