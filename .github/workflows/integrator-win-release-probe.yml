@@ -1,0 +1,91 @@
+# Integrator probe: a shipped-style Windows build of any commit, made the way desktop-release.yml makes the
+# Windows release (release profile, bundle-gpui --no-bundle, then the NSIS installer), but unsigned, with no tag
+# and no publish. Lives only on shots064-probe/integrator-win-release. Never merged.
+# The tested commit is the probe commit's parent.
+name: Integrator Windows release probe
+
+# Triggered by pushing a commit to the probe branch: the probe commit is the commit under test plus this file.
+on:
+  push:
+    branches:
+      - shots064-probe/integrator-win-release
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows release build (unsigned)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CAP_BUNDLE: apps/desktop-gpui/target/x86_64-pc-windows-msvc/release/bundle
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-release
+          save-cache: false
+          workspaces: |
+            . -> target
+            apps/desktop-gpui -> target
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Create .env file in root
+        shell: bash
+        run: |
+          {
+            echo "VITE_ENVIRONMENT=production"
+            echo "NEXT_PUBLIC_WEB_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}"
+            echo 'NEXTAUTH_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo 'VITE_SERVER_URL=${{ secrets.NEXT_PUBLIC_WEB_URL }}'
+            echo "RUST_TARGET_TRIPLE=$TARGET"
+          } >> .env
+
+      - name: Run cap-setup
+        shell: bash
+        run: bun run cap-setup
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+
+      - name: Build desktop binaries
+        shell: bash
+        run: ./scripts/build-desktop-binaries.sh "$TARGET"
+
+      - name: Increase pagefile size
+        uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708 # v1.4
+        with:
+          minimum-size: 16GB
+          maximum-size: 24GB
+
+      - name: Build Cap (release, as the release workflow)
+        shell: bash
+        env:
+          CI: false
+        run: node scripts/bundle-gpui.mjs "$TARGET" --no-bundle
+
+      # No signing and no updater files: an unsigned installer for testing only.
+      - name: Bundle Windows installer (unsigned)
+        shell: bash
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/probe.conf.json"
+          node scripts/bundle-gpui.mjs "$TARGET" --skip-build --bundles nsis --config "$RUNNER_TEMP/probe.conf.json"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: cap-windows-release-probe-${{ github.sha }}
+          path: ${{ env.CAP_BUNDLE }}/nsis/*.exe
+          retention-days: 7
+          if-no-files-found: error
