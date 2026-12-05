@@ -137,9 +137,38 @@ jobs:
 
       - run: bun run --cwd apps/web next typegen
 
-      # The whole web unit suite, about a minute on this runner.
+      # The whole web unit suite, about a minute on this runner. The
+      # transcribe integration files mock every service, so they run here too.
       - name: Test web
-        run: bun run --cwd apps/web test __tests__/unit
+        run: bun run --cwd apps/web test __tests__/unit __tests__/integration/transcribe
+
+  package-tests:
+    name: Package tests
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Test infra MCP
+        run: |
+          bun run --cwd packages/infra-mcp test
+          bun run --cwd packages/infra-mcp typecheck
+
+      - name: Test recorder core
+        if: ${{ !cancelled() }}
+        run: bun run --cwd packages/recorder-core test
+
+      - name: Test embed SDK
+        if: ${{ !cancelled() }}
+        run: |
+          bun run --cwd packages/sdk-embed test
+          bun run --cwd packages/sdk-embed typecheck
+
+      - name: Test Discord bot
+        if: ${{ !cancelled() }}
+        run: bun run --cwd apps/discord-bot test
 
   ios:
     name: iOS
@@ -235,21 +264,6 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-features --locked -- -D warnings
-
-  lint-biome:
-    name: Lint (Biome)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Biome
-        uses: biomejs/setup-biome@v2
-        with:
-          version: latest
-
-      - name: Run Biome
-        run: biome ci . || true
 
   rust-tests:
     name: Rust tests (Linux)
