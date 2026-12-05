@@ -111,6 +111,7 @@ import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.services.AppStatusBar
+import so.cap.mobile.services.RecorderSurfaceAvailability
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenInsetsProbe
 import so.cap.mobile.services.ScreenRecordingService
@@ -607,8 +608,9 @@ fun RecordScreen(
     ) {
         val request = launch ?: return@LaunchedEffect
         if (handledLaunch === request) return@LaunchedEffect
-        val target =
+        val requested =
             request.mode ?: recorderLaunchMode(capture.mode()) ?: RecorderLaunchMode.INSTANT
+        val target = RecorderSurfaceAvailability.supported(requested)
         capture.setMode(target.name)
         val captureStarting =
             countdown.remaining != null ||
