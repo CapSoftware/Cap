@@ -135,6 +135,9 @@ function createServerEnv() {
 			CAP_TEAM_PATH_CARD: boolString(false).describe(
 				"Show the shared workspace card to people whose work domain already has other Cap users",
 			),
+			CAP_ENCRYPT_ACCOUNT_TOKENS: boolString(false).describe(
+				"Encrypt OAuth access, refresh and ID tokens with DATABASE_ENCRYPTION_KEY when an account is linked",
+			),
 			CAP_WORKSPACE_DISCOVERY: boolString(false).describe(
 				"Let admins make a workspace findable by people with a verified email on its domain",
 			),
