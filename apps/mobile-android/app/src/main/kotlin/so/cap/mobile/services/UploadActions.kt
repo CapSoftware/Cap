@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.mobile.CapApplication
+import so.cap.mobile.app.preparingTag
 
 object UploadActions {
     private const val ACTION_CANCEL_UPLOAD = "so.cap.mobile.action.CANCEL_UPLOAD"
@@ -50,14 +51,19 @@ class UploadActionReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val services = (context.applicationContext as CapApplication).services
-                services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
-                services.pendingUploads.remove(capId)
-                CapId.parse(capId)?.let { id ->
-                    try {
-                        services.api.deleteCap(id)
-                    } catch (_: CapApiException) {}
+                val record = services.pendingUploads.records.firstOrNull { it.capId == capId }
+                if (record != null) {
+                    services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
+                    services.pendingUploads.remove(capId)
+                    CapId.parse(capId)?.let { id ->
+                        try {
+                            services.api.deleteCap(id)
+                        } catch (_: CapApiException) {}
+                    }
                 }
-                context.getSystemService(NotificationManager::class.java).cancel(capId, 1)
+                val manager = context.getSystemService(NotificationManager::class.java)
+                manager.cancel(capId, 1)
+                manager.cancel(preparingTag(capId), 1)
             } finally {
                 pending.finish()
             }
