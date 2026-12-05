@@ -3777,7 +3777,7 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
     let mut startup = Vec::new();
     let mut explained = 0;
     let startup_end = check.startup_end(lo);
-    for (&index, &truth) in check.truth.range(lo + 1..hi) {
+    for (&index, &truth) in check.truth.range((lo + 1).min(hi)..hi) {
         if first_seen.contains_key(&index) || check.not_sent.contains(&index) {
             continue;
         }
