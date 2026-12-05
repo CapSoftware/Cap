@@ -122,6 +122,7 @@ fun RecordScreen(
     firstRun: FirstRunPreferences,
     launch: DeepLink.OpenRecorder?,
     surfaces: RecorderSurfaceCenter,
+    current: Boolean,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenCap: (String) -> Unit,
@@ -736,7 +737,8 @@ fun RecordScreen(
                 livePreview = { modifier ->
                     LiveCameraBubble(
                         active =
-                            !captureStarting &&
+                            current &&
+                                !captureStarting &&
                                 studio == StudioRecordingState.Idle &&
                                 model.screen == ScreenRecordingState.Idle,
                         modifier = modifier,
