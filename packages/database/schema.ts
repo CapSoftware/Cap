@@ -176,6 +176,10 @@ export const loopsSyncJobs = mysqlTable(
 		teammateJoinedAt: datetime("teammateJoinedAt", { mode: "date" }),
 		syncedEmail: varchar("syncedEmail", { length: 255 }),
 		lastSyncedAt: datetime("lastSyncedAt", { mode: "date" }),
+		payerSubscriptionId: varchar("payerSubscriptionId", { length: 255 }),
+		payerPaidAt: datetime("payerPaidAt", { mode: "date" }),
+		payerRenewsAt: datetime("payerRenewsAt", { mode: "date" }),
+		payerRevision: int("payerRevision"),
 	},
 	(table) => ({
 		dueIndex: index("loops_sync_due_idx").on(table.nextAttemptAt),
