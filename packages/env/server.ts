@@ -141,6 +141,9 @@ function createServerEnv() {
 			CAP_WORKSPACE_DISCOVERY: boolString(false).describe(
 				"Let admins make a workspace findable by people with a verified email on its domain",
 			),
+			CAP_DERIVED_SERVER_SECRETS: boolString(false).describe(
+				"Sign and encrypt new tokens with per-purpose keys derived from NEXTAUTH_SECRET",
+			),
 			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
 				"Email workspace admins when someone asks to join through discovery",
 			),

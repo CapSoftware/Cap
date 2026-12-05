@@ -87,6 +87,7 @@
 		"./referrals": "./referrals.ts",
 		"./loops/*": "./loops/*.ts",
 		"./crypto": "./crypto.ts",
+		"./server-secrets": "./server-secrets.ts",
 		"./helpers": "./helpers.ts",
 		"./emails/config": "./emails/config.ts",
 		"./emails/*": "./emails/*.tsx",
