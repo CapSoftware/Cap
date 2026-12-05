@@ -70,6 +70,23 @@ class RecorderSurfaceStateTest {
     }
 
     @Test
+    fun refreshingALiveCaptureAdvancesItsClockBase() {
+        val refreshed = capture().refreshElapsed(13_000)
+
+        assertEquals(8_000, refreshed.elapsedMillis)
+        assertEquals(13_000, refreshed.measuredAtMillis)
+        assertEquals(9_000, refreshed.elapsedNow(14_000))
+    }
+
+    @Test
+    fun refreshingAPausedCaptureKeepsItsFrozenElapsed() {
+        val refreshed = capture(paused = true).refreshElapsed(30_000)
+
+        assertEquals(5_000, refreshed.elapsedMillis)
+        assertEquals(5_000, refreshed.elapsedNow(31_000))
+    }
+
+    @Test
     fun unknownStoredModesFallBackToInstantUnchosen() {
         val state =
             recorderSurfaceState(
