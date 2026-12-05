@@ -179,8 +179,7 @@ fun StudioEditorScreen(
                         .offset(y = layout.panelTop)
                         .fillMaxWidth()
                         .height(layout.panelHeight)
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
+                        .padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
                         .testTag("studio-export-panel")
                 ) {
                     exportContent(Modifier.fillMaxWidth())
