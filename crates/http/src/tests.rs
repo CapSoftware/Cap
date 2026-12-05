@@ -210,6 +210,29 @@ async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
 }
 
 #[tokio::test]
+async fn plain_http_failures_are_not_retried() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    let error = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(!fell_back_to_system_tls());
+    assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+    reset_fallback();
+}
+
+#[tokio::test]
 async fn only_the_first_connect_timeout_is_retried() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
@@ -256,14 +279,11 @@ async fn refused_connection_is_not_retried() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
 
-    let error = client()
-        .get(format!("https://{addr}/"))
-        .send()
-        .await
-        .unwrap_err();
+    let url = Url::parse(&format!("https://{addr}/")).unwrap();
+    let error = client().get(url.clone()).send().await.unwrap_err();
 
     assert!(error.is_connect(), "{error:?}");
-    assert!(!is_tls_setup_failure(&error));
+    assert!(!is_tls_setup_failure(&error, &url));
     assert!(!fell_back_to_system_tls());
 }
 
