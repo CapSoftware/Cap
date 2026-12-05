@@ -1,0 +1,144 @@
+# Probe only, never merged: runs the release-built cap command from the base
+# and head release probes on each OS and records the TLS key exchange seen on
+# the wire (tlsspy.py), plus a TLS-inspecting proxy with its root in the OS store.
+name: PQ key exchange probe
+
+on:
+  push:
+    branches:
+      - pq-probe/kex4
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  kex:
+    name: kex (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            base_run: "47531900874"
+            base_sha: eb02427f88ac9c84cb622da168ea4058b9768b2e
+            head_run: "47531901357"
+            head_sha: ad7f72c7fcfee81cb152563678e0266cfdd182d5
+          - os: macos-15
+            target: aarch64-apple-darwin
+            base_run: "47531900874"
+            base_sha: eb02427f88ac9c84cb622da168ea4058b9768b2e
+            head_run: "47531901357"
+            head_sha: ad7f72c7fcfee81cb152563678e0266cfdd182d5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe-kex
+
+      - name: Download base packages
+        uses: actions/download-artifact@v4
+        with:
+          name: pq-probe-${{ matrix.target }}-${{ matrix.base_sha }}
+          run-id: ${{ matrix.base_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg/base
+
+      - name: Download head packages
+        uses: actions/download-artifact@v4
+        with:
+          name: pq-probe-${{ matrix.target }}-${{ matrix.head_sha }}
+          run-id: ${{ matrix.head_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg/head
+
+      - name: Extract the cap command
+        shell: bash
+        run: |
+          set -euo pipefail
+          for w in base head; do
+            mkdir -p "cli/$w"
+            case "$RUNNER_OS" in
+              Linux)
+                if [[ $w == base ]]; then sudo apt-get install -y -qq --no-install-recommends "$PWD/$(find pkg/$w -name '*.deb' | head -1)" > /dev/null; fi
+                dpkg-deb -x "$(find pkg/$w -name '*.deb' | head -1)" "cli/$w"
+                ;;
+              Windows)
+                7z x -y -o"cli/$w" "$(find pkg/$w -name '*-setup.exe' | head -1)" > /dev/null
+                ;;
+              macOS)
+                tar -xzf "$(find pkg/$w -name '*.app.tar.gz' | head -1)" -C "cli/$w"
+                ;;
+            esac
+            bin="$(find "cli/$w" -type f \( -name cap-cli -o -name cap-cli.exe \) | head -1)"
+            test -n "$bin"
+            if [[ $w == base ]]; then echo "BASE_CAP=$PWD/$bin" >> "$GITHUB_ENV"; else echo "HEAD_CAP=$PWD/$bin" >> "$GITHUB_ENV"; fi
+            echo "$w: $bin"
+          done
+
+      - name: Point the test hosts at the TLS spy
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="$(command -v python3 || command -v python)"
+          echo "PY=$py" >> "$GITHUB_ENV"
+          map=""
+          for h in cap.so pq.cloudflareresearch.com cdn.crabnebula.app; do
+            ip="$("$py" -c "import socket,sys; print(socket.getaddrinfo(sys.argv[1], 443, socket.AF_INET)[0][4][0])" "$h")"
+            map="$map${map:+,}$h=$ip"
+          done
+          echo "SPY_MAP=$map" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            hosts=/c/Windows/System32/drivers/etc/hosts
+          else
+            hosts=/etc/hosts
+          fi
+          echo "127.0.0.1 cap.so pq.cloudflareresearch.com cdn.crabnebula.app" | sudo tee -a "$hosts" 2>/dev/null || echo "127.0.0.1 cap.so pq.cloudflareresearch.com cdn.crabnebula.app" >> "$hosts"
+          if [[ "$RUNNER_OS" == macOS ]]; then sudo dscacheutil -flushcache; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then ipconfig //flushdns > /dev/null; fi
+
+      - name: Start the TLS spy and an inspecting proxy
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PY" -m venv "$RUNNER_TEMP/mitm"
+          if [[ "$RUNNER_OS" == Windows ]]; then MB="$RUNNER_TEMP/mitm/Scripts"; else MB="$RUNNER_TEMP/mitm/bin"; fi
+          "$MB/python" -m pip install --quiet mitmproxy
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            nohup "$PY" probe-kex/tlsspy.py 443 probe-kex/spy443.log "$SPY_MAP" > spy.out 2>&1 &
+          else
+            sudo -b nohup python3 probe-kex/tlsspy.py 443 "$PWD/probe-kex/spy443.log" "$SPY_MAP" > spy.out 2>&1
+          fi
+          nohup "$MB/mitmdump" --mode regular@8092 --set confdir="$PWD/mitmconf" > mitm.out 2>&1 &
+          for i in $(seq 1 30); do [[ -f mitmconf/mitmproxy-ca-cert.pem ]] && break; sleep 1; done
+          case "$RUNNER_OS" in
+            Linux)
+              sudo cp mitmconf/mitmproxy-ca-cert.pem /usr/local/share/ca-certificates/mitm-probe.crt
+              sudo update-ca-certificates > /dev/null
+              ;;
+            macOS)
+              sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain mitmconf/mitmproxy-ca-cert.pem
+              ;;
+            Windows)
+              certutil -addstore -f Root mitmconf/mitmproxy-ca-cert.cer > /dev/null
+              ;;
+          esac
+          echo "MITM_PROXY=http://127.0.0.1:8092" >> "$GITHUB_ENV"
+          sleep 2
+
+      - name: Run the cap command, base and head
+        shell: bash
+        run: |
+          "$PY" probe-kex/kexprobe.py "$BASE_CAP" "$HEAD_CAP" kex.md
+          { echo "### ${{ matrix.os }}"; cat kex.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat probe-kex/spy443.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kex-${{ matrix.target }}
+          path: |
+            kex.md
+            probe-kex/spy443.log
