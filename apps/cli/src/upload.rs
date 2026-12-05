@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use cap_http::Client;
 use cap_project::RecordingMeta;
 use clap::Args;
-use reqwest::{Client, Method};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -625,7 +626,7 @@ mod tests {
             });
 
             let id = create_video(
-                &reqwest::Client::new(),
+                &cap_http::Client::new(),
                 &format!("http://{address}"),
                 "Bearer test-key",
                 &None,

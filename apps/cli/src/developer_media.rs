@@ -141,7 +141,7 @@ async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<()
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|error| invalid(format!("Could not open {}: {error}", path.display())))?;
-    let mut request = reqwest::Client::new()
+    let mut request = cap_http::Client::new()
         .put(url)
         .header(reqwest::header::CONTENT_LENGTH, content_length)
         .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
