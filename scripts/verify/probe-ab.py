@@ -108,7 +108,7 @@ def slow_calls(log_path):
     return calls
 
 
-def windows_of(sources, stem):
+def windows_of(sources, stem="*"):
     out, ns_per_tick = [], 125 / 3
     for path in glob.glob(os.path.join(sources, f"{stem}-a[0-9]*.json")):
         if not re.search(r"-a\d+\.json$", path):
@@ -176,11 +176,12 @@ def arm_report(arm, directory, meta):
     outcomes = case_records(os.path.join(directory, "report"))
     names = {case.replace("/", "-"): case for case, _ in outcomes}
     stems = sorted(os.path.basename(p)[: -len("-screen.csv")] for p in glob.glob(os.path.join(dump, "*-screen.csv")))
-    all_windows, ns_per_tick = [], 125 / 3
+    # Every attempt's window, also of cases that ended before writing a
+    # screen CSV (an inconclusive or harness failure).
+    all_windows, ns_per_tick = windows_of(sources)
     cases = []
     for stem in stems:
-        wins, ns_per_tick = windows_of(sources, stem)
-        all_windows += wins
+        wins, _ = windows_of(sources, stem)
         stimulus = stimulus_of(os.path.join(directory, "scratch"), stem)
         holes = holes_of(os.path.join(dump, f"{stem}-screen.csv"), stimulus, ns_per_tick) if stimulus else None
         calls = slow_calls(os.path.join(dump, "cap-log", f"{stem}.log"))
@@ -245,9 +246,9 @@ def row(arm_line, cases):
     slow_ms = max((c["cap_longest_call_ms"] for c in calls), default=0)
     probe = arm_line["probe"]
     stalls = (
-        f"{probe['recording']['n']}, {probe['recording']['longest_ms']} | {probe['idle']['n']}, {probe['idle']['longest_ms']}"
+        " | ".join(f"{probe[k]['n']}, {probe[k]['longest_ms']}" for k in ("recording", "near", "idle"))
         if probe
-        else ("off | off" if arm_line["arm"] == "off" else "probe unavailable | probe unavailable")
+        else " | ".join(["off" if arm_line["arm"] == "off" else "probe unavailable"] * 3)
     )
     unread = len(cases) - len(known)
     return (
@@ -292,8 +293,8 @@ def main():
     first = "probe first" if order[0] == "on" else "probe off first"
     print(f"Run {args.run_number} on {args.runner}, {args.image}, {args.cpu}: {first}, both arms on this VM.")
     print("")
-    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | probe stalls in recording (n, longest ms) | probe stalls idle |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | probe stalls in recording (n, longest ms) | near a recording | idle |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for arm in order:
         print(rows[arm])
     return 0
