@@ -9,7 +9,10 @@ import { eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import { assertUsersBelongToOrganization } from "@/actions/organization/organization-member-ids";
+import {
+	assertUsersBelongToOrganization,
+	lockSpaceMemberUpdate,
+} from "@/actions/organization/organization-member-ids";
 import { requireSpaceManager } from "@/actions/organization/space-authorization";
 import {
 	canRemoveSpaceMember,
@@ -219,24 +222,25 @@ export async function setSpaceMembers(
 			role: normalizeSpaceRole(role) ?? "member",
 		}));
 
-	await assertUsersBelongToOrganization(
-		access.organizationId,
-		access.organizationOwnerId,
-		submittedMembers.map((member) => member.userId),
-	);
-
 	const roleByUserId = new Map(
 		submittedMembers.map((member) => [member.userId, member.role]),
 	);
-	const allMemberIds = Array.from(
-		new Set([
-			...submittedMembers.map((member) => member.userId),
-			access.createdById,
-		]),
-	);
-	const now = new Date();
-	const values = allMemberIds.map((userId) => {
-		return {
+	const requestedMemberIds = [...roleByUserId.keys()];
+	const count = await db().transaction(async (tx) => {
+		const memberIds = await lockSpaceMemberUpdate(
+			tx,
+			access,
+			currentUser.id,
+			requestedMemberIds,
+		);
+		if (!memberIds) throw new Error("Space access changed");
+		const allowedMemberIds = new Set(memberIds);
+		if (requestedMemberIds.some((id) => !allowedMemberIds.has(id))) {
+			throw new Error("All space members must belong to the organization");
+		}
+
+		const now = new Date();
+		const values = memberIds.map((userId) => ({
 			id: uuidv4().substring(0, nanoIdLength),
 			spaceId,
 			userId,
@@ -246,14 +250,15 @@ export async function setSpaceMembers(
 					: ((roleByUserId.get(userId) as SpaceRole | undefined) ?? "member"),
 			createdAt: now,
 			updatedAt: now,
-		};
+		}));
+
+		await tx.delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
+		if (values.length > 0) await tx.insert(spaceMembers).values(values);
+		return memberIds.length;
 	});
 
-	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
-	await db().insert(spaceMembers).values(values);
-
 	revalidatePath(`/dashboard/spaces/${spaceId}`);
-	return { success: true, count: allMemberIds.length };
+	return { success: true, count };
 }
 
 const batchRemoveSpaceMembersSchema = z.object({

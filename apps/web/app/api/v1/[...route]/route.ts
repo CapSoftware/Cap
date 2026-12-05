@@ -11,6 +11,7 @@ import {
 import { sendEmail } from "@cap/database/emails/config";
 import { OrganizationInvite } from "@cap/database/emails/organization-invite";
 import { nanoId, nanoIdLong } from "@cap/database/helpers";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
@@ -891,6 +892,7 @@ const listCaps = Effect.fn("Agent.listCaps")(function* (
 			.where(
 				and(
 					eq(Db.spaceMembers.userId, principal.id),
+					hasSpaceOrganizationAccess(db, principal.id),
 					organizationId
 						? eq(Db.spaces.organizationId, organizationId)
 						: undefined,

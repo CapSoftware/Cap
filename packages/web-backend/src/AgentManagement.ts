@@ -1,4 +1,5 @@
 import { developerVideoTakenDownSql } from "@cap/database/developer-video-takedown";
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
 import {
 	type Folder,
@@ -364,6 +365,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 								memberCount: sql<number>`(
 									SELECT COUNT(*) FROM ${Db.spaceMembers}
 									WHERE ${Db.spaceMembers.spaceId} = ${Db.spaces.id}
+										AND ${hasSpaceOrganizationAccess(db, Db.spaceMembers.userId)}
 								)`.mapWith(Number),
 								capCount: sql<number>`(
 									SELECT COUNT(*) FROM ${Db.spaceVideos}
@@ -418,8 +420,14 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 									updatedAt: Db.spaceMembers.updatedAt,
 								})
 								.from(Db.spaceMembers)
+								.innerJoin(Db.spaces, eq(Db.spaces.id, Db.spaceMembers.spaceId))
 								.innerJoin(Db.users, eq(Db.spaceMembers.userId, Db.users.id))
-								.where(eq(Db.spaceMembers.spaceId, spaceId))
+								.where(
+									and(
+										eq(Db.spaceMembers.spaceId, spaceId),
+										hasSpaceOrganizationAccess(db, Db.spaceMembers.userId),
+									),
+								)
 								.orderBy(Db.users.email, Db.spaceMembers.id),
 						);
 					},

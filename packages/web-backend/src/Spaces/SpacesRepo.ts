@@ -1,3 +1,4 @@
+import { hasSpaceOrganizationAccess } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
 import type { Space, User, Video } from "@cap/web-domain";
 import * as Dz from "drizzle-orm";
@@ -25,10 +26,12 @@ export class SpacesRepo extends Effect.Service<SpacesRepo>()("SpacesRepo", {
 							Db.spaceVideos,
 							Dz.eq(Db.spaceMembers.spaceId, Db.spaceVideos.spaceId),
 						)
+						.innerJoin(Db.spaces, Dz.eq(Db.spaces.id, Db.spaceMembers.spaceId))
 						.where(
 							Dz.and(
 								Dz.eq(Db.spaceMembers.userId, userId),
 								Dz.inArray(Db.spaceVideos.videoId, [...videoIds]),
+								hasSpaceOrganizationAccess(db, userId),
 							),
 						),
 				),
@@ -49,14 +52,19 @@ export class SpacesRepo extends Effect.Service<SpacesRepo>()("SpacesRepo", {
 						db
 							.select({ membershipId: Db.spaceMembers.id })
 							.from(Db.spaceMembers)
-							.leftJoin(
+							.innerJoin(
 								Db.spaceVideos,
 								Dz.eq(Db.spaceMembers.spaceId, Db.spaceVideos.spaceId),
+							)
+							.innerJoin(
+								Db.spaces,
+								Dz.eq(Db.spaces.id, Db.spaceMembers.spaceId),
 							)
 							.where(
 								Dz.and(
 									Dz.eq(Db.spaceMembers.userId, userId),
 									Dz.eq(Db.spaceVideos.videoId, videoId),
+									hasSpaceOrganizationAccess(db, userId),
 								),
 							),
 					)
@@ -87,10 +95,15 @@ export class SpacesRepo extends Effect.Service<SpacesRepo>()("SpacesRepo", {
 								role: Db.spaceMembers.role,
 							})
 							.from(Db.spaceMembers)
+							.innerJoin(
+								Db.spaces,
+								Dz.eq(Db.spaces.id, Db.spaceMembers.spaceId),
+							)
 							.where(
 								Dz.and(
 									Dz.eq(Db.spaceMembers.userId, userId),
 									Dz.eq(Db.spaceMembers.spaceId, spaceId),
+									hasSpaceOrganizationAccess(db, userId),
 								),
 							),
 					)
