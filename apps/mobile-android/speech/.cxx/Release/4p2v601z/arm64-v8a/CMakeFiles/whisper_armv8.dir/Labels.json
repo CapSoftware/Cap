@@ -1,0 +1,43 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/CMakeFiles/whisper_armv8"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/CMakeFiles/whisper_armv8.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/CMakeFiles/whisper_armv8-complete.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-build.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-configure.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-download.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-install.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-mkdir.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-patch.rule"
+		},
+		{
+			"file" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/whisper_armv8-prefix/src/whisper_armv8-stamp/whisper_armv8-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"whisper_armv8"
+		],
+		"name" : "whisper_armv8"
+	}
+}
