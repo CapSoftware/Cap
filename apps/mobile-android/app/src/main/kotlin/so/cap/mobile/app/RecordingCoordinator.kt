@@ -241,8 +241,20 @@ class RecordingCoordinator(
         val capId = job.capId ?: return
         val fraction =
             if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
+        val item = recent.firstOrNull { it.jobId == job.id }
         uploadUpdates.trySend(
-            RecordingUploadUpdate(capId, job.title, LiveState(phase, fraction, message, capId))
+            RecordingUploadUpdate(
+                capId,
+                job.title,
+                LiveState(
+                    phase,
+                    fraction,
+                    message,
+                    capId,
+                    shareUrl = item?.shareUrl ?: links[job.id]?.second,
+                    linkCopied = item?.linkCopied == true,
+                ),
+            )
         )
     }
 
