@@ -49,6 +49,7 @@ import {
 	canDecodeOnGpu,
 	fitWithinEven,
 	GPU_DECODE_FORMAT_FILTER,
+	keyframeIntervalForFps,
 	logNvencFallback,
 	type NvencOptions,
 	nvencFallbackReason,
@@ -1979,6 +1980,7 @@ async function decideProcessVideo(
 		extraOutputArgs,
 		sourceWidth: metadata.width,
 		sourceHeight: metadata.height,
+		sourceFps: metadata.fps,
 		hdr,
 		hdrColor: traits?.hdrColor,
 		maxOutputSeconds,
@@ -2175,6 +2177,7 @@ export interface ProcessVideoArgsInput {
 	outputPath: string;
 	videoCodec: string;
 	hasAudio: boolean;
+	sourceFps?: number;
 	opts: Pick<
 		Required<VideoProcessingOptions>,
 		"maxWidth" | "maxHeight" | "preset" | "crf" | "audioBitrate"
@@ -2192,6 +2195,62 @@ export interface ProcessVideoArgsInput {
 	hdrColor?: HdrColor | null;
 	nvenc?: { options: NvencOptions; gpuDecode: boolean } | null;
 	maxOutputSeconds?: number | null;
+}
+
+const PROCESS_VIDEO_VBV_TIERS = [
+	{ shortSide: 2160, maxBitrateKbps: 14_000 },
+	{ shortSide: 1440, maxBitrateKbps: 8_000 },
+	{ shortSide: 1080, maxBitrateKbps: 4_500 },
+	{ shortSide: 720, maxBitrateKbps: 2_500 },
+	{ shortSide: 480, maxBitrateKbps: 1_200 },
+	{ shortSide: 360, maxBitrateKbps: 700 },
+] as const;
+
+// An output takes the cap of the tier it is nearest to (geometric midpoints,
+// as the HLS ladder picks its top rung), so a 1050-line crop is not held to
+// a 720p bitrate.
+export function processVideoVbvCap(shortSide: number): {
+	maxrate: string;
+	bufsize: string;
+} {
+	let maxBitrateKbps: number = PROCESS_VIDEO_VBV_TIERS[5].maxBitrateKbps;
+	for (let index = 0; index < PROCESS_VIDEO_VBV_TIERS.length - 1; index++) {
+		const upper = PROCESS_VIDEO_VBV_TIERS[index];
+		const lower = PROCESS_VIDEO_VBV_TIERS[index + 1];
+		if (
+			upper &&
+			lower &&
+			shortSide >= Math.sqrt(upper.shortSide * lower.shortSide)
+		) {
+			maxBitrateKbps = upper.maxBitrateKbps;
+			break;
+		}
+	}
+	return {
+		maxrate: `${maxBitrateKbps}k`,
+		bufsize: `${maxBitrateKbps * 2}k`,
+	};
+}
+
+// Tiers follow the output's short side, as the HLS ladder's do, so a portrait
+// 1080x1920 output is capped like a landscape 1080p one.
+function processVideoTargetShortSide(input: ProcessVideoArgsInput): number {
+	const { opts } = input;
+	if (
+		input.sourceWidth !== undefined &&
+		input.sourceHeight !== undefined &&
+		input.sourceWidth > 0 &&
+		input.sourceHeight > 0
+	) {
+		const output = fitWithinEven(
+			input.sourceWidth,
+			input.sourceHeight,
+			opts.maxWidth,
+			opts.maxHeight,
+		);
+		return Math.min(output.width, output.height);
+	}
+	return Math.min(opts.maxWidth, opts.maxHeight);
 }
 
 export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
@@ -2252,9 +2311,14 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 			`h264_metadata=level=${input.targetH264Level}`,
 		);
 	} else if (input.videoTranscode) {
+		const vbv = processVideoVbvCap(processVideoTargetShortSide(input));
 		if (nvenc) {
 			ffmpegArgs.push(
-				...buildNvencEncodeArgs(nvenc.options, opts.crf),
+				...buildNvencEncodeArgs(nvenc.options, opts.crf, input.sourceFps),
+				"-maxrate",
+				vbv.maxrate,
+				"-bufsize",
+				vbv.bufsize,
 				...(gpuDecode
 					? ["-vf", GPU_DECODE_FORMAT_FILTER]
 					: ["-vf", cpuScaleFilter, "-pix_fmt", "yuv420p"]),
@@ -2267,6 +2331,12 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 				opts.preset,
 				"-crf",
 				opts.crf.toString(),
+				"-maxrate",
+				vbv.maxrate,
+				"-bufsize",
+				vbv.bufsize,
+				"-g",
+				String(keyframeIntervalForFps(input.sourceFps)),
 				"-vf",
 				cpuScaleFilter,
 				"-pix_fmt",
@@ -2962,6 +3032,7 @@ async function uploadWithRetry(
 	bodyFactory: () => Blob | BunFile,
 	ifNoneMatch?: "*",
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	if (isGoogleDriveResumableUrl(presignedUrl) && contentLength > 0) {
 		const response = await uploadDriveResumable(
@@ -2991,6 +3062,7 @@ async function uploadWithRetry(
 				"Content-Length": contentLength.toString(),
 			};
 			if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
+			if (cacheControl) headers["Cache-Control"] = cacheControl;
 
 			response = await fetch(presignedUrl, {
 				method: "PUT",
@@ -3049,6 +3121,7 @@ export async function uploadToS3(
 	presignedUrl: string,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<void> {
 	abortSignal?.throwIfAborted();
 	const blob =
@@ -3063,6 +3136,7 @@ export async function uploadToS3(
 		() => blob,
 		undefined,
 		abortSignal,
+		cacheControl,
 	);
 }
 
@@ -3071,6 +3145,7 @@ export async function uploadFileToS3(
 	presignedUrl: string,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	abortSignal?.throwIfAborted();
 	const fileHandle = file(filePath);
@@ -3082,6 +3157,7 @@ export async function uploadFileToS3(
 		() => file(filePath),
 		undefined,
 		abortSignal,
+		cacheControl,
 	);
 }
 
@@ -3383,11 +3459,18 @@ export function beginStorageUpload(
 	target: StorageUploadTarget,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): PendingStorageUpload {
 	if (target.type !== "multipart")
 		return {
 			finish: () =>
-				uploadFileToStorage(filePath, target, contentType, abortSignal),
+				uploadFileToStorage(
+					filePath,
+					target,
+					contentType,
+					abortSignal,
+					cacheControl,
+				),
 			cancel: async () => {},
 		};
 	const early = new AbortController();
@@ -3424,6 +3507,7 @@ export async function uploadFileToStorage(
 	target: StorageUploadTarget,
 	contentType: string,
 	abortSignal?: AbortSignal,
+	cacheControl?: string,
 ): Promise<StorageUploadReceipt> {
 	if (target.type === "put") {
 		return uploadWithRetry(
@@ -3433,6 +3517,7 @@ export async function uploadFileToStorage(
 			() => file(filePath),
 			target.ifNoneMatch,
 			abortSignal,
+			cacheControl,
 		);
 	}
 

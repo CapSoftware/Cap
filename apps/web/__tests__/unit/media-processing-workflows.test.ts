@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	sleep: vi.fn(),
 	freePlanLimit: vi.fn(),
 	set: vi.fn(),
+	queueShareHlsLadder: vi.fn(),
 	env: {} as Record<string, string>,
 	loomSourceUrl: "https://cdn.loom.com/original.mp4",
 }));
@@ -96,6 +97,10 @@ vi.mock("@/lib/free-plan-duration", async (importOriginal) => ({
 	getFreePlanDurationLimit: mocks.freePlanLimit,
 }));
 
+vi.mock("@/workflows/share-hls-ladder", () => ({
+	queueShareHlsLadder: mocks.queueShareHlsLadder,
+}));
+
 vi.mock("@/lib/loom-media-dispatch", () => ({
 	recordLoomMediaDispatch: mocks.dispatch,
 	isLoomMediaJobFailed: mocks.mediaJobFailed,
@@ -140,16 +145,17 @@ function s3Error(name: string, httpStatusCode: number) {
 describe("media processing workflows", () => {
 	beforeEach(() => {
 		mocks.hookDispose.mockReset();
-		mocks.createHook.mockReset().mockImplementation(() => ({
-			then: (resolve: (value: unknown) => void) =>
-				resolve({ phase: "complete" }),
-			dispose: mocks.hookDispose,
-		}));
+		mocks.createHook.mockReset().mockImplementation(() =>
+			Object.assign(Promise.resolve({ phase: "complete" }), {
+				dispose: mocks.hookDispose,
+			}),
+		);
 		mocks.rows = [];
 		mocks.env = {};
 		mocks.mediaRejection.mockReset().mockResolvedValue(null);
 		mocks.freePlanLimit.mockReset().mockResolvedValue(null);
 		mocks.set.mockReset();
+		mocks.queueShareHlsLadder.mockReset().mockResolvedValue(undefined);
 		mocks.loomSourceUrl = "https://cdn.loom.com/original.mp4";
 		mocks.where
 			.mockReset()
@@ -222,6 +228,32 @@ describe("media processing workflows", () => {
 		expect(mocks.fetch).toHaveBeenCalledOnce();
 		expect(mocks.sleep.mock.calls).toEqual([[5_000], [10_000]]);
 		expect(mocks.remove).toHaveBeenCalledWith(payload.rawFileKey);
+	});
+
+	it("queues the share ladder only after the progressive MP4 is complete", async () => {
+		mocks.rows = [
+			[video],
+			[{ ...pending, rawFileKey: payload.rawFileKey }],
+			[video],
+			[pending],
+			[pending],
+			[],
+			[metadata],
+			[video],
+			[],
+		];
+		mocks.queueShareHlsLadder.mockImplementation(async () => {
+			expect(mocks.set).toHaveBeenCalledWith(
+				expect.objectContaining({ duration: metadata.duration }),
+			);
+		});
+		await expect(processVideoWorkflow(payload)).resolves.toMatchObject({
+			success: true,
+		});
+		expect(mocks.queueShareHlsLadder).toHaveBeenCalledExactlyOnceWith(
+			payload.videoId,
+			payload.userId,
+		);
 	});
 
 	describe("transcription after processing", () => {
