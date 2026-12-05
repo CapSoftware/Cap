@@ -15,12 +15,14 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +61,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -1127,13 +1130,23 @@ private fun Controls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (open && screenMode && overlay.overlayOff) {
-                    Chip(
-                        icon = R.drawable.ic_picture_in_picture_alt,
-                        label = stringResource(R.string.overlay_off),
-                        role = Role.Button,
-                        onClick = overlay.onTurnOnOverlay,
+                if (open) {
+                    ModePicker(
+                        model.mode,
+                        { mode ->
+                            onCancelCountdown()
+                            capture.setInstantMode(mode.name)
+                            model.choose(mode)
+                        },
                     )
+                    if (screenMode && overlay.overlayOff) {
+                        Chip(
+                            icon = R.drawable.ic_picture_in_picture_alt,
+                            label = stringResource(R.string.overlay_off),
+                            role = Role.Button,
+                            onClick = overlay.onTurnOnOverlay,
+                        )
+                    }
                 }
                 if (cameraFlipVisible) {
                     val turn by
@@ -1155,6 +1168,47 @@ private fun Controls(
                         onClick = model::flip,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModePicker(
+    mode: RecordMode,
+    onChoose: (RecordMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CapTheme.colors
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(colors.quietFill)
+            .border(1.dp, colors.hairline, CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for ((option, title) in
+            listOf(
+                RecordMode.CAMERA to R.string.recorder_mode_camera,
+                RecordMode.SCREEN to R.string.recorder_mode_screen,
+            )) {
+            val chosen = option == mode
+            Box(
+                Modifier.height(34.dp)
+                    .clip(CircleShape)
+                    .background(if (chosen) colors.text else Color.Transparent)
+                    .clickable(role = Role.Tab) { onChoose(option) }
+                    .padding(horizontal = 12.dp)
+                    .semantics(mergeDescendants = true) { selected = chosen },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (chosen) colors.background else colors.text,
+                )
             }
         }
     }
