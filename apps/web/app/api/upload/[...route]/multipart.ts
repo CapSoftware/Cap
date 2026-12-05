@@ -56,6 +56,10 @@ import {
 	matchesCompletedRecordingParts,
 } from "@/lib/recording-multipart-integrity";
 import { runPromise } from "@/lib/server";
+import {
+	cacheControlForFinishedUpload,
+	FINISHED_UPLOAD_CACHE_CONTROL,
+} from "@/lib/upload-cache-control";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { stringOrNumberOptional } from "@/utils/zod";
 import { zValidator } from "@/utils/zod-validator";
@@ -153,7 +157,7 @@ app.post(
 				const outputKey = createDesktopReuploadKey(video);
 				const result = yield* bucket.multipart.create(outputKey, {
 					ContentType: toStoredUploadContentType(contentType || "video/mp4"),
-					CacheControl: "public, max-age=31536000, immutable",
+					CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
 					Metadata: { userId: user.id, source: "cap-desktop-reupload" },
 				});
 				if (!result.UploadId)
@@ -262,13 +266,14 @@ app.post(
 						`Creating multipart upload in bucket: ${bucket.bucketName}, content-type: ${finalContentType}, key: ${fileKey}`,
 					);
 
+					const cacheControl = cacheControlForFinishedUpload(fileKey);
 					const { UploadId } = yield* bucket.multipart.create(fileKey, {
 						ContentType: finalContentType,
 						Metadata: {
 							userId: user.id,
 							source: "cap-multipart-upload",
 						},
-						CacheControl: "max-age=31536000",
+						...(cacheControl ? { CacheControl: cacheControl } : {}),
 					});
 
 					if (!UploadId) {
@@ -880,6 +885,8 @@ app.post(
 					console.log(`Complete response: ${JSON.stringify(result, null, 2)}`);
 
 					let storedContentType: string | undefined;
+					let storedCacheControl: string | undefined;
+					let storedMetadata: Record<string, string> | undefined;
 					yield* bucket.headObject(fileKey).pipe(
 						Effect.tap((head) =>
 							isRawRecorderUpload(subpath) &&
@@ -903,6 +910,16 @@ app.post(
 						),
 						Effect.tap((headResult) => {
 							storedContentType = headResult.ContentType;
+							storedCacheControl = headResult.CacheControl;
+							const metadata: Record<string, string> = {};
+							for (const [key, value] of Object.entries(
+								headResult.Metadata ?? {},
+							)) {
+								if (value !== undefined) metadata[key] = value;
+							}
+							storedMetadata = Object.keys(metadata).length
+								? metadata
+								: undefined;
 							return Effect.log(
 								`Object verification successful: ContentType=${headResult.ContentType}, ContentLength=${headResult.ContentLength}`,
 							);
@@ -980,17 +997,27 @@ app.post(
 						});
 					}
 
-					if (bucket.provider === "s3") {
+					const completedContentType = toCompletedUploadContentType(
+						fileKey,
+						storedContentType,
+					);
+					const finishedCacheControl = cacheControlForFinishedUpload(fileKey);
+					if (
+						bucket.provider === "s3" &&
+						(storedContentType !== completedContentType ||
+							(finishedCacheControl !== undefined &&
+								storedCacheControl !== finishedCacheControl))
+					) {
 						console.log(
 							"Performing metadata fix by copying the object to itself...",
 						);
 
+						const cacheControl = finishedCacheControl ?? storedCacheControl;
 						yield* bucket
 							.copyObject(`${bucket.bucketName}/${fileKey}`, fileKey, {
-								ContentType: toCompletedUploadContentType(
-									fileKey,
-									storedContentType,
-								),
+								ContentType: completedContentType,
+								...(cacheControl ? { CacheControl: cacheControl } : {}),
+								...(storedMetadata ? { Metadata: storedMetadata } : {}),
 								MetadataDirective: "REPLACE",
 								...(result.ETag ? { CopySourceIfMatch: result.ETag } : {}),
 							})
@@ -1064,7 +1091,7 @@ app.post(
 							fileKey,
 							{
 								ContentType: "video/mp4",
-								CacheControl: "max-age=31536000",
+								CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
 								Metadata: {
 									userId: user.id,
 									source: "cap-multipart-upload",
