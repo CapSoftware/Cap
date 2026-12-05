@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -102,7 +103,7 @@ fun BackgroundPanel(
     onAspectRatio: (AspectRatio) -> Unit = {},
 ) {
     var kind by rememberSaveable(background.source) { mutableStateOf(background.source.kind()) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PanelTextChoices(
             options = SourceKind.entries.map { it to stringResource(it.label) },
             selected = kind,
@@ -498,7 +499,59 @@ internal fun PanelTickSlider(
     val currentValue by rememberUpdatedState(value)
     val currentOnAdjust by rememberUpdatedState(onAdjust)
     val currentOnFinished by rememberUpdatedState(onFinished)
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val direction =
+                    when (event.key) {
+                        Key.DirectionLeft,
+                        Key.DirectionDown -> -1.0
+                        Key.DirectionRight,
+                        Key.DirectionUp -> 1.0
+                        else -> return@onKeyEvent false
+                    }
+                currentOnAdjust(
+                    (currentValue + direction * step).coerceIn(
+                        range.start.toDouble(),
+                        range.endInclusive.toDouble(),
+                    )
+                )
+                currentOnFinished()
+                true
+            }
+            .focusable()
+            .semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
+                stateDescription = format(value)
+                setProgress { target ->
+                    currentOnAdjust(
+                        target
+                            .toDouble()
+                            .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                    )
+                    currentOnFinished()
+                    true
+                }
+            }
+            .pointerInput(range) {
+                detectTapGestures {
+                    currentOnAdjust(tickValue(it.x, size.width, range))
+                    currentOnFinished()
+                }
+            }
+            .pointerInput(range) {
+                detectHorizontalDragGestures(
+                    onDragEnd = currentOnFinished,
+                    onDragCancel = currentOnFinished,
+                ) { change, _ ->
+                    change.consume()
+                    currentOnAdjust(tickValue(change.position.x, size.width, range))
+                }
+            }
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -511,61 +564,7 @@ internal fun PanelTickSlider(
                 style = CapType.sliderValue.monospacedDigit(),
             )
         }
-        Box(
-            Modifier.fillMaxWidth()
-                .height(44.dp)
-                .onKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    val direction =
-                        when (event.key) {
-                            Key.DirectionLeft,
-                            Key.DirectionDown -> -1.0
-                            Key.DirectionRight,
-                            Key.DirectionUp -> 1.0
-                            else -> return@onKeyEvent false
-                        }
-                    currentOnAdjust(
-                        (currentValue + direction * step).coerceIn(
-                            range.start.toDouble(),
-                            range.endInclusive.toDouble(),
-                        )
-                    )
-                    currentOnFinished()
-                    true
-                }
-                .focusable()
-                .semantics {
-                    contentDescription = label
-                    progressBarRangeInfo =
-                        ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
-                    stateDescription = format(value)
-                    setProgress { target ->
-                        currentOnAdjust(
-                            target
-                                .toDouble()
-                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
-                        )
-                        currentOnFinished()
-                        true
-                    }
-                }
-                .pointerInput(range) {
-                    detectTapGestures {
-                        currentOnAdjust(tickValue(it.x, size.width, range))
-                        currentOnFinished()
-                    }
-                }
-                .pointerInput(range) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = currentOnFinished,
-                        onDragCancel = currentOnFinished,
-                    ) { change, _ ->
-                        change.consume()
-                        currentOnAdjust(tickValue(change.position.x, size.width, range))
-                    }
-                },
-            contentAlignment = Alignment.BottomStart,
-        ) {
+        Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.BottomStart) {
             PanelTickStrip(
                 fraction =
                     ((value - range.start.toDouble()) / (range.endInclusive - range.start))
@@ -667,10 +666,9 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                 modifier = Modifier.testTag("studio-zoom-amount"),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 52.dp),
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(26.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             PanelTextButton(
                 text = stringResource(R.string.zoom_keep_all),
@@ -761,13 +759,7 @@ internal fun ZoomRow(
     onKeep: (Boolean) -> Unit,
 ) {
     val hairline = CapTheme.colors.editorHairline
-    val active = !zoom.suggested
-    val foreground =
-        when {
-            selected -> CapTheme.colors.editorText
-            active -> CapTheme.colors.editorText
-            else -> CapTheme.colors.textSecondary
-        }
+    val foreground = CapTheme.colors.editorText
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 52.dp)
@@ -779,7 +771,7 @@ internal fun ZoomRow(
     ) {
         Text(
             so.cap.kit.CapFormat.timestamp(zoom.start),
-            color = foreground,
+            color = if (selected) CapTheme.colors.blue else foreground,
             style = CapType.bodyStrong.monospacedDigit(),
         )
         Text(
@@ -797,7 +789,7 @@ internal fun ZoomRow(
             style = CapType.bodyStrong.monospacedDigit(),
         )
         CapSwitch(
-            checked = active,
+            checked = true,
             onCheckedChange = onKeep,
             contentDescription =
                 stringResource(
