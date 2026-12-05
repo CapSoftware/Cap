@@ -95,7 +95,8 @@ fun RecordScreen(
     folderId: String?,
     settings: SettingsPreferences,
     firstRun: FirstRunPreferences,
-    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onOpenCap: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -235,11 +236,9 @@ fun RecordScreen(
             cancelCountdown()
         } else if (model.isRecording) {
             confirmingDiscard = true
-        } else if (model.phase != RecordPhase.Finishing) {
-            onClose()
         }
     }
-    BackHandler(onBack = close)
+    BackHandler(enabled = countingDown || model.isRecording, onBack = close)
 
     val startCameraRecording = {
         val begin: () -> Unit = { countdown.start(defaults.countdownSeconds) { model.record() } }
@@ -274,7 +273,6 @@ fun RecordScreen(
                         onClick = {
                             confirmingDiscard = false
                             model.discard()
-                            onClose()
                         }
                     ) {
                         Text(
@@ -300,7 +298,9 @@ fun RecordScreen(
                 model,
                 coordinator,
                 onOpenCap,
-                close,
+                onOpenSettings,
+                onOpenLibrary,
+                session,
                 countdown,
                 defaults.countdownSeconds,
                 cancelCountdown,
@@ -350,7 +350,9 @@ private fun Controls(
     model: RecordModel,
     coordinator: RecordingCoordinator,
     onOpenCap: (String) -> Unit,
-    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    session: SessionModel,
     countdown: RecordingCountdown,
     countdownSeconds: Int,
     onCancelCountdown: () -> Unit,
@@ -501,7 +503,6 @@ private fun Controls(
             }
         }
     }
-    val latest = coordinator.recent.firstOrNull()
     RecorderHome(
         modes = modes,
         mode = "INSTANT",
@@ -549,8 +550,10 @@ private fun Controls(
             }
         },
         onCamera = {},
-        onLibrary = { latest?.capId?.let(onOpenCap) },
-        onClose = onClose,
+        onLibrary = onOpenLibrary,
+        onSettings = onOpenSettings,
+        accountName = session.bootstrap?.user?.displayName.orEmpty(),
+        accountImageUrl = session.bootstrap?.user?.imageUrl,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
         val cameraFlipVisible = cameraMode && (open || model.isRecording)

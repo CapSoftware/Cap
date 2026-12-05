@@ -80,6 +80,7 @@ fun LibraryContent(
     onAdd: (AddAction) -> Unit,
     modifier: Modifier = Modifier,
     showsLibraryChrome: Boolean = true,
+    onClose: (() -> Unit)? = null,
 ) {
     LifecycleStartEffect(library) {
         library.loadIfNeeded()
@@ -120,7 +121,13 @@ fun LibraryContent(
         }
     Column(modifier.fillMaxSize()) {
         if (showsLibraryChrome) {
-            LibraryHeader(session, library, onAdd, showsDetails = !showsDesignedEmpty)
+            LibraryHeader(
+                session,
+                library,
+                onAdd,
+                showsDetails = !showsDesignedEmpty,
+                onClose = onClose,
+            )
         }
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -272,6 +279,7 @@ private fun LibraryHeader(
     library: LibraryModel,
     onAdd: (AddAction) -> Unit,
     showsDetails: Boolean = true,
+    onClose: (() -> Unit)? = null,
 ) {
     var sortOpen by rememberSaveable { mutableStateOf(false) }
     Column {
@@ -280,6 +288,24 @@ private fun LibraryHeader(
                 Modifier.fillMaxWidth().height(CapTheme.touchTarget).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onClose != null) {
+                Box(
+                    Modifier.size(CapTheme.touchTarget)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.recorder_close),
+                            onClick = onClose,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_cap_chevron_down),
+                        contentDescription = stringResource(R.string.recorder_close),
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
             Spacer(Modifier.weight(1f))
             AddMenu(
                 showsNewFolder = library.key.folderId == null && session.canCreateFolder,
