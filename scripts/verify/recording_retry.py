@@ -95,7 +95,6 @@ def log_reasons(job, path):
 
 
 def decide(failed_jobs, reports, logs):
-    """(retry, reasons) for [(job id, job name)] failed jobs."""
     reasons = []
     capture = [(i, n) for i, n in failed_jobs if n.startswith("real-capture")]
     other = [n for _, n in failed_jobs if not n.startswith("real-capture") and n != GATE]

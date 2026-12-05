@@ -1990,7 +1990,6 @@ const IDLE_MARGIN_SECS: f64 = 1.0;
 /// and finalize, or an export), in host ticks.
 static CAP_SPANS: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// Adds the span from its creation to its drop to `CAP_SPANS`.
 struct CapSpan(u64);
 
 impl CapSpan {
@@ -2041,7 +2040,6 @@ fn lost_pictures(case: &Case, from: usize, implicated: &BTreeMap<usize, Vec<f64>
     times
 }
 
-/// Overlapping intervals joined: (count, longest in ms).
 fn episodes(intervals: &[(f64, f64)]) -> (usize, f64) {
     let mut sorted = intervals.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
