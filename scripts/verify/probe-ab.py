@@ -21,9 +21,15 @@ interval plus one refresh: 60 fps capture for the 20 fps stimulus (Studio),
 inside a hole neither counts nor ends it. Losses before the first and after
 the last recorded picture are not holes (the oracle reports those as
 coverage failures).
-Cap's slow calls are counted twice: every logged one, and those of
-STALL_SECS or more, the probe's stall floor; Cap rate-limits the line, so
-both are lower bounds. Probe stalls are encodes over STALL_SECS, merged
+Cap's slow calls come from the screen encoder's lines only; the camera
+encoder's ("Camera encoder.queue...") have their own counter and are kept
+apart. Cap prints the line for its first five slow calls, then every
+hundredth, with a floor of 75% of a frame interval, so the logged calls and
+those of STALL_SECS or more (the probe's stall floor) are lower bounds; the
+end-of-recording "timing summary" line gives the true count (slow_encodes),
+reported beside the logged one. Only the fragmented M4S muxer logs these at
+the level the oracle keeps, so other paths (an MP4 recording) are not
+counted. Probe stalls are encodes over STALL_SECS, merged
 when they overlap, counted only when the probe got a hardware encoder: in a
 recording window, near one (NEAR_BEFORE_SECS before,
 NEAR_AFTER_SECS after: start-up, stop, finalize, export) or idle.
@@ -47,7 +53,8 @@ REFRESH_SECS = 1 / 60
 HOLE_PICTURES = 3
 NEAR_BEFORE_SECS = 1.0
 NEAR_AFTER_SECS = 3.0
-SLOW_CALL = re.compile(r"encoder\.queue\S* exceeded .*elapsed_ms=(\d+)")
+SLOW_CALL = re.compile(r"(?P<camera>Camera )?encoder\.queue\S* exceeded \S+ threshold elapsed_ms=(?P<ms>\d+)")
+TIMING_SUMMARY = re.compile(r"(?P<label>M4S camera encoder|M4S encoder) timing summary.*?slow_encodes=(?P<n>\d+)")
 
 
 def json_lines(path):
@@ -106,16 +113,22 @@ def holes_of(csv_path, stimulus_path, ns_per_tick):
 
 
 def slow_calls(log_path):
-    calls = []
+    calls = {"screen": [], "camera": []}
+    totals = {"screen": None, "camera": None}
     try:
         with open(log_path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 m = SLOW_CALL.search(line)
                 if m:
-                    calls.append(int(m.group(1)))
+                    calls["camera" if m.group("camera") else "screen"].append(int(m.group("ms")))
+                    continue
+                m = TIMING_SUMMARY.search(line)
+                if m:
+                    encoder = "camera" if "camera" in m.group("label") else "screen"
+                    totals[encoder] = (totals[encoder] or 0) + int(m.group("n"))
     except OSError:
         return None
-    return calls
+    return {encoder: (calls[encoder], totals[encoder]) for encoder in calls}
 
 
 def windows_of(sources, stem="*"):
@@ -203,6 +216,7 @@ def arm_report(arm, directory, meta):
         stimulus = stimulus_of(os.path.join(directory, "scratch"), stem)
         holes = holes_of(os.path.join(dump, f"{stem}-screen.csv"), stimulus, ns_per_tick) if stimulus else None
         calls = slow_calls(os.path.join(dump, "cap-log", f"{stem}.log"))
+        screen = calls["screen"][0] if calls is not None else []
         m = re.match(r"(.*)-r(\d+)$", stem)
         case_id, repetition = (m.group(1), int(m.group(2))) if m else (stem, 1)
         case = names.get(case_id, case_id)
@@ -217,9 +231,13 @@ def arm_report(arm, directory, meta):
                 "holes": len(holes) if holes is not None else None,
                 "longest_hole_ms": round(max((h[1] for h in holes), default=0)) if holes is not None else None,
                 "pictures_lost": sum(h[0] for h in holes) if holes is not None else None,
-                "cap_slow_calls": len(calls) if calls is not None else None,
-                "cap_longest_call_ms": max(calls, default=0) if calls is not None else None,
-                "cap_stall_calls": sum(1 for c in calls if c >= STALL_SECS * 1000) if calls is not None else None,
+                "cap_slow_calls": len(screen) if calls is not None else None,
+                "cap_longest_call_ms": max(screen, default=0) if calls is not None else None,
+                "cap_stall_calls": sum(1 for c in screen if c >= STALL_SECS * 1000) if calls is not None else None,
+                "cap_slow_logged": len(screen) if calls is not None else None,
+                "cap_slow_total": calls["screen"][1] if calls is not None else None,
+                "cap_camera_slow_logged": len(calls["camera"][0]) if calls is not None else None,
+                "cap_camera_slow_total": calls["camera"][1] if calls is not None else None,
                 "windows": wins,
             }
         )
@@ -264,6 +282,10 @@ def row(arm_line, cases):
     slow = sum(c["cap_slow_calls"] for c in calls)
     slow_ms = max((c["cap_longest_call_ms"] for c in calls), default=0)
     stall_calls = sum(c["cap_stall_calls"] for c in calls)
+    counted = [c for c in calls if c["cap_slow_total"] is not None]
+    logged = f"{sum(c['cap_slow_logged'] for c in counted)} of {sum(c['cap_slow_total'] for c in counted)}"
+    if len(counted) < len(cases):
+        logged += f" ({len(cases) - len(counted)} cases not counted)"
     probe = arm_line["probe"]
     stalls = (
         " | ".join(f"{probe[k]['n']}, {probe[k]['longest_ms']}" for k in ("recording", "near", "idle"))
@@ -273,7 +295,7 @@ def row(arm_line, cases):
     unread = len(cases) - len(known)
     return (
         f"| {arm_line['arm']} | {arm_line['oracle_exit']} | {arm_line['case_runs']} | {arm_line['failed']} | "
-        f"{with_hole}{f' ({unread} unread)' if unread else ''} | {holes} | {longest} | {lost} | {slow}, {slow_ms} | {stall_calls} | {stalls} |"
+        f"{with_hole}{f' ({unread} unread)' if unread else ''} | {holes} | {longest} | {lost} | {slow}, {slow_ms} | {logged} | {stall_calls} | {stalls} |"
     )
 
 
@@ -319,11 +341,11 @@ def main():
     print("")
     print(
         f"Run {args.run_number} on {args.runner}, {args.image}, {args.cpu}: {first}, both arms on this VM; "
-        f"probe {base['probe_state']}. Cap logs its first five slow encode calls, then every hundredth, so its counts are a lower bound."
+        f"probe {base['probe_state']}. Cap logs its first five slow encode calls, then every hundredth; 'logged L of N' sets the lines it printed against the calls it counted, so the 200 ms column is a lower bound."
     )
     print("")
-    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | Cap calls of 200 ms or more | probe stalls in recording (n, longest ms) | near a recording | idle |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| arm | oracle exit | case runs | failed | runs with a hole | holes | longest hole ms | pictures lost | Cap slow calls (n, longest ms) | logged L of N | Cap calls of 200 ms or more | probe stalls in recording (n, longest ms) | near a recording | idle |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for arm in order:
         print(rows[arm])
     return 0
