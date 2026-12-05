@@ -1,0 +1,3 @@
+/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/CMakeFiles/whisper-populate.dir
+/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/CMakeFiles/edit_cache.dir
+/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/armeabi-v7a/_deps/whisper-subbuild/CMakeFiles/rebuild_cache.dir
