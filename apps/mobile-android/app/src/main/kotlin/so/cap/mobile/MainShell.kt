@@ -294,6 +294,7 @@ fun MainShell(
                             capture = capture,
                             studioProjects = studioProjects,
                             surfaces = surfaces,
+                            current = backStack.lastOrNull() == Route.Main,
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == Route.Main) {
                                     backStack.add(Route.Settings)
