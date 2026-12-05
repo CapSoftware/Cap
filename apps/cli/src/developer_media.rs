@@ -157,7 +157,7 @@ async fn put_file(target: &Value, path: &Path, content_length: u64) -> Result<()
                 }
             }
         }
-        Ok(request)
+        Ok::<_, AgentApiError>(request)
     })
     .await?
     .map_err(|error| AgentApiError {
