@@ -6827,6 +6827,41 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_drawing_grab_drags_the_object_it_found_not_a_spotlight_above(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let settings = crate::screenshot_tools::ToolSettings::default();
+            let mut arrow = crate::screenshot_tools::new_annotation(
+                Tool::Arrow,
+                &settings,
+                (100., 150.),
+                "arrow".into(),
+            )
+            .unwrap();
+            arrow.width = 300.;
+            arrow.height = 0.;
+            let mut spotlight = crate::screenshot_tools::new_annotation(
+                Tool::Spotlight,
+                &settings,
+                (50., 50.),
+                "spot".into(),
+            )
+            .unwrap();
+            spotlight.width = 400.;
+            spotlight.height = 200.;
+            let (editor, cx) = fixture(cx, vec![arrow, spotlight]);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.select_tool(Tool::Rectangle, cx);
+                assert!(editor.drawing_press_grabs((250., 150.), window));
+                assert!(editor.begin_select_gesture((250., 150.), 1, true, window, cx));
+                let Some(Gesture::Move(dragging)) = editor.annotation_state.gesture.as_ref() else {
+                    panic!("expected a move");
+                };
+                assert_eq!(dragging.id, "arrow");
+            });
+        }
+
+        #[gpui::test]
         fn shift_stays_down_through_flagless_drag_events(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = fixture(cx, Vec::new());
             editor.update(cx, |editor, _| editor.ready = true);
