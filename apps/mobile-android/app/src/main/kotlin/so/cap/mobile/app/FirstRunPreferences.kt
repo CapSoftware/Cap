@@ -13,6 +13,10 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { putBoolean(COMPLETED, completed) }
     }
 
+    fun reset() {
+        preferences.edit { clear() }
+    }
+
     fun permissionAsked(permission: String): Boolean =
         preferences.getBoolean("$PERMISSION_ASKED.$permission", false)
 
