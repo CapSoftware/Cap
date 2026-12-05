@@ -106,7 +106,9 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
             ) {
-                CapTheme { Root(model, sessions, services.version, services.firstRun, ::signInWith) }
+                CapTheme {
+                    Root(model, sessions, services.version, services.firstRun, ::signInWith)
+                }
             }
         }
     }
