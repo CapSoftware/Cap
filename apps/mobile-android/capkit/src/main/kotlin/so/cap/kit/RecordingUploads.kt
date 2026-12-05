@@ -138,7 +138,12 @@ class RecordingUploads(
         synchronized(lock) {
             val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.FAILED } ?: return
             failures[jobId] = 0
-            saved[jobId] = job.copy(phase = RecordingJob.Phase.UPLOADING, failure = null)
+            val segments =
+                job.segments.map {
+                    if (it.state == RecordedSegment.State.UPLOADED) it else it.copy(attempts = 0)
+                }
+            saved[jobId] =
+                job.copy(phase = RecordingJob.Phase.UPLOADING, failure = null, segments = segments)
         }
         persistNow(jobId)
         scope.launch { pump(jobId) }
