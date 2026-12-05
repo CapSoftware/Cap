@@ -191,8 +191,8 @@ class StudioTest {
         awaitServiceCountdown()
         awaitCountdownCancelButton()
 
-        compose.onNode(hasContentDescription("Close")).performClick()
-        compose.onNode(hasContentDescription("Close")).performClick()
+        device.pressBack()
+        awaitCountdownCancelled()
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
