@@ -48,6 +48,15 @@ fn card_hook(cx: &App) -> Option<CardHook> {
 }
 
 /// Where Done writes the finished image inside the bundle.
+/// An edit as a number that changes whenever anything the output shows does.
+pub fn edit_key(project: &cap_project::ProjectConfiguration) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = serde_json::to_vec(project).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 pub fn edited_path(bundle: &Path) -> PathBuf {
     bundle.join("edited.png")
 }
@@ -436,9 +445,18 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (done, written) = tokio::sync::oneshot::channel();
-        if !self.canvas_has_changes() {
+        let edit = edit_key(&self.project);
+        let on_disk = edit.is_some() && edit == self.written_edit;
+        // Undone back to the capture after an earlier write: the capture
+        // is written again, as shown, rather than keeping the undone edit.
+        let nothing_written = edited_image(&self.bundle).is_none();
+        if on_disk || (!self.canvas_has_changes() && nothing_written) {
             let _ = done.send(true);
-        } else if self.can_save_edits_now() {
+        } else if self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting
+            && !self.canvas.reloading
+        {
             self.commit_edit(false, window, cx, move |_, _, _, _| {
                 let _ = done.send(true);
             });
@@ -464,6 +482,7 @@ impl ScreenshotEditorWindow {
         }
         self.pending_save().borrow_mut().flush();
         let bundle = self.bundle.clone();
+        let edit = edit_key(&self.project);
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
@@ -473,6 +492,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
                     Ok(path) => {
+                        this.written_edit = edit;
                         if let (Some(hook), Some(original)) = (
                             card_hook(cx),
                             crate::screenshot_editor::bundle_image_path(&bundle),

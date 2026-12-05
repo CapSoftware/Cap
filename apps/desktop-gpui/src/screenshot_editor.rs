@@ -909,6 +909,9 @@ pub struct ScreenshotEditorWindow {
     /// `projectHistory` (`context.tsx:549-659`), reusing the video editor's.
     pub(crate) history: ProjectHistory,
     pub(crate) revision: u64,
+    /// The edit the capture's `edited.png` was last written from here, as
+    /// `screenshot_canvas::output::edit_key`.
+    pub(crate) written_edit: Option<u64>,
     pub(crate) render_gate: RenderInputGate,
     pub(crate) config_tx: Option<tokio::sync::watch::Sender<ConfigUpdate>>,
     pub(crate) export_tx: Option<tokio::sync::mpsc::Sender<ExportRequest>>,
@@ -1006,6 +1009,7 @@ impl ScreenshotEditorWindow {
             project: ProjectConfiguration::default(),
             history: ProjectHistory::new(ProjectConfiguration::default()),
             revision: 0,
+            written_edit: None,
             render_gate: RenderInputGate::default(),
             config_tx: None,
             export_tx: None,
