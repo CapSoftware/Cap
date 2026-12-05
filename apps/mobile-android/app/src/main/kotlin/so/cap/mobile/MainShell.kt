@@ -310,6 +310,7 @@ fun MainShell(
                             studioProjects = studioProjects,
                             screenshotProjects = screenshotProjects,
                             surfaces = surfaces,
+                            current = backStack.lastOrNull() == Route.Main,
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == Route.Main) {
                                     backStack.add(Route.Settings)
