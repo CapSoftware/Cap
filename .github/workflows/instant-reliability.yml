@@ -156,6 +156,25 @@ jobs:
           echo "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" > "$RUNNER_TEMP/app-binary"
           cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary"
 
+      # The recorder's own tests of a stream stop that is never acknowledged
+      # run the real actor on a real stream, so they need this job's capture
+      # permissions. The root workspace pins its own toolchain, which cargo
+      # picks up from the repository root.
+      - name: Build the recorder's real stream tests
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --target "$TARGET"
+          cargo test --locked -p cap-recording --lib --no-run --message-format=json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              if not line.startswith("{"):
+                  continue
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"].replace("-", "_") == "cap_recording" and "lib" in m["target"]["kind"] and m["profile"]["test"]:
+                  print(m["executable"])' > "$RUNNER_TEMP/recording-test-binary"
+          test -s "$RUNNER_TEMP/recording-test-binary"
+          cat "$RUNNER_TEMP/recording-test-binary"
+
       # Blacksmith runs a logged-in GUI session, but ScreenCaptureKit is denied
       # until TCC grants the capturing binaries and the runner ancestry, the
       # display starts asleep, and there is no audio device (the start chime
@@ -175,7 +194,7 @@ jobs:
           done
           SwitchAudioSource -s "BlackHole 2ch" -t output
           SwitchAudioSource -s "BlackHole 2ch" -t input
-          cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary" > "$RUNNER_TEMP/capture-binaries"
+          cat "$RUNNER_TEMP/test-binary" "$RUNNER_TEMP/app-binary" "$RUNNER_TEMP/recording-test-binary" > "$RUNNER_TEMP/capture-binaries"
           p=$$
           while [ "$p" -gt 1 ]; do
             ps -o comm= -p "$p"
@@ -207,6 +226,9 @@ jobs:
           export CAP_GPUI_REAL_APP_ARTIFACTS="$RUNNER_TEMP/real-app"
           export CAP_GPUI_REAL_APP_DISPLAY_SLEEP=1
           "$(cat "$RUNNER_TEMP/test-binary")" real_app --ignored --test-threads=1 --nocapture
+
+      - name: Stream stop that is never acknowledged (real stream)
+        run: cargo test --locked -p cap-recording --lib -- --ignored --test-threads=1 --nocapture unacknowledged_stream_stop
 
       - name: Upload sandboxes
         if: failure()
