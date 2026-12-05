@@ -42,9 +42,6 @@ vi.mock("@/app/(org)/dashboard/_components/AnimatedIcons", () => ({
 	ImportIcon: () => null,
 	RecordIcon: () => null,
 }));
-vi.mock("@/app/(org)/dashboard/_components/Navbar/MemberAvatars", () => ({
-	MemberAvatars: () => null,
-}));
 vi.mock("@/app/(org)/dashboard/_components/Navbar/SpacesList", () => ({
 	default: () => null,
 }));
