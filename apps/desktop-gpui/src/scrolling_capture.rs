@@ -3173,7 +3173,7 @@ mod tests {
                 scap_targets::bounds::LogicalSize::new(2880., 1800.),
             ),
         };
-        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, full, BAR);
         let (region, target) = keep_controls_out(region, target, controls);
         let ScreenCaptureTarget::Area { bounds, .. } = target else {
             panic!("an area stays an area");
