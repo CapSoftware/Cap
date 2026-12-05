@@ -147,6 +147,7 @@ export function SeatRequestsCard() {
 											type="button"
 											size="sm"
 											variant="gray"
+											aria-label={`Decline ${who}`}
 											disabled={busy}
 											onClick={() => decline.mutate(request.id)}
 										>
