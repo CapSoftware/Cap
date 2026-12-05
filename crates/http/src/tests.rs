@@ -1,0 +1,310 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpListener,
+};
+
+use super::*;
+
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Accepts connections, reads the first bytes (a ClientHello) and closes the
+/// socket, counting every connection.
+async fn closing_server() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0_u8; 512];
+            let _ = socket.read(&mut buf).await;
+            drop(socket);
+        }
+    });
+    (addr, connections)
+}
+
+async fn http_server() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    )
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+fn client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn env_flag_values() {
+    for on in ["1", "true", "yes", "on", "TRUE"] {
+        assert!(env_flag_enabled(on), "{on}");
+    }
+    for off in ["", "0", "false", "no", "off", " Off "] {
+        assert!(!env_flag_enabled(off), "{off}");
+    }
+}
+
+#[tokio::test]
+async fn setup_failure_retries_once_on_the_system_stack() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = closing_server().await;
+    let client = client();
+    assert!(client.inner.primary_is_rustls);
+
+    let error = client
+        .post(format!("https://{addr}/"))
+        .body("replayable")
+        .send()
+        .await
+        .unwrap_err();
+
+    assert!(error.is_connect(), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    // The system stack failed too, so this was not a TLS stack problem.
+    assert!(!fell_back_to_system_tls());
+
+    let _ = client.get(format!("https://{addr}/")).send().await;
+    assert_eq!(connections.load(Ordering::SeqCst), 4);
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn streamed_body_is_not_replayed() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = closing_server().await;
+    let body = reqwest::Body::wrap_stream(futures_stream());
+
+    let error = client()
+        .put(format!("https://{addr}/"))
+        .body(body)
+        .send()
+        .await
+        .unwrap_err();
+
+    assert!(error.is_connect(), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(!fell_back_to_system_tls());
+    reset_fallback();
+}
+
+/// Answers every connection with plain HTTP, which rustls rejects.
+async fn plaintext_server() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0_u8; 512];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n")
+                .await;
+        }
+    });
+    (addr, connections)
+}
+
+#[tokio::test]
+async fn a_streamed_body_refused_by_rustls_moves_later_requests_to_the_system_stack() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = plaintext_server().await;
+    let client = client();
+
+    let error = client
+        .put(format!("https://{addr}/"))
+        .body(reqwest::Body::wrap_stream(futures_stream()))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_connect(), "{error:?}");
+    assert!(has_rustls_error(&error), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(fell_back_to_system_tls());
+
+    let error = client
+        .get(format!("https://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(!has_rustls_error(&error), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    reset_fallback();
+}
+
+/// Accepts connections and never answers.
+async fn silent_server() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            held.push(socket);
+        }
+    });
+    (addr, connections)
+}
+
+#[tokio::test]
+async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .unwrap();
+    assert_eq!(
+        Client::builder()
+            .timeout(Duration::from_millis(800))
+            .default_stack_connect_timeout(),
+        Duration::from_millis(400)
+    );
+
+    let error = client
+        .get(format!("https://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    // The default stack gave up on the handshake and the system stack tried.
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn plain_http_failures_are_not_retried() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    let error = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert!(!fell_back_to_system_tls());
+    assert!(!TIMEOUT_RETRIED.load(Ordering::Relaxed));
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn only_the_first_connect_timeout_is_retried() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let (addr, connections) = silent_server().await;
+    let client = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+
+    for expected in [2, 3, 4] {
+        let error = client
+            .get(format!("https://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+        assert_eq!(connections.load(Ordering::SeqCst), expected);
+    }
+    assert!(!fell_back_to_system_tls());
+    reset_fallback();
+}
+
+fn futures_stream()
+-> impl futures_core::Stream<Item = std::result::Result<Vec<u8>, std::io::Error>> + Send + 'static {
+    struct Once(Option<Vec<u8>>);
+    impl futures_core::Stream for Once {
+        type Item = std::result::Result<Vec<u8>, std::io::Error>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(self.0.take().map(Ok))
+        }
+    }
+    Once(Some(b"streamed".to_vec()))
+}
+
+#[tokio::test]
+async fn refused_connection_is_not_retried() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let url = Url::parse(&format!("https://{addr}/")).unwrap();
+    let error = client().get(url.clone()).send().await.unwrap_err();
+
+    assert!(error.is_connect(), "{error:?}");
+    assert!(!is_tls_setup_failure(&error, &url));
+    assert!(!fell_back_to_system_tls());
+}
+
+#[tokio::test]
+async fn plain_http_is_unchanged() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let addr = http_server().await;
+    let response = client()
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "ok");
+    assert!(!fell_back_to_system_tls());
+}
+
+#[test]
+fn rustls_prefers_the_hybrid_group() {
+    let config = rustls_config().expect("rustls config");
+    let first = config.crypto_provider().kx_groups[0].name();
+    assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+}

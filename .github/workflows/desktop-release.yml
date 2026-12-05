@@ -448,6 +448,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+          # Both empty unless set as repository variables: the app then makes
+          # no ML-DSA signature request (apps/desktop-gpui/src/installer/pq_signature.rs).
+          CAP_UPDATER_MLDSA_PUBLIC_KEY: ${{ vars.CAP_UPDATER_MLDSA_PUBLIC_KEY }}
+          CAP_UPDATER_MLDSA_SIGNATURE_BASE: ${{ vars.CAP_UPDATER_MLDSA_SIGNATURE_BASE }}
 
       - name: Build pinned pigz
         if: ${{ runner.os == 'macOS' }}
@@ -1039,6 +1043,52 @@ jobs:
           } >> "$GITHUB_OUTPUT"
         env:
           VERSION: ${{ inputs.version }}
+
+      # A second, ML-DSA-65 signature for each updater artifact, written to its
+      # own `<address>.mldsa.sig` file (see crates/updater-signature). Update
+      # manifests and the minisign signatures are unchanged. Skipped when the
+      # CAP_UPDATER_MLDSA_KEY secret is not set.
+      - name: Check for the ML-DSA updater key
+        id: mldsa
+        shell: bash
+        run: |
+          if [[ -n "${CAP_UPDATER_MLDSA_KEY:-}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "CAP_UPDATER_MLDSA_KEY is not set; skipping ML-DSA updater signatures."
+          fi
+        env:
+          CAP_UPDATER_MLDSA_KEY: ${{ secrets.CAP_UPDATER_MLDSA_KEY }}
+
+      - name: Sign updater artifacts with ML-DSA
+        if: ${{ steps.mldsa.outputs.enabled == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p cap-updater-signature --bin cap-updater-mldsa
+          signer="target/release/cap-updater-mldsa"
+          out="$RUNNER_TEMP/mldsa-signatures"
+          mkdir -p "$out"
+          for artifact in "$CAP_UPDATE" "$CAP_INSTALLER" "$CAP_DEB" "$CAP_APPIMAGE"; do
+            [[ -n "$artifact" ]] || continue
+            "$signer" sign "$artifact" "$artifact.sig" "$out"
+          done
+        env:
+          CAP_UPDATER_MLDSA_KEY: ${{ secrets.CAP_UPDATER_MLDSA_KEY }}
+          CAP_UPDATE: ${{ steps.assets.outputs.cap_update }}
+          CAP_INSTALLER: ${{ steps.assets.outputs.cap_installer }}
+          CAP_DEB: ${{ steps.assets.outputs.cap_deb }}
+          CAP_APPIMAGE: ${{ steps.assets.outputs.cap_appimage }}
+
+      - name: Keep ML-DSA updater signatures
+        if: ${{ steps.mldsa.outputs.enabled == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mldsa-signatures-${{ matrix.settings.target }}-${{ inputs.sha }}
+          path: ${{ runner.temp }}/mldsa-signatures/*.mldsa.sig
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload Cap macOS disk image
         if: ${{ runner.os == 'macOS' }}

@@ -250,7 +250,7 @@ pub fn sign_out() -> bool {
     store::set_auth(None)
 }
 
-pub fn apply_desktop_headers(mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+pub fn apply_desktop_headers(mut request: cap_http::RequestBuilder) -> cap_http::RequestBuilder {
     request = request
         .header("X-Cap-Desktop-Version", env!("CARGO_PKG_VERSION"))
         .header("X-Cap-Desktop-Features", "googleDriveUpload,gpui");
@@ -342,8 +342,8 @@ pub(crate) const API_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 /// clock does not, so calls after a longer sleep start on new connections.
 const API_CLIENT_MAX_AGE: Duration = Duration::from_secs(30);
 
-fn api_client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+fn api_client_builder() -> cap_http::ClientBuilder {
+    cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
 }
@@ -351,13 +351,13 @@ fn api_client_builder() -> reqwest::ClientBuilder {
 /// Multipart uploads hold their own client and drop it when the upload ends,
 /// so a later upload never starts on a pooled connection from an earlier
 /// network (#2522).
-pub fn api_client() -> Result<reqwest::Client, AuthApiError> {
+pub fn api_client() -> Result<cap_http::Client, AuthApiError> {
     api_client_builder()
         .build()
         .map_err(|error| AuthApiError::Other(error.to_string()))
 }
 
-static SHARED_API_CLIENT: Mutex<Option<(std::time::SystemTime, reqwest::Client)>> =
+static SHARED_API_CLIENT: Mutex<Option<(std::time::SystemTime, cap_http::Client)>> =
     Mutex::new(None);
 
 /// Held by every test that resets the shared client or counts its
@@ -378,7 +378,7 @@ pub(crate) fn reset_shared_api_client() {
 /// The client `authed_request` uses. Calls close together, like Instant
 /// presigns about once a second or the requests after a recording stops,
 /// reuse its open connections instead of each paying a TCP and TLS handshake.
-fn shared_api_client() -> Result<reqwest::Client, AuthApiError> {
+fn shared_api_client() -> Result<cap_http::Client, AuthApiError> {
     let mut shared = SHARED_API_CLIENT
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -404,7 +404,7 @@ pub async fn authed_request(
 }
 
 pub async fn authed_request_with(
-    client: &reqwest::Client,
+    client: &cap_http::Client,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
@@ -843,8 +843,8 @@ const SIGN_IN_STATE_SERVERS: &str = "signInStateServers";
 /// 400 and accepts a well-formed one. Sent by the app before the browser
 /// opens.
 pub async fn probe_sign_in_state(server: &str) -> SignInStateSupport {
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let Ok(client) = cap_http::Client::builder()
+        .redirect(reqwest::redirect::Policy::none)
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(5))
         .build()
