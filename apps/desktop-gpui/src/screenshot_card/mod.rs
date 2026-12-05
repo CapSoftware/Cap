@@ -1797,6 +1797,29 @@ fn active_display() -> Option<scap_targets::Display> {
     scap_targets::Display::get_containing_cursor()
 }
 
+/// The stack's surface on Wayland: anchored to its display's top-left corner
+/// at the stack's offset, above windows, taking the keyboard only when clicked.
+#[cfg(target_os = "linux")]
+fn wayland_layer_kind(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    display: gpui::Bounds<gpui::Pixels>,
+) -> WindowKind {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    WindowKind::LayerShell(LayerShellOptions {
+        namespace: "cap-card".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: Some((
+            bounds.origin.y - display.origin.y,
+            gpui::px(0.),
+            gpui::px(0.),
+            bounds.origin.x - display.origin.x,
+        )),
+        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        ..Default::default()
+    })
+}
+
 fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
     handle
         .update(cx, |_, window, _| window.remove_window())
@@ -1955,6 +1978,10 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
                 stack.release_keys(cx);
             });
             close_window(handle, cx);
+            #[cfg(target_os = "linux")]
+            if model.read(cx).cards.is_empty() {
+                crate::app_windows::cards_gone(cx);
+            }
         }
         (Some(shape), None) => open_window(model, shape, cx),
         (Some(shape), Some(handle)) if Some(shape) != shown => {
@@ -2197,24 +2224,46 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         bounds.size.height += gpui::px(model.read(cx).extend);
         bounds
     };
-    let view_model = model.clone();
-    let handle = cx.open_window(
-        WindowOptions {
-            #[cfg(target_os = "linux")]
-            app_id: Some(crate::app_windows::app_id().into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            display_id,
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            show: true,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        },
-        |window, cx| cx.new(|cx| CardView::new(view_model, window, cx)),
-    );
+    let options = |kind| WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some(crate::app_windows::app_id().into()),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: None,
+        kind,
+        focus: false,
+        show: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    // Wayland places no window where an app asks: a layer-shell surface held
+    // at the stack's place on its display, where the desktop has layer shell.
+    #[cfg(target_os = "linux")]
+    let layer = cap_recording::screenshot::uses_wayland_portal()
+        .then(|| {
+            let view_model = model.clone();
+            cx.open_window(options(wayland_layer_kind(bounds, work_area)), |window, cx| {
+                cx.new(|cx| CardView::new(view_model, window, cx))
+            })
+            .inspect_err(|error| {
+                tracing::info!("cards open as normal windows here (no layer shell): {error:#}")
+            })
+            .ok()
+        })
+        .flatten();
+    #[cfg(not(target_os = "linux"))]
+    let layer: Option<WindowHandle<CardView>> = None;
+    let handle = match layer {
+        Some(handle) => Ok(handle),
+        None => {
+            let view_model = model.clone();
+            cx.open_window(options(WindowKind::PopUp), |window, cx| {
+                cx.new(|cx| CardView::new(view_model, window, cx))
+            })
+        }
+    };
     let handle = match handle {
         Ok(handle) => handle,
         Err(error) => {

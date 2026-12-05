@@ -9135,6 +9135,42 @@ fn screenshot_landed(
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        #[cfg(target_os = "linux")]
+        if main_waits_for_cards(!rule_deletes && card_settings.after.show_card) {
+            cx.set_global(MainAfterCards);
+            tracing::info!("the main window comes back once the cards go");
+            return;
+        }
+        show_main_window(cx);
+    }
+}
+
+/// GNOME on Wayland: the main window comes back after a capture only once its
+/// cards are gone. Mutter has no layer shell to keep the cards above it, and
+/// gives a window mapped again the keyboard, which the app the capture was
+/// taken from keeps instead.
+#[cfg(target_os = "linux")]
+struct MainAfterCards;
+
+#[cfg(target_os = "linux")]
+impl gpui::Global for MainAfterCards {}
+
+#[cfg(target_os = "linux")]
+fn main_waits_for_cards(card_shown: bool) -> bool {
+    card_shown
+        && cap_recording::screenshot::uses_wayland_portal()
+        && crate::linux_portal_id::is_gnome_session()
+}
+
+/// The last card went: a main window held back for the cards comes back.
+#[cfg(target_os = "linux")]
+pub fn cards_gone(cx: &mut App) {
+    if !cx.has_global::<MainAfterCards>() {
+        return;
+    }
+    cx.remove_global::<MainAfterCards>();
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        tracing::info!("the cards are gone: the main window comes back");
         show_main_window(cx);
     }
 }
