@@ -89,7 +89,7 @@ async function switchableSubscription() {
 	}
 	if (subscription.pause_collection) {
 		throw new Error(
-			"Your plan is paused. Resume it in billing settings before switching to yearly.",
+			"Your plan is paused, so it can't switch to yearly right now. Email hello@cap.so and we'll sort it out.",
 		);
 	}
 

@@ -143,7 +143,7 @@ export function BillingSummaryCard({
 		cancelFlow &&
 		!pastDue &&
 		!subscription.cancelAtPeriodEnd &&
-		!subscription.pause &&
+		!subscription.collectionPaused &&
 		(subscription.status === "active" || subscription.status === "trialing");
 	const intervalLabel =
 		subscription.billingInterval === "year" ? "annually" : "monthly";

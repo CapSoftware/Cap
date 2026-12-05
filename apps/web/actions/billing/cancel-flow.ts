@@ -13,6 +13,7 @@ import {
 import { serverEnv } from "@cap/env";
 import {
 	CAP_PAUSE_STARTS_AT_METADATA,
+	capPauseStartsAt,
 	isProSubscription,
 	proEntitlementStatus,
 	stripe,
@@ -458,6 +459,11 @@ export async function resumeSubscription(): Promise<CancelFlowResult> {
 		const owned = await ownSubscription();
 		const { subscription } = owned;
 		if (!subscription.pause_collection) return { ok: true };
+		if (capPauseStartsAt(subscription) === null) {
+			throw new CancelFlowError(
+				"This pause can't be changed here. Email hello@cap.so and we'll sort it out.",
+			);
+		}
 
 		const started =
 			proEntitlementStatus(subscription) === "paused" &&

@@ -58,7 +58,9 @@ async function getOwnerSubscription(
 	}
 
 	if (subscription.pause_collection) {
-		throw new Error("Resume your paused plan before changing seats");
+		throw new Error(
+			"Seats can't change while your plan is paused. Email hello@cap.so and we'll sort it out.",
+		);
 	}
 
 	const subscriptionItem = subscription.items.data[0];

@@ -5,7 +5,7 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { organizations, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import {
-	CAP_PAUSE_STARTS_AT_METADATA,
+	capPauseStartsAt,
 	isProSubscription,
 	proEntitlementStatus,
 	STRIPE_PLAN_IDS,
@@ -30,20 +30,18 @@ export type SubscriptionDetails = {
 		startsAt: number;
 		resumesAt: number | null;
 	} | null;
+	collectionPaused: boolean;
 };
 
+// Only a pause chosen in Cap is shown and can be resumed here; a pause set in
+// Stripe directly leaves the card as it was.
 function pauseDetails(subscription: Stripe.Subscription) {
-	if (!subscription.pause_collection) return null;
-	const startsAt = Number(
-		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
-	);
+	const startsAt = capPauseStartsAt(subscription);
+	if (startsAt === null) return null;
 	return {
 		started: proEntitlementStatus(subscription) === "paused",
-		startsAt:
-			Number.isFinite(startsAt) && startsAt > 0
-				? startsAt
-				: subscription.current_period_start,
-		resumesAt: subscription.pause_collection.resumes_at ?? null,
+		startsAt,
+		resumesAt: subscription.pause_collection?.resumes_at ?? null,
 	};
 }
 
@@ -142,6 +140,7 @@ export async function getSubscriptionDetails(
 		currency: subscription.currency,
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
 		pause: pauseDetails(subscription),
+		collectionPaused: Boolean(subscription.pause_collection),
 		canSwitchToYearly:
 			subscription.status === "active" &&
 			!subscription.cancel_at_period_end &&
