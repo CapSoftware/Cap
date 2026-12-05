@@ -29,25 +29,22 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-/// How a drag ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    /// Another app took the file.
     pub dropped: bool,
-    /// Alt was held as it ended.
+    /// Alt held as it ended keeps a card that was dragged out.
     pub keep: bool,
 }
 
 const VERSION: u32 = 5;
 const POLL: Duration = Duration::from_millis(10);
-/// How long a target gets to take the file after the drop.
+const STATUS_WAIT: Duration = Duration::from_millis(500);
 const FINISH_WAIT: Duration = Duration::from_secs(10);
 
-/// One drag at a time.
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 
-/// Starts dragging `path` from the press being handled now. False where
-/// there is no X server to drag on (Wayland) or a drag is already running.
+/// Called from the press being handled now. False on Wayland, or while
+/// another drag runs.
 pub fn start(path: &Path, done: impl FnOnce(Outcome) + Send + 'static) -> bool {
     if cap_recording::screenshot::uses_wayland_portal() {
         return false;
@@ -83,8 +80,6 @@ pub fn start(path: &Path, done: impl FnOnce(Outcome) + Send + 'static) -> bool {
     true
 }
 
-/// `path` as a `file://` URI, every byte outside the unreserved set and `/`
-/// percent-encoded. `None` for a relative path.
 pub fn file_uri(path: &Path) -> Option<String> {
     if !path.is_absolute() {
         return None;
@@ -142,12 +137,10 @@ impl Atoms {
     }
 }
 
-/// The window a drag is talking to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Target {
-    /// The XDND-aware window under the pointer.
     window: Window,
-    /// Where its messages go: the window itself or its `XdndProxy`.
+    /// The window's `XdndProxy`, or the window itself.
     send_to: Window,
     version: u32,
 }
@@ -204,18 +197,83 @@ fn drag(
         .set_selection_owner(source, atoms.selection, time)?
         .check()?;
     let own_pid = std::process::id();
-    let mut target: Option<Target> = None;
-    let mut accepted = false;
-    let mut waiting = false;
-    let mut last_position = None;
+    let mut tracking = Tracking::default();
     loop {
+        tracking.read_events(connection, atoms, uri)?;
+        let pointer = connection.query_pointer(root)?.reply()?;
+        let position = (pointer.root_x, pointer.root_y);
+        let under = find_target(connection, root, position, atoms, own_pid)?;
+        tracking.retarget(connection, source, under, atoms)?;
+        if !pointer.mask.contains(KeyButMask::BUTTON1) {
+            let keep = pointer.mask.contains(KeyButMask::MOD1);
+            // The pointer can leave a window between polls: the drop goes to
+            // where the button came up, on that window's answer for there.
+            tracking.settle(connection, source, position, time, atoms, uri)?;
+            let target = tracking.target;
+            let dropped = match (release(target.map(|target| target.window), tracking.status), target) {
+                (Release::Drop, Some(target)) => {
+                    send(connection, target, atoms.drop, [source, 0, time, 0, 0])?;
+                    finish(connection, target, atoms, uri)?
+                }
+                (Release::Leave, Some(target)) => {
+                    send(connection, target, atoms.leave, [source, 0, 0, 0, 0])?;
+                    connection.flush()?;
+                    false
+                }
+                _ => false,
+            };
+            return Ok(Outcome { dropped, keep });
+        }
+        if !tracking.waiting {
+            tracking.send_position(connection, source, position, time, atoms)?;
+        }
+        connection.flush()?;
+        std::thread::sleep(POLL);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    Drop,
+    Leave,
+    Nothing,
+}
+
+/// `target` is the window under the release point; `status` the last answer
+/// to a position, which only counts when it is that window's answer for
+/// the release point.
+fn release(target: Option<Window>, status: Option<(Window, bool)>) -> Release {
+    match target {
+        None => Release::Nothing,
+        Some(window) if status == Some((window, true)) => Release::Drop,
+        Some(_) => Release::Leave,
+    }
+}
+
+#[derive(Default)]
+struct Tracking {
+    target: Option<Target>,
+    /// The target's answer to the last position sent; `None` while it is
+    /// pending.
+    status: Option<(Window, bool)>,
+    waiting: bool,
+    last_position: Option<(i16, i16)>,
+}
+
+impl Tracking {
+    fn read_events(
+        &mut self,
+        connection: &RustConnection,
+        atoms: &Atoms,
+        uri: &str,
+    ) -> anyhow::Result<()> {
         while let Some(event) = connection.poll_for_event()? {
             match event {
                 Event::ClientMessage(message) if message.type_ == atoms.status => {
                     let data = message.data.as_data32();
-                    if target.is_some_and(|target| target.window == data[0]) {
-                        accepted = data[1] & 1 == 1;
-                        waiting = false;
+                    if self.target.is_some_and(|target| target.window == data[0]) {
+                        self.status = Some((data[0], data[1] & 1 == 1));
+                        self.waiting = false;
                     }
                 }
                 Event::SelectionRequest(request) => {
@@ -224,67 +282,99 @@ fn drag(
                 _ => {}
             }
         }
-        let pointer = connection.query_pointer(root)?.reply()?;
-        let position = (pointer.root_x, pointer.root_y);
-        if !pointer.mask.contains(KeyButMask::BUTTON1) {
-            let keep = pointer.mask.contains(KeyButMask::MOD1);
-            let Some(current) = target else {
-                return Ok(Outcome {
-                    dropped: false,
-                    keep,
-                });
-            };
-            if !accepted {
-                send(connection, current, atoms.leave, [source, 0, 0, 0, 0])?;
-                return Ok(Outcome {
-                    dropped: false,
-                    keep,
-                });
-            }
-            send(connection, current, atoms.drop, [source, 0, time, 0, 0])?;
-            let dropped = finish(connection, current, atoms, uri)?;
-            return Ok(Outcome { dropped, keep });
+        Ok(())
+    }
+
+    fn retarget(
+        &mut self,
+        connection: &RustConnection,
+        source: Window,
+        under: Option<Target>,
+        atoms: &Atoms,
+    ) -> anyhow::Result<()> {
+        if under == self.target {
+            return Ok(());
         }
-        let under = find_target(connection, root, position, atoms, own_pid)?;
-        if under != target {
-            if let Some(old) = target {
-                send(connection, old, atoms.leave, [source, 0, 0, 0, 0])?;
-            }
-            if let Some(new) = under {
-                let version = new.version.min(VERSION);
-                send(
-                    connection,
-                    new,
-                    atoms.enter,
-                    [source, version << 24, atoms.uri_list, 0, 0],
-                )?;
-            }
-            target = under;
-            accepted = false;
-            waiting = false;
-            last_position = None;
+        if let Some(old) = self.target {
+            send(connection, old, atoms.leave, [source, 0, 0, 0, 0])?;
         }
-        if let Some(current) = target
-            && !waiting
-            && last_position != Some(position)
-        {
-            let at = (u32::from(position.0 as u16) << 16) | u32::from(position.1 as u16);
+        if let Some(new) = under {
+            let version = new.version.min(VERSION);
             send(
                 connection,
-                current,
-                atoms.position,
-                [source, 0, at, time, atoms.copy],
+                new,
+                atoms.enter,
+                [source, version << 24, atoms.uri_list, 0, 0],
             )?;
-            waiting = true;
-            last_position = Some(position);
         }
+        *self = Self {
+            target: under,
+            ..Self::default()
+        };
+        Ok(())
+    }
+
+    fn send_position(
+        &mut self,
+        connection: &RustConnection,
+        source: Window,
+        position: (i16, i16),
+        time: Timestamp,
+        atoms: &Atoms,
+    ) -> anyhow::Result<()> {
+        let Some(target) = self.target else {
+            return Ok(());
+        };
+        if self.last_position == Some(position) {
+            return Ok(());
+        }
+        let at = (u32::from(position.0 as u16) << 16) | u32::from(position.1 as u16);
+        send(
+            connection,
+            target,
+            atoms.position,
+            [source, 0, at, time, atoms.copy],
+        )?;
+        self.status = None;
+        self.waiting = true;
+        self.last_position = Some(position);
+        Ok(())
+    }
+
+    /// Brings the target's answer up to `position`: the one still owed, then
+    /// a position sent for where the pointer is now, each waited for.
+    fn settle(
+        &mut self,
+        connection: &RustConnection,
+        source: Window,
+        position: (i16, i16),
+        time: Timestamp,
+        atoms: &Atoms,
+        uri: &str,
+    ) -> anyhow::Result<()> {
+        self.wait_for_status(connection, atoms, uri)?;
+        self.send_position(connection, source, position, time, atoms)?;
         connection.flush()?;
-        std::thread::sleep(POLL);
+        self.wait_for_status(connection, atoms, uri)
+    }
+
+    fn wait_for_status(
+        &mut self,
+        connection: &RustConnection,
+        atoms: &Atoms,
+        uri: &str,
+    ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        while self.waiting && started.elapsed() < STATUS_WAIT {
+            self.read_events(connection, atoms, uri)?;
+            if self.waiting {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(())
     }
 }
 
-/// After the drop: hands over the file as asked and waits for the target to
-/// say it is done. True when it took the file.
 fn finish(
     connection: &RustConnection,
     target: Target,
@@ -323,8 +413,7 @@ fn finish(
     Ok(served)
 }
 
-/// Answers a request for the dragged data: the URI list, or which targets
-/// there are. True when the file was handed over.
+/// True when the file was handed over.
 fn serve(
     connection: &RustConnection,
     request: &x11rb::protocol::xproto::SelectionRequestEvent,
@@ -410,7 +499,6 @@ fn server_time(connection: &RustConnection, window: Window) -> anyhow::Result<Ti
     Ok(x11rb::CURRENT_TIME)
 }
 
-/// The XDND-aware window under `position`, walking down from the root.
 /// Cap's own windows are passed over: a drag out of Cap is for another app.
 fn find_target(
     connection: &RustConnection,
@@ -468,6 +556,21 @@ fn window_pid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_drops_only_on_the_window_under_it_that_accepted() {
+        let (files, desktop_window) = (0x0100_0001, 0x0200_0001);
+        // Over Files, which accepted the last position: the file goes there.
+        assert_eq!(release(Some(files), Some((files, true))), Release::Drop);
+        // Let go over a window that refused, or before it answered.
+        assert_eq!(release(Some(files), Some((files, false))), Release::Leave);
+        assert_eq!(release(Some(files), None), Release::Leave);
+        // Moved off Files onto another window that takes drops: Files'
+        // earlier yes does not count there.
+        assert_eq!(release(Some(desktop_window), Some((files, true))), Release::Leave);
+        // Let go where nothing takes drops (the desktop): no drop at all.
+        assert_eq!(release(None, Some((files, true))), Release::Nothing);
+    }
 
     #[test]
     fn a_path_becomes_a_percent_encoded_file_uri() {
