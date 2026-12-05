@@ -10,6 +10,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -31,7 +33,9 @@ import kotlin.math.max
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -47,14 +51,29 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
+import so.cap.kit.CaptionSettings
+import so.cap.kit.CaptionStyle
+import so.cap.kit.CaptionTrack
+import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceFrames
+import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
+import so.cap.kit.SocialAspect
+import so.cap.kit.SpokenWord
+import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioSize
 import so.cap.kit.ZoomSegment
+import so.cap.kit.reframed
+import so.cap.mobile.features.studio.CaptionPainter
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.StudioBatch
+import so.cap.mobile.features.studio.StudioBatchItem
+import so.cap.mobile.features.studio.StudioBatchResult
 import so.cap.mobile.features.studio.StudioExportResult
+import so.cap.mobile.features.studio.startStudioBatch
 import so.cap.mobile.features.studio.startStudioExport
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
@@ -383,6 +402,325 @@ class StudioTest {
     }
 
     @Test
+    fun theDefaultSkyBackgroundIsExported() {
+        val recorded = record()
+        scenario.close()
+
+        val output = export(recorded, "default-background.mp4", motionBlur = false)
+
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(output.path)
+        val frame = frame(retriever, 0.5)
+        retriever.release()
+        assertColour(Rgb(0x00, 0x90, 0xFF), frame.getPixel(frame.width / 2, 4))
+        assertColour(
+            Rgb(0xC5, 0xEA, 0xFF),
+            frame.getPixel(frame.width / 2, frame.height - 5),
+        )
+        val row = (frame.height * 0.18).toInt()
+        val reds =
+            ((frame.width * 0.72).toInt() until frame.width).map {
+                frame.getPixel(it, row) shr 16 and 0xFF
+            }
+        assertTrue(
+            "The exported upper cloud was not soft enough: ${reds.min()}..${reds.max()}",
+            reds.max() - reds.min() > 30,
+        )
+    }
+
+    @Test
+    fun anExportBurnsInCaptionsOnlyWhileTheyAreSpoken() {
+        val recorded = record()
+        scenario.close()
+        val output = recorded.timeline.outputDuration
+        val spoken = output / 2
+        val words =
+            listOf(
+                SpokenWord("Hello", spoken - 0.6, spoken - 0.2, 0.9),
+                SpokenWord("from", spoken - 0.2, spoken + 0.2, 0.9),
+                SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
+            )
+        val captioned =
+            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
+        val plain = export(captioned, "plain.mp4")
+        val burned =
+            export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))
+
+        val withCaptions = MediaMetadataRetriever().apply { setDataSource(burned.path) }
+        val without = MediaMetadataRetriever().apply { setDataSource(plain.path) }
+        val during = changedInCaptionBand(frame(without, spoken), frame(withCaptions, spoken))
+        val quiet = changedInCaptionBand(frame(without, 0.1), frame(withCaptions, 0.1))
+        withCaptions.release()
+        without.release()
+
+        assertTrue("$during", during > 0.1)
+        assertTrue("$quiet", quiet < 0.02)
+    }
+
+    @Test
+    fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
+        val recorded = record()
+        scenario.close()
+        val captured = recorded.recording.insets.first()
+        assertEquals(0.0, captured.start, 0.0)
+        assertTrue(captured.insets.statusBar > 0)
+        assertNotNull(captured.barColor)
+        val green = Rgb(0, 255, 0)
+        val blue = Rgb(0, 0, 255)
+        val framed =
+            recorded.copy(
+                recording =
+                    recorded.recording.copy(
+                        insets =
+                            listOf(
+                                captured.copy(barColor = green),
+                                captured.copy(start = SECOND_STRETCH, barColor = blue),
+                            )
+                    ),
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
+                        padding = 20.0,
+                        shadow = 0.0,
+                        device =
+                            DeviceStyle(
+                                frame = true,
+                                finish = DeviceFinish.DARK,
+                                punchHole = true,
+                                cleanStatusBar = true,
+                            ),
+                    ),
+                camera = recorded.camera.copy(hide = true),
+            )
+
+        val file = export(framed, "framed.mp4")
+
+        val (width, height) =
+            StudioLayout.exportSize(
+                StudioLayout.baseSize(framed),
+                ExportQuality.HD.longEdge,
+                ExportQuality.HD.shortEdge,
+            )
+        val layout = StudioLayout.frame(framed, StudioSize(width.toDouble(), height.toDouble()))
+        val body = checkNotNull(layout.device).body
+        val screen = layout.display
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val first = frame(retriever, 0.5)
+        val second = frame(retriever, SECOND_STRETCH + 1.0)
+        retriever.release()
+        val middle = (screen.y + screen.height / 2).toInt()
+        val bezel = first.getPixel(((body.x + screen.x) / 2).toInt(), middle)
+        assertTrue(
+            Integer.toHexString(bezel),
+            listOf(bezel shr 16, bezel shr 8, bezel).all { (it and 0xFF) < 70 },
+        )
+        assertTrue(isRed(first.getPixel((body.x - 6).toInt(), middle)))
+        val track = framed.recording.screen
+        val statusBar =
+            checkNotNull(StatusBars.geometry(captured.insets, track))
+                .placed(screen.width / track.width, screen.x, screen.y)
+        val bar = StatusBars.layout(statusBar)
+        val hole = DeviceFrames.punchHole(screen, statusBar)
+        val time = checkNotNull(bar.time)
+        val gapX = ((time.right + hole.x - hole.radius) / 2).toInt()
+        val gapY = (bar.bar.y + bar.bar.height / 2).toInt()
+        assertTrue(time.right < hole.x - hole.radius)
+        assertColour(green, first.getPixel(gapX, gapY))
+        assertColour(blue, second.getPixel(gapX, gapY))
+        assertColour(Rgb(0, 0, 0), first.getPixel(hole.x.toInt(), hole.y.toInt()))
+    }
+
+    @Test
+    fun turningThePhoneMidRecordingStartsAStretchWithItsOwnInsets() {
+        val project = record(turn = true)
+        val spans = project.recording.insets
+        spans.forEach { Log.i("CapRotation", it.toString()) }
+        assertTrue(spans.toString(), spans.size >= 3)
+        val upright = spans.first()
+        val turned = spans.first { it.insets.width > it.insets.height }
+        assertTrue(spans.toString(), spans.last().insets.height > spans.last().insets.width)
+        assertTrue(upright.toString(), upright.insets.height > upright.insets.width)
+        assertTrue(turned.toString(), turned.insets.width > turned.insets.height)
+        assertTrue(turned.toString(), turned.start > 0 && turned.start < project.recording.duration)
+        assertTrue(upright.insets.statusBar > 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            assertTrue(turned.toString(), turned.insets.statusBar > 0)
+            assertNotNull(turned.barColor)
+        } else {
+            assertEquals(0, turned.insets.statusBar)
+        }
+    }
+
+    @Test
+    fun allThreeAspectsExportInTurnEachWithItsOwnLayout() {
+        val recorded = record()
+        scenario.close()
+        val styled =
+            recorded.copy(
+                background =
+                    BackgroundConfiguration(
+                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
+                        padding = 10.0,
+                        shadow = 0.0,
+                    )
+            )
+        val projects = app.services.studioProjects
+        val single = File(app.cacheDir, "single.mp4")
+        val singleStarted = SystemClock.elapsedRealtime()
+        export(styled.reframed(SocialAspect.WIDE), single.name)
+        val singleMillis = SystemClock.elapsedRealtime() - singleStarted
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(styled, it)) }
+        val seen = mutableListOf<Int>()
+        val result = CompletableDeferred<StudioBatchResult>()
+        val scope = MainScope()
+        val started = SystemClock.elapsedRealtime()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioBatch(
+                app,
+                styled,
+                projects.screen(styled.id),
+                projects.camera(styled.id),
+                ExportQuality.HD,
+                motionBlur = true,
+                null,
+                items,
+                scope,
+                onProgress = { index, _ -> if (seen.lastOrNull() != index) seen += index },
+                onFinished = { result.complete(it) },
+            )
+        }
+        val finished = runBlocking { result.await() }
+        val batchMillis = SystemClock.elapsedRealtime() - started
+        scope.cancel()
+        Log.i("CapReframe", "single 16:9 export ${singleMillis}ms, all three ${batchMillis}ms")
+
+        assertEquals(StudioBatchResult.Done(items.map { it.out }), finished)
+        assertEquals(listOf(0, 1, 2), seen)
+        assertEquals(
+            listOf("9x16.mp4", "1x1.mp4", "16x9.mp4"),
+            items.map { it.out.name.substringAfterLast(' ') },
+        )
+        for (item in items) {
+            val project = styled.reframed(item.aspect)
+            val (width, height) =
+                StudioLayout.exportSize(
+                    StudioLayout.baseSize(project),
+                    ExportQuality.HD.longEdge,
+                    ExportQuality.HD.shortEdge,
+                )
+            val layout =
+                StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble()))
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(item.out.path)
+            val image = frame(retriever, 0.5)
+            retriever.release()
+            assertEquals(item.aspect.toString(), width to height, image.width to image.height)
+            val screen = layout.display
+            val middle = (screen.y + screen.height / 2).toInt()
+            assertTrue(
+                item.aspect.toString(),
+                isRed(image.getPixel((screen.x / 2).toInt(), middle)),
+            )
+            assertFalse(
+                item.aspect.toString(),
+                isRed(image.getPixel((screen.x + screen.width / 2).toInt(), middle)),
+            )
+            val camera = checkNotNull(layout.camera)
+            val cameraOnly = maxOf(camera.x, screen.right)
+            assertTrue(item.aspect.toString(), camera.right - cameraOnly > CAMERA_ONLY_MIN)
+            assertFalse(
+                item.aspect.toString(),
+                isRed(
+                    image.getPixel(
+                        ((cameraOnly + camera.right) / 2).toInt(),
+                        (camera.y + camera.height / 2).toInt(),
+                    )
+                ),
+            )
+        }
+        val wide = StudioLayout.frame(styled.reframed(SocialAspect.WIDE), StudioSize(1280.0, 720.0))
+        assertTrue(checkNotNull(wide.camera).x > wide.display.right)
+    }
+
+    @Test
+    fun cancellingABatchPartWayLeavesNoFilesBehind() {
+        val recorded = record()
+        scenario.close()
+        val projects = app.services.studioProjects
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
+        val second = CompletableDeferred<Unit>()
+        val scope = MainScope()
+        lateinit var batch: StudioBatch
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            batch =
+                startStudioBatch(
+                    app,
+                    recorded,
+                    projects.screen(recorded.id),
+                    projects.camera(recorded.id),
+                    ExportQuality.HD,
+                    motionBlur = true,
+                    null,
+                    items,
+                    scope,
+                    onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
+                    onFinished = {
+                        second.completeExceptionally(
+                            AssertionError("The batch finished before its second export: $it")
+                        )
+                    },
+                )
+        }
+        runBlocking { second.await() }
+        assertTrue(items[0].out.isFile)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { batch.cancel() }
+        scope.cancel()
+
+        items.forEach { assertFalse(it.out.name, it.out.exists()) }
+        assertTrue(projects.screen(recorded.id).isFile)
+    }
+
+    @Test
+    fun aBatchWhoseScreenHasGoneStopsAndLeavesNoFilesBehind() {
+        val recorded = record()
+        scenario.close()
+        val projects = app.services.studioProjects
+        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
+        val second = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<StudioBatchResult>()
+        val scope = MainScope()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            startStudioBatch(
+                app,
+                recorded,
+                projects.screen(recorded.id),
+                projects.camera(recorded.id),
+                ExportQuality.HD,
+                motionBlur = true,
+                null,
+                items,
+                scope,
+                onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
+                onFinished = {
+                    second.completeExceptionally(
+                        AssertionError("The batch finished before its second export: $it")
+                    )
+                    finished.complete(it)
+                },
+            )
+        }
+        runBlocking {
+            second.await()
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+
+        items.forEach { assertFalse(it.out.name, it.out.exists()) }
+        assertFalse(finished.isCompleted)
+        assertTrue(projects.screen(recorded.id).isFile)
+    }
+
+    @Test
     fun aFailedExportSaysSoAndKeepsTheRecording() {
         val recorded = record()
         scenario.close()
@@ -397,6 +735,7 @@ class StudioTest {
                 null,
                 ExportQuality.HD,
                 motionBlur = true,
+                null,
                 File(app.cacheDir, "failed.mp4"),
                 scope,
                 onProgress = {},
@@ -451,7 +790,10 @@ class StudioTest {
         StudioRecordingService.finished("missing")
 
         compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasContentDescription("Start recording")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasContentDescription("Start recording"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
     }
 
@@ -513,7 +855,7 @@ class StudioTest {
         assertEquals(1.0, kept, 0.05)
     }
 
-    private fun record(): StudioProject {
+    private fun record(turn: Boolean = false): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         runBlocking {
@@ -523,6 +865,21 @@ class StudioTest {
         fun segments(track: String) =
             File(recording, "$track-segments").list().orEmpty().count { it.endsWith(".m4s") }
         compose.waitUntil(WAIT_MILLIS) { segments("screen") >= 3 && segments("camera") >= 1 }
+        if (turn) {
+            val tests = InstrumentationRegistry.getInstrumentation().context
+            app.startActivity(
+                Intent()
+                    .setClassName(tests.packageName, TurnedActivity::class.java.name)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            compose.waitUntil(WAIT_MILLIS) { device.displayRotation % 2 == 1 }
+            val turnedAt = segments("screen")
+            compose.waitUntil(WAIT_MILLIS) { segments("screen") >= turnedAt + 2 }
+            device.pressBack()
+            compose.waitUntil(WAIT_MILLIS) { device.displayRotation == Surface.ROTATION_0 }
+            val backAt = segments("screen")
+            compose.waitUntil(WAIT_MILLIS) { segments("screen") >= backAt + 1 }
+        }
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(SAVE_MILLIS) {
             compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
@@ -530,7 +887,12 @@ class StudioTest {
         return app.services.studioProjects.all().single()
     }
 
-    private fun export(project: StudioProject, name: String, motionBlur: Boolean = true): File {
+    private fun export(
+        project: StudioProject,
+        name: String,
+        motionBlur: Boolean = true,
+        captions: CaptionTrack? = null,
+    ): File {
         val projects = app.services.studioProjects
         val out = File(app.cacheDir, name)
         val result = CompletableDeferred<StudioExportResult>()
@@ -543,6 +905,7 @@ class StudioTest {
                 projects.camera(project.id).takeIf { project.recording.camera != null },
                 ExportQuality.HD,
                 motionBlur,
+                captions,
                 out,
                 scope,
                 onProgress = {},
@@ -575,6 +938,34 @@ class StudioTest {
                 (seconds * 1_000_000).toLong(),
                 MediaMetadataRetriever.OPTION_CLOSEST,
             )
+        )
+
+    private fun changedInCaptionBand(before: Bitmap, after: Bitmap): Double {
+        val top = (before.height * 0.78).toInt()
+        val bottom = (before.height * (1 - CaptionPainter.BOTTOM_MARGIN)).toInt()
+        val left = (before.width * 0.35).toInt()
+        val right = (before.width * 0.65).toInt()
+        var changed = 0
+        for (y in top until bottom) {
+            for (x in left until right) {
+                val a = before.getPixel(x, y)
+                val b = after.getPixel(x, y)
+                val difference =
+                    abs((a shr 16 and 0xFF) - (b shr 16 and 0xFF)) +
+                        abs((a shr 8 and 0xFF) - (b shr 8 and 0xFF)) +
+                        abs((a and 0xFF) - (b and 0xFF))
+                if (difference > CHANGED) changed++
+            }
+        }
+        return changed.toDouble() / ((bottom - top) * (right - left))
+    }
+
+    private fun assertColour(expected: Rgb, pixel: Int) =
+        assertTrue(
+            "${Integer.toHexString(pixel)} vs $expected",
+            abs((pixel shr 16 and 0xFF) - expected.red) < 40 &&
+                abs((pixel shr 8 and 0xFF) - expected.green) < 40 &&
+                abs((pixel and 0xFF) - expected.blue) < 40,
         )
 
     private fun detail(file: File, seconds: Double): Double {
@@ -663,11 +1054,14 @@ class StudioTest {
     private companion object {
         const val WAIT_MILLIS = 10_000L
         const val SAVE_MILLIS = 20_000L
+        const val SECOND_STRETCH = 1.5
         const val EXPORT_MILLIS = 120_000L
         const val CHOICE_MILLIS = 3_000L
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
+        const val CHANGED = 60
+        const val CAMERA_ONLY_MIN = 16.0
         const val ZOOM_START = 0.5
         const val MAX_FRAME_GAP_US = 100_000L
 
