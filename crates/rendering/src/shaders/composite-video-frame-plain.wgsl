@@ -66,6 +66,8 @@ fn path_shadow(
     return still;
 }
 
+fn path_tap_widths(target_uv: vec2<f32>, blur_mode: f32, p: vec2<f32>) {}
+
 fn path_move_taps(
     target_uv: vec2<f32>,
     velocity_uv: vec2<f32>,
