@@ -705,7 +705,9 @@ internal fun ZoomSummary(count: Int) {
             style = CapType.largeMetric.monospacedDigit(),
         )
         Text(
-            stringResource(R.string.zoom_count_manual),
+            stringResource(
+                if (count == 1) R.string.zoom_count_manual_one else R.string.zoom_count_manual
+            ),
             color = CapTheme.colors.textSecondary,
             style = CapType.body,
             modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),

@@ -51,6 +51,7 @@
     <string name="background_gradient_name">Gradient %1$d</string>
     <string name="background_colour_name">Colour %1$d</string>
     <string name="zoom_count_manual">zooms in your edit</string>
+    <string name="zoom_count_manual_one">zoom in your edit</string>
     <string name="zoom_manual_label">Your zoom, %1$s</string>
     <string name="zoom_place_top_left">top left</string>
     <string name="zoom_place_top">top</string>
