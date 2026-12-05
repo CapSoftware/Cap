@@ -25,7 +25,6 @@
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
     <string name="recorder_camera_denied_message">Allow camera access in Settings to record. Microphone access adds your voice.</string>
-    <string name="recorder_open_settings">Open Settings</string>
     <string name="recorder_discard_title">Discard this recording?</string>
     <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
     <string name="recorder_discard">Discard</string>
