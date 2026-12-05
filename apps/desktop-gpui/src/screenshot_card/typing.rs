@@ -150,7 +150,7 @@ pub use mac::give_back_space;
 pub use win::give_back_space;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn give_back_space() {}
+pub use x11::give_back_space;
 
 /// A key other than Space, a modifier, or a mouse button that is down while
 /// no Ctrl, Alt or Windows key is: typing rather than a shortcut.
@@ -243,26 +243,60 @@ mod x11 {
         shortcut: Vec<u8>,
     }
 
-    impl Keys {
-        pub fn start() -> Option<Self> {
-            let (connection, _) = x11rb::connect(None).ok()?;
-            let (min, max) = {
-                let setup = connection.setup();
-                (setup.min_keycode, setup.max_keycode)
-            };
-            let mapping = connection
-                .get_keyboard_mapping(min, max - min + 1)
-                .ok()?
-                .reply()
-                .ok()?;
-            let per = usize::from(mapping.keysyms_per_keycode).max(1);
-            let mut skip: Vec<u8> = mapping
+    fn space_keycodes(connection: &x11rb::rust_connection::RustConnection) -> Option<Vec<u8>> {
+        let (min, max) = {
+            let setup = connection.setup();
+            (setup.min_keycode, setup.max_keycode)
+        };
+        let mapping = connection
+            .get_keyboard_mapping(min, max - min + 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        let per = usize::from(mapping.keysyms_per_keycode).max(1);
+        Some(
+            mapping
                 .keysyms
                 .chunks(per)
                 .enumerate()
                 .filter(|(_, syms)| syms.contains(&SPACE))
                 .map(|(index, _)| min + index as u8)
-                .collect();
+                .collect(),
+        )
+    }
+
+    /// Types the Space the card's shortcut took, through the XTEST extension,
+    /// a moment after the shortcut is let go so its grab does not take it
+    /// again.
+    pub fn give_back_space() {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if type_space().is_none() {
+                tracing::debug!("the swallowed space could not be typed back");
+            }
+        });
+    }
+
+    fn type_space() -> Option<()> {
+        use x11rb::protocol::{
+            xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT},
+            xtest::ConnectionExt as _,
+        };
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        let code = *space_keycodes(&connection)?.first()?;
+        for kind in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+            connection
+                .xtest_fake_input(kind, code, x11rb::CURRENT_TIME, root, 0, 0, 0)
+                .ok()?;
+        }
+        connection.flush().ok()
+    }
+
+    impl Keys {
+        pub fn start() -> Option<Self> {
+            let (connection, _) = x11rb::connect(None).ok()?;
+            let mut skip = space_keycodes(&connection)?;
             let modifiers = connection.get_modifier_mapping().ok()?.reply().ok()?;
             let per = (modifiers.keycodes.len() / 8).max(1);
             let mut shortcut = Vec::new();
