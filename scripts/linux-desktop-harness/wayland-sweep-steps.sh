@@ -171,18 +171,21 @@ elif [[ $count -gt 1 ]]; then
     still s3-quick-capture-on-second 2
     press_key Escape
     stop
-    launch s3-area WAYLAND_DEBUG=client CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
+    launch s3-area CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
     if wait_log "overlays opened" 30; then
       still s3-area-picker-pointer-on-second 1
       result s3_overlay_windows "$(cap_window_dump)"
       still s3-area-picker-3s-later 3
+      # Back over the first display: which display shows what now.
+      pointer "move-to 960 540"
+      still s3-area-picker-pointer-back-on-first 1.5
+      pointer "move-to $((second_x + 200)) $((second_y + 300))"
       # A drag across the edge between the displays.
       pointer "drag $((second_x - 200)) $((second_y + 300)) $((second_x + 200)) $((second_y + 500))"
       wait_log "screenshot captured" 15
       still s3-after-cross-drag 2
     fi
     stop
-    cp "$profile/logs/cap-gpui.log.stderr" "$sweep/s3-area-wayland-debug.log" 2>/dev/null
     launch s3-second CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
     if wait_log "overlays opened" 30; then
       sleep 1.5
