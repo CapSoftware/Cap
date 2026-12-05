@@ -66,14 +66,13 @@ fn path_shadow(
     return still;
 }
 
-fn path_tap_widths(target_uv: vec2<f32>, path_uv: vec2<f32>, phase: f32, blur_mode: f32) {}
-
 fn path_move_taps(
     target_uv: vec2<f32>,
     velocity_uv: vec2<f32>,
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     p: vec2<f32>,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
@@ -84,6 +83,7 @@ fn path_zoom_taps(
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     dither: f32,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     return vec4<f32>(0.0);
 }

@@ -82,30 +82,37 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 const PATH_MOVE_TAPS: i32 = 20;
 const PATH_ZOOM_TAPS: i32 = 16;
 
-// Each blur tap's anti-aliasing width, measured in fs_main before any pixel
-// returns: fwidth is undefined in a quad where a neighbour has returned, and
-// the taps run after the apron and border returns.
-var<private> tap_widths: array<f32, 20>;
-
-fn tap_edge_width(sample_uv: vec2<f32>) -> f32 {
-    let centered_uv = (sample_uv - vec2<f32>(0.5)) * uniforms.target_size;
-    let distance = sdf_rounded_rect(
-        centered_uv,
-        uniforms.target_size * 0.5,
-        corner_radius_for(centered_uv),
-        uniforms.rounding_type
-    );
-    return max(fwidth(distance), 1.0);
+// The pixels a GPU differences against for this pixel's fwidth: its partners
+// in its 2x2 quad (x+1 for an even x, x-1 for an odd x, the same in y), with
+// the card UV, path and phase each would give its own blur taps. The taps
+// run after per-pixel returns, where fwidth is undefined, so their edge
+// width is taken from these instead.
+struct QuadPartners {
+    x_uv: vec2<f32>,
+    x_path: vec2<f32>,
+    x_phase: f32,
+    y_uv: vec2<f32>,
+    y_path: vec2<f32>,
+    y_phase: f32,
 }
 
-// Where tap `i` of `taps` samples along `path_uv`. The width hoist in fs_main
-// and every tap loop take their positions from here, so the widths are always
-// measured where the taps sample.
-fn tap_uv(target_uv: vec2<f32>, path_uv: vec2<f32>, i: i32, phase: f32, taps: f32) -> vec2<f32> {
-    return target_uv + path_uv * ((f32(i) + phase) / taps);
+fn quad_partners(p: vec2<f32>, blur_mode: f32) -> QuadPartners {
+    let odd = fract(floor(p) * 0.5) > vec2<f32>(0.25);
+    let step = select(vec2<f32>(1.0), vec2<f32>(-1.0), odd);
+    let px = p + vec2<f32>(step.x, 0.0);
+    let py = p + vec2<f32>(0.0, step.y);
+    let x_uv = (px - uniforms.target_bounds.xy) / uniforms.target_size;
+    let y_uv = (py - uniforms.target_bounds.xy) / uniforms.target_size;
+    var x_path = uniforms.motion_blur_vector;
+    var y_path = uniforms.motion_blur_vector;
+    if blur_mode >= 1.5 {
+        x_path = zoom_ray_uv(x_uv);
+        y_path = zoom_ray_uv(y_uv);
+    }
+    return QuadPartners(x_uv, x_path, interleaved_noise(px), y_uv, y_path, interleaved_noise(py));
 }
 
-// The zoom blur's ray for this pixel (card UV). Zero at the zoom centre,
+// The zoom blur's ray for a pixel at `target_uv`; zero at the zoom centre,
 // which returns before its taps. Taps run toward the centre while the frame
 // shrinks and away from it while it grows, so the smear always trails where
 // the content was.
@@ -116,6 +123,33 @@ fn zoom_ray_uv(target_uv: vec2<f32>) -> vec2<f32> {
     let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
     return ray_dir * min(center_dist * min(uniforms.motion_blur_params.z, 1.0), MAX_ZOOM_RAY_UV)
         * ray_sign;
+}
+
+// Where tap `i` of `taps` samples along `path_uv` for a pixel at
+// `target_uv`. Every tap loop and its quad partners' taps go through here.
+fn tap_uv(target_uv: vec2<f32>, path_uv: vec2<f32>, i: i32, phase: f32, taps: f32) -> vec2<f32> {
+    return target_uv + path_uv * ((f32(i) + phase) / taps);
+}
+
+// How far from the card edge a tap's anti-aliasing can matter for a pixel
+// at `target_uv`. A partner's tap is at most a pixel plus its phase's share
+// of the path away per axis, so beyond this the coverage is 0 or 1 whatever
+// the width. On a card whose corners have different radii the distance
+// jumps across the centre lines, so a pixel whose taps can come near one
+// gets no shortcut at all.
+fn tap_band(target_uv: vec2<f32>, path_uv: vec2<f32>, taps: f32) -> f32 {
+    let reach = length(path_uv * uniforms.target_size);
+    let band = 4.0 + 2.0 * reach / taps;
+    let centered = abs((target_uv - vec2<f32>(0.5)) * uniforms.target_size);
+    if corners_differ() && any(centered < vec2<f32>(reach + 2.0 * band)) {
+        return 3.0e38;
+    }
+    return band;
+}
+
+fn corners_differ() -> bool {
+    let radii = uniforms.corner_radii;
+    return any(radii.xyz != radii.yzw);
 }
 
 // The path kernel's code sits in its own layer filter region, so the plain
@@ -174,19 +208,6 @@ fn path_shadow(
     return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
 }
 
-// tap_widths for path_move_taps or path_zoom_taps.
-fn path_tap_widths(target_uv: vec2<f32>, path_uv: vec2<f32>, phase: f32, blur_mode: f32) {
-    if blur_mode < 1.5 {
-        for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-            tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, f32(PATH_MOVE_TAPS)));
-        }
-    } else {
-        for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-            tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, f32(PATH_ZOOM_TAPS)));
-        }
-    }
-}
-
 // Equal taps over the whole frame-to-frame path, each pixel starting at its
 // own phase so the streak reads as a smooth smear rather than repeated
 // copies. Returns the premultiplied colour sum and the alpha sum.
@@ -196,15 +217,23 @@ fn path_move_taps(
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     p: vec2<f32>,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     let phase = interleaved_noise(p);
     let tap_total = f32(PATH_MOVE_TAPS);
+    let band = tap_band(target_uv, velocity_uv, tap_total);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
         let sample_uv = tap_uv(target_uv, velocity_uv, i, phase, tap_total);
         var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-        tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
+        tap = apply_rounded_corners(
+            tap,
+            sample_uv,
+            tap_uv(partners.x_uv, partners.x_path, i, partners.x_phase, tap_total),
+            tap_uv(partners.y_uv, partners.y_path, i, partners.y_phase, tap_total),
+            band
+        );
         accum += tap.rgb * tap.a;
         alpha_sum += tap.a;
     }
@@ -219,14 +248,22 @@ fn path_zoom_taps(
     crop_bounds_uv: vec4<f32>,
     shrink: ShrinkRing,
     dither: f32,
+    partners: QuadPartners,
 ) -> vec4<f32> {
     let taps = f32(PATH_ZOOM_TAPS);
+    let band = tap_band(target_uv, scaled_dir, taps);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
         let sample_uv = tap_uv(target_uv, scaled_dir, i, dither, taps);
         var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-        tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
+        tap = apply_rounded_corners(
+            tap,
+            sample_uv,
+            tap_uv(partners.x_uv, partners.x_path, i, partners.x_phase, taps),
+            tap_uv(partners.y_uv, partners.y_path, i, partners.y_phase, taps),
+            band
+        );
         accum += tap.rgb * tap.a;
         alpha_sum += tap.a;
     }
@@ -495,26 +532,6 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         border_coverage = clamp(border_outer_coverage - shape_coverage, 0.0, 1.0);
     }
 
-    // The taps' widths, while every pixel of the quad is still running.
-    if blur_active {
-        var path_uv = uniforms.motion_blur_vector;
-        if blur_mode >= 1.5 {
-            path_uv = zoom_ray_uv(target_uv);
-        }
-        let phase = interleaved_noise(p);
-        if path_kernel {
-            path_tap_widths(target_uv, path_uv, phase, blur_mode);
-        } else if blur_mode < 1.5 {
-            for (var i = 0; i < 20; i = i + 1) {
-                tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, 0.0, 20.0));
-            }
-        } else {
-            for (var i = 0; i < 13; i = i + 1) {
-                tap_widths[i] = tap_edge_width(tap_uv(target_uv, path_uv, i, phase, 13.0));
-            }
-        }
-    }
-
     if target_uv.x < -edge_padding_uv.x - blur_reach_uv.x ||
         target_uv.x > 1.0 + edge_padding_uv.x + blur_reach_uv.x ||
         target_uv.y < -edge_padding_uv.y - blur_reach_uv.y ||
@@ -573,7 +590,14 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         var tap_total = 21.0;
 
         if path_kernel {
-            let sums = path_move_taps(target_uv, velocity_uv, crop_bounds_uv, shrink, p);
+            let sums = path_move_taps(
+                target_uv,
+                velocity_uv,
+                crop_bounds_uv,
+                shrink,
+                p,
+                quad_partners(p, blur_mode),
+            );
             accum = sums.rgb;
             alpha_sum = sums.a;
             tap_total = f32(PATH_MOVE_TAPS);
@@ -582,11 +606,19 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
             // t = 0, 0, 1/20 ... 19/20, divided by 21. The streak trails the
             // motion by just under a frame.
             let k = 20.0;
+            let partners = quad_partners(p, blur_mode);
+            let band = tap_band(target_uv, velocity_uv, k);
 
             for (var i = 0; i < 20; i = i + 1) {
                 let sample_uv = tap_uv(target_uv, velocity_uv, i, 0.0, k);
                 var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
+                tap = apply_rounded_corners(
+                    tap,
+                    sample_uv,
+                    tap_uv(partners.x_uv, partners.x_path, i, 0.0, k),
+                    tap_uv(partners.y_uv, partners.y_path, i, 0.0, k),
+                    band
+                );
                 let weight = select(1.0, 2.0, i == 0);
                 accum += tap.rgb * tap.a * weight;
                 alpha_sum += tap.a * weight;
@@ -631,18 +663,33 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     var weight_sum = 0.0;
 
     if path_kernel {
-        let sums = path_zoom_taps(target_uv, scaled_dir, crop_bounds_uv, shrink, dither);
+        let sums = path_zoom_taps(
+            target_uv,
+            scaled_dir,
+            crop_bounds_uv,
+            shrink,
+            dither,
+            quad_partners(p, blur_mode),
+        );
         accum = sums.rgb;
         alpha_sum = sums.a;
         weight_sum = f32(PATH_ZOOM_TAPS);
     } else {
+        let partners = quad_partners(p, blur_mode);
+        let band = tap_band(target_uv, scaled_dir, max_kernel);
         for (var i = 0; i < 13; i = i + 1) {
             let percent = (f32(i) + dither) / max_kernel;
             let weight = 4.0 * (percent - percent * percent);
             let sample_uv = tap_uv(target_uv, scaled_dir, i, dither, max_kernel);
 
             var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners(tap, sample_uv, tap_widths[i]);
+            tap = apply_rounded_corners(
+                tap,
+                sample_uv,
+                tap_uv(partners.x_uv, partners.x_path, i, partners.x_phase, max_kernel),
+                tap_uv(partners.y_uv, partners.y_path, i, partners.y_phase, max_kernel),
+                band
+            );
             accum += tap.rgb * tap.a * weight;
             alpha_sum += tap.a * weight;
             weight_sum += weight;
@@ -997,21 +1044,41 @@ fn sample_premultiplied(uv: vec2<f32>) -> vec4<f32> {
     return mix(top, bottom, fraction.y);
 }
 
+fn card_distance(target_uv: vec2<f32>) -> f32 {
+    let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
+    return sdf_rounded_rect(
+        centered_uv,
+        uniforms.target_size * 0.5,
+        corner_radius_for(centered_uv),
+        uniforms.rounding_type
+    );
+}
+
+// The card's coverage of a blur tap, its width taken from the same taps of
+// the pixel's quad partners (QuadPartners) inside `band` of the edge.
 fn apply_rounded_corners(
     current_color: vec4<f32>,
     target_uv: vec2<f32>,
-    anti_alias_width: f32,
+    partner_x_uv: vec2<f32>,
+    partner_y_uv: vec2<f32>,
+    band: f32,
 ) -> vec4<f32> {
     let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
     let half_size = uniforms.target_size * 0.5;
     let radius = corner_radius_for(centered_uv);
+    let distance = sdf_rounded_rect(centered_uv, half_size, radius, uniforms.rounding_type);
+    if abs(distance) >= band {
+        return vec4(current_color.rgb, current_color.a * select(0.0, 1.0, distance < 0.0));
+    }
+    let step_x = card_distance(partner_x_uv) - distance;
+    let step_y = card_distance(partner_y_uv) - distance;
     let coverage = rounded_rect_coverage_within(
         centered_uv,
         half_size,
         radius,
         uniforms.rounding_type,
-        sdf_rounded_rect(centered_uv, half_size, radius, uniforms.rounding_type),
-        anti_alias_width
+        distance,
+        max(abs(step_x) + abs(step_y), 1.0)
     );
 
     return vec4(current_color.rgb, current_color.a * coverage);
