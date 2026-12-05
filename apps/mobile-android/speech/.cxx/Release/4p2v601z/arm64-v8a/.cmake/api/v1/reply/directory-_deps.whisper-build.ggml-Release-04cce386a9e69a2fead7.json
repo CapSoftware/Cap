@@ -1,0 +1,107 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 349,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 350,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 414,
+				"parent" : 0
+			}
+		]
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"_deps/whisper-build/ggml/src/libggml.a"
+			],
+			"targetId" : "ggml::@adb943a8c98c89f2306b",
+			"targetIndex" : 2,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include",
+			"paths" : 
+			[
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-cpu.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-alloc.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-backend.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-blas.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-cann.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-cpp.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-cuda.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-opt.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-metal.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-rpc.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-virtgpu.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-sycl.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-vulkan.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-webgpu.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-zendnn.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/ggml-openvino.h",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml/include/gguf.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"_deps/whisper-build/ggml/src/libggml-base.a"
+			],
+			"targetId" : "ggml-base::@adb943a8c98c89f2306b",
+			"targetIndex" : 3,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/ggml",
+			"paths" : 
+			[
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-build/ggml/ggml-config.cmake",
+				"/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-build/ggml/ggml-config-version.cmake"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "_deps/whisper-build/ggml",
+		"source" : "/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/.cxx/Release/4p2v601z/arm64-v8a/_deps/whisper-src/ggml"
+	}
+}

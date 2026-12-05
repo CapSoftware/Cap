@@ -1,0 +1,1 @@
+/Users/lives/.capy/work/swe/p09-after/scratch/apps/mobile-android/speech/build/intermediates/cxx/Release/4p2v601z/obj/arm64-v8a
