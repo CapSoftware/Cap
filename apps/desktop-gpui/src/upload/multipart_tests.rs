@@ -765,8 +765,8 @@ mod mock_network {
     }
 }
 
-fn local_client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+fn local_client() -> cap_http::Client {
+    cap_http::Client::builder().no_proxy().build().unwrap()
 }
 
 /// Presigns and PUTs over real HTTP, either on a fresh client per request (the
@@ -776,7 +776,7 @@ fn local_client() -> reqwest::Client {
 /// storage client resolves to the server.
 struct MockPartTransport {
     addr: std::net::SocketAddr,
-    shared: Option<(reqwest::Client, reqwest::Client)>,
+    shared: Option<(cap_http::Client, cap_http::Client)>,
     drive_urls: bool,
     prefetch: bool,
 }
@@ -889,7 +889,7 @@ async fn drive_urls_without_a_drive_initiate_are_put_in_order_with_content_range
         addr: server.addr,
         shared: Some((
             local_client(),
-            reqwest::Client::builder()
+            cap_http::Client::builder()
                 .no_proxy()
                 .resolve("www.googleapis.com", server.addr)
                 .build()
