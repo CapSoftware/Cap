@@ -383,6 +383,18 @@ fn model(cx: &mut App) -> Entity<Stack> {
     model
 }
 
+/// A card's own menu opened or closed (Linux, where the menu is a window of
+/// its own): while it is open the card stays whatever auto-close says, as it
+/// does for a save panel, and its timer starts again once it closes. The
+/// stack is looked up each time, so a stack window replaced while the menu
+/// was open (a new capture) never leaves a hold behind.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn set_menu_open(id: u64, open: bool, cx: &mut App) {
+    if let Some(model) = existing_model(cx) {
+        model.update(cx, |stack, cx| stack.set_choosing(id, open, cx));
+    }
+}
+
 fn existing_model(cx: &App) -> Option<Entity<Stack>> {
     cx.try_global::<StackGlobal>().map(|global| global.0.clone())
 }
@@ -4044,6 +4056,53 @@ mod tooltip_text_tests {
             assert_eq!(copy, "Copy (Ctrl+C)");
         }
         assert_eq!(tooltip_text("Pin", &[]), "Pin");
+    }
+}
+
+#[cfg(test)]
+mod menu_hold_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// A card's menu holds it; a new capture lands (a new card, and the stack
+    /// window is replaced) while the menu is open; closing the menu releases
+    /// the hold on the live stack, and auto-close runs again for every card.
+    #[gpui::test]
+    fn a_menu_hold_is_released_after_the_stack_is_replaced(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.png");
+        let second = dir.path().join("second.png");
+        image::RgbaImage::new(4, 4).save(&first).unwrap();
+        image::RgbaImage::new(4, 4).save(&second).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| {
+                stack.prefs.auto_close = true;
+                stack.add(first.clone(), true, cx);
+            });
+            stack
+        });
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+
+        cx.update(|cx| set_menu_open(id, true, cx));
+        stack.read_with(cx, |stack, _| assert!(stack.card(id).unwrap().choosing));
+
+        // The new capture: its card joins, and the stack's window is opened
+        // again for it, with a new view over the same stack.
+        cx.update(|cx| {
+            stack.update(cx, |stack, cx| stack.add(second.clone(), true, cx));
+            stack.update(cx, |stack, _| stack.window = None);
+        });
+
+        cx.update(|cx| set_menu_open(id, false, cx));
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards.len(), 2);
+            for card in &stack.cards {
+                assert!(!card.choosing, "no card is left held");
+                assert!(card.auto_close.is_some(), "auto-close runs for every card");
+            }
+        });
     }
 }
 
