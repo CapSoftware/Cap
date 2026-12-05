@@ -399,7 +399,9 @@ private fun Controls(
                     model.updateMicrophonePermission(
                         RuntimeAppPermission.Microphone.granted(context)
                     )
-                    if (outcome == PermissionOutcome.Granted) model.toggleMicrophone()
+                    if (outcome == PermissionOutcome.Granted && !model.microphoneOn) {
+                        model.toggleMicrophone()
+                    }
                 }
             }
         },
