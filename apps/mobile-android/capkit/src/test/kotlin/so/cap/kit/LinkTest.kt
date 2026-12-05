@@ -108,9 +108,35 @@ class DeepLinkTest {
             DeepLink.StopScreenRecording,
             DeepLink.parse(DeepLink.STOP_SCREEN_RECORDING_URL),
         )
-        assertNull(DeepLink.parse("cap://record"))
         assertNull(DeepLink.parse("cap://record/stop/now"))
         assertNull(DeepLink.parse("https://cap.so/record/stop"))
+    }
+
+    @Test
+    fun parsesRecorderLinks() {
+        assertEquals(
+            DeepLink.OpenRecorder(mode = null, start = false),
+            DeepLink.parse("cap://record"),
+        )
+        assertEquals(
+            DeepLink.OpenRecorder(mode = null, start = true),
+            DeepLink.parse("cap://record/start"),
+        )
+        assertEquals(
+            DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true),
+            DeepLink.parse("cap://record/instant/start"),
+        )
+        assertEquals(
+            DeepLink.OpenRecorder(RecorderLaunchMode.STUDIO, start = false),
+            DeepLink.parse("cap://record/studio"),
+        )
+        assertEquals(
+            DeepLink.OpenRecorder(RecorderLaunchMode.SCREENSHOT, start = true),
+            DeepLink.parse(DeepLink.recorderUrl(RecorderLaunchMode.SCREENSHOT, start = true)),
+        )
+        assertNull(DeepLink.parse("cap://record/instant/start/now"))
+        assertNull(DeepLink.parse("cap://record/camera/start"))
+        assertNull(DeepLink.parse("cap://record/instant?start=true"))
     }
 
     @Test
