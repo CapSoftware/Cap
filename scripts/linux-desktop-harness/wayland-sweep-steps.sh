@@ -108,6 +108,7 @@ if wait_log "overlays opened" 30; then
     pointer "drag 200 200 600 500"
     wait_log "screenshot captured" 20
     still s2-card-up 2
+    result s2_windows_after_area "$(cap_window_dump)"
     # Esc with the card and pin up: the topmost thing goes first.
     press_key Escape
     still s2-after-escape 1
@@ -170,7 +171,7 @@ elif [[ $count -gt 1 ]]; then
     still s3-quick-capture-on-second 2
     press_key Escape
     stop
-    launch s3-area CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
+    launch s3-area WAYLAND_DEBUG=client CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
     if wait_log "overlays opened" 30; then
       still s3-area-picker-pointer-on-second 1
       result s3_overlay_windows "$(cap_window_dump)"
@@ -181,6 +182,7 @@ elif [[ $count -gt 1 ]]; then
       still s3-after-cross-drag 2
     fi
     stop
+    cp "$profile/logs/cap-gpui.log.stderr" "$sweep/s3-area-wayland-debug.log" 2>/dev/null
     launch s3-second CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotArea
     if wait_log "overlays opened" 30; then
       sleep 1.5
@@ -223,14 +225,14 @@ else
   result s3 "one display on this desktop"
 fi
 
-# 4. Keys: Quick Capture's mode keys, and Esc. F takes the screenshot, so it
-# goes last.
+# 4. Keys: Quick Capture's mode keys, and Esc. W hands the keyboard to the
+# desktop's window picker on Wayland, so it goes last.
 if scenario 4 && [[ $input == yes ]]; then
   pointer "move-to 700 500"
   launch s4-quick CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,screenshotAllInOne
   wait_log "All-In-One opened" 30
   still s4-quick-capture 1.5
-  for key in w a s o t f; do
+  for key in a s o t w; do
     press_key "$key"
     still "s4-quick-after-$key" 0.8
   done
