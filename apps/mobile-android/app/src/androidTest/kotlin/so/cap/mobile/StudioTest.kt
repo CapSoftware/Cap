@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaExtractor
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -45,6 +47,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -810,6 +813,27 @@ class StudioTest {
             }
         }
         assertTrue(compose.onAllNodes(hasText(failed)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun theEditorKeepsLightStatusBarIconsWhenThePhoneIsInLightMode() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        val modes = app.getSystemService(UiModeManager::class.java)
+        modes.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO)
+        try {
+            scenario.recreate()
+            record()
+            compose.waitForIdle()
+            scenario.onActivity { activity ->
+                val window = activity.window
+                assertFalse(
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .isAppearanceLightStatusBars
+                )
+            }
+        } finally {
+            modes.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO)
+        }
     }
 
     @Test
