@@ -83,6 +83,10 @@ class RecorderTest {
             .onNode(hasText("Uploads while you record. The link is ready when you stop."))
             .assertIsDisplayed()
         assertTrue(cameraFlipVisible())
+        compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
+            .assertDoesNotExist()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
