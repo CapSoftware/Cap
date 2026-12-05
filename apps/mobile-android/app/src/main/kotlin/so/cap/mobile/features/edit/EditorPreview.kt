@@ -87,7 +87,7 @@ class EditorPreview(
                     if (!playing) return
                     ticker = scope.launch {
                         while (isActive) {
-                            listener.played(outputTime)
+                            listener.played(position)
                             followCamera()
                             delay(TICK_MILLIS)
                         }
@@ -118,7 +118,7 @@ class EditorPreview(
         sourcePlayer.prepare()
     }
 
-    private val outputTime: Double
+    val position: Double
         get() =
             shown.outputStarts.getOrElse(player.currentMediaItemIndex) { 0.0 } +
                 player.currentPosition / 1000.0
