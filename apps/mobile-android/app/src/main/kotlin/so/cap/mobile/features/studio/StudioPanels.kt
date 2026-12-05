@@ -779,19 +779,20 @@ fun ReframePanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
             bottomBorder = true,
             modifier = Modifier.testTag("studio-reframe-all-row"),
         )
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PanelTextButton(
-                text = stringResource(R.string.reframe_original),
-                onClick = {
-                    model.showReframe(null)
-                    model.exportAll(false)
-                },
-                enabled = model.reframe != null || model.exportAll,
-                tag = "studio-reframe-original",
-            )
+        if (model.reframe != null || model.exportAll) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PanelTextButton(
+                    text = stringResource(R.string.reframe_original),
+                    onClick = {
+                        model.showReframe(null)
+                        model.exportAll(false)
+                    },
+                    tag = "studio-reframe-original",
+                )
+            }
         }
     }
 }
