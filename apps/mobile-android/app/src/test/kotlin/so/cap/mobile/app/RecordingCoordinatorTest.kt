@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -134,7 +135,7 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
-        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
+        awaitPhase(coordinator, LivePhase.Failed)
 
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
@@ -255,14 +256,14 @@ class RecordingCoordinatorTest {
         }
         coordinator.recordings.finish(job.id, 2.0)
 
-        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
+        awaitPhase(coordinator, LivePhase.Failed)
         assertTrue(coordinator.recent.single().status is RecentStatus.Failed)
         assertTrue(coordinator.recordings.job(job.id) != null)
 
         coordinator.retryAfter()
 
         assertEquals(RecentStatus.Uploading(0.0), coordinator.recent.single().status)
-        spinUntil { coordinator.recent.single().status == RecentStatus.Ready }
+        awaitPhase(coordinator, LivePhase.Done)
         assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
     }
 
@@ -283,7 +284,7 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
-        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
+        awaitPhase(coordinator, LivePhase.Failed)
 
         coordinator.dismissAfter()
         coordinator.dismiss(coordinator.recent.single())
@@ -291,8 +292,9 @@ class RecordingCoordinatorTest {
         assertTrue(coordinator.recent.isEmpty())
     }
 
-    private fun spinUntil(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
-        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+    private fun awaitPhase(coordinator: RecordingCoordinator, phase: LivePhase) {
+        runBlocking {
+            withTimeout(10_000) { coordinator.updates().first { it.state.phase == phase } }
+        }
     }
 }
