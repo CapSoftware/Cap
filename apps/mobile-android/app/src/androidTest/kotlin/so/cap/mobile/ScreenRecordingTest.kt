@@ -13,13 +13,13 @@ import android.view.Display
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -90,7 +90,6 @@ class ScreenRecordingTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
-        compose.onNode(hasText("Record") and isSelectable()).performClick()
         compose.onNode(hasText("Screen")).performClick()
     }
 
@@ -156,8 +155,7 @@ class ScreenRecordingTest {
         awaitServiceCountdown()
         awaitCountdownCancelButton()
 
-        compose.onNode(hasContentDescription("Close")).performClick()
-        compose.onNode(hasContentDescription("Close")).performClick()
+        Espresso.pressBack()
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
