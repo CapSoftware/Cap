@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -14,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -35,9 +37,7 @@ import kotlin.math.max
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -47,6 +47,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -54,29 +55,20 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
-import so.cap.kit.CaptionSettings
-import so.cap.kit.CaptionStyle
-import so.cap.kit.CaptionTrack
 import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceFrames
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
 import so.cap.kit.Rgb
-import so.cap.kit.SocialAspect
-import so.cap.kit.SpokenWord
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioProject
+import so.cap.kit.StudioRecording
 import so.cap.kit.StudioSize
+import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
-import so.cap.kit.reframed
-import so.cap.mobile.features.studio.CaptionPainter
 import so.cap.mobile.features.studio.ExportQuality
-import so.cap.mobile.features.studio.StudioBatch
-import so.cap.mobile.features.studio.StudioBatchItem
-import so.cap.mobile.features.studio.StudioBatchResult
 import so.cap.mobile.features.studio.StudioExportResult
-import so.cap.mobile.features.studio.startStudioBatch
 import so.cap.mobile.features.studio.startStudioExport
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
@@ -107,6 +99,10 @@ class StudioTest {
             )
         }
         app.services.studioProjects.removeAll()
+        launchStudio()
+    }
+
+    private fun launchStudio() {
         scenario =
             ActivityScenario.launch(
                 Intent(app, MainActivity::class.java)
@@ -124,16 +120,17 @@ class StudioTest {
         DebugRecordingControl.holdEndOfInputStream = false
         DebugRecordingControl.holdCameraEndOfInputStream = false
         StudioRecordingService.stop(app)
-        runBlocking {
-            StudioRecordingService.current.first {
+        try {
+            awaitStudio("stop", SAVE_MILLIS) {
                 it is StudioRecordingState.Idle || it is StudioRecordingState.Saved
             }
+        } finally {
+            app.services.capture.setMode("INSTANT")
+            scenario.close()
+            relay.close()
+            app.services.vault.clear()
+            app.services.studioProjects.removeAll()
         }
-        app.services.capture.setMode("INSTANT")
-        scenario.close()
-        relay.close()
-        app.services.vault.clear()
-        app.services.studioProjects.removeAll()
     }
 
     @Test
@@ -206,20 +203,84 @@ class StudioTest {
     }
 
     @Test
-    fun theCameraBubbleCannotBeTurnedOffDuringAStudioRecording() {
+    fun theCameraCannotBeTurnedOffDuringAStudioRecording() {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
-        runBlocking {
-            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
-        }
+        awaitRecording()
+        val recording = checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
+        awaitSegments(recording, screen = 1, camera = 1)
 
-        val bubble = compose.onNode(hasContentDescription("Camera preview")).fetchSemanticsNode()
-        assertFalse(SemanticsActions.OnClick in bubble.config)
+        val cameraControls = compose.onAllNodes(hasTestTag("recorder-camera")).fetchSemanticsNodes()
+        assertTrue(cameraControls.none { SemanticsActions.OnClick in it.config })
         compose
             .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
             .assertDoesNotExist()
+        compose
+            .onNode(hasContentDescription("Camera is off. Tap to turn it on"))
+            .assertDoesNotExist()
 
         compose.onNode(hasContentDescription("Stop recording")).performClick()
+    }
+
+    @Test
+    fun aStudioRecordingCanBeOpenedAgainAfterTheEditorAndTheAppClose() {
+        record()
+        compose.onNode(hasContentDescription("Close")).performClick()
+        continueLastRecording()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        scenario.close()
+        launchStudio()
+        continueLastRecording()
+    }
+
+    @Test
+    fun anExportShowsTheCameraFromItsFirstFrameWhenTheCameraOpenedLate() {
+        scenario.close()
+        val projects = app.services.studioProjects
+        val id = projects.create()
+        solidVideo(app, "lag-screen", 360, 640, listOf(Color.MAGENTA to 2_000L))
+            .copyTo(projects.screen(id), overwrite = true)
+        solidVideo(app, "lag-camera", 360, 360, listOf(Color.GREEN to 2_000L))
+            .copyTo(projects.camera(id), overwrite = true)
+        val project =
+            StudioProject(
+                id = id,
+                title = "Camera lag",
+                createdAt = 0,
+                recording =
+                    StudioRecording(
+                        duration = 2.0,
+                        screen = StudioTrack(360, 640),
+                        camera = StudioTrack(360, 360),
+                        cameraOffset = CAMERA_LAG,
+                        cameraDuration = 2.0 - CAMERA_LAG,
+                    ),
+                background = BackgroundConfiguration(BackgroundSource.Color(Rgb(48, 48, 48))),
+            )
+
+        val file = export(project, "camera-lag.mp4")
+
+        val (width, height) =
+            StudioLayout.exportSize(
+                StudioLayout.baseSize(project),
+                ExportQuality.HD.longEdge,
+                ExportQuality.HD.shortEdge,
+            )
+        val camera =
+            checkNotNull(
+                StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble())).camera
+            )
+        val x = (camera.x + camera.width / 2).toInt()
+        val y = (camera.y + camera.height / 2).toInt()
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.path)
+        val first = videoSampleTimes(file).first()
+        val opening = frame(retriever, first / 1_000_000.0)
+        val later = frame(retriever, 1.0)
+        retriever.release()
+        assertColour(Rgb(0, 255, 0), later.getPixel(x, y))
+        assertColour(Rgb(0, 255, 0), opening.getPixel(x, y))
     }
 
     @Test
@@ -253,9 +314,7 @@ class StudioTest {
         try {
             compose.onNode(hasContentDescription("Start recording")).performClick()
             acceptCaptureConsent()
-            runBlocking {
-                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
-            }
+            awaitRecording()
             val id = checkNotNull(projects.directory("").listFiles()).single().name
             val started = SystemClock.elapsedRealtimeNanos()
             compose.waitUntil(WAIT_MILLIS) {
@@ -301,9 +360,7 @@ class StudioTest {
         try {
             compose.onNode(hasContentDescription("Start recording")).performClick()
             acceptCaptureConsent()
-            runBlocking {
-                StudioRecordingService.current.first { it is StudioRecordingState.Recording }
-            }
+            awaitRecording()
             val id = checkNotNull(projects.directory("").listFiles()).single().name
             compose.waitUntil(WAIT_MILLIS) {
                 projects.screenSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 2 &&
@@ -405,62 +462,6 @@ class StudioTest {
     }
 
     @Test
-    fun theDefaultSkyBackgroundIsExported() {
-        val recorded = record()
-        scenario.close()
-
-        val output = export(recorded, "default-background.mp4", motionBlur = false)
-
-        val retriever = MediaMetadataRetriever()
-        retriever.setDataSource(output.path)
-        val frame = frame(retriever, 0.5)
-        retriever.release()
-        assertColour(Rgb(0x00, 0x90, 0xFF), frame.getPixel(frame.width / 2, 4))
-        assertColour(
-            Rgb(0xC5, 0xEA, 0xFF),
-            frame.getPixel(frame.width / 2, frame.height - 5),
-        )
-        val row = (frame.height * 0.18).toInt()
-        val reds =
-            ((frame.width * 0.72).toInt() until frame.width).map {
-                frame.getPixel(it, row) shr 16 and 0xFF
-            }
-        assertTrue(
-            "The exported upper cloud was not soft enough: ${reds.min()}..${reds.max()}",
-            reds.max() - reds.min() > 30,
-        )
-    }
-
-    @Test
-    fun anExportBurnsInCaptionsOnlyWhileTheyAreSpoken() {
-        val recorded = record()
-        scenario.close()
-        val output = recorded.timeline.outputDuration
-        val spoken = output / 2
-        val words =
-            listOf(
-                SpokenWord("Hello", spoken - 0.6, spoken - 0.2, 0.9),
-                SpokenWord("from", spoken - 0.2, spoken + 0.2, 0.9),
-                SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
-            )
-        val captioned =
-            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
-        val plain = export(captioned, "plain.mp4")
-        val burned =
-            export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))
-
-        val withCaptions = MediaMetadataRetriever().apply { setDataSource(burned.path) }
-        val without = MediaMetadataRetriever().apply { setDataSource(plain.path) }
-        val during = changedInCaptionBand(frame(without, spoken), frame(withCaptions, spoken))
-        val quiet = changedInCaptionBand(frame(without, 0.1), frame(withCaptions, 0.1))
-        withCaptions.release()
-        without.release()
-
-        assertTrue("$during", during > 0.1)
-        assertTrue("$quiet", quiet < 0.02)
-    }
-
-    @Test
     fun anExportWithAPhoneFrameDrawsTheBezelTheCameraHoleAndEachStretchsOwnCleanBar() {
         val recorded = record()
         scenario.close()
@@ -556,174 +557,6 @@ class StudioTest {
     }
 
     @Test
-    fun allThreeAspectsExportInTurnEachWithItsOwnLayout() {
-        val recorded = record()
-        scenario.close()
-        val styled =
-            recorded.copy(
-                background =
-                    BackgroundConfiguration(
-                        source = BackgroundSource.Color(Rgb(255, 0, 0)),
-                        padding = 10.0,
-                        shadow = 0.0,
-                    )
-            )
-        val projects = app.services.studioProjects
-        val single = File(app.cacheDir, "single.mp4")
-        val singleStarted = SystemClock.elapsedRealtime()
-        export(styled.reframed(SocialAspect.WIDE), single.name)
-        val singleMillis = SystemClock.elapsedRealtime() - singleStarted
-        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(styled, it)) }
-        val seen = mutableListOf<Int>()
-        val result = CompletableDeferred<StudioBatchResult>()
-        val scope = MainScope()
-        val started = SystemClock.elapsedRealtime()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            startStudioBatch(
-                app,
-                styled,
-                projects.screen(styled.id),
-                projects.camera(styled.id),
-                ExportQuality.HD,
-                motionBlur = true,
-                null,
-                items,
-                scope,
-                onProgress = { index, _ -> if (seen.lastOrNull() != index) seen += index },
-                onFinished = { result.complete(it) },
-            )
-        }
-        val finished = runBlocking { result.await() }
-        val batchMillis = SystemClock.elapsedRealtime() - started
-        scope.cancel()
-        Log.i("CapReframe", "single 16:9 export ${singleMillis}ms, all three ${batchMillis}ms")
-
-        assertEquals(StudioBatchResult.Done(items.map { it.out }), finished)
-        assertEquals(listOf(0, 1, 2), seen)
-        assertEquals(
-            listOf("9x16.mp4", "1x1.mp4", "16x9.mp4"),
-            items.map { it.out.name.substringAfterLast(' ') },
-        )
-        for (item in items) {
-            val project = styled.reframed(item.aspect)
-            val (width, height) =
-                StudioLayout.exportSize(
-                    StudioLayout.baseSize(project),
-                    ExportQuality.HD.longEdge,
-                    ExportQuality.HD.shortEdge,
-                )
-            val layout =
-                StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble()))
-            val retriever = MediaMetadataRetriever()
-            retriever.setDataSource(item.out.path)
-            val image = frame(retriever, 0.5)
-            retriever.release()
-            assertEquals(item.aspect.toString(), width to height, image.width to image.height)
-            val screen = layout.display
-            val middle = (screen.y + screen.height / 2).toInt()
-            assertTrue(
-                item.aspect.toString(),
-                isRed(image.getPixel((screen.x / 2).toInt(), middle)),
-            )
-            assertFalse(
-                item.aspect.toString(),
-                isRed(image.getPixel((screen.x + screen.width / 2).toInt(), middle)),
-            )
-            val camera = checkNotNull(layout.camera)
-            val cameraOnly = maxOf(camera.x, screen.right)
-            assertTrue(item.aspect.toString(), camera.right - cameraOnly > CAMERA_ONLY_MIN)
-            assertFalse(
-                item.aspect.toString(),
-                isRed(
-                    image.getPixel(
-                        ((cameraOnly + camera.right) / 2).toInt(),
-                        (camera.y + camera.height / 2).toInt(),
-                    )
-                ),
-            )
-        }
-        val wide = StudioLayout.frame(styled.reframed(SocialAspect.WIDE), StudioSize(1280.0, 720.0))
-        assertTrue(checkNotNull(wide.camera).x > wide.display.right)
-    }
-
-    @Test
-    fun cancellingABatchPartWayLeavesNoFilesBehind() {
-        val recorded = record()
-        scenario.close()
-        val projects = app.services.studioProjects
-        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
-        val second = CompletableDeferred<Unit>()
-        val scope = MainScope()
-        lateinit var batch: StudioBatch
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            batch =
-                startStudioBatch(
-                    app,
-                    recorded,
-                    projects.screen(recorded.id),
-                    projects.camera(recorded.id),
-                    ExportQuality.HD,
-                    motionBlur = true,
-                    null,
-                    items,
-                    scope,
-                    onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
-                    onFinished = {
-                        second.completeExceptionally(
-                            AssertionError("The batch finished before its second export: $it")
-                        )
-                    },
-                )
-        }
-        runBlocking { second.await() }
-        assertTrue(items[0].out.isFile)
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { batch.cancel() }
-        scope.cancel()
-
-        items.forEach { assertFalse(it.out.name, it.out.exists()) }
-        assertTrue(projects.screen(recorded.id).isFile)
-    }
-
-    @Test
-    fun aBatchWhoseScreenHasGoneStopsAndLeavesNoFilesBehind() {
-        val recorded = record()
-        scenario.close()
-        val projects = app.services.studioProjects
-        val items = SocialAspect.entries.map { StudioBatchItem(it, projects.export(recorded, it)) }
-        val second = CompletableDeferred<Unit>()
-        val finished = CompletableDeferred<StudioBatchResult>()
-        val scope = MainScope()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            startStudioBatch(
-                app,
-                recorded,
-                projects.screen(recorded.id),
-                projects.camera(recorded.id),
-                ExportQuality.HD,
-                motionBlur = true,
-                null,
-                items,
-                scope,
-                onProgress = { index, _ -> if (index == 1) second.complete(Unit) },
-                onFinished = {
-                    second.completeExceptionally(
-                        AssertionError("The batch finished before its second export: $it")
-                    )
-                    finished.complete(it)
-                },
-            )
-        }
-        runBlocking {
-            second.await()
-            scope.coroutineContext.job.cancelAndJoin()
-        }
-
-        items.forEach { assertFalse(it.out.name, it.out.exists()) }
-        assertFalse(finished.isCompleted)
-        assertTrue(projects.screen(recorded.id).isFile)
-    }
-
-    @Test
     fun aFailedExportSaysSoAndKeepsTheRecording() {
         val recorded = record()
         scenario.close()
@@ -738,7 +571,6 @@ class StudioTest {
                 null,
                 ExportQuality.HD,
                 motionBlur = true,
-                null,
                 File(app.cacheDir, "failed.mp4"),
                 scope,
                 onProgress = {},
@@ -759,9 +591,7 @@ class StudioTest {
         val projects = app.services.studioProjects
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
-        runBlocking {
-            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
-        }
+        awaitRecording()
         val id = checkNotNull(projects.directory("").listFiles()).single().name
         compose.waitUntil(WAIT_MILLIS) {
             projects.screenSegments(id).list().orEmpty().count { it.endsWith(".m4s") } >= 3
@@ -769,7 +599,7 @@ class StudioTest {
         projects.screen(id).mkdirs()
 
         compose.onNode(hasContentDescription("Stop recording")).performClick()
-        runBlocking { StudioRecordingService.current.first { it == StudioRecordingState.Idle } }
+        awaitStudio("give up saving", SAVE_MILLIS) { it == StudioRecordingState.Idle }
 
         assertNull(projects.load(id))
         assertTrue(projects.screenSegments(id).list().orEmpty().any { it.endsWith(".m4s") })
@@ -859,20 +689,17 @@ class StudioTest {
             )
         val blurred = export(zoomed, "blurred.mp4", motionBlur = true)
         val sharp = export(zoomed, "sharp.mp4", motionBlur = false)
-        val times = videoSampleTimes(sharp)
-        assertEquals(times, videoSampleTimes(blurred))
-        fun frameNear(seconds: Double) =
-            times
-                .minBy { abs(it - seconds * 1_000_000) }
-                .also {
-                    assertEquals(seconds, it / 1_000_000.0, 1.0 / 30)
-                } / 1_000_000.0
-        val moving =
-            listOf(1.0 / 3.0, 0.5, 2.0 / 3.0).map { fraction ->
-                frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP * fraction)
+        val times = videoSampleTimes(sharp).map { it / 1_000_000.0 }
+        assertEquals(times, videoSampleTimes(blurred).map { it / 1_000_000.0 })
+        val ramp = StudioLayout.ZOOM_RAMP
+        val moving = times.filter { it in ZOOM_START + ramp / 4..ZOOM_START + ramp * 3 / 4 }
+        assertTrue("Too few frames inside the zoom ramp: $times", moving.size >= MIN_RAMP_FRAMES)
+        val settled = ZOOM_START + ramp + HELD_AFTER
+        val held =
+            checkNotNull(times.filter { it >= settled }.minOrNull()) {
+                "No frame after $settled: $times"
             }
-        val held = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3)
-        assertTrue(held < output - StudioLayout.ZOOM_RAMP)
+        assertTrue("The held frame at $held is too close to the end", held < output - ramp)
         val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
         assertTrue("$softened", softened.average() < 0.9)
         val kept = detail(blurred, held) / detail(sharp, held)
@@ -882,13 +709,11 @@ class StudioTest {
     private fun record(turn: Boolean = false): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
-        runBlocking {
-            StudioRecordingService.current.first { it is StudioRecordingState.Recording }
-        }
+        awaitRecording()
         val recording = checkNotNull(app.services.studioProjects.directory("").listFiles()).single()
         fun segments(track: String) =
             File(recording, "$track-segments").list().orEmpty().count { it.endsWith(".m4s") }
-        compose.waitUntil(WAIT_MILLIS) { segments("screen") >= 3 && segments("camera") >= 1 }
+        awaitSegments(recording, screen = 3, camera = 1)
         if (turn) {
             val tests = InstrumentationRegistry.getInstrumentation().context
             app.startActivity(
@@ -915,7 +740,6 @@ class StudioTest {
         project: StudioProject,
         name: String,
         motionBlur: Boolean = true,
-        captions: CaptionTrack? = null,
     ): File {
         val projects = app.services.studioProjects
         val out = File(app.cacheDir, name)
@@ -929,7 +753,6 @@ class StudioTest {
                 projects.camera(project.id).takeIf { project.recording.camera != null },
                 ExportQuality.HD,
                 motionBlur,
-                captions,
                 out,
                 scope,
                 onProgress = {},
@@ -963,26 +786,6 @@ class StudioTest {
                 MediaMetadataRetriever.OPTION_CLOSEST,
             )
         )
-
-    private fun changedInCaptionBand(before: Bitmap, after: Bitmap): Double {
-        val top = (before.height * 0.78).toInt()
-        val bottom = (before.height * (1 - CaptionPainter.BOTTOM_MARGIN)).toInt()
-        val left = (before.width * 0.35).toInt()
-        val right = (before.width * 0.65).toInt()
-        var changed = 0
-        for (y in top until bottom) {
-            for (x in left until right) {
-                val a = before.getPixel(x, y)
-                val b = after.getPixel(x, y)
-                val difference =
-                    abs((a shr 16 and 0xFF) - (b shr 16 and 0xFF)) +
-                        abs((a shr 8 and 0xFF) - (b shr 8 and 0xFF)) +
-                        abs((a and 0xFF) - (b and 0xFF))
-                if (difference > CHANGED) changed++
-            }
-        }
-        return changed.toDouble() / ((bottom - top) * (right - left))
-    }
 
     private fun assertColour(expected: Rgb, pixel: Int) =
         assertTrue(
@@ -1041,6 +844,52 @@ class StudioTest {
             it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         }
 
+    private fun awaitRecording() =
+        awaitStudio("start recording", WAIT_MILLIS) {
+            it is StudioRecordingState.Recording
+        }
+
+    private fun awaitStudio(
+        what: String,
+        millis: Long,
+        reached: (StudioRecordingState) -> Boolean,
+    ) {
+        val state = runBlocking {
+            withTimeoutOrNull(millis) { StudioRecordingService.current.first(reached) }
+        }
+        assertNotNull(
+            "Studio recording did not $what within $millis ms; it is " +
+                "${StudioRecordingService.current.value}. $CAMERA_HINT",
+            state,
+        )
+    }
+
+    private fun awaitSegments(recording: File, screen: Int, camera: Int) {
+        fun segments(track: String) =
+            File(recording, "$track-segments").list().orEmpty().count { it.endsWith(".m4s") }
+        try {
+            compose.waitUntil(WAIT_MILLIS) {
+                segments("screen") >= screen && segments("camera") >= camera
+            }
+        } catch (_: ComposeTimeoutException) {
+            fail(
+                "After $WAIT_MILLIS ms the recording had ${segments("screen")} of $screen screen " +
+                    "and ${segments("camera")} of $camera camera segments. $CAMERA_HINT"
+            )
+        }
+    }
+
+    private fun continueLastRecording() {
+        val resume = hasText("Continue your last recording")
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(resume).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(resume).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun awaitServiceCountdown() {
         assertNotNull(
             runBlocking {
@@ -1084,10 +933,13 @@ class StudioTest {
         const val METADATA_WIDTH = MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
-        const val CHANGED = 60
-        const val CAMERA_ONLY_MIN = 16.0
         const val ZOOM_START = 0.5
         const val MAX_FRAME_GAP_US = 100_000L
+        const val MIN_RAMP_FRAMES = 3
+        const val HELD_AFTER = 0.3
+        const val CAMERA_LAG = 0.04
+        const val CAMERA_HINT =
+            "If the emulator camera stopped delivering frames, cold-boot the emulator."
 
         // MediaMuxer repeats the previous capture gap as the last sample's duration, and an idle
         // screen can hold a frame for 500 ms.
