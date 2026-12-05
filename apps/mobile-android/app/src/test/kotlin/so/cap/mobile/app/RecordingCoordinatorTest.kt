@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
@@ -133,12 +134,16 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
+        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
 
-        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
         assertEquals(RecentStatus.Failed(message), coordinator.recent.single().status)
         assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
+
+        coordinator.dismissAfter()
+
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
     @Test
@@ -178,6 +183,9 @@ class RecordingCoordinatorTest {
         assertEquals(LivePhase.Failed, updates.last().state.phase)
         assertEquals(message, updates.last().state.message)
         assertEquals("cap_rec", updates.last().state.capId)
+
+        coordinator.dismissAfter()
+
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
@@ -207,5 +215,84 @@ class RecordingCoordinatorTest {
         ids.forEach(coordinator::cameraRecordingStopped)
 
         assertEquals(ids.reversed().take(6), coordinator.recent.map { it.jobId })
+    }
+
+    @Test
+    fun stoppingARecordingOpensTheAfterScreenWithItsDuration() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+
+        val item = coordinator.afterItem()
+        assertEquals(job.id, item?.jobId)
+        assertEquals(RecentStatus.Uploading(0.0), item?.status)
+    }
+
+    @Test
+    fun aFailureShownOnTheAfterScreenKeepsTheRecordingForRetry() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val coordinator =
+            coordinator(
+                completion = {
+                    if (attempts.incrementAndGet() == 1) json("{}", status = 403)
+                    else json("""{"success":true}""")
+                }
+            )
+        coordinator.isRecorderVisible = true
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+
+        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
+        assertTrue(coordinator.recent.single().status is RecentStatus.Failed)
+        assertTrue(coordinator.recordings.job(job.id) != null)
+
+        coordinator.retryAfter()
+
+        assertEquals(RecentStatus.Uploading(0.0), coordinator.recent.single().status)
+        spinUntil { coordinator.recent.single().status == RecentStatus.Ready }
+        assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
+    }
+
+    @Test
+    fun dismissingAFailedRowDiscardsItsRecording() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        spinUntil { coordinator.recent.single().status is RecentStatus.Failed }
+
+        coordinator.dismissAfter()
+        coordinator.dismiss(coordinator.recent.single())
+
+        assertTrue(coordinator.recent.isEmpty())
+    }
+
+    private fun spinUntil(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
     }
 }

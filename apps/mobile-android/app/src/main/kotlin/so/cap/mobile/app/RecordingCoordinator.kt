@@ -31,6 +31,7 @@ data class RecentRecording(
     val capId: String? = null,
     val shareUrl: String? = null,
     val linkCopied: Boolean = false,
+    val durationSeconds: Double? = null,
 )
 
 class RecordingCoordinator(
@@ -45,6 +46,7 @@ class RecordingCoordinator(
             if (value?.credentials?.userId != field?.credentials?.userId) {
                 recent = emptyList()
                 links.clear()
+                afterJobId = null
             }
             field = value
         }
@@ -53,6 +55,9 @@ class RecordingCoordinator(
     var isRecorderVisible = false
 
     var recent: List<RecentRecording> by mutableStateOf(emptyList())
+        private set
+
+    var afterJobId: String? by mutableStateOf(null)
         private set
 
     private val links = mutableMapOf<String, Pair<String, String>>()
@@ -69,7 +74,16 @@ class RecordingCoordinator(
 
     fun cameraRecordingStopped(jobId: String) {
         val link = links.remove(jobId)
-        insert(RecentRecording(jobId, RecentStatus.Uploading(0.0), link?.first, link?.second))
+        insert(
+            RecentRecording(
+                jobId,
+                RecentStatus.Uploading(0.0),
+                link?.first,
+                link?.second,
+                durationSeconds = recordings.job(jobId)?.durationSeconds,
+            )
+        )
+        afterJobId = jobId
         copyLinkIfNewest(jobId)
         recordings.job(jobId)?.let { publish(it, LivePhase.Uploading) }
         startUploads()
@@ -94,6 +108,43 @@ class RecordingCoordinator(
 
     fun dismiss(item: RecentRecording) {
         recent = recent.filterNot { it.jobId == item.jobId }
+    }
+
+    fun afterItem(): RecentRecording? {
+        val id = afterJobId ?: return null
+        return recent.firstOrNull { it.jobId == id }
+    }
+
+    fun openAfter(jobId: String) {
+        if (recent.any { it.jobId == jobId }) afterJobId = jobId
+    }
+
+    fun dismissAfter() {
+        val item = afterItem()
+        afterJobId = null
+        if (item?.status is RecentStatus.Failed) discardFailed(item.jobId)
+    }
+
+    fun retryAfter() {
+        val item = afterItem() ?: return
+        if (item.status !is RecentStatus.Failed) return
+        update(item.jobId) { it.copy(status = RecentStatus.Uploading(0.0)) }
+        recordings.retry(item.jobId)
+    }
+
+    fun renameAfter(title: String) {
+        val capId = afterItem()?.capId?.let(CapId::parse) ?: return
+        scope.launch {
+            try {
+                api.updateTitle(capId, title)
+                session?.refreshLibraries()
+            } catch (_: CapApiException) {}
+        }
+    }
+
+    private fun discardFailed(jobId: String) {
+        recordings.dismissFailed(jobId)
+        recent.firstOrNull { it.jobId == jobId }?.capId?.let(::deleteCap)
     }
 
     private fun handle(event: RecordingUploadEvent) {
@@ -138,8 +189,7 @@ class RecordingCoordinator(
                 if (!isRecorderVisible) {
                     session?.toasts?.show(event.message, R.drawable.ic_warning, Toast.Style.Error)
                 }
-                recordings.dismissFailed(event.job.id)
-                event.job.capId?.let(::deleteCap)
+                if (event.job.id != afterJobId) discardFailed(event.job.id)
             }
             is RecordingUploadEvent.Discarded -> Unit
         }
