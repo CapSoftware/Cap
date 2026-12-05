@@ -92,16 +92,6 @@ internal fun LazyListScope.transcriptSection(
             }
         is Transcript.Loaded -> {
             val cues = transcript.cues
-            item(key = TRANSCRIPT_SEARCH_KEY) {
-                TranscriptSearch(
-                    model,
-                    cues,
-                    toasts,
-                    query,
-                    onQuery,
-                    Modifier.padding(horizontal = CapTheme.spacing),
-                )
-            }
             val trimmed = query.trim()
             val visible = filterCues(cues, trimmed)
             if (visible.isEmpty()) {
@@ -138,7 +128,7 @@ private fun String.folded(): String =
     Normalizer.normalize(this, Normalizer.Form.NFD).replace(marks, "").lowercase(Locale.ROOT)
 
 @Composable
-private fun TranscriptSearch(
+internal fun TranscriptSearch(
     model: CapDetailModel,
     cues: List<TranscriptCue>,
     toasts: ToastCenter,
@@ -301,5 +291,4 @@ private fun TranscriptRow(
 
 private const val TRANSCRIPT_LOADING_KEY = "transcript-loading"
 private const val TRANSCRIPT_NONE_KEY = "transcript-none"
-private const val TRANSCRIPT_SEARCH_KEY = "transcript-search"
 private const val TRANSCRIPT_NO_RESULTS_KEY = "transcript-no-results"
