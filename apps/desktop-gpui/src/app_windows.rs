@@ -1395,6 +1395,10 @@ pub fn open_settings(page: Page, cx: &mut App) {
         let native = handle
             .update(cx, |view, window, cx| {
                 view.set_page(page, window, cx);
+                // `show_native` has nothing to show on Linux: bring the
+                // window forward through the window manager instead.
+                #[cfg(target_os = "linux")]
+                window.activate_window();
                 platform::native_window(window)
             })
             .ok()
@@ -1555,7 +1559,13 @@ pub fn open_onboarding(cx: &mut App) {
     }
     if let Some(handle) = cx.global::<AppWindows>().onboarding {
         let native = handle
-            .update(cx, |_, window, _| platform::native_window(window))
+            .update(cx, |_, window, _| {
+                // `show_native` has nothing to show on Linux: bring the
+                // window forward through the window manager instead.
+                #[cfg(target_os = "linux")]
+                window.activate_window();
+                platform::native_window(window)
+            })
             .ok()
             .flatten();
         cx.spawn(async move |_| {
@@ -1772,6 +1782,10 @@ pub fn open_mode_select(cx: &mut App) -> bool {
         let native = handle
             .update(cx, |view, window, cx| {
                 view.set_mode(mode, cx);
+                // `show_native` has nothing to show on Linux: bring the
+                // window forward through the window manager instead.
+                #[cfg(target_os = "linux")]
+                window.activate_window();
                 platform::native_window(window)
             })
             .ok()
@@ -1896,7 +1910,13 @@ pub fn open_teleprompter(cx: &mut App) {
     }
     if let Some(handle) = cx.global::<AppWindows>().teleprompter {
         let native = handle
-            .update(cx, |_, window, _| platform::native_window(window))
+            .update(cx, |_, window, _| {
+                // `show_native` has nothing to show on Linux: bring the
+                // window forward through the window manager instead.
+                #[cfg(target_os = "linux")]
+                window.activate_window();
+                platform::native_window(window)
+            })
             .ok()
             .flatten();
         cx.spawn(async move |_| {
