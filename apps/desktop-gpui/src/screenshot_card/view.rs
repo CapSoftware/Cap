@@ -864,6 +864,9 @@ impl CardView {
                 // An editor open on the capture is still writing its edits:
                 // the drag starts on a later move, once the file has them.
                 if this.model.read(cx).committing(id) {
+                    // One that failed tries again.
+                    this.model
+                        .update(cx, |stack, cx| stack.take_open_edits_for_drag(id, cx));
                     return;
                 }
                 this.press = None;

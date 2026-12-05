@@ -256,6 +256,9 @@ pub(crate) struct Stack {
     /// Cards whose capture an open editor is still writing (see
     /// [`take_open_edits`]): a drag out of them waits for it.
     committing: std::collections::HashSet<u64>,
+    /// Cards whose open editor could not write its edits: a drag waits until
+    /// a retry has.
+    edits_unwritten: std::collections::HashSet<u64>,
     /// The hovered card's key row beside it, and the wait before it shows.
     key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
     key_row_pending: Option<Task<()>>,
@@ -3298,18 +3301,6 @@ impl Stack {
     }
 
     fn save_into(&mut self, id: u64, target: SaveTarget, then: Then, cx: &mut Context<Self>) {
-        if let SaveTarget::Folder(_) = target
-            && self
-                .card(id)
-                .and_then(|card| card.saved_to.as_ref())
-                .is_some_and(|saved| saved.exists())
-        {
-            // Already there from After Capture: nothing to write twice.
-            if then == Then::Close {
-                self.close(id, cx);
-            }
-            return;
-        }
         if !self.begin(id, Job::Save, cx) {
             return;
         }
@@ -3320,7 +3311,33 @@ impl Stack {
         // a chosen file keeps its place, the folder gets the export location
         // and file name.
         let task = cx.spawn(async move |this, cx| {
-            let result = match take_open_edits(&bundle, cx).await {
+            let written = take_open_edits(&bundle, cx).await;
+            // Already there from After Capture, and no edit written since
+            // (one clears `saved_to`): nothing to write twice.
+            if written.is_ok()
+                && matches!(target, SaveTarget::Folder(_))
+                && this
+                    .update(cx, |stack, _| {
+                        stack
+                            .card(id)
+                            .and_then(|card| card.saved_to.as_ref())
+                            .is_some_and(|saved| saved.exists())
+                    })
+                    .unwrap_or(false)
+            {
+                this.update(cx, |stack, cx| {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.job = None;
+                    }
+                    stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    if then == Then::Close {
+                        stack.close(id, cx);
+                    }
+                })
+                .ok();
+                return;
+            }
+            let result = match written {
                 Ok(()) => match target {
                     SaveTarget::File(file) => cx
                         .update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
@@ -3626,7 +3643,7 @@ impl Stack {
     /// Whether a drag out of the card must wait: an open editor is still
     /// writing the capture's edits.
     pub fn committing(&self, id: u64) -> bool {
-        self.committing.contains(&id)
+        self.committing.contains(&id) || self.edits_unwritten.contains(&id)
     }
 
     /// Hovering a card readies it for a drag: an editor open on its capture
@@ -3640,7 +3657,8 @@ impl Stack {
         }
         self.committing.insert(id);
         cx.spawn(async move |this, cx| {
-            if let Err(error) = take_open_edits(&bundle, cx).await {
+            let written = take_open_edits(&bundle, cx).await;
+            if let Err(error) = &written {
                 tracing::warn!(
                     error,
                     "the open editor's edits were not written before a drag"
@@ -3648,6 +3666,11 @@ impl Stack {
             }
             this.update(cx, |stack, cx| {
                 stack.committing.remove(&id);
+                if written.is_ok() {
+                    stack.edits_unwritten.remove(&id);
+                } else {
+                    stack.edits_unwritten.insert(id);
+                }
                 cx.notify();
             })
             .ok();
