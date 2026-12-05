@@ -9,7 +9,9 @@ import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,12 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import java.io.File
 import java.io.IOException
+import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,8 +123,18 @@ private fun StudioSession(
             initial.recording.cameraDuration,
         )
     }
+    val frames = remember {
+        PausedFrames(
+            projects.screen(initial.id),
+            camera,
+            initial.recording.cameraOffset,
+            initial.recording.cameraDuration,
+            STILL_LONG_EDGE,
+            scope,
+        )
+    }
     DisposableEffect(preview) {
-        model.playback = preview
+        model.playback = PausedPreview(preview, frames)
         onDispose {
             model.playback = null
             preview.release()
@@ -225,11 +239,17 @@ private fun StudioSession(
                 ?.takeIf { preview.cameraShown }
                 ?.let { player ->
                     { modifier ->
-                        PlayerSurface(
-                            player = player,
-                            modifier = modifier,
-                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                        )
+                        BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+                            val track = initial.recording.camera
+                            val aspect = track?.let { it.width.toFloat() / it.height } ?: 1f
+                            val width = max(maxWidth.value, maxHeight.value * aspect)
+                            PlayerSurface(
+                                player = player,
+                                modifier = Modifier.requiredSize(width.dp, (width / aspect).dp),
+                                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            )
+                            PausedStill(frames.cameraFrame.takeUnless { model.isPlaying })
+                        }
                     }
                 },
         screen = { modifier ->
@@ -242,10 +262,13 @@ private fun StudioSession(
                         surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                     )
                 }
+                PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
             }
         },
     )
 }
+
+private const val STILL_LONG_EDGE = 1280
 
 private fun deliver(
     context: Context,
