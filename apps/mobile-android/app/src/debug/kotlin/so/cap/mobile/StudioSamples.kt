@@ -87,7 +87,6 @@ fun StudioEditorSample(
     device: DeviceStyle = DeviceStyle(),
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
-
 ) {
     val scope = rememberCoroutineScope()
     val style = sampleDevice(device)
