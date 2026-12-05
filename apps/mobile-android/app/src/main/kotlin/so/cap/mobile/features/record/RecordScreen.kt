@@ -119,8 +119,6 @@ import so.cap.mobile.services.StudioRecordingState
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
 
-private const val SCREENSHOT_USES_RECORDING_COUNTDOWN = false
-
 private val OverlayFlowSaver =
     Saver<OverlayPermissionFlow?, BooleanArray>(
         save = { flow -> flow?.let { booleanArrayOf(it.declined, it.inSettings) } },
@@ -416,8 +414,9 @@ fun RecordScreen(
                 ScreenshotService.start(
                     context,
                     granted,
-                    if (SCREENSHOT_USES_RECORDING_COUNTDOWN) screenshotDelay.seconds else 0,
+                    screenshotDelay.seconds,
                     statusBar(),
+
                 )
                 activity?.moveTaskToBack(true)
             }
@@ -551,7 +550,8 @@ fun RecordScreen(
             askCamera()
         }
     }
-    val toggleStudioCamera = {
+    val toggleStudioCamera = camera@{
+        if (studio is StudioRecordingState.Recording) return@camera
         if (studioCamera) {
             studioCamera = false
         } else if (RuntimeAppPermission.Camera.granted(context)) {
@@ -843,16 +843,16 @@ private fun Controls(
             captureMode == CaptureMode.STUDIO -> studio.camera
             screenMode -> overlay.screenCamera
             cameraMode -> phase != RecordPhase.CameraDenied
-            else -> overlay.screenCamera
+            else -> false
         }
     val microphoneOn =
         when {
             studioRecording != null -> studioMicrophoneOn
             screenRecording != null -> screenMicrophoneOn
             captureMode == CaptureMode.STUDIO -> studio.microphone
-            screenMode -> model.screenMicrophone
-            cameraMode -> model.screenMicrophone
-            else -> model.screenMicrophone
+            screenMode -> model.screenMicrophone && model.hasMicrophone
+            cameraMode -> model.screenMicrophone && model.hasMicrophone
+            else -> model.screenMicrophone && model.hasMicrophone
         }
     fun markSaved(kind: CaptureMode, seconds: Long) {
         savedCapture = SavedCapture(kind, seconds)
@@ -975,7 +975,13 @@ private fun Controls(
         clock = clock,
         microphoneOn = microphoneOn,
         cameraOn = cameraOn,
-        cameraVisible = true,
+        cameraVisible = cameraMode || screenMode || captureMode == CaptureMode.STUDIO,
+        cameraInteractive =
+            when (captureMode) {
+                CaptureMode.STUDIO -> studio.state !is StudioRecordingState.Recording
+                CaptureMode.SCREENSHOT -> false
+                CaptureMode.INSTANT -> screenMode
+            },
         shutterEnabled =
             when (captureMode) {
                 CaptureMode.SCREENSHOT -> !screenshot.busy
@@ -1009,6 +1015,13 @@ private fun Controls(
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
+        if (captureMode == CaptureMode.SCREENSHOT && open) {
+            ScreenshotModePanel(
+                delay = screenshot.delay,
+                onDelay = screenshot.onDelay,
+                onImport = screenshot.onImport,
+            )
+        }
         if (instant && open) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

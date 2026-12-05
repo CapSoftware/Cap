@@ -136,7 +136,10 @@ class ScreenshotTest {
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         runBlocking {
-            ScreenshotService.current.first { it is ScreenshotState.Counting }
+            val counting =
+                ScreenshotService.current.first { it is ScreenshotState.Counting }
+                    as ScreenshotState.Counting
+            assertTrue(counting.captureAt - System.currentTimeMillis() > 500)
             ScreenshotService.current.first {
                 it !is ScreenshotState.Counting && it !is ScreenshotState.Capturing
             }
