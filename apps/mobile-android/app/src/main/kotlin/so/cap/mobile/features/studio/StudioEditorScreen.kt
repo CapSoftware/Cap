@@ -1,6 +1,8 @@
 package so.cap.mobile.features.studio
 
+import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import java.util.Locale
 import kotlin.math.min
 import so.cap.kit.CapFormat
@@ -98,6 +102,7 @@ fun StudioEditorScreen(
             else -> onClose()
         }
     }
+    LightStatusBarIcons()
     CapTheme(darkTheme = true) {
         BoxWithConstraints(
             Modifier.fillMaxSize()
@@ -280,6 +285,26 @@ private fun BarIcon(
             tint =
                 if (enabled) MaterialTheme.colorScheme.onSurface else CapTheme.colors.mutedControl,
         )
+    }
+}
+
+@Composable
+private fun LightStatusBarIcons() {
+    val window = LocalActivity.current?.window ?: return
+    DisposableEffect(window) {
+        val insets = WindowCompat.getInsetsController(window, window.decorView)
+        val light = insets.isAppearanceLightStatusBars
+        // The screen this was opened from restores its own icons when its exit transition ends.
+        val keepLight = ViewTreeObserver.OnPreDrawListener {
+            if (insets.isAppearanceLightStatusBars) insets.isAppearanceLightStatusBars = false
+            true
+        }
+        insets.isAppearanceLightStatusBars = false
+        window.decorView.viewTreeObserver.addOnPreDrawListener(keepLight)
+        onDispose {
+            window.decorView.viewTreeObserver.removeOnPreDrawListener(keepLight)
+            insets.isAppearanceLightStatusBars = light
+        }
     }
 }
 
