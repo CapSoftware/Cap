@@ -98,6 +98,24 @@ class RecordingNotificationsTest {
     }
 
     @Test
+    fun recordingAndPausedNotificationsUseTheDesignedCopyAndActions() {
+        val notifications = app.services.notifications
+        val active = notifications.recording(0, withCamera = false, stopping = false)
+        assertEquals(
+            "Recording your screen. Stop here or from the pill.",
+            active.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
+        )
+        assertEquals(listOf("Pause", "Stop"), active.actions?.map { it.title.toString() })
+
+        val paused = notifications.recording(0, withCamera = false, stopping = false, paused = true)
+        assertEquals(
+            "Paused. Nothing is being recorded.",
+            paused.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
+        )
+        assertEquals(listOf("Resume", "Stop"), paused.actions?.map { it.title.toString() })
+    }
+
+    @Test
     fun closingTheRecorderAfterARecordingAsksForNotifications() {
         val start = hasContentDescription("Start recording") and isEnabled()
         compose.waitUntil(UI_TIMEOUT) {

@@ -72,6 +72,17 @@ class Notifications(private val context: Context) {
                         Notification.Action.Builder(
                                 Icon.createWithResource(
                                     context,
+                                    if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause,
+                                ),
+                                if (paused) "Resume" else "Pause",
+                                ScreenRecordingService.togglePauseFromNotification(context),
+                            )
+                            .build()
+                    )
+                    it.addAction(
+                        Notification.Action.Builder(
+                                Icon.createWithResource(
+                                    context,
                                     R.drawable.ic_radio_button_checked,
                                 ),
                                 "Stop",

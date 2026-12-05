@@ -97,7 +97,7 @@ object RecordingCopy {
     fun detail(stopping: Boolean, paused: Boolean = false): String =
         when {
             stopping -> "Saving your recording"
-            paused -> "Paused"
+            paused -> "Paused. Nothing is being recorded."
             else -> "Recording your screen. Stop here or from the pill."
         }
 }
