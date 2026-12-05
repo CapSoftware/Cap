@@ -1,14 +1,23 @@
 import "server-only";
 
 import { db } from "@cap/database";
-import { importedVideos, organizations, videos } from "@cap/database/schema";
+import {
+	importedVideos,
+	organizations,
+	users,
+	videos,
+} from "@cap/database/schema";
 import { type User, Video } from "@cap/web-domain";
 import { and, asc, eq, gte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/mysql-core";
 import {
 	desktopLimitAppliesTo,
 	exceedsFreePlanMeasuredDuration,
 	FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM,
+	hasProPlan,
 } from "@/lib/free-plan-duration";
+
+const organizationOwner = alias(users, "organization_owner");
 
 const MAX_VIDEOS_COUNTED = 5000;
 
@@ -20,7 +29,7 @@ export type FreePlanImpactVideo = {
 	imported: boolean;
 	source: { type: string; outputKey?: string };
 	seconds: number | null;
-	organizationOwnerId: string | null;
+	organizationOwnerIsPro: boolean;
 };
 
 const monthKey = (date: Date) =>
@@ -28,9 +37,8 @@ const monthKey = (date: Date) =>
 
 // Mirrors isVideoOverShareableLinkLimit and isVideoOverFreePlanDuration for
 // an owner who is no longer Pro. Rows must be ordered by createdAt then id.
-// A video in another owner's organization only counts toward the length
-// limit when that organization is the owner's own, since a Pro organization
-// owner lifts it.
+// A Pro organization owner lifts the length limit for videos in that
+// organization, so those stay out of the count.
 export function videosLockedOnFreePlan(rows: FreePlanImpactVideo[]): number {
 	const counted = new Map<string, number>();
 	let locked = 0;
@@ -47,7 +55,7 @@ export function videosLockedOnFreePlan(rows: FreePlanImpactVideo[]): number {
 		const overQuota = earlier >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
 		const overLength =
 			video.createdAt >= FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM &&
-			video.organizationOwnerId === video.ownerId &&
+			!video.organizationOwnerIsPro &&
 			exceedsFreePlanMeasuredDuration(video.seconds) &&
 			desktopLimitAppliesTo(video);
 		if (overQuota || overLength) locked += 1;
@@ -71,9 +79,16 @@ export async function countVideosLockedOnFreePlan(
 			>`JSON_EXTRACT(${videos.metadata}, '$.freePlanMeasure.seconds')`,
 			imported: sql<number>`EXISTS (SELECT 1 FROM ${importedVideos} WHERE ${importedVideos.id} = ${videos.id})`,
 			organizationOwnerId: organizations.ownerId,
+			organizationOwnerStatus: organizationOwner.stripeSubscriptionStatus,
+			organizationOwnerThirdParty:
+				organizationOwner.thirdPartyStripeSubscriptionId,
 		})
 		.from(videos)
 		.leftJoin(organizations, eq(organizations.id, videos.orgId))
+		.leftJoin(
+			organizationOwner,
+			eq(organizationOwner.id, organizations.ownerId),
+		)
 		.where(
 			and(
 				eq(videos.ownerId, userId),
@@ -99,7 +114,13 @@ export async function countVideosLockedOnFreePlan(
 					row.measured !== null && Number.isFinite(measured)
 						? measured
 						: row.duration,
-				organizationOwnerId: row.organizationOwnerId,
+				organizationOwnerIsPro:
+					row.organizationOwnerId !== null &&
+					row.organizationOwnerId !== userId &&
+					hasProPlan({
+						stripeSubscriptionStatus: row.organizationOwnerStatus,
+						thirdPartyStripeSubscriptionId: row.organizationOwnerThirdParty,
+					}),
 			};
 		}),
 	);

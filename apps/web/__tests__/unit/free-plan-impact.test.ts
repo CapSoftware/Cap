@@ -28,7 +28,7 @@ const video = (
 	imported: false,
 	source: { type: "webMP4" },
 	seconds: 60,
-	organizationOwnerId: OWNER,
+	organizationOwnerIsPro: false,
 	...overrides,
 });
 
@@ -62,7 +62,7 @@ describe("videosLockedOnFreePlan", () => {
 		expect(videosLockedOnFreePlan(rows)).toBe(0);
 	});
 
-	it("counts long videos made since length enforcement in the owner's own workspace", () => {
+	it("counts long videos made since length enforcement unless a Pro workspace owner lifts the limit", () => {
 		const after = new Date(
 			FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM.getTime() + 1000,
 		);
@@ -70,12 +70,13 @@ describe("videosLockedOnFreePlan", () => {
 			video(1, after, { seconds: 400 }),
 			video(2, new Date(after.getTime() + 1000), {
 				seconds: 400,
-				organizationOwnerId: "someone-else",
+				organizationOwnerIsPro: true,
 			}),
+			video(5, new Date(after.getTime() + 1500), { seconds: 400 }),
 			video(3, new Date(after.getTime() + 2000), { seconds: 300 }),
 			video(4, new Date("2026-10-05T00:00:00Z"), { seconds: 4000 }),
 		];
-		expect(videosLockedOnFreePlan(rows)).toBe(1);
+		expect(videosLockedOnFreePlan(rows)).toBe(2);
 	});
 
 	it("never counts a video twice", () => {
