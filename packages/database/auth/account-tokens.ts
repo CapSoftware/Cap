@@ -7,11 +7,7 @@ export async function sealAccountToken(
 	value: string | null | undefined,
 ): Promise<string | null | undefined> {
 	const env = serverEnv();
-	if (
-		!value ||
-		!env.CAP_ENCRYPT_ACCOUNT_TOKENS ||
-		!env.DATABASE_ENCRYPTION_KEY
-	)
+	if (!value || !env.CAP_ENCRYPT_ACCOUNT_TOKENS || !env.DATABASE_ENCRYPTION_KEY)
 		return value;
 	return `${SEALED_PREFIX}${await encrypt(value)}`;
 }
