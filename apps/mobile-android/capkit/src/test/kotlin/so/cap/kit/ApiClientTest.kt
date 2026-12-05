@@ -566,6 +566,17 @@ class ApiClientTest {
     }
 
     @Test
+    fun sharingAudienceUsesTheCapAudienceEndpoint() = runTest {
+        LoopbackServer(::cannedReply).use { server ->
+            val audience = server.api().sharingAudience(checkNotNull(CapId.parse("cap_1")))
+
+            assertTrue(audience.hasOrganizationRestriction)
+            assertTrue(audience.canOpenToAnyone)
+            server.assertShapes(Shape("GET", "/api/mobile/caps/cap_1/sharing/audience"))
+        }
+    }
+
+    @Test
     fun rejectsImplausibleSessionsFromVerify() = runTest {
         LoopbackServer { Reply(200, """{"type":"api_key","apiKey":"x","userId":"user_123"}""") }
             .use { server ->
@@ -1364,6 +1375,8 @@ private fun cannedReply(request: RecordedRequest): Reply {
             path.endsWith("/access") -> """{"status":"granted"}"""
             path.endsWith("/unlock") ->
                 """{"accessToken":"sealed-token","expiresAt":"2099-01-01T00:00:00.000Z"}"""
+            path.endsWith("/sharing/audience") ->
+                """{"hasOrganizationRestriction":true,"canOpenToAnyone":true}"""
             path.endsWith("/sharing") || path.endsWith("/title") || path.endsWith("/password") ->
                 CAP_JSON
             path.endsWith("/playback") ->
