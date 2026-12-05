@@ -817,10 +817,11 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Serves `body` once, after `gate` is set (or at once without one).
+    /// Serves `body` once, after the signature under `signature_base` has
+    /// reached its observer (or at once without one).
     fn serve_once_after(
         body: &'static [u8],
-        gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        signature_base: Option<(String, usize)>,
     ) -> (String, std::thread::JoinHandle<usize>) {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("http://{}/artifact", listener.local_addr().unwrap());
@@ -828,14 +829,8 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0_u8; 4096];
             let _ = stream.read(&mut request).unwrap();
-            if let Some(gate) = gate {
-                let started = std::time::Instant::now();
-                while !gate.load(std::sync::atomic::Ordering::SeqCst)
-                    && started.elapsed() < Duration::from_secs(5)
-                {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                std::thread::sleep(Duration::from_millis(200));
+            if let Some((base, seen)) = signature_base {
+                pq_signature::tests::wait_fetched(&base, seen);
             }
             write!(
                 stream,
@@ -886,17 +881,23 @@ mod tests {
             ),
             ("slow", Serve::Hang, String::new(), false, ["slow", "slow"]),
         ] {
-            let (base_url, served) = runtime.block_on(signature_server(serve, body));
             let config = pq_signature::Config {
                 public_key: public_key.clone(),
-                base_url,
+                base_url: runtime.block_on(signature_server(serve, body)),
             };
             for (index, (artifact, ok)) in [(&b"test"[..], true), (&b"tesT"[..], false)]
                 .into_iter()
                 .enumerate()
             {
                 let root = scratch(name);
-                let (url, server) = serve_once_after(artifact, wait.then(|| served.clone()));
+                let (url, server) = serve_once_after(
+                    artifact,
+                    wait.then(|| {
+                        let base = config.base_url.clone();
+                        let seen = pq_signature::tests::fetched_count(&base);
+                        (base, seen)
+                    }),
+                );
                 let mut candidate = release(url);
                 candidate.version = Version::parse(&format!("9.9.9-{name}.{index}")).unwrap();
                 let started = std::time::Instant::now();

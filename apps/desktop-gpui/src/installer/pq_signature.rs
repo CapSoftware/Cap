@@ -9,7 +9,6 @@
 use std::time::Duration;
 
 use cap_updater_signature::{ArtifactDigest, Digest, signature_file_name, verify};
-use futures_util::FutureExt as _;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SIGNATURE_BYTES: usize = 64 * 1024;
@@ -106,7 +105,8 @@ pub(crate) struct Observer {
     public_key: String,
     version: String,
     digest: Digest,
-    fetch: tokio::task::JoinHandle<Fetched>,
+    fetched: tokio::sync::oneshot::Receiver<Fetched>,
+    fetch: tokio::task::JoinHandle<()>,
 }
 
 impl Observer {
@@ -118,11 +118,18 @@ impl Observer {
             config.base_url,
             signature_file_name(minisign_signature)
         );
+        let (send, fetched) = tokio::sync::oneshot::channel();
+        let fetch = tokio::spawn(async move {
+            let _ = send.send(fetch(url.clone()).await);
+            #[cfg(test)]
+            tests::fetched(&url);
+        });
         Self {
             public_key: config.public_key.clone(),
             version,
             digest: Digest::default(),
-            fetch: tokio::spawn(fetch(url)),
+            fetched,
+            fetch,
         }
     }
 
@@ -137,17 +144,18 @@ impl Observer {
             public_key,
             version,
             digest,
+            mut fetched,
             fetch,
         } = self;
-        let outcome = if fetch.is_finished() {
-            match fetch.now_or_never() {
-                Some(Ok(fetched)) => check(&public_key, fetched, &digest.finish()),
-                Some(Err(error)) => Outcome::Error(error.to_string()),
-                None => Outcome::Slow,
+        let outcome = match fetched.try_recv() {
+            Ok(fetched) => check(&public_key, fetched, &digest.finish()),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                fetch.abort();
+                Outcome::Slow
             }
-        } else {
-            fetch.abort();
-            Outcome::Slow
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                Outcome::Error("signature fetch stopped".to_string())
+            }
         };
         outcome.log(&version);
         #[cfg(test)]
@@ -169,13 +177,7 @@ fn check(public_key: &str, fetched: Fetched, digest: &ArtifactDigest) -> Outcome
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Instant,
-    };
+    use std::time::Instant;
 
     use cap_updater_signature::SigningKey;
     use tokio::{
@@ -202,6 +204,34 @@ pub(crate) mod tests {
             .push((version.to_string(), outcome.clone()));
     }
 
+    static FETCHED: (std::sync::Mutex<Vec<String>>, std::sync::Condvar) =
+        (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+    pub(crate) fn fetched(url: &str) {
+        FETCHED.0.lock().unwrap().push(url.to_string());
+        FETCHED.1.notify_all();
+    }
+
+    pub(crate) fn fetched_count(base_url: &str) -> usize {
+        count(&FETCHED.0.lock().unwrap(), base_url)
+    }
+
+    fn count(urls: &[String], base_url: &str) -> usize {
+        urls.iter().filter(|url| url.starts_with(base_url)).count()
+    }
+
+    /// Blocks until more than `seen` signatures under `base_url` have been
+    /// fetched and handed to their observers, or 10 s pass.
+    pub(crate) fn wait_fetched(base_url: &str, seen: usize) {
+        let urls = FETCHED.0.lock().unwrap();
+        let _ = FETCHED
+            .1
+            .wait_timeout_while(urls, Duration::from_secs(10), |urls| {
+                count(urls, base_url) <= seen
+            })
+            .unwrap();
+    }
+
     pub(crate) fn outcome_for(version: &str) -> Option<Outcome> {
         OUTCOMES
             .lock()
@@ -212,16 +242,12 @@ pub(crate) mod tests {
             .map(|(_, outcome)| outcome.clone())
     }
 
-    /// Returns the base URL and a flag set once a response has been written.
-    pub(crate) async fn signature_server(serve: Serve, body: String) -> (String, Arc<AtomicBool>) {
+    pub(crate) async fn signature_server(serve: Serve, body: String) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let served = Arc::new(AtomicBool::new(false));
-        let answered = served.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let body = body.clone();
-                let answered = answered.clone();
                 tokio::spawn(async move {
                     let mut request = [0_u8; 4096];
                     let _ = socket.read(&mut request).await;
@@ -240,7 +266,6 @@ pub(crate) mod tests {
                                     break;
                                 }
                             }
-                            answered.store(true, Ordering::SeqCst);
                             return;
                         }
                         Serve::Status(code) => format!(
@@ -252,11 +277,10 @@ pub(crate) mod tests {
                         ),
                     };
                     let _ = socket.write_all(response.as_bytes()).await;
-                    answered.store(true, Ordering::SeqCst);
                 });
             }
         });
-        (base, served)
+        base
     }
 
     pub(crate) fn test_key() -> (SigningKey, String) {
@@ -265,12 +289,13 @@ pub(crate) mod tests {
     }
 
     async fn observe(config: &Config, artifact: &[u8]) -> Outcome {
+        let base_url = config.base_url.clone();
+        let seen = fetched_count(&base_url);
         let mut observer = Observer::start(config, "minisign", "9.9.9".to_string());
         observer.update(artifact);
-        let started = Instant::now();
-        while !observer.fetch.is_finished() && started.elapsed() < Duration::from_secs(10) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::task::spawn_blocking(move || wait_fetched(&base_url, seen))
+            .await
+            .unwrap();
         observer.finish()
     }
 
@@ -286,7 +311,7 @@ pub(crate) mod tests {
         let (key, public_key) = test_key();
         let signed = key.sign(&ArtifactDigest::of(b"artifact")).unwrap();
 
-        let good = config(&public_key, signature_server(Serve::Body, signed).await.0);
+        let good = config(&public_key, signature_server(Serve::Body, signed).await);
         assert_eq!(observe(&good, b"artifact").await, Outcome::Pass);
         assert!(matches!(
             observe(&good, b"artifacT").await,
@@ -302,9 +327,7 @@ pub(crate) mod tests {
 
         let garbage = config(
             &public_key,
-            signature_server(Serve::Body, "not a signature".to_string())
-                .await
-                .0,
+            signature_server(Serve::Body, "not a signature".to_string()).await,
         );
         assert!(matches!(
             observe(&garbage, b"artifact").await,
@@ -313,13 +336,13 @@ pub(crate) mod tests {
 
         let missing = config(
             &public_key,
-            signature_server(Serve::Status(404), String::new()).await.0,
+            signature_server(Serve::Status(404), String::new()).await,
         );
         assert_eq!(observe(&missing, b"artifact").await, Outcome::Missing);
 
         let endless = config(
             &public_key,
-            signature_server(Serve::Endless, String::new()).await.0,
+            signature_server(Serve::Endless, String::new()).await,
         );
         assert_eq!(
             observe(&endless, b"artifact").await,
@@ -328,7 +351,7 @@ pub(crate) mod tests {
 
         let broken = config(
             &public_key,
-            signature_server(Serve::Status(500), String::new()).await.0,
+            signature_server(Serve::Status(500), String::new()).await,
         );
         assert!(matches!(
             observe(&broken, b"artifact").await,
@@ -341,7 +364,7 @@ pub(crate) mod tests {
         let (_, public_key) = test_key();
         let slow = config(
             &public_key,
-            signature_server(Serve::Hang, String::new()).await.0,
+            signature_server(Serve::Hang, String::new()).await,
         );
         let mut observer = Observer::start(&slow, "minisign", "9.9.9".to_string());
         observer.update(b"artifact");
