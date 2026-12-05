@@ -487,11 +487,11 @@ mod tests {
             assert_eq!(titles[quick - 1], "-");
             let previous = titles
                 .iter()
-                .position(|title| title.starts_with("Previous"))
+                .position(|title| title.starts_with("Recent Recordings"))
                 .unwrap();
             assert_eq!(titles[previous - 1], "-");
             assert_eq!(titles[previous - 2], "Recent Captures\u{2026}");
-            assert!(titles.iter().any(|title| title == "Settings..."));
+            assert!(titles.iter().any(|title| title == "Settings\u{2026}"));
         }
     }
 

@@ -2767,40 +2767,190 @@ pub async fn upload_rendered_screenshot(
     video_id: Option<String>,
     organization_id: Option<String>,
 ) -> Result<ScreenshotShareOutcome, String> {
+    rendered_screenshot(image_bytes, content_type, video_id, organization_id, false)
+        .await?
+        .ok_or_else(|| "The screenshot's record no longer exists.".to_string())
+}
+
+/// Tells the server the existing screenshot record `video_id` now holds a
+/// new image, so the copy its CDN serves is refreshed. Fire and forget: it
+/// never holds up or fails the upload, and a failure only leaves the old copy
+/// until it expires there.
+pub async fn screenshot_replaced(video_id: String) {
+    announce_replaced(|| async move {
+        auth::authed_request(
+            reqwest::Method::POST,
+            "/api/desktop/screenshot/replaced",
+            Some(json!({ "videoId": video_id })),
+        )
+        .await
+        .map(|response| response.status())
+        .map_err(|error| error.to_string())
+    })
+    .await;
+}
+
+/// What telling the server about a replaced image ended with.
+#[derive(Debug, PartialEq, Eq)]
+enum Announced {
+    Done,
+    /// A 404: the server has no such route yet (a web deploy before it).
+    NotDeployed,
+    Failed,
+}
+
+async fn announce_replaced<F, Fut>(request: F) -> Announced
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<StatusCode, String>>,
+{
+    match request().await {
+        Ok(status) if status.is_success() => Announced::Done,
+        Ok(StatusCode::NOT_FOUND) => {
+            tracing::debug!("the server cannot refresh screenshot copies yet");
+            Announced::NotDeployed
+        }
+        Ok(status) => {
+            tracing::warn!(%status, "refreshing the replaced screenshot's CDN copy failed");
+            Announced::Failed
+        }
+        Err(error) => {
+            tracing::warn!(
+                error,
+                "refreshing the replaced screenshot's CDN copy failed"
+            );
+            Announced::Failed
+        }
+    }
+}
+
+#[cfg(test)]
+mod replaced_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_record_step_can_say_a_record_is_gone() {
+        let missing = || AuthApiError::Status(StatusCode::NOT_FOUND, "Video not found".into());
+        assert!(matches!(
+            confirmed_gone::<()>(Err(missing()), true),
+            Ok(None)
+        ));
+        // A Get link (no requirement) never takes a 404 for a deletion.
+        assert!(confirmed_gone::<()>(Err(missing()), false).is_err());
+        assert!(matches!(confirmed_gone(Ok(()), true), Ok(Some(()))));
+        assert!(confirmed_gone::<()>(Err(AuthApiError::Other("storage".into())), true).is_err());
+    }
+
+    async fn answered(status: Result<StatusCode, String>) -> Announced {
+        announce_replaced(|| async move { status }).await
+    }
+
+    #[tokio::test]
+    async fn a_missing_route_is_not_deployed_yet_and_nothing_else() {
+        assert_eq!(answered(Ok(StatusCode::OK)).await, Announced::Done);
+        assert_eq!(
+            answered(Ok(StatusCode::NOT_FOUND)).await,
+            Announced::NotDeployed
+        );
+        assert_eq!(
+            answered(Ok(StatusCode::INTERNAL_SERVER_ERROR)).await,
+            Announced::Failed
+        );
+        assert_eq!(answered(Err("offline".into())).await, Announced::Failed);
+    }
+}
+
+/// Like [`upload_rendered_screenshot`], into the saved record `video_id`
+/// only: `Ok(None)` when that record no longer exists (deleted on the web),
+/// and it is never made again.
+pub async fn update_rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: String,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
+    rendered_screenshot(image_bytes, content_type, Some(video_id), None, true).await
+}
+
+async fn rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: Option<String>,
+    organization_id: Option<String>,
+    require_existing: bool,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
     let auth = crate::store::auth_snapshot();
     if !auth.signed_in() {
         // The Tauri command resets a corrupt/absent auth store on this path.
         let _ = crate::store::set_auth(None);
-        return Ok(ScreenshotShareOutcome::NotAuthenticated);
+        return Ok(Some(ScreenshotShareOutcome::NotAuthenticated));
     }
     if !auth.is_upgraded() {
-        return Ok(ScreenshotShareOutcome::UpgradeRequired);
+        return Ok(Some(ScreenshotShareOutcome::UpgradeRequired));
     }
 
-    match upload_screenshot_bytes(image_bytes, content_type, video_id, organization_id).await {
-        Ok(item) => Ok(ScreenshotShareOutcome::Uploaded(item)),
-        Err(AuthApiError::InvalidAuthentication) => Ok(ScreenshotShareOutcome::NotAuthenticated),
-        Err(AuthApiError::UpgradeRequired) => Ok(ScreenshotShareOutcome::UpgradeRequired),
+    match upload_screenshot_bytes(
+        image_bytes,
+        content_type,
+        video_id,
+        organization_id,
+        require_existing,
+    )
+    .await
+    {
+        Ok(item) => Ok(item.map(ScreenshotShareOutcome::Uploaded)),
+        Err(AuthApiError::InvalidAuthentication) => {
+            Ok(Some(ScreenshotShareOutcome::NotAuthenticated))
+        }
+        Err(AuthApiError::UpgradeRequired) => Ok(Some(ScreenshotShareOutcome::UpgradeRequired)),
         Err(error) => Err(error.to_string()),
     }
 }
 
-/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`).
+/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`). `Ok(None)`
+/// only when a record that must exist is confirmed gone.
 async fn upload_screenshot_bytes(
     image_bytes: Vec<u8>,
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
-) -> Result<UploadedItem, AuthApiError> {
-    let created = create_or_get_video(true, video_id, None, None, organization_id).await?;
+    require_existing: bool,
+) -> Result<Option<UploadedItem>, AuthApiError> {
+    let created = create_or_get_video_with_mode(
+        true,
+        video_id,
+        None,
+        None,
+        organization_id,
+        "desktopMP4",
+        require_existing,
+    )
+    .await;
+    let Some(created) = confirmed_gone(created, require_existing)? else {
+        return Ok(None);
+    };
     let link = created.link();
     let s3_config = created.config;
     let subpath = screenshot_upload_subpath(content_type);
     presigned_put_bytes(&s3_config.id, subpath, image_bytes).await?;
-    Ok(UploadedItem {
+    Ok(Some(UploadedItem {
         link,
         id: s3_config.id,
-    })
+    }))
+}
+
+/// The record step's answer when the record must already exist: `None` when
+/// the server confirms it is not there (its "Video not found" 404). Every
+/// other error, and any error from the upload itself, stays an error, so a
+/// failed upload is retried rather than taken for a deleted record.
+fn confirmed_gone<T>(
+    created: Result<T, AuthApiError>,
+    require_existing: bool,
+) -> Result<Option<T>, AuthApiError> {
+    match created {
+        Ok(created) => Ok(Some(created)),
+        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn compress_image(path: &Path) -> Result<Vec<u8>, AuthApiError> {

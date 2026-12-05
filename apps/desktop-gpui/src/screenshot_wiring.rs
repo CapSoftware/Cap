@@ -73,7 +73,9 @@ fn register_main_window(cx: &mut App) {
                 crate::app_windows::open_settings(crate::settings_window::Page::Screenshots, cx)
             },
             freeze: crate::capture_overlay::freeze_supported().then_some(FreezeHook {
-                get: || CaptureSettings::load().freeze_enabled(),
+                // The user's choice: a desktop without a compositor freezes
+                // anyway, which the toggle does not claim.
+                get: || CaptureSettings::load().freeze,
                 set: crate::capture_overlay::set_freeze,
             }),
             open_recent: |cx| screenshot_entry::run(ShotAction::CaptureHistory, cx),
@@ -149,6 +151,7 @@ fn register_card_hooks(cx: &mut App) {
         },
         cx,
     );
+    crate::screenshot_card::resume_link_updates(cx);
 }
 
 /// The editor's Done: an open card and any open pin of the capture show

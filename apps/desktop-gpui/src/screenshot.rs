@@ -209,18 +209,25 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx);
     #[cfg(target_os = "linux")]
     let (settle, held_picker) = if picker_held {
         // It has drawn its empty frame already; the pause stays for what
         // the compositor draws around the cards that leave now.
         (true, app_windows::hold_picker_for_copy(cx))
     } else {
-        (app_windows::prepare_for_screenshot_capture(cx), Vec::new())
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
     };
     #[cfg(not(target_os = "linux"))]
     let (settle, held_picker) = {
         let _ = picker_held;
-        (app_windows::prepare_for_screenshot_capture(cx), Vec::new())
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
     };
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below. A

@@ -58,6 +58,20 @@ pub fn freeze_supported() -> bool {
     crate::overlay_backdrop::still_supported()
 }
 
+/// X11 with no compositing manager cannot see through a picker: over the
+/// live screen it would show black. The picker shows the screen as it was
+/// grabbed instead, whatever the setting.
+pub fn still_required() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        freeze_supported() && !crate::x11_query::compositing()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The cursor is drawn into the image from the system's own cursor, which
 /// only macOS hands over here.
 pub const CURSOR_SUPPORTED: bool = cfg!(target_os = "macos");
@@ -185,7 +199,7 @@ impl CaptureSettings {
     }
 
     pub fn freeze_enabled(&self) -> bool {
-        freeze_supported() && self.freeze
+        freeze_supported() && (self.freeze || still_required())
     }
 
     pub fn cursor_enabled(&self) -> bool {
@@ -456,9 +470,15 @@ impl Global for CaptureState {}
 #[derive(Clone)]
 pub struct Countdown {
     pub display: DisplayId,
+    /// The display the capture itself reads from; none for a window.
+    pub screen: Option<DisplayId>,
     pub region: (f32, f32, f32, f32),
     pub started: Instant,
     pub seconds: u32,
+    /// X11 without a compositing manager paints a window's transparent
+    /// parts black, so the countdown cannot dim the live screen there: its
+    /// overlays show only the ring, beside the area, and nothing else.
+    pub ring_only: bool,
     _tick: Arc<gpui::Task<()>>,
 }
 
@@ -524,6 +544,59 @@ pub fn cancel_countdown(cx: &mut App) -> Option<Vec<u32>> {
     countdown(cx)?;
     tracing::info!("self-timer countdown cancelled");
     Some(crate::app_windows::dismiss_target_overlays_for_next_picker(cx))
+}
+
+/// The display a capture reads from: a window's capture follows the window
+/// to whichever display it is on.
+pub fn capture_screen(target: &ScreenCaptureTarget) -> Option<&DisplayId> {
+    match target {
+        ScreenCaptureTarget::Display { id } => Some(id),
+        ScreenCaptureTarget::Area { screen, .. } => Some(screen),
+        _ => None,
+    }
+}
+
+/// The picker displays of `open` that are not in `connected`. An empty
+/// `connected` is a display list taken mid-change, not a machine with no
+/// displays, and drops nothing.
+pub fn unplugged_displays(open: &[DisplayId], connected: &[DisplayId]) -> Vec<DisplayId> {
+    if connected.is_empty() {
+        return Vec::new();
+    }
+    open.iter()
+        .filter(|id| !connected.contains(id))
+        .cloned()
+        .collect()
+}
+
+pub fn display_unplugged(display: &DisplayId, cx: &mut App) {
+    if !cx.has_global::<CaptureState>() {
+        return;
+    }
+    let key = display.to_string();
+    let current = state(cx);
+    current.frozen.remove(&key);
+    current.backdrop.remove(&key);
+    current.frozen_desktop.remove(&key);
+    current.window_stacks.remove(&key);
+}
+
+pub fn countdown_screen(cx: &App) -> Option<DisplayId> {
+    countdown(cx)?.screen
+}
+
+pub fn cancel_countdown_for_unplugged_display(cx: &mut App) {
+    tracing::info!("self-timer cancelled: its display was unplugged");
+    crate::app_windows::dismiss_target_overlays(cx);
+    crate::text_capture::show_display_disconnected(cx);
+}
+
+fn display_connected(display: &DisplayId) -> bool {
+    let connected: Vec<DisplayId> = scap_targets::Display::list()
+        .iter()
+        .map(|display| display.id())
+        .collect();
+    unplugged_displays(std::slice::from_ref(display), &connected).is_empty()
 }
 
 /// The picker closed (cancelled, or handed its capture off): what it froze,
@@ -836,27 +909,30 @@ pub fn start_countdown(
 ) {
     let seconds = clamp_timer(seconds);
     let started = Instant::now();
+    let screen = capture_screen(&target).cloned();
+    let watched = screen.clone();
     let tick = cx.spawn(async move |cx| {
-        #[cfg(target_os = "linux")]
-        let mut ticks = 0u32;
         // Space captures now: a fresh press, not one still held from before.
         let mut space_was_down = space_held();
+        let mut ticks = 0u32;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(33))
                 .await;
+            ticks = ticks.wrapping_add(1);
             // Wayland: the overlays' surfaces can be mapped again while the
             // countdown runs, which drops their input region; keep asking.
             #[cfg(target_os = "linux")]
-            {
-                ticks += 1;
-                if ticks % 15 == 0 && cap_recording::screenshot::uses_wayland_portal() {
-                    cx.update(|cx| set_overlays_click_through(true, cx));
-                }
+            if ticks % 15 == 0 && cap_recording::screenshot::uses_wayland_portal() {
+                cx.update(|cx| set_overlays_click_through(true, cx));
             }
             let space = space_held();
             let now = space && !space_was_down;
             space_was_down = space;
+            let unplugged = ticks % DISPLAY_CHECK_TICKS == 0
+                && watched
+                    .as_ref()
+                    .is_some_and(|screen| !display_connected(screen));
             let done = cx.update(|cx| {
                 let Some(countdown) = countdown(cx) else {
                     return None;
@@ -867,6 +943,10 @@ pub fn start_countdown(
                 if escape_held() {
                     tracing::info!("self-timer cancelled");
                     crate::app_windows::dismiss_target_overlays(cx);
+                    return None;
+                }
+                if unplugged {
+                    cancel_countdown_for_unplugged_display(cx);
                     return None;
                 }
                 if now {
@@ -882,6 +962,13 @@ pub fn start_countdown(
                 None => return,
             }
         }
+        if watched
+            .as_ref()
+            .is_some_and(|screen| !display_connected(screen))
+        {
+            cx.update(cancel_countdown_for_unplugged_display);
+            return;
+        }
         cx.update(|cx| {
             state(cx).countdown = None;
             tracing::info!(seconds, "self-timer fired");
@@ -890,9 +977,11 @@ pub fn start_countdown(
     });
     state(cx).countdown = Some(Countdown {
         display,
+        screen,
         region,
         started,
         seconds,
+        ring_only: !composited(),
         _tick: Arc::new(tick),
     });
     set_overlays_click_through(true, cx);
@@ -915,6 +1004,21 @@ pub fn start_countdown(
     }
     crate::app_windows::refresh_target_overlays(cx);
 }
+
+/// Whether the countdown's transparent parts show what is under them.
+#[cfg(target_os = "linux")]
+fn composited() -> bool {
+    crate::x11_query::compositing()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn composited() -> bool {
+    true
+}
+
+/// How many countdown ticks (33 ms) between asks whether the capture's
+/// display is still connected: about twice a second.
+const DISPLAY_CHECK_TICKS: u32 = 15;
 
 /// Windows has no global Escape while the picker is up, and a click-through
 /// countdown leaves the keyboard with whatever app the user clicked into.
@@ -953,7 +1057,12 @@ fn space_held() -> bool {
     (unsafe { GetAsyncKeyState(VK_SPACE as i32) } as u16 & 0x8000) != 0
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+fn space_held() -> bool {
+    crate::x11_query::space_held()
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn space_held() -> bool {
     false
 }
@@ -1288,7 +1397,11 @@ pub fn primary_button_down() -> Option<bool> {
         // kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft
         Some(unsafe { CGEventSourceButtonState(0, 0) })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::primary_button_down()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -1432,12 +1545,22 @@ pub fn drag_point_off_display(
 }
 
 /// [`drag_point_off_display`] for where the pointer is now.
-pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32)) -> Option<(f32, f32)> {
+/// `scale` as for [`pointer_on_display`]: X11 gives the pointer and
+/// `origin` in physical pixels.
+pub fn pointer_off_display(origin: (f64, f64), size: (f32, f32), scale: f64) -> Option<(f32, f32)> {
     #[cfg(target_os = "macos")]
     let global = pointer_location();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let global = crate::x11_query::pointer();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let global: Option<(f64, f64)> = None;
-    drag_point_off_display(origin, size, global?)
+    let (x, y) = global?;
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    drag_point_off_display(
+        (0., 0.),
+        size,
+        ((x - origin.0) / scale, (y - origin.1) / scale),
+    )
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -2309,6 +2432,31 @@ pub fn ring_center(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f
     )
 }
 
+/// Between the area and a ring placed beside it.
+const RING_BESIDE_GAP: f32 = 16.;
+
+/// The ring's centre when it must leave the area clear: under the area,
+/// else above it, right of it, left of it, whichever fits whole on the
+/// display first. In the middle of the area when none does.
+pub fn ring_center_beside(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
+    let (x, y, width, height) = region;
+    let half = RING_SIZE / 2.;
+    let reach = RING_BESIDE_GAP + half;
+    let middle = ring_center(region, display);
+    let fits = |(cx, cy): &(f32, f32)| {
+        *cx - half >= 0. && *cy - half >= 0. && *cx + half <= display.0 && *cy + half <= display.1
+    };
+    [
+        (middle.0, y + height + reach),
+        (middle.0, y - reach),
+        (x + width + reach, middle.1),
+        (x - reach, middle.1),
+    ]
+    .into_iter()
+    .find(fits)
+    .unwrap_or(middle)
+}
+
 /// How much of the countdown is left, from 1 at the start to 0 at the end:
 /// the ring empties in one linear sweep.
 pub fn countdown_left(seconds: u32, elapsed: Duration) -> f32 {
@@ -2361,12 +2509,9 @@ pub fn countdown_view(
 ) -> impl IntoElement {
     let (x, y, width, height) = region;
     let dim = countdown_dim();
-    let fraction = countdown_left(seconds, elapsed);
-    let remaining = remaining_seconds(seconds, elapsed);
     let shown = ring_shown(seconds, elapsed);
     let center = ring_center(region, display);
-    let (left, top) = (center.0 - RING_SIZE / 2., center.1 - RING_SIZE / 2.);
-    let radius = RING_SIZE / 2. - RING_STROKE / 2. - 4.;
+    let top = center.1 - RING_SIZE / 2.;
     div()
         .absolute()
         .inset_0()
@@ -2407,51 +2552,7 @@ pub fn countdown_view(
                 .bg(dim),
         )
         .when(shown, |view| {
-            view.child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .size(px(RING_SIZE))
-                    // Reached only where the overlay keeps taking clicks on
-                    // its ring (Wayland); elsewhere clicks go through it.
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                        tracing::info!("self-timer cancelled from its ring");
-                        crate::app_windows::dismiss_target_overlays(cx);
-                    })
-                    .rounded_full()
-                    .bg(RING_FILL)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(46.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(gpui::white())
-                    .child(remaining.max(1).to_string()),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        stroke_points(
-                            &ring_arc(center, radius, 1.),
-                            gpui::hsla(0., 0., 1., 0.25),
-                            window,
-                        );
-                        if fraction > 0. {
-                            stroke_points(
-                                &ring_arc(center, radius, fraction),
-                                gpui::white(),
-                                window,
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
+            view.children(ring(center, seconds, elapsed)).child(
                 div()
                     .absolute()
                     .left_0()
@@ -2474,4 +2575,64 @@ pub fn countdown_view(
                     ),
             )
         })
+}
+
+/// The ring alone, about `center`: the timer where nothing around it can be
+/// see-through ([`Countdown::ring_only`]).
+pub fn countdown_ring_view(
+    center: (f32, f32),
+    seconds: u32,
+    elapsed: Duration,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .children(ring(center, seconds, elapsed))
+}
+
+/// The dark disc with the seconds left, and the arc that empties around it.
+fn ring(center: (f32, f32), seconds: u32, elapsed: Duration) -> [gpui::AnyElement; 2] {
+    let fraction = countdown_left(seconds, elapsed);
+    let remaining = remaining_seconds(seconds, elapsed);
+    let radius = RING_SIZE / 2. - RING_STROKE / 2. - 4.;
+    [
+        div()
+            .absolute()
+            .left(px(center.0 - RING_SIZE / 2.))
+            .top(px(center.1 - RING_SIZE / 2.))
+            .size(px(RING_SIZE))
+            // Reached only where the overlay keeps taking clicks on its ring
+            // (Wayland); elsewhere clicks go through it.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+                tracing::info!("self-timer cancelled from its ring");
+                crate::app_windows::dismiss_target_overlays(cx);
+            })
+            .rounded_full()
+            .bg(RING_FILL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(46.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(gpui::white())
+            .child(remaining.max(1).to_string())
+            .into_any_element(),
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                stroke_points(
+                    &ring_arc(center, radius, 1.),
+                    gpui::hsla(0., 0., 1., 0.25),
+                    window,
+                );
+                if fraction > 0. {
+                    stroke_points(&ring_arc(center, radius, fraction), gpui::white(), window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    ]
 }

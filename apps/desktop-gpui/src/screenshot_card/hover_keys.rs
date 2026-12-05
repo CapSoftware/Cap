@@ -113,6 +113,15 @@ impl HoverKeys {
         self.held.clear();
     }
 
+    /// Lets go of Space alone, for the rest of the hover.
+    pub fn release_space(&mut self, cx: &mut gpui::App) {
+        let space = Key::QuickLook.hotkey();
+        if let Some(index) = self.held.iter().position(|key| key.id() == space.id()) {
+            crate::hotkeys::release(&[space], cx);
+            self.held.remove(index);
+        }
+    }
+
     pub fn owns(&self, id: u32) -> bool {
         self.held.iter().any(|hotkey| hotkey.id() == id)
     }

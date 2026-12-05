@@ -32,7 +32,7 @@ impl Action {
         match self {
             Self::Copy | Self::Edit => true,
             Self::CopyText => crate::text_capture::SUPPORTED,
-            Self::Pin => crate::pinned_screenshots::SUPPORTED,
+            Self::Pin => crate::pinned_screenshots::available(),
         }
     }
 
@@ -349,7 +349,7 @@ mod tests {
         );
         assert_eq!(
             available.contains(&Action::Pin),
-            crate::pinned_screenshots::SUPPORTED
+            crate::pinned_screenshots::available()
         );
     }
 

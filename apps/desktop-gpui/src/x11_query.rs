@@ -16,13 +16,19 @@ use x11rb::rust_connection::RustConnection;
 struct Server {
     connection: RustConnection,
     root: Window,
+    /// The compositing manager's selection on this screen, `_NET_WM_CM_S<n>`.
+    compositor: Option<x11rb::protocol::xproto::Atom>,
     escape: Option<Keycode>,
+    space: Option<Keycode>,
+    enter: Option<Keycode>,
 }
 
 /// `None` inside once a connection failed: it is not retried.
 static SERVER: Mutex<Option<Option<Server>>> = Mutex::new(None);
 
 const XK_ESCAPE: u32 = 0xff1b;
+const XK_SPACE: u32 = 0x0020;
+const XK_RETURN: u32 = 0xff0d;
 
 fn with_server<T>(query: impl FnOnce(&Server) -> Option<T>) -> Option<T> {
     if cap_recording::screenshot::uses_wayland_portal() {
@@ -39,10 +45,20 @@ fn connect() -> Option<Server> {
         .ok()?;
     let root = connection.setup().roots.get(screen)?.root;
     let escape = keycode_for(&connection, XK_ESCAPE);
+    let space = keycode_for(&connection, XK_SPACE);
+    let enter = keycode_for(&connection, XK_RETURN);
+    let compositor = connection
+        .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.atom);
     Some(Server {
         connection,
         root,
+        compositor,
         escape,
+        space,
+        enter,
     })
 }
 
@@ -82,6 +98,19 @@ fn query_pointer() -> Option<(i16, i16, KeyButMask)> {
     })
 }
 
+/// The root window's size in pixels: the whole X screen, every monitor.
+pub fn root_size() -> Option<(u32, u32)> {
+    with_server(|server| {
+        let reply = server
+            .connection
+            .get_geometry(server.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((u32::from(reply.width), u32::from(reply.height)))
+    })
+}
+
 /// In root window pixels.
 pub fn pointer() -> Option<(f64, f64)> {
     query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
@@ -105,18 +134,65 @@ impl Held {
     }
 }
 
+/// The primary button, as the X server has it: a release outside the
+/// window that took the press reaches no element there.
+pub fn primary_button_down() -> Option<bool> {
+    query_pointer().map(|(_, _, mask)| mask.contains(KeyButMask::BUTTON1))
+}
+
+/// Whether any of the three main buttons is down, with the pointer where
+/// it is (root window pixels).
+pub fn buttons() -> Option<(bool, (f64, f64))> {
+    query_pointer().map(|(x, y, mask)| {
+        let down = mask.intersects(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3);
+        (down, (f64::from(x), f64::from(y)))
+    })
+}
+
 pub fn held() -> Option<Held> {
     query_pointer().map(|(_, _, mask)| Held::from_mask(mask))
 }
 
 /// Whichever window has the keyboard.
 pub fn escape_held() -> bool {
+    held_key(|server| server.escape)
+}
+
+/// Whichever window has the keyboard.
+pub fn space_held() -> bool {
+    held_key(|server| server.space)
+}
+
+/// Return, whichever window has the keyboard.
+pub fn enter_held() -> bool {
+    held_key(|server| server.enter)
+}
+
+fn held_key(key: impl FnOnce(&Server) -> Option<Keycode>) -> bool {
     with_server(|server| {
-        let escape = server.escape?;
+        let keycode = key(server)?;
         let keys = server.connection.query_keymap().ok()?.reply().ok()?.keys;
-        Some(key_down(&keys, escape))
+        Some(key_down(&keys, keycode))
     })
     .unwrap_or(false)
+}
+
+/// Whether a compositing manager runs on this X screen. Without one, a
+/// window's transparent parts are not see-through: a picker over the live
+/// screen would hide it.
+pub fn compositing() -> bool {
+    with_server(|server| {
+        let atom = server.compositor?;
+        let owner = server
+            .connection
+            .get_selection_owner(atom)
+            .ok()?
+            .reply()
+            .ok()?
+            .owner;
+        Some(owner != x11rb::NONE)
+    })
+    .unwrap_or(true)
 }
 
 fn key_down(keys: &[u8; 32], keycode: Keycode) -> bool {

@@ -1931,6 +1931,8 @@ fn open(
         windows,
         clear_until_handoff,
     });
+    #[cfg(target_os = "linux")]
+    watch_x11_keys(&session, cx);
     tracing::info!(
         x = region.local.x,
         y = region.local.y,
@@ -2216,6 +2218,60 @@ fn escape_still_needed(cx: &App) -> bool {
             .read(cx)
             .mode
             .is_some()
+}
+
+/// X11 has no global Escape or Return hotkey: while this session is up, a
+/// fresh press of either is read from the keyboard, whichever window has it.
+/// Escape cancels; Return finishes like Done once the capture runs. No
+/// session window handles these keys itself, so nothing sees them twice.
+#[cfg(target_os = "linux")]
+fn watch_x11_keys(session: &gpui::Entity<ScrollSession>, cx: &mut App) {
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return;
+    }
+    let id = session.entity_id();
+    let session = session.downgrade();
+    cx.spawn(async move |cx| {
+        // A key already down as the session opens is not a press.
+        let mut was = (true, true);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let keys = (
+                crate::x11_query::escape_held(),
+                crate::x11_query::enter_held(),
+            );
+            let pressed = (keys.0 && !was.0, keys.1 && !was.1);
+            was = keys;
+            let ended = cx.update(|cx| {
+                let current = cx
+                    .try_global::<SessionWindows>()
+                    .map(|windows| windows.session.entity_id());
+                if current != Some(id) {
+                    return true;
+                }
+                if pressed.0 {
+                    tracing::info!("scrolling capture: Escape");
+                    escape(cx);
+                    return true;
+                }
+                let capturing = session
+                    .upgrade()
+                    .is_some_and(|session| session.read(cx).phase == Phase::Capturing);
+                if pressed.1 && capturing {
+                    tracing::info!("scrolling capture: Return");
+                    done(cx);
+                    return true;
+                }
+                false
+            });
+            if ended {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
@@ -2525,6 +2581,19 @@ impl Preview {
     }
 }
 
+/// Whether `window` is on screen: X11's map state on Linux, where the
+/// platform query has no answer.
+fn on_screen(window: &Window) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        platform::x11_window_viewable(window)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        platform::window_is_visible(window)
+    }
+}
+
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
@@ -2542,9 +2611,11 @@ impl Render for Preview {
         }
         self.painted = image.clone();
         let mut first_frame = false;
-        if image.is_some() && self.shown_at.is_none() && platform::window_is_visible(window) {
+        // The fade starts once the window is on screen.
+        if image.is_some() && self.shown_at.is_none() && on_screen(window) {
             self.shown_at = Some(Instant::now());
             first_frame = true;
+            tracing::info!("scrolling capture preview shown");
             #[cfg(target_os = "macos")]
             if let Some(native) = platform::native_window(window) {
                 // AppKit re-enters gpui as the alpha changes.
@@ -2961,6 +3032,29 @@ mod tests {
         assert_eq!(x11::clicks_for(-120), (4, 2));
         // At least one click, whatever the size.
         assert_eq!(x11::clicks_for(0), (5, 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disc_shape_covers_the_ring_and_nothing_past_it() {
+        let rows = crate::platform::disc_rows((100, 80), 60);
+        assert_eq!(rows.len(), 120);
+        let area: i64 = rows.iter().map(|rect| i64::from(rect.width)).sum();
+        let disc = std::f64::consts::PI * 60. * 60.;
+        assert!((area as f64 - disc).abs() < disc * 0.01, "{area}");
+        for rect in &rows {
+            assert_eq!(rect.height, 1);
+            // Every pixel centre of a row lies inside the circle, give or take
+            // the half pixel rounding takes.
+            let dy = f64::from(rect.y) + 0.5 - 80.;
+            for x in [rect.x, rect.x + rect.width as i16 - 1] {
+                let dx = f64::from(x) + 0.5 - 100.;
+                assert!((dx * dx + dy * dy).sqrt() <= 60.5, "{rect:?}");
+            }
+        }
+        // The widest rows meet the bounding square's sides.
+        assert!(rows.iter().any(|rect| rect.x == 40 && rect.width == 120));
+        assert!(crate::platform::disc_rows((10, 10), 0).is_empty());
     }
 
     #[cfg(target_os = "linux")]

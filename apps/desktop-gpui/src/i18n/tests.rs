@@ -85,11 +85,11 @@ fn english_matches_the_literals_it_replaced() {
             "Downloading update…".into(),
         ),
         (tr::menu::update::restart(), "Restart to update…".into()),
-        (tr::tray::import_media(), "Import Media...".into()),
-        (tr::tray::no_recent_items(), "No recent items".into()),
+        (tr::tray::import_media(), "Import Media…".into()),
+        (tr::tray::no_recent_items(), "No Recent Recordings".into()),
         (tr::tray::recording_mode(), "Recording Mode".into()),
         (tr::tray::open_main_window(), "Open Main Window".into()),
-        (tr::tray::previous(), "Previous".into()),
+        (tr::tray::previous(), "Recent Recordings".into()),
         (tr::tray::quit(), "Quit Cap".into()),
         (tr::tray::record_area(), "Record Area".into()),
         (tr::tray::record_display(), "Record Display".into()),
@@ -102,17 +102,17 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_display(), "Screenshot Display".into()),
         (tr::tray::screenshot_window(), "Screenshot Window".into()),
         (tr::tray::select_mode(), "Select Mode".into()),
-        (tr::tray::settings(), "Settings...".into()),
+        (tr::tray::settings(), "Settings…".into()),
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
         (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
         (
             tr::tray::view_all_recordings(),
-            "View all recordings".into(),
+            "View All Recordings".into(),
         ),
         (
             tr::tray::view_all_screenshots(),
-            "View all screenshots".into(),
+            "View All Screenshots".into(),
         ),
         (tr::tray::mode::instant(), "Instant".into()),
         (tr::tray::mode::screenshot(), "Screenshot".into()),
@@ -1220,4 +1220,43 @@ fn the_notes_pro_row_never_needs_more_than_its_two_lines() {
         "more lines than the row keeps:\n{}",
         failures.join("\n")
     );
+}
+
+/// Off macOS the image editor's hints name keys (Ctrl, Shift) rather than
+/// showing the Mac's ⌘ ⌥ ⌃ ⇧, in every language; the macOS ones keep them.
+#[test]
+fn editor_hints_off_macos_name_their_keys_in_every_language() {
+    const CHILD: &str = "CAP_GPUI_TEST_EDITOR_HINT_KEYS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "i18n::tests::editor_hints_off_macos_name_their_keys_in_every_language",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(LOCALE_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const MAC_GLYPHS: [char; 4] = ['⌘', '⌥', '⌃', '⇧'];
+    for locale in Locale::ALL.iter().copied().chain([Locale::En]) {
+        init(Some(locale.code()));
+        let other = crate::screenshot_canvas::editor_hints(false);
+        for hint in [other.snap, other.done, other.export] {
+            assert!(!hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+        let mac = crate::screenshot_canvas::editor_hints(true);
+        for hint in [mac.snap, mac.done, mac.export] {
+            assert!(hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+    }
 }

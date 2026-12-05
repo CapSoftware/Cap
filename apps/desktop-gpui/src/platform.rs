@@ -689,6 +689,33 @@ pub struct PanelBehavior {
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
+/// The app in front when it is not Cap, so focus can go back to it later.
+/// macOS only; elsewhere there is nothing to hand back.
+pub fn frontmost_other_app() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_other_app_pid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Bring the app `pid` to the front again, if Cap is still in front (the user
+/// has not moved on to another app meanwhile).
+pub fn return_focus_to(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_app_pid() == Some(std::process::id() as i32) && mac::activate_app_pid(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// GPUI keeps its own Reduce Motion flag and never reads the OS setting, so
 /// every animation ignored it until this fed it in.
 pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
@@ -2653,6 +2680,47 @@ mod mac {
         })
     }
 
+    /// The frontmost app's pid.
+    pub fn frontmost_app_pid() -> Option<i32> {
+        use objc2::{class, msg_send};
+
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            // `pid_t`, an `i32`.
+            let pid: i32 = msg_send![app, processIdentifier];
+            (pid > 0).then_some(pid)
+        }
+    }
+
+    /// The frontmost app's pid when it is not Cap.
+    pub fn frontmost_other_app_pid() -> Option<i32> {
+        frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32)
+    }
+
+    /// Activate the running app `pid`, as [`focus_capture_target_window`]
+    /// does for a picked window's owner.
+    pub fn activate_app_pid(pid: i32) -> bool {
+        use objc2::{class, msg_send};
+
+        /// `NSApplicationActivationOptions::ActivateIgnoringOtherApps`, an
+        /// `NSUInteger`.
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        unsafe {
+            let running: *mut AnyObject = msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: pid
+            ];
+            if running.is_null() {
+                return false;
+            }
+            msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS]
+        }
+    }
+
     /// Whether the user is in System Settings or one of the authentication
     /// sheets a privacy-list change raises.
     pub fn system_settings_frontmost() -> bool {
@@ -3901,6 +3969,11 @@ mod stub {
         let _ = conn.flush();
     }
     pub fn hide_native(_native: &NativeWindow) {}
+    #[cfg(target_os = "linux")]
+    pub fn begin_file_drag(_window: &Window, path: &std::path::Path) -> bool {
+        crate::x11_drag::start(path, |_| {})
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
         false
     }
@@ -4017,6 +4090,53 @@ mod stub {
         .into_iter()
         .filter(|rect| rect.width > 0 && rect.height > 0)
         .collect()
+    }
+
+    /// Shape an X11 window to a disc (centre and radius in the window's
+    /// points), or to nothing: the rest of the window is not on screen, for
+    /// the eye and for a screen grab alike, compositor or not. Returns once
+    /// the X server has applied it. False on Wayland or when it refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_disc_shape(window: &Window, disc: Option<((f32, f32), f32)>) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let rects = disc.map_or_else(Vec::new, |(center, radius)| {
+            disc_rows(
+                (
+                    (center.0 * scale).round() as i32,
+                    (center.1 * scale).round() as i32,
+                ),
+                (radius * scale).ceil() as i32,
+            )
+        });
+        x11_bounding_shape(window_id, &rects)
+            .inspect_err(|error| tracing::debug!(%error, "x11 disc shape not set"))
+            .is_ok()
+    }
+
+    /// A disc of `radius` pixels about `center`, one rectangle a pixel row.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disc_rows(
+        center: (i32, i32),
+        radius: i32,
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let r = f64::from(radius);
+        (-radius..radius)
+            .filter_map(|row| {
+                let middle = f64::from(row) + 0.5;
+                let half = (r * r - middle * middle).max(0.).sqrt();
+                let left = (f64::from(center.0) - half).round() as i32;
+                let right = (f64::from(center.0) + half).round() as i32;
+                (right > left).then(|| x11rb::protocol::xproto::Rectangle {
+                    x: left as i16,
+                    y: (center.1 + row) as i16,
+                    width: (right - left) as u16,
+                    height: 1,
+                })
+            })
+            .collect()
     }
 
     #[cfg(target_os = "linux")]

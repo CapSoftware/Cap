@@ -44,7 +44,7 @@ pub use format::{Clip, Recognized, clip_for};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 /// Whether recognition reads QR and other codes too. Windows' recogniser
-/// reads text only; Linux reads codes with its own QR reader.
+/// reads text only; Linux reads them with the shared decoder.
 pub const READS_CODES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 pub const STORE_SECTION: &str = "text_recognition";
@@ -294,6 +294,11 @@ fn os_build() -> Option<String> {
         .filter(|build| !build.is_empty())
 }
 
+/// Said in the same bubble as a text capture's result, where the pointer is.
+pub fn show_display_disconnected(cx: &mut App) {
+    toast::show(toast::Kind::DisplayDisconnected, None, cx);
+}
+
 pub fn take_pending() -> Option<LineBreaks> {
     set_pending(None)
 }
@@ -353,7 +358,8 @@ fn recognise(
     if !is_warm() {
         toast::show(toast::Kind::Initializing, anchor, cx);
     }
-    let settle = !picker_held && app_windows::prepare_for_screenshot_capture(cx);
+    let settle = (!picker_held && app_windows::prepare_for_screenshot_capture(cx))
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
