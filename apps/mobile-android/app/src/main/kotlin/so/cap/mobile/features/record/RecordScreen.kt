@@ -1,7 +1,5 @@
 package so.cap.mobile.features.record
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,7 +44,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -518,6 +515,7 @@ private fun Controls(
                 screenRecording != null,
         screenshot = false,
         saved = savedCapture != null,
+        latestCap = rememberLatestCap(session),
         onShutter = shutter,
         onPause = {
             if (screenRecording != null) ScreenRecordingService.togglePause(context)
@@ -618,31 +616,7 @@ private fun ModePicker(
 
 @Composable
 private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            SurfaceView(context).apply {
-                holder.addCallback(
-                    object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-                        override fun surfaceChanged(
-                            holder: SurfaceHolder,
-                            format: Int,
-                            width: Int,
-                            height: Int,
-                        ) {
-                            recorder.setViewfinder(holder.surface)
-                        }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            recorder.setViewfinder(null)
-                        }
-                    }
-                )
-            }
-        },
-    )
+    CameraBubbleSurface(onSurface = recorder::setViewfinder, modifier = modifier)
 }
 
 @Composable
