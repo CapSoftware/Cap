@@ -134,11 +134,12 @@ if len(xs) > 200:
 PY2
 )
   if [ -n "$ctl" ]; then set -- $ctl; cx=$(( $2 + $4 / 2 )); cy=$(( $3 + $5 / 2 )); note "aiming at the recording controls bar found on screen at x=$2 y=$3 w=$4 h=$5 pt"
+  elif [ "${KIND:-head}" = base ]; then cx=959; cy=1047; note "no controls bar found in the still; aiming at run 2's bar position (781,1029 357x37 pt) so the drag matches run 2"
   else cx=$(( PTS_W / 2 )); cy=$(( PTS_H / 2 )); note "no Cap window on screen during the recording; aiming at the display centre"; fi
   X0=$(( cx - 200 )); Y0=$(( cy - 150 ))
   [ $X0 -lt 40 ] && X0=40; [ $X0 -gt $(( PTS_W - 440 )) ] && X0=$(( PTS_W - 440 ))
   [ $Y0 -lt 60 ] && Y0=60; [ $Y0 -gt $(( PTS_H - 320 )) ] && Y0=$(( PTS_H - 320 ))
-  local n0; n0=$(logcount "screenshot saved")
+  local n0; n0=$(logcount "$SHOT_LINE")
   SHOT_PRESS=$(now); hk $K_AREA area 1
   if wait_picker 6; then note "picker on screen"; else note "no display-sized picker window within 6 s"; fi
   sleep 0.4; still picker_open; wins_note picker_open
@@ -147,10 +148,11 @@ PY2
   I dragto $(( X0 + 400 )) $(( Y0 + 300 )) 1 20 >/dev/null; I wait 20 >/dev/null
   I up $(( X0 + 400 )) $(( Y0 + 300 )) none release >/dev/null
   SHOT_T=$(now); note "dragged $X0,$Y0 -> $(( X0 + 400 )),$(( Y0 + 300 )) pt"
-  if wait_log "screenshot saved" $(( n0 + 1 )) 15; then note "saved: $(grep 'screenshot saved' "$APP_LOG" | tail -1 | cut -c1-300)"
-  else note "no 'screenshot saved' line within 15 s"; fi
+  if wait_log "$SHOT_LINE" $(( n0 + 1 )) 15; then note "saved: $(grep "$SHOT_LINE" "$APP_LOG" | tail -1 | cut -c1-300)"
+  else note "no '$SHOT_LINE' line within 15 s"; fi
   sleep 1
-  SHOT=$(ls -t "$PROFILE/export"/* 2>/dev/null | head -1)
+  if [ "${KIND:-head}" = base ]; then SHOT=$(ls -t "$PROFILE/appdata/screenshots"/*/original.png 2>/dev/null | head -1)
+  else SHOT=$(ls -t "$PROFILE/export"/* 2>/dev/null | head -1); fi
   if [ -n "$SHOT" ]; then
     cp "$SHOT" "$S/screenshot.$(echo "${SHOT##*.}")"
     echo "file: $SHOT" > "$S/shot.txt"; ls -l "$SHOT" >> "$S/shot.txt"
@@ -162,7 +164,7 @@ PY2
   fi
 }
 excerpt() {
-  grep -nE "global hotkeys|hotkey|starting recording|recording started|recording finished|Studio capture|Instant|screenshot|picker|overlay|ERROR|WARN|panic" "$APP_LOG" | cut -c1-400 > "$S/log-excerpt.txt"
+  grep -nE "global hotkeys|hotkey|taking a screenshot|screenshot captured|screenshot capture failed|overlay start|starting recording|recording started|recording finished|Studio capture|Instant|screenshot|picker|overlay|ERROR|WARN|panic" "$APP_LOG" | cut -c1-400 > "$S/log-excerpt.txt"
   [ -f "$S/mock.log" ] && true
 }
 
@@ -172,9 +174,13 @@ scenario() {
   note "=== $1 display ${PTS_W}x${PTS_H} scale $SCALE"
 }
 
-run_I1() { # I1 / I2: screenshot during a Studio / Instant recording
+run_I1() { # I1 / I2: screenshot during a Studio / Instant recording (KIND=head|base)
   local mode=$1 key=$2 kn=$3 server=${4:-}
-  launch head $server; still s0_ready
+  KIND=${KIND:-head}
+  # Head logs "screenshot saved" and writes to the export folder; 0.6.3 logs "screenshot captured"
+  # and writes <appdata>/screenshots/<name>.cap/original.png (postScreenshotBehaviour=save).
+  if [ "$KIND" = base ]; then SHOT_LINE="screenshot captured"; else SHOT_LINE="screenshot saved"; fi
+  launch "$KIND" $server; still s0_ready
   start_rec $key $mode $kn || { still s1_nostart; excerpt; quit_app; return; }
   still s1_recording
   sleep 4
@@ -183,7 +189,9 @@ run_I1() { # I1 / I2: screenshot during a Studio / Instant recording
   local t; t=$(python3 -c "print(max(0.0, 10 - ($(now) - $REC_T0)))"); sleep "$t"
   hk $K_STOP stop 4; still s3_after_stop
   stop_rec; still s4_finished; wins_note finished
-  validate; gaps "$(python3 -c "print(round($SHOT_T - $REC_T0, 2))" 2>/dev/null || echo -1)"
+  local own=""; [ "$KIND" = base ] && own="$BASE_APP/Contents/MacOS/cap-cli"
+  validate "$own"; gaps "$(python3 -c "print(round($SHOT_T - $REC_T0, 2))" 2>/dev/null || echo -1)"
+  find "$PROFILE/appdata/screenshots" "$PROFILE/export" -type f -exec ls -l {} \; > "$S/shot-files.txt" 2>/dev/null
   excerpt; quit_app
 }
 
@@ -232,7 +240,8 @@ run_I5() { # start, 10 s, stop by hotkey
 
 for sc in "$@"; do
   case $sc in
-    I1) scenario I1; run_I1 studio $K_STUDIO 2 ;;
+    I1) scenario I1; KIND=head run_I1 studio $K_STUDIO 2 ;;
+    I1base) scenario I1base; KIND=base run_I1 studio $K_STUDIO 2 ;;
     I2) scenario I2; python3 "$P/mock.py" 3399 "$OUT/I2/mock.log" & MOCK=$!; sleep 2
         note "mock health: $(curl -s -m 5 -o /dev/null -w '%{http_code} in %{time_total}s' 'http://127.0.0.1:3399/api/desktop/video/new-id')"
         run_I1 instant $K_INSTANT 3 http://127.0.0.1:3399; kill $MOCK 2>/dev/null
