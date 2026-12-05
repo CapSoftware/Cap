@@ -1419,7 +1419,6 @@ pub fn recent_recordings_in(recording_dirs: &[PathBuf]) -> Vec<RecentItem> {
     recordings
 }
 
-/// [`recent_recordings_in`] against the real library.
 pub fn recent_recordings() -> Vec<RecentItem> {
     recent_recordings_in(&known_recordings_dirs())
 }
