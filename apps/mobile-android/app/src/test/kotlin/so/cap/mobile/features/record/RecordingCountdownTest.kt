@@ -2,6 +2,7 @@ package so.cap.mobile.features.record
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -27,7 +28,12 @@ class RecordingCountdownTest {
     @Test
     fun aThreeSecondCountdownWaitsForThreeTicksBeforeStarting() = runTest {
         var started = false
-        val countdown = RecordingCountdown(backgroundScope, tickMillis = 900)
+        val countdown =
+            RecordingCountdown(
+                backgroundScope,
+                tickMillis = 900,
+                StandardTestDispatcher(testScheduler),
+            )
 
         countdown.start(3) { started = true }
         runCurrent()
@@ -71,7 +77,12 @@ class RecordingCountdownTest {
     @Test
     fun cancellingTheCountdownPreventsRecording() = runTest {
         var started = false
-        val countdown = RecordingCountdown(backgroundScope, tickMillis = 900)
+        val countdown =
+            RecordingCountdown(
+                backgroundScope,
+                tickMillis = 900,
+                StandardTestDispatcher(testScheduler),
+            )
 
         countdown.start(3) { started = true }
         runCurrent()
