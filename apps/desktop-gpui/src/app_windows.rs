@@ -8831,6 +8831,9 @@ fn open_controls(
                 })
                 .ok()?;
             remove_popup_window_chrome(native, cx);
+            crate::overlay_backdrop::exclude_controls_from_grabs(
+                number.and_then(|number| u32::try_from(number).ok()),
+            );
             let number = number?;
             number.to_string().parse().ok()
         }
@@ -9669,6 +9672,7 @@ pub fn refresh_library_after_delete(cx: &mut App) {
 
 fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
     crate::focus_border::close(cx);
+    crate::overlay_backdrop::exclude_controls_from_grabs(None);
     if let Some(handle) = cx.global_mut::<AppWindows>().controls.take() {
         handle
             .update(cx, |_, window, _| window.remove_window())

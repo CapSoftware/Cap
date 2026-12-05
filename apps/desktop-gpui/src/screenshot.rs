@@ -388,6 +388,44 @@ fn deliver(
 /// Capture, then write the `.cap` bundle. Returns the PNG path, which is what
 /// the Tauri command returns (`NewScreenshotAdded.path` is the PNG, not the
 /// bundle).
+/// A live grab. While a recording's controls bar is up, a display or an area
+/// of one is put together without it, the way the recording leaves it out;
+/// anything else, or a grab that gives nothing back, takes the plain path.
+pub(crate) async fn capture_screen(
+    target: ScreenCaptureTarget,
+) -> anyhow::Result<image::DynamicImage> {
+    #[cfg(target_os = "macos")]
+    if let Some(image) = without_controls(&target) {
+        return Ok(image);
+    }
+    cap_recording::screenshot::capture_screenshot(target).await
+}
+
+#[cfg(target_os = "macos")]
+fn without_controls(target: &ScreenCaptureTarget) -> Option<image::DynamicImage> {
+    let (display, rect) = match target {
+        ScreenCaptureTarget::Display { id } => (id, None),
+        ScreenCaptureTarget::Area { screen, bounds } => (
+            screen,
+            Some((
+                bounds.position().x(),
+                bounds.position().y(),
+                bounds.size().width(),
+                bounds.size().height(),
+            )),
+        ),
+        _ => return None,
+    };
+    let bgra = crate::overlay_backdrop::grab_without_controls(display, rect)?;
+    let (width, height) = bgra.dimensions();
+    let rgb = bgra
+        .pixels()
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
+        .collect();
+    tracing::debug!(width, height, "grabbed without the recording controls");
+    image::RgbImage::from_raw(width, height, rgb).map(image::DynamicImage::ImageRgb8)
+}
+
 async fn capture_and_write(
     target: ScreenCaptureTarget,
     frozen: Option<FrozenCrop>,
@@ -405,7 +443,7 @@ async fn capture_and_write(
                 .await
                 .context("the frozen crop task died")?
                 .context("cutting the desktop from the frozen screen")?,
-                None => cap_recording::screenshot::capture_screenshot(target.clone())
+                None => capture_screen(target.clone())
                     .await
                     .context("capturing the desktop")?,
             };
@@ -439,7 +477,7 @@ async fn capture_and_write(
             None,
         ),
         (None, None) => (
-            cap_recording::screenshot::capture_screenshot(target.clone())
+            capture_screen(target.clone())
                 .await
                 .context("capturing the screenshot")?,
             None,

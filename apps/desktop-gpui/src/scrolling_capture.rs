@@ -1165,9 +1165,7 @@ impl Grabber {
         }
         let image = self
             .runtime
-            .block_on(cap_recording::screenshot::capture_screenshot(
-                target.clone(),
-            ))
+            .block_on(crate::screenshot::capture_screen(target.clone()))
             .inspect_err(|error| tracing::debug!("scrolling capture grab failed: {error:#}"))
             .ok()?
             .to_rgba8();

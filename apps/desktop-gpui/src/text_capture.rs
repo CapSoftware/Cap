@@ -368,7 +368,7 @@ fn recognise(
             // leave the screen before the grab.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let image = cap_recording::screenshot::capture_screenshot(target)
+        let image = crate::screenshot::capture_screen(target)
             .await
             .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
         let started = std::time::Instant::now();

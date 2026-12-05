@@ -330,20 +330,27 @@ mod mac {
     /// The display as on screen, less the windows numbered in `excluded`,
     /// at the display's full size.
     fn display_bgra_without(display: &DisplayId, excluded: &[u32]) -> Option<image::RgbaImage> {
-        on_screen_bgra(display, |_, number| !excluded.contains(&(number as u32)))
+        on_screen_bgra(display, None, |_, number| {
+            !excluded.contains(&(number as u32))
+        })
     }
 
     /// The display's desktop alone: every on-screen window below the normal
     /// level (the wallpaper, the desktop icons, anything covering them), no
     /// app windows and no menu bar, at the display's full size.
     pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
-        on_screen_bgra(display, |layer, _| crate::capture_overlay::is_desktop_layer(layer))
+        on_screen_bgra(display, None, |layer, _| {
+            crate::capture_overlay::is_desktop_layer(layer)
+        })
     }
 
     /// The on-screen windows `keep` accepts (by layer and window number),
     /// drawn front to back over the display's bounds at its full size.
-    fn on_screen_bgra(
+    /// `rect` is a part of the display in points from its top-left; `None`
+    /// takes the whole display.
+    pub(super) fn on_screen_bgra(
         display: &DisplayId,
+        rect: Option<(f64, f64, f64, f64)>,
         keep: impl Fn(i64, i64) -> bool,
     ) -> Option<image::RgbaImage> {
         use core_foundation::array::{CFArray, CFArrayRef};
@@ -387,7 +394,16 @@ mod mac {
         const CURSOR_LEVEL_KEY: i32 = 19;
 
         let display = scap_targets::Display::from_id(display)?;
-        let bounds = unsafe { CGDisplayBounds(display.raw_handle().inner().id) };
+        let screen = unsafe { CGDisplayBounds(display.raw_handle().inner().id) };
+        let bounds = match rect {
+            Some((x, y, width, height)) => CGRect {
+                x: screen.x + x,
+                y: screen.y + y,
+                width,
+                height,
+            },
+            None => screen,
+        };
         let list = unsafe {
             let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
             if raw.is_null() {
@@ -529,9 +545,49 @@ pub fn exclude_from_grabs(windows: Vec<u32>) {
     }
 }
 
+/// The recording controls bar, which a recording always leaves out of its own
+/// capture. Every grab leaves it out while it is up, picker or not.
+static CONTROLS: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+pub fn exclude_controls_from_grabs(window: Option<u32>) {
+    if let Ok(mut controls) = CONTROLS.lock() {
+        *controls = window;
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn controls_window() -> Option<u32> {
+    CONTROLS.lock().ok().and_then(|controls| *controls)
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn excluded_windows() -> Vec<u32> {
-    EXCLUDED.lock().map(|excluded| excluded.clone()).unwrap_or_default()
+    let mut excluded = EXCLUDED
+        .lock()
+        .map(|excluded| excluded.clone())
+        .unwrap_or_default();
+    with_controls(&mut excluded, controls_window());
+    excluded
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn with_controls(excluded: &mut Vec<u32>, controls: Option<u32>) {
+    if let Some(controls) = controls
+        && !excluded.contains(&controls)
+    {
+        excluded.push(controls);
+    }
+}
+
+/// `display`, or `rect` of it in points from its top-left, as on screen less
+/// the recording controls bar. `None` while no bar is up.
+#[cfg(target_os = "macos")]
+pub fn grab_without_controls(
+    display: &DisplayId,
+    rect: Option<(f64, f64, f64, f64)>,
+) -> Option<image::RgbaImage> {
+    let controls = controls_window()?;
+    mac::on_screen_bgra(display, rect, |_, number| number as u32 != controls)
 }
 
 /// Whether a capture of `size` pixels can stand in for an overlay drawn at
@@ -553,6 +609,25 @@ pub fn native(window: &Window) -> Option<crate::platform::NativeWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_controls_bar_joins_every_grab_exclusion_while_it_is_up() {
+        let mut picker = vec![7, 9];
+        with_controls(&mut picker, Some(42));
+        assert_eq!(picker, vec![7, 9, 42]);
+        with_controls(&mut picker, Some(42));
+        assert_eq!(picker, vec![7, 9, 42]);
+        let mut none = Vec::new();
+        with_controls(&mut none, None);
+        assert!(none.is_empty());
+
+        exclude_controls_from_grabs(Some(42));
+        assert_eq!(controls_window(), Some(42));
+        assert!(excluded_windows().contains(&42));
+        exclude_controls_from_grabs(None);
+        assert_eq!(controls_window(), None);
+        assert!(!excluded_windows().contains(&42));
+    }
 
     #[test]
     fn a_rebuilt_display_leaves_the_cursor_out() {
