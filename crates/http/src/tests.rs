@@ -187,7 +187,7 @@ async fn silent_server() -> (SocketAddr, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
-async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
+async fn a_retry_after_a_stalled_handshake_keeps_the_whole_request_timeout() {
     let _serial = SERIAL.lock().await;
     reset_fallback();
     let (addr, connections) = silent_server().await;
@@ -210,14 +210,81 @@ async fn a_stalled_handshake_is_retried_within_the_request_timeout() {
         .await
         .unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
-    // The default stack gave up on the handshake and the system stack tried,
-    // both within the one request timeout.
+    // The default stack gave up on the handshake after 400 ms, and the
+    // system stack then had the caller's whole 800 ms.
     assert_eq!(connections.load(Ordering::SeqCst), 2);
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_millis(1100),
-        "{:?}",
-        started.elapsed()
+        elapsed >= Duration::from_millis(1150) && elapsed < Duration::from_millis(2000),
+        "{elapsed:?}"
     );
+    reset_fallback();
+}
+
+/// Holds the first connection without answering and closes every later one,
+/// recording when each arrived.
+async fn holding_first_server() -> (SocketAddr, Arc<std::sync::Mutex<Vec<std::time::Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = arrivals.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            let mut arrivals = recorded.lock().unwrap();
+            arrivals.push(std::time::Instant::now());
+            if arrivals.len() == 1 {
+                held.push(socket);
+            }
+        }
+    });
+    (addr, arrivals)
+}
+
+/// How long after `started` the system stack's retry connected.
+async fn retry_after(client: &Client) -> Duration {
+    let (addr, arrivals) = holding_first_server().await;
+    let started = std::time::Instant::now();
+    let _ = client.get(format!("https://{addr}/")).send().await;
+    let arrivals = arrivals.lock().unwrap();
+    assert_eq!(arrivals.len(), 2, "{arrivals:?}");
+    arrivals[1].duration_since(started)
+}
+
+fn near(actual: Duration, expected: Duration) -> bool {
+    actual >= expected.saturating_sub(Duration::from_millis(100))
+        && actual < expected + Duration::from_millis(1500)
+}
+
+#[tokio::test]
+async fn the_first_default_stack_connection_gives_up_after_the_bound() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    // No timeouts of its own: the default stack's limit is 30 s.
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    let waited = retry_after(&client).await;
+    assert!(near(waited, FIRST_CONNECT_BOUND), "{waited:?}");
+    reset_fallback();
+}
+
+#[tokio::test]
+async fn the_bound_ends_once_a_default_stack_connection_worked() {
+    let _serial = SERIAL.lock().await;
+    reset_fallback();
+    let client = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(7))
+        .build()
+        .unwrap();
+
+    let waited = retry_after(&client).await;
+    assert!(near(waited, FIRST_CONNECT_BOUND), "{waited:?}");
+
+    reset_fallback();
+    DEFAULT_STACK_WORKED.store(true, Ordering::Relaxed);
+    let waited = retry_after(&client).await;
+    assert!(near(waited, Duration::from_secs(7)), "{waited:?}");
     reset_fallback();
 }
 

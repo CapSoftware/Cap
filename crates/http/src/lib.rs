@@ -6,8 +6,10 @@
 //! roots installed in the OS store keep working.
 //!
 //! If a connection cannot be set up on that stack, the request is retried once
-//! on the system TLS stack (native-tls); when that works, every later request
-//! in the process goes there too. A body that cannot be replayed (a stream) is
+//! on the system TLS stack (native-tls) with the caller's own timeouts; when
+//! that works, every later request in the process goes there too. Until one
+//! connection on the default stack has worked, setting one up there gives up
+//! after [`FIRST_CONNECT_BOUND`]. A body that cannot be replayed (a stream) is
 //! not retried, but later requests move to the system stack; [`send_rebuilt`]
 //! builds such a request again for that. Setting `CAP_TLS_LEGACY=1` selects
 //! the system TLS stack from the start.
@@ -20,7 +22,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub use reqwest::{
@@ -37,11 +39,20 @@ static FELL_BACK: AtomicBool = AtomicBool::new(false);
 /// failed too (an unreachable network), so later timeouts are not each tried
 /// twice.
 static TIMEOUT_RETRY_FAILED: AtomicBool = AtomicBool::new(false);
+/// Set once a request over https on the default stack got a response.
+static DEFAULT_STACK_WORKED: AtomicBool = AtomicBool::new(false);
+
+/// How long the default stack may take to set up a connection until one has
+/// worked in this process. A network that silently drops the post-quantum
+/// ClientHello then moves to the system stack after this, not after the
+/// caller's whole connect timeout.
+pub const FIRST_CONNECT_BOUND: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 fn reset_fallback() {
     FELL_BACK.store(false, Ordering::Relaxed);
     TIMEOUT_RETRY_FAILED.store(false, Ordering::Relaxed);
+    DEFAULT_STACK_WORKED.store(false, Ordering::Relaxed);
 }
 
 fn fall_back(host: &str, error: &reqwest::Error) {
@@ -250,23 +261,32 @@ impl ClientBuilder {
         } else {
             rustls_config()
         };
-        let (primary, primary_is_rustls) = match rustls {
+        let limit = self.default_stack_connect_timeout();
+        let default_stack = |config: &rustls::ClientConfig, connect_timeout| {
+            Self::apply(
+                &self.steps,
+                reqwest::Client::builder().use_preconfigured_tls(config.clone()),
+            )
+            .connect_timeout(connect_timeout)
+            .build()
+        };
+        let (primary, first, primary_is_rustls) = match rustls {
             Some(config) => (
-                Self::apply(
-                    &self.steps,
-                    reqwest::Client::builder().use_preconfigured_tls(config),
-                )
-                .connect_timeout(self.default_stack_connect_timeout())
-                .build()?,
+                default_stack(&config, limit)?,
+                if limit > FIRST_CONNECT_BOUND {
+                    Some(default_stack(&config, FIRST_CONNECT_BOUND)?)
+                } else {
+                    None
+                },
                 true,
             ),
-            None => (Self::build_system(&self.steps)?, false),
+            None => (Self::build_system(&self.steps)?, None, false),
         };
         Ok(Client {
             inner: Arc::new(Inner {
                 primary,
+                first,
                 primary_is_rustls,
-                timeout: self.timeout,
                 steps: self.steps,
                 system: OnceLock::new(),
             }),
@@ -276,8 +296,10 @@ impl ClientBuilder {
 
 struct Inner {
     primary: reqwest::Client,
+    /// The default stack with its connect timeout cut to
+    /// [`FIRST_CONNECT_BOUND`], used until a connection there has worked.
+    first: Option<reqwest::Client>,
     primary_is_rustls: bool,
-    timeout: Option<Duration>,
     steps: Vec<Step>,
     system: OnceLock<Option<reqwest::Client>>,
 }
@@ -332,6 +354,12 @@ impl Client {
             && let Some(system) = self.system()
         {
             return (system, false);
+        }
+        if self.inner.primary_is_rustls
+            && !DEFAULT_STACK_WORKED.load(Ordering::Relaxed)
+            && let Some(first) = &self.inner.first
+        {
+            return (first, true);
         }
         (&self.inner.primary, self.inner.primary_is_rustls)
     }
@@ -485,30 +513,28 @@ impl RequestBuilder {
         let retry = request.try_clone();
         let url = request.url().clone();
         let host = url.host_str().unwrap_or_default().to_string();
-        let limit = request.timeout().copied().or(client.inner.timeout);
-        let started = Instant::now();
         let error = match sender.execute(request).await {
             Err(error) if is_tls_setup_failure(&error, &url) => error,
-            result => return (result, false),
+            result => {
+                if result.is_ok() && url.scheme() == "https" {
+                    DEFAULT_STACK_WORKED.store(true, Ordering::Relaxed);
+                }
+                return (result, false);
+            }
         };
 
         let Some(system) = client.system() else {
             return (Err(error), false);
         };
-        let Some(mut retry) = retry else {
+        let Some(retry) = retry else {
             // Nothing of the request was written, so it is as safe to move
             // to the system stack as when a replayed request worked there.
             fall_back(&host, &error);
             return (Err(error), true);
         };
-        // The retry gets only what is left of the request's timeout.
-        if let Some(limit) = limit {
-            let remaining = limit.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return (Err(error), false);
-            }
-            *retry.timeout_mut() = Some(remaining);
-        }
+        // The retry keeps the caller's own timeouts, so a connection the
+        // system stack alone could set up in time is not cut short by the
+        // time spent on the default stack.
         if error.is_timeout() && TIMEOUT_RETRY_FAILED.load(Ordering::Relaxed) {
             return (Err(error), false);
         }
