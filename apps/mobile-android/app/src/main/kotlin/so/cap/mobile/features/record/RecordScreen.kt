@@ -922,7 +922,9 @@ private fun Controls(
         val askForMicrophone = {
             permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
                 model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
-                if (outcome == PermissionOutcome.Granted) model.toggleScreenMicrophone()
+                if (outcome == PermissionOutcome.Granted && !model.screenMicrophone) {
+                    model.toggleScreenMicrophone()
+                }
             }
         }
         when {
