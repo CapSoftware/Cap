@@ -2410,6 +2410,18 @@ impl ScreenshotEditorWindow {
                 );
             })
             .ok();
+            // Takes its turn with the card's uploads of this capture (held
+            // to the end of this task, after the link is saved), then reads
+            // the link one of them may have saved meanwhile.
+            let _turn = crate::screenshot_card::editor_share_turn(&bundle).await;
+            let reload = bundle.clone();
+            if let Some(fresh) = cx
+                .background_executor()
+                .spawn(async move { RecordingMeta::load_for_project(&reload).ok() })
+                .await
+            {
+                meta = fresh;
+            }
             let existing_id = meta.sharing.as_ref().map(|sharing| sharing.id.clone());
             let content_type = encoded.content_type();
             let bytes = encoded.into_bytes();

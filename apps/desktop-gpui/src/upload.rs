@@ -2767,20 +2767,74 @@ pub async fn upload_rendered_screenshot(
     video_id: Option<String>,
     organization_id: Option<String>,
 ) -> Result<ScreenshotShareOutcome, String> {
+    rendered_screenshot(image_bytes, content_type, video_id, organization_id, false)
+        .await?
+        .ok_or_else(|| "The screenshot's record no longer exists.".to_string())
+}
+
+/// Tells the server the existing screenshot record `video_id` now holds a
+/// new image, so the copy its CDN serves is refreshed. Best effort: a server
+/// without the route, or any failure, only leaves the old copy until it
+/// expires there.
+pub async fn screenshot_replaced(video_id: String) {
+    match auth::authed_request(
+        reqwest::Method::POST,
+        "/api/desktop/screenshot/replaced",
+        Some(json!({ "videoId": video_id })),
+    )
+    .await
+    {
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => {
+            tracing::debug!(status = %response.status(), "screenshot replace not announced")
+        }
+        Err(error) => tracing::debug!(%error, "screenshot replace not announced"),
+    }
+}
+
+/// Like [`upload_rendered_screenshot`], into the saved record `video_id`
+/// only: `Ok(None)` when that record no longer exists (deleted on the web),
+/// and it is never made again.
+pub async fn update_rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: String,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
+    rendered_screenshot(image_bytes, content_type, Some(video_id), None, true).await
+}
+
+async fn rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: Option<String>,
+    organization_id: Option<String>,
+    require_existing: bool,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
     let auth = crate::store::auth_snapshot();
     if !auth.signed_in() {
         // The Tauri command resets a corrupt/absent auth store on this path.
         let _ = crate::store::set_auth(None);
-        return Ok(ScreenshotShareOutcome::NotAuthenticated);
+        return Ok(Some(ScreenshotShareOutcome::NotAuthenticated));
     }
     if !auth.is_upgraded() {
-        return Ok(ScreenshotShareOutcome::UpgradeRequired);
+        return Ok(Some(ScreenshotShareOutcome::UpgradeRequired));
     }
 
-    match upload_screenshot_bytes(image_bytes, content_type, video_id, organization_id).await {
-        Ok(item) => Ok(ScreenshotShareOutcome::Uploaded(item)),
-        Err(AuthApiError::InvalidAuthentication) => Ok(ScreenshotShareOutcome::NotAuthenticated),
-        Err(AuthApiError::UpgradeRequired) => Ok(ScreenshotShareOutcome::UpgradeRequired),
+    match upload_screenshot_bytes(
+        image_bytes,
+        content_type,
+        video_id,
+        organization_id,
+        require_existing,
+    )
+    .await
+    {
+        Ok(item) => Ok(Some(ScreenshotShareOutcome::Uploaded(item))),
+        Err(AuthApiError::InvalidAuthentication) => {
+            Ok(Some(ScreenshotShareOutcome::NotAuthenticated))
+        }
+        Err(AuthApiError::UpgradeRequired) => Ok(Some(ScreenshotShareOutcome::UpgradeRequired)),
+        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -2791,8 +2845,18 @@ async fn upload_screenshot_bytes(
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
+    require_existing: bool,
 ) -> Result<UploadedItem, AuthApiError> {
-    let created = create_or_get_video(true, video_id, None, None, organization_id).await?;
+    let created = create_or_get_video_with_mode(
+        true,
+        video_id,
+        None,
+        None,
+        organization_id,
+        "desktopMP4",
+        require_existing,
+    )
+    .await?;
     let link = created.link();
     let s3_config = created.config;
     let subpath = screenshot_upload_subpath(content_type);

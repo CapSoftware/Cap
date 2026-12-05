@@ -1393,28 +1393,37 @@ pub(crate) async fn share_screenshot(
     content_hash: Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
-    Ok(match upload_screenshot_file(png, video_id, cx).await? {
+    let upload = upload_screenshot_file(png, video_id, false, cx).await?;
+    Ok(match upload {
         ScreenshotUpload::Uploaded { id, link } => {
             save_share_link(&bundle, id, link.clone(), content_hash);
             ShareOutcome::Link(link)
         }
         ScreenshotUpload::SignIn => ShareOutcome::SignIn,
         ScreenshotUpload::Upgrade => ShareOutcome::Upgrade,
+        ScreenshotUpload::Gone => return Err("The screenshot's record no longer exists.".into()),
     })
 }
 
 /// A screenshot file's upload, before its link is saved on the bundle.
 pub(crate) enum ScreenshotUpload {
-    Uploaded { id: String, link: String },
+    Uploaded {
+        id: String,
+        link: String,
+    },
     SignIn,
     Upgrade,
+    /// An update's saved record was deleted on the web.
+    Gone,
 }
 
 /// Uploads `png` (into the saved record `video_id`, when given) without
-/// saving the link: the caller decides whether it is still current.
+/// saving the link: the caller decides whether it is still current. An
+/// `update` never makes a deleted record again.
 pub(crate) async fn upload_screenshot_file(
     png: PathBuf,
     video_id: Option<String>,
+    update: bool,
     cx: &mut AsyncApp,
 ) -> Result<ScreenshotUpload, String> {
     let bytes = cx
@@ -1423,19 +1432,29 @@ pub(crate) async fn upload_screenshot_file(
         .await
         .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
-        crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None).await
+        match video_id {
+            Some(video_id) if update => {
+                crate::upload::update_rendered_screenshot(bytes, "image/png", video_id).await
+            }
+            video_id => {
+                crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None)
+                    .await
+                    .map(Some)
+            }
+        }
     });
     match upload.await {
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => {
+        Ok(Ok(None)) => Ok(ScreenshotUpload::Gone),
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::Uploaded(item)))) => {
             Ok(ScreenshotUpload::Uploaded {
                 id: item.id,
                 link: item.link,
             })
         }
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::NotAuthenticated)) => {
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::NotAuthenticated))) => {
             Ok(ScreenshotUpload::SignIn)
         }
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::UpgradeRequired)) => {
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::UpgradeRequired))) => {
             Ok(ScreenshotUpload::Upgrade)
         }
         Ok(Err(error)) => Err(error),
@@ -1461,6 +1480,25 @@ pub(crate) fn distrust_share_link(bundle: &Path, id: &str) -> Result<(), String>
         })?;
     }
     Ok(())
+}
+
+/// The saved record `id` was deleted on the web: the capture forgets its
+/// link, so nothing uploads into it again and the next Get link makes a new
+/// one.
+pub(crate) fn forget_share_link(bundle: &Path, id: &str) {
+    let Ok(mut meta) = RecordingMeta::load_for_project(bundle) else {
+        return;
+    };
+    if meta
+        .sharing
+        .as_ref()
+        .is_some_and(|sharing| sharing.id == id)
+    {
+        meta.sharing = None;
+        if let Err(error) = meta.save_for_project() {
+            tracing::warn!(?error, "forgetting a deleted screenshot link failed");
+        }
+    }
 }
 
 /// Saves the link of an upload on the bundle, with the fingerprint of the
