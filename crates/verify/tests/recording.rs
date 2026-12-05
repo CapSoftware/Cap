@@ -571,6 +571,10 @@ fn init() {
                 .with_target(
                     "cap_recording::sources::screen_capture",
                     tracing_subscriber::filter::LevelFilter::DEBUG,
+                )
+                .with_target(
+                    "cap_recording::output_pipeline::macos_fragmented_m4s",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
                 ),
         );
     let registry = tracing_subscriber::registry().with(cap_log);
@@ -615,8 +619,9 @@ impl std::io::Write for CapLogWriter {
 }
 
 /// One repetition's recorder log (`cap_recording` and `cap_enc_ffmpeg` at
-/// info, the screen capture source at debug for its per-gap lines): a file
-/// under `CAP_VERIFY_DUMP`, removed again unless the repetition fails.
+/// info; the screen capture source and the fragmented muxer at debug, for
+/// their per-gap and slow encoder call lines): a file under
+/// `CAP_VERIFY_DUMP`, removed again unless the repetition fails.
 struct CapLog {
     path: PathBuf,
     writer: std::thread::JoinHandle<()>,
