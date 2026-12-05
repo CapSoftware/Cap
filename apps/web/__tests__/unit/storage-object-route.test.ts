@@ -22,6 +22,10 @@ vi.mock("@/lib/shareable-link-quota", () => ({
 }));
 vi.mock("@/utils/helpers", () => ({
 	CACHE_CONTROL_HEADERS: {},
+	cacheControlHeaders: (cacheControl: string) => ({
+		"Cache-Control": cacheControl,
+	}),
+	PRIVATE_MEDIA_CACHE_CONTROL: "private, max-age=3600",
 }));
 
 describe("storage object route", () => {
