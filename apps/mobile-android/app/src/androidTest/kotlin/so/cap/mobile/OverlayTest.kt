@@ -27,7 +27,6 @@ import android.os.SystemClock
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -790,7 +789,6 @@ class OverlayTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
-        compose.onNode(hasText("Record") and isSelectable()).performClick()
     }
 
     private fun startInstant() {
