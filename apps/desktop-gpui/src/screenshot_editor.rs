@@ -460,7 +460,7 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
 }
 
@@ -1217,7 +1217,8 @@ impl ScreenshotEditorWindow {
         }
         // The content rect moves with the frame, so every mask is re-clipped
         // into it (`AnnotationLayer.tsx:88-141`) before the overlays resample.
-        if self.clamp_masks() {
+        // A new frame never deletes one: a saved redaction stays saved.
+        if self.clamp_masks_keeping() {
             self.publish();
             self.schedule_save(window, cx);
         }
@@ -2252,247 +2253,54 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// `exportImage("share")` (`useScreenshotExport.ts:139-253`) end to end:
-    /// fingerprint the config; an unchanged one just re-copies the stored link
-    /// (`copy_current_screenshot_share_link`, no upload). Otherwise render +
-    /// composite, encode JPEG-0.9-or-PNG per transparency, create-or-get the
-    /// screenshot video record (reusing `sharing.id` so the link stays
-    /// stable), presigned-PUT the bytes, and persist
-    /// `SharingMeta { id, link, content_hash }` into the bundle's meta --
-    /// `upload_rendered_screenshot` + `save_screenshot_sharing` over there.
-    ///
-    /// Failure modes, deliberately Tauri's: a failed upload (or a failed meta
-    /// write after a successful upload) leaves the existing sharing meta
-    /// untouched and toasts the error; the next attempt re-runs create-or-get,
-    /// which also heals a sharing id deleted server-side by minting a fresh
-    /// record.
+    /// Get Link: the project goes into the bundle as Done writes it (the
+    /// window stays open), then the capture takes its turn in the same upload step
+    /// the card and pin use (`screenshot_card::share_link`). Uploads of one
+    /// capture never overlap, and a link is handed out or saved only while it
+    /// shows the edit the bundle holds.
     pub(crate) fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting || self.export_tx.is_none() {
+            return;
+        }
+        // Always from the project as it stands: a reopened capture has no
+        // changes yet, but its saved edits (a redaction) may be newer than
+        // the `edited.png` on disk, or that file may be missing.
+        self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
+    }
+
+    fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
         }
-        let Some(export_tx) = self.export_tx.clone() else {
+        let bundle = self.bundle.clone();
+        let Some(shown) = crate::screenshot_canvas::output::display_image(&bundle) else {
             return;
         };
         self.exporting = true;
-        self.export_status = ExportStatus::Encoding;
-        let toast = self.toast_loading(tr::screenshot_editor::share::preparing(), cx);
+        self.export_status = ExportStatus::Uploading;
+        let toast = self.toast_loading(tr::screenshot_editor::share::uploading(), cx);
         cx.notify();
-
-        let config = self.project.clone();
-        let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
-            // 1. The fingerprint, and the sharing meta it is compared against.
-            let hash_config = config.clone();
-            let content_hash = match cx
-                .background_executor()
-                .spawn(async move { crate::screenshot_export::content_hash(&hash_config) })
-                .await
-            {
-                Ok(hash) => hash,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            let meta_bundle = bundle.clone();
-            let meta = cx
-                .background_executor()
-                .spawn(async move {
-                    RecordingMeta::load_for_project(&meta_bundle)
-                        .map_err(tr::screenshot_editor::error::load_metadata)
-                })
-                .await;
-            let mut meta = match meta {
-                Ok(meta) => meta,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 2. An unchanged config short-circuits to the stored link --
-            //    `screenshot_share_link_for_hash`.
-            if let Some(sharing) = meta.sharing.as_ref()
-                && sharing.content_hash.as_deref() == Some(content_hash.as_str())
-            {
-                let link = sharing.link.clone();
-                this.update_in(cx, |this, window, cx| {
-                    this.finish_share_success(toast, link, window, cx)
-                })
-                .ok();
-                return;
+            let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
+            if let Ok(Some(_)) = &shared {
+                crate::automation::upload_completed(&bundle, bundle_image_path(&bundle), None);
             }
-
-            // 3. Render + composite.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Rendering,
-                    tr::screenshot_editor::share::rendering(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            let request = ExportRequest::Render {
-                config: config.clone(),
-                reply: reply_tx,
-            };
-            let rendered = if export_tx.send(request).await.is_ok() {
-                match reply_rx.await {
-                    Ok(result) => result,
-                    Err(_) => Err(tr::screenshot_editor::error::renderer_stopped().into()),
-                }
-            } else {
-                Err(tr::screenshot_editor::error::renderer_not_running().into())
-            };
-            let raw = match rendered {
-                Ok(raw) => raw,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let composite_config = config.clone();
-            let out = cx
-                .background_executor()
-                .spawn(async move { crate::screenshot_export::composite(&raw, &composite_config) })
-                .await;
-
-            // 4. Encode -- JPEG at 0.9 unless the output needs its alpha.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Encoding,
-                    tr::screenshot_editor::share::preparing(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let encode_config = config.clone();
-            let encoded = match cx
-                .background_executor()
-                .spawn(
-                    async move { crate::screenshot_export::encode_for_share(&out, &encode_config) },
-                )
-                .await
-            {
-                Ok(encoded) => encoded,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 5. Upload, on the tokio runtime the network stack lives on.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Uploading,
-                    tr::screenshot_editor::share::uploading(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let existing_id = meta.sharing.as_ref().map(|sharing| sharing.id.clone());
-            let content_type = encoded.content_type();
-            let bytes = encoded.into_bytes();
-            let upload = gpui_tokio::Tokio::spawn(cx, async move {
-                crate::upload::upload_rendered_screenshot(bytes, content_type, existing_id, None)
-                    .await
-            });
-            let outcome = match upload.await {
-                Ok(outcome) => outcome,
-                Err(error) => Err(tr::screenshot_editor::error::upload_task(error)),
-            };
-
-            let uploaded = match outcome {
-                Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item)) => item,
-                Ok(crate::upload::ScreenshotShareOutcome::NotAuthenticated) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(
-                            toast,
-                            tr::screenshot_editor::error::sign_in_to_share().into(),
-                            window,
-                            cx,
-                        );
-                        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                            sign_in.start(crate::sign_in::SignInOrigin::ScreenshotEditor, cx)
-                        });
-                    })
-                    .ok();
-                    return;
-                }
-                Ok(crate::upload::ScreenshotShareOutcome::UpgradeRequired) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(
-                            toast,
-                            tr::screenshot_editor::error::upgrade_required().into(),
-                            window,
-                            cx,
-                        )
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 6. `save_screenshot_sharing`: the meta write is part of the
-            //    flow's success -- a failure here surfaces as the error, and
-            //    the sharing meta on disk stays what it was.
-            let link = uploaded.link.clone();
-            let completed = (
-                meta.project_path.clone(),
-                (uploaded.link.clone(), uploaded.id.clone()),
-            );
-            meta.sharing = Some(cap_project::SharingMeta {
-                id: uploaded.id,
-                link: uploaded.link,
-                content_hash: Some(content_hash),
-            });
-            let saved = cx
-                .background_executor()
-                .spawn(async move {
-                    meta.save_for_project()
-                        .map_err(tr::screenshot_editor::error::save_project)
-                })
-                .await;
-
-            if saved.is_ok() {
-                let (project, share) = completed;
-                let image = bundle_image_path(&project);
-                crate::automation::upload_completed(&project, image, Some(share));
-            }
-            this.update_in(cx, |this, window, cx| match saved {
-                Ok(()) => this.finish_share_success(toast, link, window, cx),
+            this.update_in(cx, |this, window, cx| match shared {
+                Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
+                Ok(None) => this.finish_share_superseded(toast, cx),
                 Err(error) => this.finish_share_error(toast, error, window, cx),
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A newer Get link for the same capture took over; it hands out the link.
+    fn finish_share_superseded(&mut self, toast: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|existing| existing.id != toast);
+        self.exporting = false;
+        self.export_status = ExportStatus::Idle;
+        cx.notify();
     }
 
     /// The header's Delete: confirm, remove the bundle, close this window --
@@ -5579,6 +5387,92 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    /// A capture saved with a redaction reopens with it, exactly as saved,
+    /// and the image Done writes from the reopened project is the masked
+    /// render, never the original.
+    #[test]
+    fn a_reopened_capture_keeps_its_redaction_and_done_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let (width, height) = (64u32, 40u32);
+        let original = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 6) as u8, ((x ^ y) * 5) as u8, 255])
+        });
+        original.save(bundle.join("original.png")).unwrap();
+        RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.clone(),
+            pretty_name: "Shot".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::SingleSegment {
+                segment: cap_project::SingleSegment {
+                    display: cap_project::VideoMeta {
+                        path: "original.png".into(),
+                        fps: 0,
+                        start_time: Some(0.0),
+                        device_id: None,
+                    },
+                    camera: None,
+                    audio: None,
+                    cursor: None,
+                },
+            })),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        let mut saved = new_screenshot_config();
+        saved.background.padding = 0.;
+        saved.background.rounding = 0.;
+        saved.background.inset = 0;
+        let mut mask = arrow("redaction", 4.);
+        mask.annotation_type = cap_project::AnnotationType::Mask;
+        (mask.x, mask.y, mask.width, mask.height) = (8., 6., 40., 24.);
+        mask.mask_type = Some(cap_project::MaskType::Pixelate);
+        mask.mask_level = Some(16.);
+        saved.annotations.push(mask);
+        saved.write(&bundle).unwrap();
+
+        let reopened = load_source(&bundle).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reopened.config.annotations).unwrap(),
+            serde_json::to_value(&saved.annotations).unwrap(),
+            "the redaction comes back exactly as saved"
+        );
+
+        let raw = crate::screenshot_export::RawFrame {
+            rgba: reopened.rgba.clone(),
+            width,
+            height,
+            base_width: width,
+            base_height: height,
+        };
+        let done = crate::screenshot_export::composite(&raw, &reopened.config);
+        let mut clear = reopened.config.clone();
+        clear.annotations.clear();
+        let unmasked = crate::screenshot_export::composite(&raw, &clear);
+        assert_eq!((done.width, done.height), (width, height));
+        assert_eq!((unmasked.width, unmasked.height), (width, height));
+        let pixel = |image: &crate::screenshot_export::Composited, x: u32, y: u32| {
+            let at = (y * width + x) as usize * 4;
+            image.rgba[at..at + 4].to_vec()
+        };
+        let (mut inside, mut changed) = (0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let in_mask = (8..48).contains(&x) && (6..30).contains(&y);
+                if in_mask {
+                    inside += 1;
+                    changed += usize::from(pixel(&done, x, y) != pixel(&unmasked, x, y));
+                } else {
+                    assert_eq!(pixel(&done, x, y), pixel(&unmasked, x, y), "outside the mask at {x},{y}");
+                }
+            }
+        }
+        assert!(changed * 2 > inside, "Done writes the redaction: {changed} of {inside} pixels changed");
+    }
+
     mod open_focus {
         use super::*;
 
