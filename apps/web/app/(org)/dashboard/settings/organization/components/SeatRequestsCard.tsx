@@ -181,9 +181,9 @@ export function SeatRequestsCard() {
 												? "Unable to calculate the price"
 												: `Adds 1 seat. ${
 														preview.data.proratedAmount > 0
-															? `Due now: ${formatAmount(preview.data.proratedAmount / 100, preview.data.currency)}`
-															: "No prorated adjustment"
-													}`}
+															? `Due now: ${formatAmount(preview.data.proratedAmount / 100, preview.data.currency)}.`
+															: "Nothing due now."
+													} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.`}
 									</span>
 									<div className="flex gap-2 items-center">
 										<Button
