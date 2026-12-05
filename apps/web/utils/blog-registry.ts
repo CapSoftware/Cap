@@ -1,7 +1,11 @@
+import { howToRecordAZoomMeetingContent } from "../content/blog-content/how-to-record-a-zoom-meeting";
+import { howToScreenRecordOnMacContent } from "../content/blog-content/how-to-screen-record-on-mac";
 import { recordScreenMacContent } from "../content/blog-content/record-screen-mac-system-audio";
 import { recordScreenWindowsContent } from "../content/blog-content/windows-11-record-screen-system-audio-no-stereo-mix";
 
 export const INTERACTIVE_BLOG_REGISTRY = {
+	[howToRecordAZoomMeetingContent.slug]: howToRecordAZoomMeetingContent,
+	[howToScreenRecordOnMacContent.slug]: howToScreenRecordOnMacContent,
 	[recordScreenMacContent.slug]: recordScreenMacContent,
 	[recordScreenWindowsContent.slug]: recordScreenWindowsContent,
 } as const;

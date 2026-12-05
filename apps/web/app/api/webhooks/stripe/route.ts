@@ -36,6 +36,7 @@ import {
 	syncCustomerUsEin,
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
+import { parseCheckoutSource } from "@/lib/checkout/plans";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -57,6 +58,7 @@ import {
 const relevantEvents = new Set([
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
+	"checkout.session.expired",
 	"customer.subscription.created",
 	"customer.subscription.updated",
 	"customer.subscription.deleted",
@@ -500,6 +502,19 @@ export const POST = async (req: Request) => {
 
 	if (relevantEvents.has(event.type)) {
 		try {
+			if (event.type === "checkout.session.expired") {
+				const session = event.data.object as Stripe.Checkout.Session;
+				const { recoverExpiredCheckout } = await import(
+					"@/lib/checkout/recovery"
+				);
+				const outcome = await recoverExpiredCheckout(session);
+				console.log("Checkout recovery:", {
+					sessionId: session.id,
+					sent: outcome.sent,
+					reason: outcome.sent ? undefined : outcome.reason,
+				});
+				return NextResponse.json({ received: true });
+			}
 			if (
 				event.type === "payment_intent.succeeded" ||
 				event.type === "payment_intent.payment_failed"
@@ -814,6 +829,9 @@ export const POST = async (req: Request) => {
 
 				const isFirstPurchase = !dbUser.stripeSubscriptionId;
 				const isGuestCheckout = session.metadata?.guestCheckout === "true";
+				const checkoutSource = parseCheckoutSource(
+					session.metadata?.checkoutSource,
+				);
 				trackServerEvent(dbUser.id, "purchase_completed", {
 					subscription_id: subscription.id,
 					subscription_status: subscription.status,
@@ -829,6 +847,7 @@ export const POST = async (req: Request) => {
 							: "unknown",
 					is_first_purchase: isFirstPurchase,
 					is_guest_checkout: isGuestCheckout,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 					// Joins guest funnels: guest_checkout_started fires on a throwaway
 					// guest-<session id> profile, so this is the only shared key.
 					session_id: session.id,
@@ -989,6 +1008,24 @@ export const POST = async (req: Request) => {
 					invoice.billing_reason !== "subscription_update"
 				) {
 					return NextResponse.json({ received: true });
+				}
+
+				// A plan change made with pending_if_incomplete leaves the
+				// subscription unchanged when its charge fails, and the decline is
+				// shown where the change was made, so nothing is overdue.
+				if (invoice.billing_reason === "subscription_update") {
+					const changedSubscriptionId =
+						typeof invoice.subscription === "string"
+							? invoice.subscription
+							: invoice.subscription?.id;
+					if (changedSubscriptionId) {
+						const changedSubscription = await stripe().subscriptions.retrieve(
+							changedSubscriptionId,
+						);
+						if (changedSubscription.pending_update) {
+							return NextResponse.json({ received: true });
+						}
+					}
 				}
 
 				// Signed BAA renewals must not trigger the Cap Pro dunning email;
