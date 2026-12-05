@@ -977,22 +977,29 @@ export const POST = async (req: Request) => {
 					inviteQuota,
 				});
 
+				// A pause event can arrive after the owner resumed or paused
+				// again, so a paused entitlement and its dates come from the
+				// subscription as Stripe has it now rather than from the event.
+				// Plans that are not paused keep using the event, as before.
+				const pauseInvolved =
+					Boolean(subscription.pause_collection) ||
+					dbUser.stripeSubscriptionStatus === "paused";
+				const entitlementSource = pauseInvolved
+					? (subscriptions.data.find((sub) => sub.id === subscription.id) ??
+						(await stripe().subscriptions.retrieve(subscription.id)))
+					: subscription;
+
 				await db()
 					.update(users)
 					.set({
 						stripeSubscriptionId: subscription.id,
-						stripeSubscriptionStatus: proEntitlementStatus(subscription),
+						stripeSubscriptionStatus: proEntitlementStatus(entitlementSource),
 						stripeCustomerId: customer.id,
 						inviteQuota: inviteQuota,
 					})
 					.where(eq(users.id, dbUser.id));
-				// Events can arrive after a newer change, so the pause is read
-				// from Stripe rather than copied from this event.
-				if (capPauseStartsAt(subscription) !== null) {
-					const current = await stripe().subscriptions.retrieve(
-						subscription.id,
-					);
-					await recordPauseFromStripe(dbUser.id, current);
+				if (capPauseStartsAt(entitlementSource) !== null) {
+					await recordPauseFromStripe(dbUser.id, entitlementSource);
 				}
 				await enqueueLoopsSync(db(), dbUser.id);
 
