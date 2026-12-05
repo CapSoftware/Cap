@@ -8,6 +8,7 @@ CREATE TABLE `payment_recoveries` (
 	`firstSentAt` datetime,
 	`reminderSentAt` datetime,
 	`finalSentAt` datetime,
+	`leaseUntil` datetime,
 	`clicks` int NOT NULL DEFAULT 0,
 	`lastClickedAt` datetime,
 	`recoveredAt` datetime,

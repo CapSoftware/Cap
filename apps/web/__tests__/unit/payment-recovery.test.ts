@@ -4,14 +4,18 @@ const mocks = vi.hoisted(() => {
 	const updateWhere = vi.fn().mockResolvedValue([{ affectedRows: 1 }]);
 	const updateSet = vi.fn(() => ({ where: updateWhere }));
 	const limit = vi.fn().mockResolvedValue([]);
+	const dueLimit = vi.fn().mockResolvedValue([]);
 	return {
 		updateWhere,
 		updateSet,
 		limit,
+		dueLimit,
 		db: {
 			update: vi.fn(() => ({ set: updateSet })),
 			select: vi.fn(() => ({
-				from: () => ({ where: () => ({ limit }) }),
+				from: () => ({
+					where: () => ({ limit, orderBy: () => ({ limit: dueLimit }) }),
+				}),
 			})),
 		},
 		stripe: {
@@ -38,15 +42,18 @@ vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: mocks.track }));
 
 import {
 	advancePaymentRecovery,
+	cardUpdateTokenMatches,
 	completeCardFix,
 	dueStep,
 	FINAL_AFTER_MS,
+	liveRecoveryDeps,
 	markInvoiceRecovered,
 	nextDueAt,
 	REMINDER_AFTER_MS,
 	RETRY_WINDOW_MS,
 	type RecoveryDeps,
 	type RecoveryRow,
+	runPaymentRecoveryCron,
 	updateCardUrl,
 } from "@/lib/billing/payment-recovery";
 
@@ -75,6 +82,7 @@ function fakeDeps(
 		load: vi.fn().mockResolvedValue(current),
 		invoiceState: vi.fn().mockResolvedValue("open"),
 		claim: vi.fn().mockResolvedValue(true),
+		markSent: vi.fn().mockResolvedValue(undefined),
 		release: vi.fn().mockResolvedValue(undefined),
 		reschedule: vi.fn().mockResolvedValue(undefined),
 		close: vi.fn().mockResolvedValue(undefined),
@@ -143,6 +151,7 @@ describe("advancePaymentRecovery", () => {
 
 		expect(outcome).toEqual({ sent: true, step: "first" });
 		expect(deps.claim).toHaveBeenCalledWith(row(), "first", at(0));
+		expect(deps.markSent).toHaveBeenCalledWith(row(), "first", at(0));
 		expect(deps.send).toHaveBeenCalledWith({
 			invoiceId: "in_1",
 			step: "first",
@@ -204,6 +213,27 @@ describe("advancePaymentRecovery", () => {
 		expect(deps.send).not.toHaveBeenCalled();
 	});
 
+	it("only marks a step sent after the provider accepted it", async () => {
+		const order: string[] = [];
+		const deps = fakeDeps(row(), {
+			claim: vi.fn(async () => {
+				order.push("claim");
+				return true;
+			}),
+			send: vi.fn(async () => {
+				order.push("send");
+				return "sent" as const;
+			}),
+			markSent: vi.fn(async () => {
+				order.push("markSent");
+			}),
+		});
+
+		await advancePaymentRecovery("in_1", at(0), deps);
+
+		expect(order).toEqual(["claim", "send", "markSent"]);
+	});
+
 	it("releases the claim when sending fails so a retry can send it", async () => {
 		const failure = new Error("send failed");
 		const deps = fakeDeps(row(), {
@@ -213,7 +243,8 @@ describe("advancePaymentRecovery", () => {
 		await expect(advancePaymentRecovery("in_1", at(0), deps)).rejects.toBe(
 			failure,
 		);
-		expect(deps.release).toHaveBeenCalledWith(row(), "first");
+		expect(deps.release).toHaveBeenCalledWith(row());
+		expect(deps.markSent).not.toHaveBeenCalled();
 		expect(deps.track).not.toHaveBeenCalled();
 	});
 
@@ -225,7 +256,8 @@ describe("advancePaymentRecovery", () => {
 		const outcome = await advancePaymentRecovery("in_1", at(0), deps);
 
 		expect(outcome).toEqual({ sent: false, reason: "unavailable" });
-		expect(deps.release).toHaveBeenCalledWith(row(), "first");
+		expect(deps.release).toHaveBeenCalledWith(row());
+		expect(deps.markSent).not.toHaveBeenCalled();
 	});
 
 	it("records which step a paid invoice was recovered after", async () => {
@@ -370,5 +402,73 @@ describe("completeCardFix", () => {
 		);
 
 		expect(mocks.stripe.customers.retrieve).not.toHaveBeenCalled();
+	});
+});
+
+describe("invoice state", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("is open only while the subscription is past due", async () => {
+		const state = liveRecoveryDeps().invoiceState;
+		mocks.stripe.invoices.retrieve.mockResolvedValueOnce({
+			status: "open",
+			subscription: { status: "past_due" },
+		});
+		expect(await state("in_1")).toBe("open");
+		mocks.stripe.invoices.retrieve.mockResolvedValueOnce({
+			status: "open",
+			subscription: { status: "canceled" },
+		});
+		expect(await state("in_1")).toBe("closed");
+		mocks.stripe.invoices.retrieve.mockResolvedValueOnce({ status: "paid" });
+		expect(await state("in_1")).toBe("paid");
+		mocks.stripe.invoices.retrieve.mockResolvedValueOnce({ status: "void" });
+		expect(await state("in_1")).toBe("closed");
+	});
+
+	it("closes invoices Stripe no longer has instead of failing every run", async () => {
+		mocks.stripe.invoices.retrieve.mockRejectedValueOnce({
+			type: "StripeInvalidRequestError",
+			code: "resource_missing",
+		});
+		expect(await liveRecoveryDeps().invoiceState("in_gone")).toBe("closed");
+	});
+
+	it("rethrows other Stripe failures so the step is retried", async () => {
+		const failure = { type: "StripeConnectionError" };
+		mocks.stripe.invoices.retrieve.mockRejectedValueOnce(failure);
+		await expect(liveRecoveryDeps().invoiceState("in_1")).rejects.toBe(failure);
+	});
+});
+
+describe("runPaymentRecoveryCron", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("pushes a failing row back an hour so it cannot hold up newer invoices", async () => {
+		mocks.updateWhere.mockResolvedValue([{ affectedRows: 1 }]);
+		mocks.dueLimit.mockResolvedValueOnce([{ invoiceId: "in_stuck" }]);
+		mocks.limit.mockRejectedValueOnce(new Error("database unavailable"));
+
+		const result = await runPaymentRecoveryCron(at(0));
+
+		expect(result).toEqual({ processed: 1, sent: 0, failed: 1 });
+		expect(mocks.updateSet).toHaveBeenCalledWith({
+			nextStepAt: new Date(at(0).getTime() + 60 * 60 * 1000),
+		});
+	});
+});
+
+describe("card update token", () => {
+	it("only accepts the exact token from the card update cookie", () => {
+		expect(cardUpdateTokenMatches("abc123", "abc123")).toBe(true);
+		expect(cardUpdateTokenMatches("abc123", "abc124")).toBe(false);
+		expect(cardUpdateTokenMatches("abc", "abc123")).toBe(false);
+		expect(cardUpdateTokenMatches("abc123", undefined)).toBe(false);
+		expect(cardUpdateTokenMatches(null, "abc123")).toBe(false);
+		expect(cardUpdateTokenMatches("", "")).toBe(false);
 	});
 });

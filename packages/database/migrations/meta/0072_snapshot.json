@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "445dbdd7-0dba-424f-a7c4-a4ff775b560d",
+	"id": "8db408bd-ffee-4846-987e-c6e228105146",
 	"prevId": "a23886a6-2ae1-4f19-a9f1-926e2945e255",
 	"tables": {
 		"accounts": {
@@ -4996,6 +4996,13 @@
 				},
 				"finalSentAt": {
 					"name": "finalSentAt",
+					"type": "datetime",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
+				"leaseUntil": {
+					"name": "leaseUntil",
 					"type": "datetime",
 					"primaryKey": false,
 					"notNull": false,

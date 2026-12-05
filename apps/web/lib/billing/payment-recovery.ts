@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { db } from "@cap/database";
 import { sendEmail } from "@cap/database/emails/config";
 import {
@@ -12,7 +13,7 @@ import {
 import { buildEnv, serverEnv } from "@cap/env";
 import { stripe } from "@cap/utils";
 import type { User } from "@cap/web-domain";
-import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { trackServerEvent } from "@/lib/server-analytics";
 
@@ -24,9 +25,25 @@ export const RETRY_WINDOW_MS = 14 * DAY_MS;
 export const REMINDER_AFTER_MS = 3 * DAY_MS;
 export const FINAL_AFTER_MS = 13 * DAY_MS;
 const CRON_BATCH = 50;
+const LEASE_MS = 10 * 60 * 1000;
+const CRON_RETRY_MS = 60 * 60 * 1000;
 
 export const UPDATE_CARD_PATH = "/api/billing/update-card";
 export const BILLING_PATH = "/dashboard/settings/organization/billing";
+export const CARD_UPDATE_COOKIE = "cap_card_update";
+export const CARD_UPDATE_TTL_MS = 30 * 60 * 1000;
+
+export const newCardUpdateToken = () => randomBytes(24).toString("base64url");
+
+export function cardUpdateTokenMatches(
+	state: string | null | undefined,
+	cookie: string | null | undefined,
+) {
+	if (!state || !cookie) return false;
+	const a = Buffer.from(state);
+	const b = Buffer.from(cookie);
+	return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export const paymentRecoveryEnabled = () =>
 	serverEnv().CAP_PAYMENT_RECOVERY === true;
@@ -55,7 +72,12 @@ export type RecoveryDeps = {
 		step: PaymentRecoveryStep,
 		now: Date,
 	) => Promise<boolean>;
-	release: (row: RecoveryRow, step: PaymentRecoveryStep) => Promise<void>;
+	markSent: (
+		row: RecoveryRow,
+		step: PaymentRecoveryStep,
+		now: Date,
+	) => Promise<void>;
+	release: (row: RecoveryRow) => Promise<void>;
 	reschedule: (invoiceId: string, at: Date | null) => Promise<void>;
 	close: (invoiceId: string, now: Date) => Promise<void>;
 	recover: (
@@ -173,14 +195,15 @@ export async function advancePaymentRecovery(
 	try {
 		delivery = await deps.send({ invoiceId, step, recipient });
 	} catch (error) {
-		await deps.release(row, step);
+		await deps.release(row);
 		throw error;
 	}
 	if (delivery === "unavailable") {
-		await deps.release(row, step);
+		await deps.release(row);
 		return { sent: false, reason: "unavailable" };
 	}
 
+	await deps.markSent(row, step, now);
 	deps.track(row.userId, "payment_recovery_email_sent", { step });
 	return { sent: true, step };
 }
@@ -271,6 +294,26 @@ export async function runPaymentRecoveryCron(now: Date) {
 				invoiceId,
 				error: error instanceof Error ? error.message : String(error),
 			});
+			await db()
+				.update(paymentRecoveries)
+				.set({ nextStepAt: new Date(now.getTime() + CRON_RETRY_MS) })
+				.where(
+					and(
+						eq(paymentRecoveries.invoiceId, invoiceId),
+						isNotNull(paymentRecoveries.nextStepAt),
+					),
+				)
+				.then(
+					() => undefined,
+					(deferError: unknown) =>
+						console.error("Payment recovery retry not scheduled", {
+							invoiceId,
+							error:
+								deferError instanceof Error
+									? deferError.message
+									: String(deferError),
+						}),
+				);
 		}
 	}
 	return { processed: due.length, sent, failed };
@@ -408,9 +451,19 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		return row ?? null;
 	},
 	invoiceState: async (invoiceId) => {
-		const invoice = await stripe().invoices.retrieve(invoiceId, {
-			expand: ["subscription"],
-		});
+		const invoice = await stripe()
+			.invoices.retrieve(invoiceId, { expand: ["subscription"] })
+			.catch((error: unknown) => {
+				if (
+					typeof error === "object" &&
+					error !== null &&
+					"code" in error &&
+					error.code === "resource_missing"
+				)
+					return null;
+				throw error;
+			});
+		if (!invoice) return "closed";
 		if (invoice.status === "paid") return "paid";
 		if (invoice.status !== "open") return "closed";
 		const subscription = invoice.subscription;
@@ -421,26 +474,39 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		return status === "past_due" ? "open" : "closed";
 	},
 	claim: async (row, step, now) => {
-		const column = paymentRecoveries[STEP_COLUMN[step]];
-		const claimed = { ...row, [STEP_COLUMN[step]]: now };
 		const result = await db()
 			.update(paymentRecoveries)
-			.set({ [STEP_COLUMN[step]]: now, nextStepAt: nextDueAt(claimed) })
+			.set({ leaseUntil: new Date(now.getTime() + LEASE_MS) })
 			.where(
 				and(
 					eq(paymentRecoveries.invoiceId, row.invoiceId),
-					isNull(column),
+					isNull(paymentRecoveries[STEP_COLUMN[step]]),
 					isNull(paymentRecoveries.finalSentAt),
 					isNull(paymentRecoveries.recoveredAt),
 					isNull(paymentRecoveries.closedAt),
+					or(
+						isNull(paymentRecoveries.leaseUntil),
+						lte(paymentRecoveries.leaseUntil, now),
+					),
 				),
 			);
 		return affectedRows(result) === 1;
 	},
-	release: async (row, step) => {
+	markSent: async (row, step, now) => {
+		const sent = { ...row, [STEP_COLUMN[step]]: now };
 		await db()
 			.update(paymentRecoveries)
-			.set({ [STEP_COLUMN[step]]: null, nextStepAt: nextDueAt(row) })
+			.set({
+				[STEP_COLUMN[step]]: now,
+				nextStepAt: nextDueAt(sent),
+				leaseUntil: null,
+			})
+			.where(eq(paymentRecoveries.invoiceId, row.invoiceId));
+	},
+	release: async (row) => {
+		await db()
+			.update(paymentRecoveries)
+			.set({ leaseUntil: null })
 			.where(eq(paymentRecoveries.invoiceId, row.invoiceId));
 	},
 	reschedule: async (invoiceId, at) => {

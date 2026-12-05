@@ -202,6 +202,7 @@ export const paymentRecoveries = mysqlTable(
 		firstSentAt: datetime("firstSentAt", { mode: "date" }),
 		reminderSentAt: datetime("reminderSentAt", { mode: "date" }),
 		finalSentAt: datetime("finalSentAt", { mode: "date" }),
+		leaseUntil: datetime("leaseUntil", { mode: "date" }),
 		clicks: int("clicks").notNull().default(0),
 		lastClickedAt: datetime("lastClickedAt", { mode: "date" }),
 		recoveredAt: datetime("recoveredAt", { mode: "date" }),
