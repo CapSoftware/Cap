@@ -1548,15 +1548,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::automations::when(),
-            "When this happens".to_uppercase(),
+            "When this happens".to_string(),
         ),
         (
             tr::settings::automations::only_if(),
-            "Only run if".to_uppercase(),
+            "Only run if".to_string(),
         ),
         (
             tr::settings::automations::then(),
-            "Then do this".to_uppercase(),
+            "Then do this".to_string(),
         ),
     ];
     for (translated, literal) in assembled {

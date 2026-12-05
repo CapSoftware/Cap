@@ -3801,7 +3801,7 @@ impl ScreenshotEditorWindow {
                     .gap(px(6.))
                     .child(
                         div()
-                            .text_size(px(10.4))
+                            .text_size(px(12.))
                             .text_color(theme.gray_11)
                             .child(tr::screenshot_editor::corner::style()),
                     )

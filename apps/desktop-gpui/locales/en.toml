@@ -783,7 +783,7 @@ match_any = "Match any"
 name = "Name"
 new = "New automation"
 no_presets = "No presets yet — create one in the editor first."
-only_if = { text = "ONLY RUN IF", context = "A small all-caps group label above the conditions." }
+only_if = { text = "Only run if", context = "A small group label above the conditions." }
 open_in_browser = "Open in browser"
 retry_save = "Retry save"
 run_through_shell = "Run through shell"
@@ -792,9 +792,9 @@ start_from_scratch = "Start from scratch"
 summary_empty = { text = "{trigger} → no actions yet", context = "{trigger} is a settings.automations.trigger.*.phrase." }
 templates_description = "One click to add a ready-made automation. Tweak anything afterwards."
 templates_title = "Templates"
-then = { text = "THEN DO THIS", context = "A small all-caps group label above the actions." }
+then = { text = "Then do this", context = "A small group label above the actions." }
 title = "Automations"
-when = { text = "WHEN THIS HAPPENS", context = "A small all-caps group label above the trigger select." }
+when = { text = "When this happens", context = "A small group label above the trigger select." }
 
 [settings.automations.status]
 disabled_saved = "Disabled · Saved"
@@ -1355,7 +1355,7 @@ description = "Global hotkeys for recording, screenshots, and switching modes"
 title = "Keyboard Shortcuts"
 
 [onboarding.demo]
-background = "BACKGROUND"
+background = "Background"
 copied = "Copied!"
 copied_to_clipboard = "Copied to clipboard"
 copy = "Copy"
@@ -1367,7 +1367,7 @@ link_ready = "Link ready to share!"
 save = "Save"
 start_recording = "Start Recording"
 stopped = "Stopped"
-style = "STYLE"
+style = "Style"
 
 [onboarding.demo.steps]
 beautify = "Beautify"
@@ -1854,7 +1854,7 @@ wallpaper = { text = "Wallpaper", context = "Background source tab; four tabs sh
 [screenshot_editor.corner]
 rounded = "Rounded"
 squircle = "Squircle"
-style = { text = "CORNER STYLE", context = "Small all-caps heading above the corner style picker." }
+style = { text = "Corner style", context = "Small heading above the corner style picker." }
 
 [screenshot_editor.crop]
 full = "Full"
