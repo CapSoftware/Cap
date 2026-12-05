@@ -206,6 +206,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_probe_can_refresh_after_recording_returns_to_idle() {
+        let controller = Arc::new(ProbeController::default());
+        let service = ProbeService::new(controller.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let signal = entered.clone();
+        assert!(
+            service
+                .refresh(scope("a"), move || async move {
+                    signal.notify_one();
+                    std::future::pending().await
+                })
+                .await
+        );
+        entered.notified().await;
+        controller.begin_recording().await;
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), None);
+        assert!(!service.refresh(scope("a"), || async { Ok(8.0) }).await);
+        controller.end_recording().await;
+        let mut updates = service.subscribe();
+        assert!(service.refresh(scope("a"), || async { Ok(8.0) }).await);
+        tokio::time::timeout(Duration::from_secs(2), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(service.snapshot(&scope("a"), Instant::now()), Some(Ok(8.0)));
+        controller.quiesce().await;
+    }
+
+    #[tokio::test]
     async fn recording_blocks_refresh_and_invalid_speed_has_short_ttl() {
         let controller = Arc::new(ProbeController::default());
         let service = ProbeService::new(controller.clone());

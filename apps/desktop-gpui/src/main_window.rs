@@ -1202,6 +1202,7 @@ pub struct MainWindow {
     recovery_error: Option<String>,
     recovery_pending: bool,
     recovery_scan_task: Option<Task<()>>,
+    upload_health_refresh_task: Option<Task<()>>,
     recovery_action_task: Option<Task<()>>,
     plan: PlanBadge,
     /// Display/window thumbnails and app icons for the target cards. See
@@ -1563,6 +1564,7 @@ impl MainWindow {
             recovery_error: None,
             recovery_pending: false,
             recovery_scan_task: None,
+            upload_health_refresh_task: None,
             recovery_action_task: None,
             plan: PlanBadge::current(),
             thumbnails: target_thumbnails::ThumbnailCache::default(),
@@ -1598,6 +1600,23 @@ impl MainWindow {
     /// handle exists is what makes the refresh land.
     pub fn start_enumeration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_upload_health(cx);
+        self.upload_health_refresh_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.session.read(cx).phase == Phase::Idle {
+                            this.refresh_upload_health(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
         self.enumerate_devices(window, cx);
     }
 
