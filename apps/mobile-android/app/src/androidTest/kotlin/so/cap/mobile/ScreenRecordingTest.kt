@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.view.Display
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -51,6 +52,7 @@ import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.ScreenRecordingStops
 
 @RunWith(AndroidJUnit4::class)
 class ScreenRecordingTest {
@@ -318,6 +320,85 @@ class ScreenRecordingTest {
             emptyList<String>(),
             app.services.recordingUploads.root.list().orEmpty().toList(),
         )
+    }
+
+    @Test
+    fun stoppingAnInstantRecordingOpensTheAfterScreenUntilTheLinkIsReady() {
+        relay.createsRecordings = true
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingUploads.jobs
+                .firstOrNull { it.id !in existingJobs }
+                ?.recordedDuration
+                ?.let { it >= ScreenRecordingStops.MINIMUM_SECONDS } == true
+        }
+
+        ScreenRecordingService.stop(app)
+        runBlocking {
+            ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+        }
+
+        compose.waitUntil(WAIT_MILLIS) {
+            compose
+                .onAllNodes(hasText("Uploading", substring = true))
+                .fetchSemanticsNodes()
+                .isNotEmpty() ||
+                compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Ready. Anyone with the link can watch.")).assertIsDisplayed()
+        compose.onNode(hasText("cap.so/s/cap_rec")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Record another")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Open Cap")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Rename")).assertIsDisplayed()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun aFailedUploadOnTheAfterScreenOffersAnHonestRetry() {
+        relay.createsRecordings = true
+        relay.refusesCompletion = true
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        runBlocking {
+            ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
+        }
+        compose.waitUntil(WAIT_MILLIS) {
+            app.services.recordingUploads.jobs
+                .firstOrNull { it.id !in existingJobs }
+                ?.recordedDuration
+                ?.let { it >= ScreenRecordingStops.MINIMUM_SECONDS } == true
+        }
+
+        ScreenRecordingService.stop(app)
+        runBlocking {
+            ScreenRecordingService.current.first { it == ScreenRecordingState.Idle }
+        }
+
+        compose.waitUntil(WAIT_MILLIS * 4) {
+            compose.onAllNodes(hasText("Upload failed")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Try again")).assertIsDisplayed()
+
+        relay.refusesCompletion = false
+        compose.onNode(hasText("Try again")).performClick()
+
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Ready. Anyone with the link can watch.")).assertIsDisplayed()
     }
 
     private fun shell(command: String): String =
