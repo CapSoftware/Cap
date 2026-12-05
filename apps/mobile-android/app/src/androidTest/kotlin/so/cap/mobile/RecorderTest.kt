@@ -13,7 +13,6 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
@@ -63,7 +62,6 @@ class RecorderTest {
                         "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie",
                     )
             )
-        compose.onNode(hasText("Record") and isSelectable()).performClick()
         awaitCamera()
     }
 
@@ -216,10 +214,8 @@ class RecorderTest {
     }
 
     @Test
-    fun closingTheRecorderReturnsToCaps() {
-        compose.onNode(hasContentDescription("Close")).performClick()
-
-        compose.onNode(hasContentDescription("Close")).assertDoesNotExist()
-        compose.onNode(hasText("Caps") and isSelectable()).assertIsSelected()
+    fun theRecorderHomeShowsTheAccountAndLibraryEntries() {
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Open the library. Last Cap")).assertIsDisplayed()
     }
 }

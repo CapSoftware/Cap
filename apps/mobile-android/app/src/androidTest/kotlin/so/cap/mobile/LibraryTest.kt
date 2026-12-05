@@ -132,6 +132,7 @@ class LibraryTest {
                 toasts.current.collect { toast -> if (toast != null) shownToasts += toast.message }
             }
         }
+        compose.onNode(hasContentDescription("Open the library. Last Cap")).performClick()
     }
 
     private fun await(signal: () -> Boolean) {

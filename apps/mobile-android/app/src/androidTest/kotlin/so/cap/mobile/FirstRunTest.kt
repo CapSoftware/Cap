@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -72,13 +71,13 @@ class FirstRunTest {
 
         compose.onNode(hasText("Continue")).performScrollTo().performClick()
 
-        compose.onNode(hasText("Caps") and isSelectable()).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertTrue(app.services.firstRun.completed())
 
         scenario.recreate()
         compose.waitForIdle()
 
-        compose.onNode(hasText("Caps") and isSelectable()).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         compose.onNode(hasText("Allow what you'll use.")).assertDoesNotExist()
     }
 
