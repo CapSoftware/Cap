@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,7 +59,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
 private const val TICKS = 73
-private val TickRadius = 248.dp
+private const val TICK_RADIUS_FRACTION = 248f / 520f
 private val RingSize = 520.dp
 
 @Composable
@@ -104,9 +105,12 @@ private fun Content(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(72.dp))
-        Box(Modifier.size(RingSize), contentAlignment = Alignment.Center) {
-            TickRing(item.status)
-            Hero(item.status, item.durationSeconds)
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val ringSize = minOf(RingSize, maxWidth)
+            Box(Modifier.size(ringSize), contentAlignment = Alignment.Center) {
+                TickRing(item.status)
+                Hero(item.status, item.durationSeconds, ringSize / RingSize)
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -274,22 +278,29 @@ internal fun formatDuration(seconds: Double?): String {
 }
 
 @Composable
-private fun Hero(status: RecentStatus, durationSeconds: Double?) {
+private fun Hero(status: RecentStatus, durationSeconds: Double?, scale: Float) {
     val colors = CapTheme.colors
+    val numeric = CapType.hugeNumeric
+    val numericStyle =
+        numeric.copy(fontSize = numeric.fontSize * scale, lineHeight = numeric.lineHeight * scale)
     when (status) {
         is RecentStatus.Uploading ->
             Text(
                 "${(status.fraction * 100).roundToInt()}%",
-                style = CapType.hugeNumeric,
+                style = numericStyle,
                 color = colors.blue,
                 modifier = Modifier.testTag("afterProgress"),
+                maxLines = 1,
+                softWrap = false,
             )
         is RecentStatus.Ready ->
             Text(
                 formatDuration(durationSeconds),
-                style = CapType.hugeNumeric,
+                style = numericStyle,
                 color = colors.text,
                 modifier = Modifier.testTag("afterDuration"),
+                maxLines = 1,
+                softWrap = false,
             )
         is RecentStatus.Failed ->
             Icon(
@@ -322,7 +333,7 @@ private fun TickRing(status: RecentStatus) {
         val lit = (fraction * TICKS).roundToInt()
         val tickWidth = 3.dp.toPx()
         val tickHeight = 14.dp.toPx()
-        val radius = TickRadius.toPx()
+        val radius = minOf(size.width, size.height) * TICK_RADIUS_FRACTION
         for (index in 0 until TICKS) {
             val degrees = -54f + index * 1.5f
             withTransform({ rotate(degrees, pivot) }) {
