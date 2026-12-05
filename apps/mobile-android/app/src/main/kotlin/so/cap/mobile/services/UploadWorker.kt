@@ -69,7 +69,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             return failure(record, SIGNED_OUT)
         }
         if (record.state == PendingUpload.State.UPLOADING) {
-            showInForeground(record, notifications.uploading(record.title, record.isImage, 0.0))
+            showInForeground(record, notifications.uploading(record, 0.0))
             transfer(id, record)?.let {
                 return it
             }
@@ -158,7 +158,7 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
             lastNotified = fraction
             showInForeground(
                 record,
-                notifications.uploading(record.title, record.isImage, fraction),
+                notifications.uploading(record, fraction),
             )
         }
         if (record.isImage || !serverReports.shouldReport(finished = sent >= total)) return
