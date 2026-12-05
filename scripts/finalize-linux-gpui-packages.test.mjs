@@ -15,6 +15,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
 	notifyStartupInDesktopEntries,
+	withKwinScreenshotAccess,
 	withStartupNotify,
 } from "./finalize-linux-appimage.mjs";
 import {
@@ -139,6 +140,7 @@ test("rpm spec disables automatic dependencies and escapes macros", () => {
 		url: "",
 		description: "",
 		requires: ["libva"],
+		recommends: ["/usr/bin/tesseract"],
 		files: [
 			{ mode: 0o100755, user: "root", group: "root", name: "/usr/bin/Cap" },
 		],
@@ -147,6 +149,7 @@ test("rpm spec disables automatic dependencies and escapes macros", () => {
 	assert.match(spec, /^AutoReqProv: no$/m);
 	assert.match(spec, /^Summary: 100%% yours$/m);
 	assert.match(spec, /^Requires: libva$/m);
+	assert.match(spec, /^Recommends: \/usr\/bin\/tesseract$/m);
 	assert.doesNotMatch(spec, /^URL:/m);
 	assert.match(spec, /%description\n100%% yours\n/);
 	assert.match(
@@ -376,6 +379,8 @@ test("rpm tools never see the updater signing key", async (t) => {
 				return { stdout: "" };
 			if (command === "rpm" && args.includes("--requires"))
 				return { stdout: "libva\n" };
+			if (command === "rpm" && args.includes("--recommends"))
+				return { stdout: "/usr/bin/tesseract\n" };
 			if (command === "rpm" && args.some((arg) => arg.includes("FILEMODES"))) {
 				return { stdout: "33188 0 root root /usr/bin/Cap\n" };
 			}
@@ -384,6 +389,10 @@ test("rpm tools never see the updater signing key", async (t) => {
 				return { stdout: `${tags[tag.slice(2, -1)]}\n` };
 			}
 			if (command === "rpmbuild") {
+				assert.match(
+					await readFile(args[1], "utf8"),
+					/^Recommends: \/usr\/bin\/tesseract$/m,
+				);
 				const rpmdir = args
 					.find((arg) => arg.startsWith("_rpmdir "))
 					.slice("_rpmdir ".length);
@@ -701,6 +710,16 @@ Type=Application
 		),
 		shipped.replace("Exec=Cap\n", "Exec=Cap\nStartupNotify=true\n"),
 	);
+
+	const allowed = withKwinScreenshotAccess(shipped, "/usr/bin/Cap");
+	assert.match(
+		allowed,
+		/^\[Desktop Entry\]\nX-KDE-DBUS-Restricted-Interfaces=org\.kde\.KWin\.ScreenShot2\n/,
+	);
+	assert.match(allowed, /^Exec=\/usr\/bin\/Cap$/m);
+	assert.equal(withKwinScreenshotAccess(allowed, "/usr/bin/Cap"), allowed);
+	// An AppImage keeps its own Exec; only the interface line is added.
+	assert.match(withKwinScreenshotAccess(shipped), /^Exec=Cap$/m);
 
 	const root = await mkdtemp(path.join(tmpdir(), "cap-desktop-entry-"));
 	t.after(() => rm(root, { recursive: true, force: true }));

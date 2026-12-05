@@ -277,6 +277,84 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+/// A screenshot brought back from capture history.
+pub fn show_screenshot(png: PathBuf, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(png, MediaKind::Screenshot, cx)
+    });
+}
+
+/// Recent Captures' L for a screenshot: shows its card and gets its link,
+/// with the card's progress, sign-in and upgrade handling.
+pub fn share_screenshot_from(png: PathBuf, cx: &mut App) {
+    show_and_share(png, MediaKind::Screenshot, cx);
+}
+
+/// Recent Captures' L for a Studio recording, as [`share_screenshot_from`].
+pub fn share_recording_from(project_dir: PathBuf, cx: &mut App) {
+    show_and_share(project_dir, MediaKind::Recording, cx);
+}
+
+fn show_and_share(path: PathBuf, kind: MediaKind, cx: &mut App) {
+    let model = model(cx);
+    model.update(cx, |overlay, cx| {
+        overlay.add(path.clone(), kind, cx);
+        let Some(id) = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.id)
+        else {
+            return;
+        };
+        // A recording's length decides the plan check. The card is marked
+        // busy (so the card limit keeps it) while the length is read in the
+        // background, then the share takes over.
+        if kind == MediaKind::Recording
+            && overlay
+                .entry(id)
+                .is_some_and(|entry| entry.details.is_none())
+        {
+            let first = Stage::Rendering {
+                rendered: 0,
+                total: 0,
+            };
+            if !overlay.begin(id, ActionKind::Share, first, cx) {
+                return;
+            }
+            let project = path.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { recording_duration_secs(&project) });
+            cx.spawn(async move |this, cx| {
+                let duration_secs = task.await;
+                this.update(cx, |overlay, cx| {
+                    let Some(entry) = overlay.entry_mut(id) else {
+                        return;
+                    };
+                    if entry.details.is_none() {
+                        entry.details = Some(Details {
+                            duration_secs,
+                            size_bytes: 0,
+                        });
+                    }
+                    // Unless it was cancelled meanwhile, hand over to the
+                    // share, which takes the busy state again.
+                    if matches!(entry.state, ActionState::Busy(ActionKind::Share, _)) {
+                        entry.state = ActionState::Idle;
+                        overlay.share(id, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        overlay.share(id, cx);
+    });
+}
+
 pub fn show_studio_recording(project_dir: PathBuf, cx: &mut App) {
     let model = model(cx);
     model.update(cx, |overlay, cx| {
@@ -401,6 +479,16 @@ pub fn hide_for(capture: Capture, cx: &mut App) -> bool {
     visible
 }
 
+/// The stack's window on screen now, for a picker that orders it out before
+/// its freeze grab.
+pub(crate) fn windows_on_screen(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    existing_model(cx)
+        .and_then(|model| model.read(cx).window)
+        .map(Into::into)
+        .into_iter()
+        .collect()
+}
+
 pub fn show_after(capture: Capture, cx: &mut App) {
     if let Some(model) = existing_model(cx) {
         model.update(cx, |overlay, cx| overlay.set_hidden(capture, false, cx));
@@ -426,6 +514,15 @@ pub fn project_changed(project: &Path, cx: &mut App) {
             overlay.load_details(id, path, cx);
         }
     });
+}
+
+/// The Studio stack's height while it is on screen, so the screenshot cards
+/// can sit above it in the same corner.
+pub fn visible_height(cx: &App) -> Option<f32> {
+    let model = existing_model(cx)?;
+    let overlay = model.read(cx);
+    overlay.window?;
+    Some(stack_height(overlay.shown_cards.max(1)))
 }
 
 pub fn work_in_flight(cx: &App) -> bool {
@@ -492,6 +589,7 @@ fn sync_window(model: &Entity<Overlay>, cx: &mut App) {
         }
         _ => {}
     }
+    crate::screenshot_card::relayout(cx);
 }
 
 fn overlay_level() -> isize {
@@ -1002,7 +1100,7 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, cx).await,
+                MediaKind::Screenshot => share_screenshot(path, bundle, None, None, cx).await,
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {
@@ -1031,7 +1129,7 @@ impl Overlay {
     }
 }
 
-enum ShareOutcome {
+pub(crate) enum ShareOutcome {
     Link(String),
     SignIn,
     Upgrade,
@@ -1284,40 +1382,139 @@ async fn share_recording(
     }
 }
 
-/// The screenshot as captured, the Tauri overlay's `upload_screenshot` of the
-/// file itself. The link is saved on the bundle without a content hash, so a
-/// later share from the screenshot editor re-uploads its render under the
-/// same record and link.
-async fn share_screenshot(
+/// The screenshot file itself, the Tauri overlay's `upload_screenshot`. With
+/// `video_id` it goes into that saved record, whose link stays the same.
+/// `content_hash` (the edit's fingerprint, if any) is saved with the link, so
+/// a later share knows whether the link shows the current edit.
+pub(crate) async fn share_screenshot(
     png: PathBuf,
     bundle: PathBuf,
+    video_id: Option<String>,
+    content_hash: Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
+    let upload = upload_screenshot_file(png, video_id, false, cx).await?;
+    Ok(match upload {
+        ScreenshotUpload::Uploaded { id, link } => {
+            save_share_link(&bundle, id, link.clone(), content_hash);
+            ShareOutcome::Link(link)
+        }
+        ScreenshotUpload::SignIn => ShareOutcome::SignIn,
+        ScreenshotUpload::Upgrade => ShareOutcome::Upgrade,
+        ScreenshotUpload::Gone => return Err("The screenshot's record no longer exists.".into()),
+    })
+}
+
+/// A screenshot file's upload, before its link is saved on the bundle.
+pub(crate) enum ScreenshotUpload {
+    Uploaded {
+        id: String,
+        link: String,
+    },
+    SignIn,
+    Upgrade,
+    /// An update's saved record was deleted on the web.
+    Gone,
+}
+
+/// Uploads `png` (into the saved record `video_id`, when given) without
+/// saving the link: the caller decides whether it is still current. An
+/// `update` never makes a deleted record again.
+pub(crate) async fn upload_screenshot_file(
+    png: PathBuf,
+    video_id: Option<String>,
+    update: bool,
+    cx: &mut AsyncApp,
+) -> Result<ScreenshotUpload, String> {
     let bytes = cx
         .background_executor()
         .spawn(async move { std::fs::read(&png) })
         .await
         .map_err(|error| format!("Could not read the screenshot: {error}"))?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
-        crate::upload::upload_rendered_screenshot(bytes, "image/png", None, None).await
+        match video_id {
+            Some(video_id) if update => {
+                crate::upload::update_rendered_screenshot(bytes, "image/png", video_id).await
+            }
+            video_id => {
+                crate::upload::upload_rendered_screenshot(bytes, "image/png", video_id, None)
+                    .await
+                    .map(Some)
+            }
+        }
     });
-    let item = match upload.await {
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item))) => item,
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::NotAuthenticated)) => {
-            return Ok(ShareOutcome::SignIn);
+    match upload.await {
+        Ok(Ok(None)) => Ok(ScreenshotUpload::Gone),
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::Uploaded(item)))) => {
+            Ok(ScreenshotUpload::Uploaded {
+                id: item.id,
+                link: item.link,
+            })
         }
-        Ok(Ok(crate::upload::ScreenshotShareOutcome::UpgradeRequired)) => {
-            return Ok(ShareOutcome::Upgrade);
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::NotAuthenticated))) => {
+            Ok(ScreenshotUpload::SignIn)
         }
-        Ok(Err(error)) => return Err(error),
-        Err(error) => return Err(format!("Upload task failed: {error}")),
+        Ok(Ok(Some(crate::upload::ScreenshotShareOutcome::UpgradeRequired))) => {
+            Ok(ScreenshotUpload::Upgrade)
+        }
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("Upload task failed: {error}")),
+    }
+}
+
+/// Before an upload into the saved record `id`: its link stops counting as
+/// showing any particular edit (the fingerprint goes) until an upload of the
+/// capture's current edit lands and is saved. A failed or overtaken upload
+/// leaves it so, and the next Get link uploads again. An error means the
+/// record could not be marked, so nothing may be uploaded into it.
+pub(crate) fn distrust_share_link(bundle: &Path, id: &str) -> Result<(), String> {
+    let mut meta = RecordingMeta::load_for_project(bundle).map_err(|error| error.to_string())?;
+    if let Some(sharing) = meta.sharing.as_mut()
+        && sharing.id == id
+        && sharing.content_hash.is_some()
+    {
+        sharing.content_hash = None;
+        meta.save_for_project().map_err(|error| {
+            tracing::warn!(?error, "marking the screenshot share link as stale failed");
+            "Cap could not update this capture's link.".to_string()
+        })?;
+    }
+    Ok(())
+}
+
+/// The saved record `id` was deleted on the web: the capture forgets its
+/// link, so nothing uploads into it again and the next Get link makes a new
+/// one.
+pub(crate) fn forget_share_link(bundle: &Path, id: &str) {
+    let Ok(mut meta) = RecordingMeta::load_for_project(bundle) else {
+        return;
     };
-    match RecordingMeta::load_for_project(&bundle) {
+    if meta
+        .sharing
+        .as_ref()
+        .is_some_and(|sharing| sharing.id == id)
+    {
+        meta.sharing = None;
+        if let Err(error) = meta.save_for_project() {
+            tracing::warn!(?error, "forgetting a deleted screenshot link failed");
+        }
+    }
+}
+
+/// Saves the link of an upload on the bundle, with the fingerprint of the
+/// image it carries.
+pub(crate) fn save_share_link(
+    bundle: &Path,
+    id: String,
+    link: String,
+    content_hash: Option<String>,
+) {
+    match RecordingMeta::load_for_project(bundle) {
         Ok(mut meta) => {
             meta.sharing = Some(SharingMeta {
-                id: item.id,
-                link: item.link.clone(),
-                content_hash: None,
+                id,
+                link,
+                content_hash,
             });
             if let Err(error) = meta.save_for_project() {
                 tracing::warn!(?error, "saving the screenshot share link failed");
@@ -1325,11 +1522,17 @@ async fn share_screenshot(
         }
         Err(error) => tracing::warn!(%error, "screenshot meta unavailable for its share link"),
     }
-    Ok(ShareOutcome::Link(item.link))
 }
 
 fn load_details(project: &Path) -> Details {
-    let duration_secs = RecordingMeta::load_for_project(project)
+    Details {
+        duration_secs: recording_duration_secs(project),
+        size_bytes: directory_size(project),
+    }
+}
+
+fn recording_duration_secs(project: &Path) -> Option<f64> {
+    RecordingMeta::load_for_project(project)
         .ok()
         .and_then(|meta| {
             let displays: Vec<PathBuf> = match meta.studio_meta()? {
@@ -1351,11 +1554,7 @@ fn load_details(project: &Path) -> Details {
                 }
             }
             (total > 0.).then_some(total)
-        });
-    Details {
-        duration_secs,
-        size_bytes: directory_size(project),
-    }
+        })
 }
 
 fn directory_size(path: &Path) -> u64 {
@@ -1821,7 +2020,7 @@ impl OverlayView {
     }
 }
 
-async fn choose_save_path(
+pub(crate) async fn choose_save_path(
     suggested: &str,
     extension: &str,
     cx: &mut gpui::AsyncWindowContext,
