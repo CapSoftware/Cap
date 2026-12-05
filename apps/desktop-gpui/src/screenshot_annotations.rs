@@ -1870,6 +1870,21 @@ impl ScreenshotEditorWindow {
         false
     }
 
+    /// Tests: start `tool` at `from` and drag it to `to`, without the release.
+    #[cfg(test)]
+    pub(crate) fn begin_test_stroke(
+        &mut self,
+        tool: Tool,
+        from: (f64, f64),
+        to: (f64, f64),
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_create(tool, from, cx);
+        if let Some(Gesture::Create(creating)) = self.annotation_state.gesture.take() {
+            self.annotation_state.gesture = Some(Gesture::Create(self.drag_create(creating, to, false)));
+        }
+    }
+
     fn begin_create(&mut self, tool: Tool, point: (f64, f64), cx: &mut Context<Self>) {
         self.annotation_state.tools.refresh_settings();
         let is_mask = tool == Tool::Mask;

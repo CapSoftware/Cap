@@ -1030,6 +1030,93 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 mod tests {
     use super::*;
 
+    /// ⇧⌘C right after drawing, the arrow's release not in yet: the copy
+    /// commits the arrow, and the close that follows writes it into
+    /// `edited.png`, which the card, Recent and Get link read.
+    #[gpui::test]
+    fn an_arrow_drawn_just_before_copy_close_is_in_edited_png(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+        use gpui::AppContext as _;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let original = RgbaImage::from_pixel(200, 100, image::Rgba([240, 240, 240, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let path = bundle.clone();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+        // A renderer stand-in. The copy's request is dropped, so nothing
+        // reaches the pasteboard; every later one gets the capture's pixels.
+        let (export_tx, mut export_rx) = tokio::sync::mpsc::channel::<ExportRequest>(4);
+        let pixels = original.clone().into_raw();
+        cx.executor()
+            .spawn(async move {
+                let mut first = true;
+                while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
+                    if std::mem::take(&mut first) {
+                        continue;
+                    }
+                    let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
+                        rgba: pixels.clone(),
+                        width: 200,
+                        height: 100,
+                        base_width: 200,
+                        base_height: 100,
+                    }));
+                }
+            })
+            .detach();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.project.background.padding = 0.;
+            editor.project.background.crop = None;
+            editor.project.aspect_ratio = None;
+            editor.image_size = Some((200, 100));
+            editor.frame_size = (200., 100.);
+            editor.pending_save().borrow_mut().path = Some(bundle.clone());
+            editor.export_tx = Some(export_tx);
+            editor.begin_test_stroke(Tool::Arrow, (20., 50.), (180., 50.), cx);
+            editor.copy_output(window, cx);
+            assert!(!editor.annotation_state.gesture_active(), "the copy committed the arrow");
+        });
+        cx.run_until_parked();
+        let saved = cap_project::ProjectConfiguration::load(&bundle).unwrap();
+        assert_eq!(saved.annotations.len(), 1, "the arrow is in the project file");
+
+        // The copy went through; the close that follows it.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.output.copy_succeeded = true;
+            editor.canvas.output.close_after_copy = true;
+            editor.canvas.output.fade_done = true;
+            editor.finish_copy_close(window, cx);
+        });
+        cx.run_until_parked();
+
+        let written = image::open(edited_path(&bundle))
+            .expect("the copy-close wrote edited.png")
+            .to_rgba8();
+        assert_eq!(written.dimensions(), (200, 100));
+        assert_ne!(written.as_raw(), original.as_raw(), "edited.png carries the arrow");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     #[test]
     fn canvas_files_are_never_the_capture() {
         for name in ["edited.png", "layer.png", "layer-1.png", "layer-12.png", "flattened-1.png"] {

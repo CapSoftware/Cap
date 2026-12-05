@@ -9100,6 +9100,9 @@ pub fn refresh_screenshot_surfaces(cx: &mut App) {
 /// and bring the main window back once the last editor of either kind closes
 /// -- the same `Destroyed` arm `editor_closed` mirrors.
 pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
+    if !cx.has_global::<AppWindows>() {
+        return;
+    }
     let key = editor_key(bundle);
     let handle = {
         let editors = &mut cx.global_mut::<AppWindows>().screenshot_editors;
