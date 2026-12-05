@@ -12,6 +12,7 @@ import android.hardware.HardwareBuffer
 import android.media.ImageReader
 import android.media.ImageWriter
 import android.media.MediaCodecInfo
+import android.media.MediaMetadataRetriever
 import android.media.metrics.LogSessionId
 import android.opengl.GLES20
 import android.os.Build
@@ -62,6 +63,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
 import java.io.File
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -78,6 +80,7 @@ import so.cap.kit.StudioProject
 import so.cap.kit.StudioRect
 import so.cap.kit.StudioSize
 import so.cap.mobile.R
+import so.cap.mobile.features.edit.CAMERA_HOLD_MILLIS
 import so.cap.mobile.features.edit.CameraSequencePiece
 import so.cap.mobile.features.edit.cameraCovers
 import so.cap.mobile.features.edit.cameraSequencePieces
@@ -97,10 +100,12 @@ class StudioExport
 internal constructor(
     private val transformer: Transformer,
     private val polling: kotlinx.coroutines.Job,
+    private val hold: CameraHold?,
 ) : StudioExportHandle {
     override fun cancel() {
         polling.cancel()
         transformer.cancel()
+        hold?.release()
     }
 }
 
@@ -122,6 +127,8 @@ fun startStudioExport(
     val output = StudioSize(width.toDouble(), height.toDouble())
     val frame = StudioLayout.frame(project, output)
     val cameraRect = frame.camera.takeIf { camera != null && project.showsCamera }
+    val hold = camera?.takeIf { cameraRect != null }?.let { CameraHold.of(context, it) }
+    val holdMs = if (hold != null) CAMERA_HOLD_MILLIS else 0L
     val sequences =
         mutableListOf(
             screenSequence(
@@ -133,15 +140,16 @@ fun startStudioExport(
                 frame.displayRadius,
                 cameraRect != null,
                 motionBlur && project.zoomSegments.isNotEmpty(),
+                holdMs,
             )
         )
     if (cameraRect != null && camera != null)
-        sequences += cameraSequence(project, camera, cameraRect)
+        sequences += cameraSequence(project, camera, cameraRect, hold)
     val composition =
         Composition.Builder(sequences)
             .apply {
                 if (sequences.size > 1) {
-                    setVideoCompositorSettings(CameraPlacement(project, output, cameraRect))
+                    setVideoCompositorSettings(CameraPlacement(project, output, cameraRect, holdMs))
                 }
             }
             .build()
@@ -164,6 +172,7 @@ fun startStudioExport(
                 object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         polling.cancel()
+                        hold?.release()
                         onFinished(StudioExportResult.Done(out))
                     }
 
@@ -173,6 +182,7 @@ fun startStudioExport(
                         exportException: ExportException,
                     ) {
                         polling.cancel()
+                        hold?.release()
                         out.delete()
                         onFinished(StudioExportResult.Failed(exportMessage(exportException)))
                     }
@@ -189,7 +199,7 @@ fun startStudioExport(
             delay(PROGRESS_MILLIS)
         }
     }
-    return StudioExport(transformer, polling)
+    return StudioExport(transformer, polling, hold)
 }
 
 @OptIn(UnstableApi::class)
@@ -320,6 +330,7 @@ private fun screenSequence(
     radius: Double,
     withCamera: Boolean,
     motionBlur: Boolean,
+    holdMs: Long,
 ): EditedMediaItemSequence {
     val width = output.width.roundToInt()
     val height = output.height.roundToInt()
@@ -347,7 +358,7 @@ private fun screenSequence(
             ) +
                 listOfNotNull(
                     ZoomBlur(project, output, display).takeIf { motionBlur },
-                    CameraCutout(project, output).takeIf { withCamera },
+                    CameraCutout(project, output, holdMs).takeIf { withCamera },
                 ),
         )
     val items =
@@ -383,6 +394,7 @@ private fun cameraSequence(
     project: StudioProject,
     camera: File,
     rect: StudioRect,
+    hold: CameraHold?,
 ): EditedMediaItemSequence {
     val track = checkNotNull(project.recording.camera)
     val effects = buildList {
@@ -408,10 +420,18 @@ private fun cameraSequence(
             project.clips,
             project.recording.cameraOffset,
             project.recording.cameraDuration,
+            if (hold != null) CAMERA_HOLD_MILLIS else 0L,
         )
         .forEach { piece ->
             when (piece) {
                 is CameraSequencePiece.Gap -> builder.addGap(piece.durationMs * 1000)
+                is CameraSequencePiece.Hold ->
+                    builder.addItem(
+                        EditedMediaItem.Builder(checkNotNull(hold).item(piece.durationMs))
+                            .setFrameRate(HOLD_FRAME_RATE)
+                            .setEffects(Effects(emptyList(), effects))
+                            .build()
+                    )
                 is CameraSequencePiece.Media ->
                     builder.addItem(
                         EditedMediaItem.Builder(clipped(camera, piece.startMs, piece.endMs))
@@ -422,6 +442,43 @@ private fun cameraSequence(
             }
         }
     return builder.build()
+}
+
+/** The camera's first frame as a still image, since a sequence cannot repeat a video's frame. */
+internal class CameraHold private constructor(private val file: File) {
+    fun item(durationMs: Long): MediaItem =
+        MediaItem.Builder().setUri(file.toURI().toString()).setImageDurationMs(durationMs).build()
+
+    fun release() {
+        file.delete()
+    }
+
+    companion object {
+        fun of(context: Context, camera: File): CameraHold? {
+            val retriever = MediaMetadataRetriever()
+            val frame =
+                try {
+                    retriever.setDataSource(camera.path)
+                    retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST)
+                } catch (_: RuntimeException) {
+                    null
+                } finally {
+                    retriever.release()
+                } ?: return null
+            var file: File? = null
+            return try {
+                val still = File.createTempFile("camera-hold", ".png", context.cacheDir)
+                file = still
+                still.outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                CameraHold(still)
+            } catch (_: IOException) {
+                file?.delete()
+                null
+            } finally {
+                frame.recycle()
+            }
+        }
+    }
 }
 
 private fun clipped(file: File, start: Double, end: Double): MediaItem =
@@ -493,6 +550,7 @@ private class CameraPlacement(
     private val project: StudioProject,
     private val output: StudioSize,
     private val full: StudioRect?,
+    private val holdMs: Long,
 ) : VideoCompositorSettings {
     override fun getOutputSize(inputSizes: List<MediaSize>): MediaSize = inputSizes.first()
 
@@ -507,6 +565,7 @@ private class CameraPlacement(
                 project.recording.cameraOffset,
                 seconds,
                 project.recording.cameraDuration,
+                holdMs,
             )
         ) {
             return StaticOverlaySettings.Builder().setAlphaScale(0f).build()
@@ -527,8 +586,11 @@ private class CameraPlacement(
 }
 
 @OptIn(UnstableApi::class)
-private class CameraCutout(private val project: StudioProject, private val output: StudioSize) :
-    GlEffect {
+private class CameraCutout(
+    private val project: StudioProject,
+    private val output: StudioSize,
+    private val holdMs: Long,
+) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): BaseGlShaderProgram =
         CameraCutoutProgram(useHdr) { timeUs ->
             val seconds = timeUs / MICROS
@@ -540,6 +602,7 @@ private class CameraCutout(private val project: StudioProject, private val outpu
                         project.recording.cameraOffset,
                         seconds,
                         project.recording.cameraDuration,
+                        holdMs,
                     )
             )
                 return@CameraCutoutProgram NO_HOLE
@@ -689,6 +752,7 @@ void main() {
 private val NO_HOLE = floatArrayOf(-1e4f, -1e4f, 0f, 0f, 0f)
 
 private const val MICROS = 1_000_000.0
+private const val HOLD_FRAME_RATE = 30
 private const val PROGRESS_MILLIS = 250L
 private const val SOFTWARE_AVC_ENCODER = "c2.android.avc.encoder"
 

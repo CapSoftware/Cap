@@ -1140,15 +1140,22 @@ private fun Controls(
                 else -> null
             },
         dialAccessory =
-            if (captureMode == CaptureMode.SCREENSHOT && open) {
-                {
-                    ScreenshotModePanel(
-                        delay = screenshot.delay,
-                        onDelay = screenshot.onDelay,
-                        onImport = screenshot.onImport,
-                    )
+            when {
+                captureMode == CaptureMode.SCREENSHOT && open -> {
+                    {
+                        ScreenshotModePanel(
+                            delay = screenshot.delay,
+                            onDelay = screenshot.onDelay,
+                            onImport = screenshot.onImport,
+                        )
+                    }
                 }
-            } else null,
+                captureMode == CaptureMode.STUDIO && open ->
+                    studio.lastProject?.let { id ->
+                        { StudioResumeButton(onClick = { studio.onResume(id) }) }
+                    }
+                else -> null
+            },
     ) {
         val cameraFlipVisible = cameraMode && cameraOn && (open || model.isRecording)
         if (instant && (open || cameraFlipVisible)) {

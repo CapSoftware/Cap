@@ -290,6 +290,8 @@ internal sealed interface CameraSequencePiece {
 
     data class Gap(override val durationMs: Long) : CameraSequencePiece
 
+    data class Hold(override val durationMs: Long) : CameraSequencePiece
+
     data class Media(val startMs: Long, val endMs: Long) : CameraSequencePiece {
         override val durationMs: Long
             get() = endMs - startMs
@@ -300,6 +302,7 @@ internal fun cameraSequencePieces(
     clips: List<EditRange>,
     offset: Double,
     cameraDuration: Double?,
+    holdMs: Long = CAMERA_HOLD_MILLIS,
 ): List<CameraSequencePiece> {
     val offsetMs = millis(offset)
     val durationMs = cameraDuration?.let(::millis)
@@ -315,7 +318,10 @@ internal fun cameraSequencePieces(
                 add(CameraSequencePiece.Gap(clipEndMs - clipStartMs))
             } else {
                 if (visibleStartMs > startMs) {
-                    add(CameraSequencePiece.Gap(visibleStartMs - startMs))
+                    val leadMs = visibleStartMs - startMs
+                    val heldMs = min(leadMs, holdMs)
+                    if (leadMs > heldMs) add(CameraSequencePiece.Gap(leadMs - heldMs))
+                    if (heldMs > 0) add(CameraSequencePiece.Hold(heldMs))
                 }
                 add(CameraSequencePiece.Media(visibleStartMs, visibleEndMs))
                 if (endMs > visibleEndMs) add(CameraSequencePiece.Gap(endMs - visibleEndMs))
@@ -329,12 +335,16 @@ internal fun cameraCovers(
     offset: Double,
     output: Double,
     cameraDuration: Double? = null,
+    holdMs: Long = CAMERA_HOLD_MILLIS,
 ): Boolean {
     var clipStart = 0.0
     for (clip in clips) {
         if (output < clipStart + clip.duration) {
             val cameraTime = clip.start + (output - clipStart) - offset
-            return cameraTime >= 0.0 && (cameraDuration == null || cameraTime < cameraDuration)
+            if (cameraDuration != null && cameraTime >= cameraDuration) return false
+            if (cameraTime >= 0.0) return true
+            val footage = clip.end > offset && (cameraDuration == null || cameraDuration > 0.0)
+            return footage && cameraTime >= -holdMs / 1000.0
         }
         clipStart += clip.duration
     }
