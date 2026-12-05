@@ -45,6 +45,9 @@ export function useCapRecorder(options: RecorderOptions) {
 
 		const unsubPhase = recorder.on("phasechange", (e) => {
 			setPhase(e.phase);
+			if (e.phase === "requesting-permission") {
+				setVideoId(null);
+			}
 		});
 		const unsubDuration = recorder.on("durationchange", (e) => {
 			setDurationMs(e.durationMs);
