@@ -4,18 +4,22 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
-import { emitReaction } from "@/app/s/[videoId]/_components/reactions/reaction-bus";
 import {
 	ReactionLayer,
 	type ReplayReaction,
 } from "@/app/s/[videoId]/_components/reactions/ReactionLayer";
+import { emitReaction } from "@/app/s/[videoId]/_components/reactions/reaction-bus";
 
 let root: Root;
 let container: HTMLDivElement;
 let video: HTMLVideoElement;
 
 const old = new Date("2026-10-25T12:00:00Z");
-const reaction = (id: string, timestamp: number, emoji = "🎉"): ReplayReaction => ({
+const reaction = (
+	id: string,
+	timestamp: number,
+	emoji = "🎉",
+): ReplayReaction => ({
 	id,
 	emoji,
 	timestamp,
@@ -42,13 +46,12 @@ afterEach(async () => {
 
 async function render(reactions: ReplayReaction[]) {
 	await act(async () => {
-		root.render(
-			createElement(
-				PlaybackProvider,
-				{ videoRef: { current: video }, stageRef: { current: null } },
-				createElement(ReactionLayer, { reactions }),
-			),
-		);
+		const props = {
+			videoRef: { current: video },
+			stageRef: { current: null },
+			children: createElement(ReactionLayer, { reactions }),
+		};
+		root.render(createElement(PlaybackProvider, props));
 	});
 }
 
