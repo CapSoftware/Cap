@@ -297,7 +297,8 @@ impl ClientBuilder {
 struct Inner {
     primary: reqwest::Client,
     /// The default stack with its connect timeout cut to
-    /// [`FIRST_CONNECT_BOUND`], used until a connection there has worked.
+    /// [`FIRST_CONNECT_BOUND`], used for https until a connection there has
+    /// worked.
     first: Option<reqwest::Client>,
     primary_is_rustls: bool,
     steps: Vec<Step>,
@@ -355,13 +356,16 @@ impl Client {
         {
             return (system, false);
         }
-        if self.inner.primary_is_rustls
-            && !DEFAULT_STACK_WORKED.load(Ordering::Relaxed)
-            && let Some(first) = &self.inner.first
-        {
-            return (first, true);
-        }
         (&self.inner.primary, self.inner.primary_is_rustls)
+    }
+
+    /// The default-stack client with the shorter connect timeout, for an
+    /// https request sent before a connection there has worked.
+    fn bounded_for(&self, url: &Url) -> Option<&reqwest::Client> {
+        self.inner
+            .first
+            .as_ref()
+            .filter(|_| url.scheme() == "https" && !DEFAULT_STACK_WORKED.load(Ordering::Relaxed))
     }
 
     pub fn request<U: IntoUrl>(&self, method: Method, url: U) -> RequestBuilder {
@@ -513,7 +517,11 @@ impl RequestBuilder {
         let retry = request.try_clone();
         let url = request.url().clone();
         let host = url.host_str().unwrap_or_default().to_string();
-        let error = match sender.execute(request).await {
+        let result = match client.bounded_for(&url) {
+            Some(bounded) => bounded.execute(request).await,
+            None => sender.execute(request).await,
+        };
+        let error = match result {
             Err(error) if is_tls_setup_failure(&error, &url) => error,
             result => {
                 if result.is_ok() && url.scheme() == "https" {
