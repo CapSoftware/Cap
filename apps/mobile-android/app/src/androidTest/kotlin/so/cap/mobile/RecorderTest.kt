@@ -181,6 +181,7 @@ class RecorderTest {
         compose.onNode(hasContentDescription("Screenshot Mode")).performClick()
 
         compose.onNode(hasContentDescription("Screenshot Mode")).assertIsSelected()
+        compose.onNode(hasText("Import a screenshot")).assertIsDisplayed()
 
         compose.onNode(hasContentDescription("Instant Mode")).performClick()
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()

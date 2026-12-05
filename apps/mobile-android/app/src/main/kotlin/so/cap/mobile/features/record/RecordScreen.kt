@@ -5,6 +5,8 @@ import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -72,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoEncoderCapabilities
@@ -84,12 +87,14 @@ import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.Toast
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
+import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
@@ -100,8 +105,6 @@ import so.cap.mobile.services.StudioRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
 private val Selected = Color.White.copy(alpha = 0.22f)
-private const val SCREENSHOT_USES_RECORDING_COUNTDOWN = false
-
 @Composable
 fun RecordScreen(
     session: SessionModel,
@@ -118,6 +121,7 @@ fun RecordScreen(
     onOpenCap: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val loadedDefaults by
         produceState<RecordingDefaults?>(null) {
@@ -149,14 +153,34 @@ fun RecordScreen(
     var studioMicrophone by rememberSaveable { mutableStateOf(defaults.microphoneOn) }
     val studio by StudioRecordingService.current.collectAsState()
     val screenshot by ScreenshotService.current.collectAsState()
+    var screenshotDelay by rememberSaveable { mutableStateOf(ScreenshotDelay.THREE) }
     val screenshotConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (granted != null && captureMode == CaptureMode.SCREENSHOT) {
-                ScreenshotService.start(
-                    context,
-                    granted,
-                    if (SCREENSHOT_USES_RECORDING_COUNTDOWN) defaults.countdownSeconds else 0,
-                )
+                ScreenshotService.start(context, granted, screenshotDelay.seconds)
+                activity?.moveTaskToBack(true)
+            }
+        }
+    var importing by remember { mutableStateOf(false) }
+    val screenshotPicker =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importing = true
+            scope.launch {
+                val id =
+                    withContext(Dispatchers.IO) {
+                        importScreenshot(context.contentResolver, screenshotProjects, uri)
+                    }
+                importing = false
+                if (id != null) {
+                    onOpenScreenshot(id)
+                } else {
+                    session.toasts.show(
+                        context.getString(R.string.screenshot_import_failed),
+                        R.drawable.ic_warning,
+                        Toast.Style.Error,
+                    )
+                }
             }
         }
     val model =
@@ -284,7 +308,6 @@ fun RecordScreen(
     LaunchedEffect(configuration) {
         model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
     }
-    val activity = LocalActivity.current
     val studioRecording = studio as? StudioRecordingState.Recording
     val recording = model.isRecording || studioRecording != null
     val countingDown =
@@ -447,7 +470,15 @@ fun RecordScreen(
                 chooseMode,
                 studio,
                 screenshot,
+                screenshotDelay,
+                importing,
+                { screenshotDelay = it },
                 { screenshotConsent.launch(Unit) },
+                {
+                    screenshotPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
                 studioCamera,
                 studioMicrophone,
                 lastProject,
@@ -508,7 +539,11 @@ private fun Controls(
     onChooseMode: (CaptureMode) -> Unit,
     studio: StudioRecordingState,
     screenshot: ScreenshotState,
+    screenshotDelay: ScreenshotDelay,
+    importing: Boolean,
+    onScreenshotDelay: (ScreenshotDelay) -> Unit,
     onScreenshotCapture: () -> Unit,
+    onScreenshotImport: () -> Unit,
     studioCamera: Boolean,
     studioMicrophone: Boolean,
     lastProject: String?,
@@ -629,7 +664,7 @@ private fun Controls(
                 phase == RecordPhase.Finishing)
     val shutter: () -> Unit = {
         if (screenshotMode) {
-            if (screenshot == ScreenshotState.Idle) {
+            if (screenshot == ScreenshotState.Idle && !importing) {
                 haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                 onScreenshotCapture()
             }
@@ -716,7 +751,7 @@ private fun Controls(
                 model.screen is ScreenRecordingState.Counting ||
                 studio is StudioRecordingState.Counting ||
                 captureMode == CaptureMode.STUDIO ||
-                (screenshotMode && screenshot == ScreenshotState.Idle) ||
+                (screenshotMode && screenshot == ScreenshotState.Idle && !importing) ||
                 (screenMode && model.screen == ScreenRecordingState.Idle) ||
                 (cameraMode && phase == RecordPhase.Ready) ||
                 model.isRecording ||
@@ -762,7 +797,14 @@ private fun Controls(
         onClose = onClose,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
-        if (open) {
+        if (screenshotMode && open) {
+            ScreenshotModePanel(
+                delay = screenshotDelay,
+                onDelay = onScreenshotDelay,
+                onImport = onScreenshotImport,
+            )
+        }
+        if (instant && open) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
