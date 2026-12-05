@@ -3,12 +3,9 @@ package so.cap.mobile
 import android.Manifest
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -53,69 +50,67 @@ class MainShellTest {
         app.services.vault.clear()
     }
 
-    private fun tab(title: String) = compose.onNode(hasText(title) and isSelectable())
+    private fun accountButton() = compose.onNode(hasContentDescription("Account and settings"))
 
-    private fun pageTitle(title: String) = compose.onNode(hasText(title) and !isSelectable())
+    private fun libraryButton() =
+        compose.onNode(hasContentDescription("Open the library. Last Cap"))
 
-    private fun libraryTitle() = compose.onNode(hasText("Caps") and isHeading() and !isSelectable())
+    private fun settingsTitle() = compose.onNode(hasText("Settings") and isHeading())
+
+    private fun libraryTitle() = compose.onNode(hasText("Caps") and isHeading())
 
     @Test
-    fun theAppStartsOnCaps() {
-        tab("Caps").assertIsSelected()
-        libraryTitle().assertIsDisplayed()
-        tab("Record").assertIsNotSelected()
-        tab("Analytics").assertIsNotSelected()
-        tab("Settings").assertIsNotSelected()
+    fun theAppStartsOnTheRecorderHome() {
+        accountButton().assertIsDisplayed()
+        libraryButton().assertIsDisplayed()
     }
 
     @Test
-    fun selectingATabShowsItsPage() {
-        tab("Analytics").performClick()
-        tab("Analytics").assertIsSelected()
-        pageTitle("Analytics").assertIsDisplayed()
+    fun theAvatarOpensSettingsAndBackReturnsToTheRecorder() {
+        accountButton().performClick()
+        settingsTitle().assertIsDisplayed()
+        accountButton().assertDoesNotExist()
 
-        tab("Settings").performClick()
-        tab("Settings").assertIsSelected()
-        pageTitle("Settings").assertIsDisplayed()
+        Espresso.pressBack()
 
-        tab("Caps").performClick()
-        tab("Caps").assertIsSelected()
-        libraryTitle().assertIsDisplayed()
+        accountButton().assertIsDisplayed()
+        settingsTitle().assertDoesNotExist()
     }
 
     @Test
-    fun recordOpensAFullScreenPageAndCloseReturnsToTheSameTab() {
-        tab("Settings").performClick()
-
-        tab("Record").performClick()
-        compose.onNode(hasContentDescription("Close")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Instant Mode")).assertIsDisplayed()
-        tab("Settings").assertDoesNotExist()
+    fun theThumbnailOpensTheLibraryAndItsChevronClosesIt() {
+        libraryButton().performClick()
+        libraryTitle().assertIsDisplayed()
+        libraryButton().assertDoesNotExist()
 
         compose.onNode(hasContentDescription("Close")).performClick()
-        compose.onNode(hasContentDescription("Close")).assertDoesNotExist()
-        tab("Settings").assertIsSelected()
-        tab("Record").assertIsNotSelected()
+
+        accountButton().assertIsDisplayed()
+        libraryTitle().assertDoesNotExist()
     }
 
     @Test
-    fun backClosesTheRecordPage() {
-        tab("Record").performClick()
-        compose.onNode(hasContentDescription("Close")).assertIsDisplayed()
-
-        Espresso.pressBack()
-
-        compose.onNode(hasContentDescription("Close")).assertDoesNotExist()
-        tab("Caps").assertIsSelected()
-    }
-
-    @Test
-    fun backOnAnotherTabReturnsToCaps() {
-        tab("Analytics").performClick()
-
-        Espresso.pressBack()
-
-        tab("Caps").assertIsSelected()
+    fun backFromTheLibraryReturnsToTheRecorder() {
+        libraryButton().performClick()
         libraryTitle().assertIsDisplayed()
+
+        Espresso.pressBack()
+
+        libraryTitle().assertDoesNotExist()
+        accountButton().assertIsDisplayed()
+    }
+
+    @Test
+    fun theRecorderStaysUnderneathSettings() {
+        libraryButton().performClick()
+        libraryTitle().assertIsDisplayed()
+
+        Espresso.pressBack()
+        accountButton().performClick()
+        settingsTitle().assertIsDisplayed()
+
+        Espresso.pressBack()
+
+        accountButton().assertIsDisplayed()
     }
 }

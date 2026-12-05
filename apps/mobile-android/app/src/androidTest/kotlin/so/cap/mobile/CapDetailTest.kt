@@ -12,7 +12,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -20,6 +19,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Job
@@ -229,7 +229,7 @@ class CapDetailTest {
         compose.onNode(hasContentDescription("Play")).performClick()
         await { player.isPlaying }
 
-        compose.onNode(hasText("Record") and isSelectable()).performClick()
+        Espresso.pressBack()
         val start = hasContentDescription("Start recording") and isEnabled()
         compose.waitUntil(RECORDER_TIMEOUT) {
             compose.onAllNodes(start).fetchSemanticsNodes().isNotEmpty()
