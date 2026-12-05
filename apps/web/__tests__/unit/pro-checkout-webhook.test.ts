@@ -112,12 +112,17 @@ const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), list: vi.fn() },
 };
 
-vi.mock("@cap/utils", () => ({
-	stripe: () => mockStripe,
-	isProSubscription: () => true,
-	isSsoSubscription: () => false,
-	isStandaloneScimSubscription: () => false,
-}));
+vi.mock("@cap/utils", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@cap/utils")>();
+	return {
+		stripe: () => mockStripe,
+		isProSubscription: () => true,
+		isSsoSubscription: () => false,
+		isStandaloneScimSubscription: () => false,
+		proEntitlementStatus: actual.proEntitlementStatus,
+		capPauseStartsAt: actual.capPauseStartsAt,
+	};
+});
 
 const completed = (
 	metadata: Record<string, string>,
@@ -498,6 +503,61 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 				stripeSubscriptionId: "sub_own",
 				stripeSubscriptionStatus: "canceled",
 				inviteQuota: 1,
+			});
+		});
+
+		it("ignores a pause event that arrives after the owner resumed", async () => {
+			state.users = [{ ...owner(), stripeSubscriptionStatus: "paused" }];
+			const startsAt = 1_775_088_000;
+			const stalePaused = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: startsAt,
+				pause_collection: { behavior: "void", resumes_at: startsAt + 5e6 },
+				metadata: { cap_pause_starts_at: String(startsAt) },
+			};
+			const resumed = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: startsAt + 1000,
+				pause_collection: null,
+				metadata: { cap_pause_starts_at: "" },
+			};
+			stripeSubscriptions([resumed]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", stalePaused),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
+				stripeSubscriptionStatus: "active",
+			});
+		});
+
+		it("keeps Pro for a paid plan paused outside Cap", async () => {
+			const draftPaused = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: 1_775_088_000,
+				pause_collection: { behavior: "keep_as_draft", resumes_at: null },
+			};
+			stripeSubscriptions([draftPaused]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", draftPaused),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
+				stripeSubscriptionStatus: "active",
 			});
 		});
 

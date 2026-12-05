@@ -512,6 +512,20 @@
 			"when": 1796472535979,
 			"tag": "0072_loops_payer_period",
 			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "5",
+			"when": 1796479835767,
+			"tag": "0073_payment_recoveries",
+			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "5",
+			"when": 1796480780461,
+			"tag": "0074_subscription_retention",
+			"breakpoints": true
 		}
 	]
 }
