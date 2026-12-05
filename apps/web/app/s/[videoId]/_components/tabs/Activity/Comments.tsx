@@ -379,7 +379,9 @@ export const Comments = Object.assign(
 					<EmptyState />
 				) : (
 					<div className="px-4 py-2 space-y-1">
-						{segments.map((segment) => {
+						{/* One flat keyed list: nested arrays would scope keys per segment,
+						    and a run folding or opening would remount the cards after it. */}
+						{segments.flatMap((segment) => {
 							if (segment.kind === "run" && !expandedRuns.has(segment.key)) {
 								return (
 									<ReactionRun

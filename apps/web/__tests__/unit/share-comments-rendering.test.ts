@@ -210,6 +210,33 @@ function contents() {
 }
 
 describe("share comments rendering", () => {
+	it("keeps later comment cards mounted when reactions fold in front of them", async () => {
+		const emoji = (id: string): CommentType => ({
+			...comment(id),
+			type: "emoji",
+			content: "🎉",
+		});
+		comments = [
+			comment("first"),
+			emoji("wave-1"),
+			emoji("wave-2"),
+			comment("answer", "wave-1"),
+			comment("later"),
+		];
+		await render();
+		const before = row("later");
+		expect(container.textContent).not.toContain("reacted. Show all");
+
+		// The only reply on the first reaction goes away, so both reactions
+		// become foldable and turn into one run ahead of the later card.
+		comments = comments.filter((entry) => entry.id !== "answer");
+		await render();
+		expect(
+			container.querySelector('[aria-label$="Show all 2 reactions"]'),
+		).not.toBeNull();
+		expect(row("later")).toBe(before);
+	});
+
 	it("only renders the affected threads when opening and switching replies", async () => {
 		await render();
 		expect(mocks.rowRenders).toBe(300);
