@@ -35,7 +35,7 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 	};
 	return {
 		...actual,
-		provideOptionalAuth: <A, E, R>(
+		provideOptionalAuthWithApiKey: <A, E, R>(
 			effect: import("effect").Effect.Effect<A, E, R>,
 		) =>
 			mocks.viewerId
