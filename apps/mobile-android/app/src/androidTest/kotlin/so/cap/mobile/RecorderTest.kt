@@ -137,7 +137,7 @@ class RecorderTest {
         compose.waitForIdle()
         assertEquals(!darkTheme(), lightStatusBarIcons())
 
-        compose.onNode(hasContentDescription("Open the library. Last Cap")).performClick()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
         compose.waitForIdle()
         assertEquals(!darkTheme(), lightStatusBarIcons())
     }
@@ -165,6 +165,6 @@ class RecorderTest {
     @Test
     fun theRecorderHomeShowsTheAccountAndLibraryEntries() {
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Open the library. Last Cap")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Open the library")).assertIsDisplayed()
     }
 }

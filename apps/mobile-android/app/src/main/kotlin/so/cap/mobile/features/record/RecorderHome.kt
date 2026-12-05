@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
+import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapEasing
@@ -74,6 +78,7 @@ import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capFloatingShadow
+import so.cap.mobile.designsystem.initials
 
 private val DialBottomSpace = 143.dp
 private val DialFaceRadius = 252.dp
@@ -123,6 +128,7 @@ fun RecorderHome(
     shutterEnabled: Boolean,
     screenshot: Boolean,
     saved: Boolean,
+    latestCap: CapSummary?,
     onShutter: () -> Unit,
     onPause: () -> Unit,
     onMicrophone: () -> Unit,
@@ -263,12 +269,15 @@ fun RecorderHome(
             }
         }
 
+        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         AccountButton(
             name = accountName,
             imageUrl = accountImageUrl,
             onClick = onSettings,
             modifier =
-                Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 34.dp).alpha(dialAlpha),
+                Modifier.align(Alignment.TopEnd)
+                    .padding(end = 14.dp, top = maxOf(34.dp, statusBarTop + 8.dp))
+                    .alpha(dialAlpha),
         )
 
         val cameraTop = centerY - 358.dp
@@ -308,11 +317,8 @@ fun RecorderHome(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                if (cameraPreview != null) {
-                    cameraPreview(Modifier.fillMaxSize())
-                } else {
-                    CameraPreviewPlaceholder()
-                }
+                CameraStarting()
+                cameraPreview?.invoke(Modifier.fillMaxSize())
             }
         } else if (cameraAffordanceVisible && open) {
             Box(
@@ -341,7 +347,8 @@ fun RecorderHome(
         }
 
         val accessoriesTop = centerY - 26.dp
-        LibraryButton(
+        RecorderLibraryTile(
+            latest = latestCap,
             saved = saved,
             onClick = onLibrary,
             modifier = Modifier.offset(x = centerX - 144.dp, y = accessoriesTop).alpha(dialAlpha),
@@ -415,7 +422,7 @@ fun RecorderCameraFlipButton(
             .size(48.dp)
             .testTag("recorder-camera-flip")
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.16f))
+            .background(CapTheme.colors.quietFill)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
             .alpha(if (enabled) 1f else 0.5f),
@@ -788,6 +795,7 @@ private fun AccountButton(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
+    val colors = CapTheme.colors
     Box(
         modifier
             .size(44.dp)
@@ -800,72 +808,35 @@ private fun AccountButton(
             .semantics { contentDescription = "Account and settings" },
         contentAlignment = Alignment.Center,
     ) {
-        Avatar(name = name, imageUrl = imageUrl, size = 44.dp)
-    }
-}
-
-@Composable
-private fun CameraPreviewPlaceholder() {
-    Box(
-        Modifier.fillMaxSize()
-            .background(
-                androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFFE3E8EC), Color(0xFFB9C4CD))
-                )
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(42.dp, 54.dp).clip(CircleShape).background(Color(0xFFC8A084)))
-    }
-}
-
-@Composable
-private fun LibraryButton(saved: Boolean, onClick: () -> Unit, modifier: Modifier) {
-    val colors = CapTheme.colors
-    Box(
-        modifier
-            .size(52.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, colors.dialRim, RoundedCornerShape(12.dp))
-            .background(if (saved) colors.background else Color(0xFFE4EAF0))
-            .clickable(
-                role = Role.Button,
-                onClickLabel = stringResource(R.string.recorder_open_last_cap),
-                onClick = onClick,
-            )
-            .semantics { contentDescription = "Open the library. Last Cap" }
-            .padding(9.dp),
-        contentAlignment = Alignment.BottomStart,
-    ) {
-        if (saved) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                repeat(3) { index ->
-                    Box(
-                        Modifier.padding(end = 4.dp)
-                            .width(4.dp)
-                            .height((8 + index * 4).dp)
-                            .background(colors.textSecondary)
-                    )
-                }
-            }
-            Box(
-                Modifier.align(Alignment.TopEnd)
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(colors.blue)
-            )
+        val initials = initials(name)
+        if (imageUrl != null || initials.isEmpty()) {
+            Avatar(name = name, imageUrl = imageUrl, size = 32.dp)
         } else {
-            Row(verticalAlignment = Alignment.Bottom) {
-                repeat(3) { index ->
-                    Box(
-                        Modifier.padding(end = 4.dp)
-                            .width(7.dp)
-                            .height((12 + index * 9).dp)
-                            .background(Color(0xFF55657A))
-                    )
-                }
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(colors.quietFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    initials,
+                    color = colors.textSecondary,
+                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun CameraStarting() {
+    val colors = CapTheme.colors
+    Box(Modifier.fillMaxSize().background(colors.quietFill), contentAlignment = Alignment.Center) {
+        Icon(
+            painterResource(R.drawable.ic_cap_camera),
+            contentDescription = null,
+            modifier = Modifier.size(26.dp),
+            tint = colors.textSecondary,
+        )
     }
 }
 
