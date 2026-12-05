@@ -3,6 +3,7 @@ package so.cap.mobile.features.record
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 class RecordingCountdown(
     private val scope: CoroutineScope,
     private val tickMillis: Long = 900,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     var remaining by mutableStateOf<Int?>(null)
         private set
@@ -26,7 +28,7 @@ class RecordingCountdown(
         job =
             // Playback and camera frames can monopolise the main looper for longer than the
             // countdown, so its clock must not depend on that looper.
-            scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            scope.launch(dispatcher, start = CoroutineStart.UNDISPATCHED) {
                 if (seconds > 0) {
                     var current = seconds
                     remaining = current
