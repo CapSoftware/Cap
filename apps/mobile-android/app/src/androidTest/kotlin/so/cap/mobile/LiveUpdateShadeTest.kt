@@ -158,18 +158,14 @@ class LiveUpdateShadeTest {
 
         device.openNotification()
         assertNotNull(device.wait(Until.findObject(By.text("64%")), SHADE_OPENS))
-        device
-            .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text("64%")))
-            ?.findObject(By.res(EXPAND_BUTTON))
-            ?.click()
-        assertNotNull(
-            device.wait(
-                Until.findObject(
-                    By.text("Uploading Checkout bug repro. The link is already copied.")
-                ),
-                SHADE_OPENS,
-            )
-        )
+        val body = "Uploading Checkout bug repro. The link is already copied."
+        if (device.findObject(By.text(body)) == null) {
+            device
+                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text("64%")))
+                ?.findObject(By.res(EXPAND_BUTTON))
+                ?.click()
+        }
+        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
     }
