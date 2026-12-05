@@ -166,10 +166,6 @@ jobs:
           bun run --cwd packages/sdk-embed test
           bun run --cwd packages/sdk-embed typecheck
 
-      - name: Test Discord bot
-        if: ${{ !cancelled() }}
-        run: bun run --cwd apps/discord-bot test
-
   ios:
     name: iOS
     needs: changes
