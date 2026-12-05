@@ -84,11 +84,18 @@ data class ZoomSegment(
     val x: Double = 0.5,
     val y: Double = 0.5,
     val suggested: Boolean = false,
+    val cause: ZoomCause? = null,
 ) {
     val duration: Double
         get() = end - start
 
     fun contains(time: Double): Boolean = time >= start && time <= end
+}
+
+@Serializable
+enum class ZoomCause {
+    @SerialName("tap") TAP,
+    @SerialName("activity") ACTIVITY,
 }
 
 @Serializable data class StudioTrack(val width: Int, val height: Int)
