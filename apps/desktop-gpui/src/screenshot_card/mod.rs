@@ -22,6 +22,7 @@ pub mod settings;
 mod tips;
 mod tooltip;
 pub(crate) mod settings_ui;
+mod typing;
 mod view;
 
 use std::{
@@ -252,6 +253,12 @@ pub(crate) struct Stack {
     /// Whether the account has Pro, read when a card is hovered (its
     /// controls only show then): Get link takes the middle for Pro.
     pub pro: bool,
+    /// Cards whose capture an open editor is still writing (see
+    /// [`take_open_edits`]): a drag out of them waits for it.
+    committing: std::collections::HashSet<u64>,
+    /// Cards whose open editor could not write its edits: a drag waits until
+    /// a retry has.
+    edits_unwritten: std::collections::HashSet<u64>,
     /// The hovered card's key row beside it, and the wait before it shows.
     key_row: Option<(u64, WindowHandle<tooltip::TipView>)>,
     key_row_pending: Option<Task<()>>,
@@ -264,6 +271,10 @@ pub(crate) struct Stack {
     /// Space was pressed for this card and its preview is about to open.
     preview_opening: Option<u64>,
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
+    following: bool,
+    /// While a card is hovered: whether the person has typed since the
+    /// pointer arrived, which hands Space back to their app.
+    typing: Option<(std::sync::Arc<typing::Typing>, Task<()>)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -271,6 +282,7 @@ struct Placed {
     bounds: gpui::Bounds<gpui::Pixels>,
     work_area: gpui::Bounds<gpui::Pixels>,
     display_id: Option<gpui::DisplayId>,
+    on: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,6 +292,63 @@ struct Shape {
     card_width: f32,
     side: settings::Side,
     lifted: f32,
+    /// The display asked for, as [`display_key`]: a change moves the window.
+    display: Option<u64>,
+}
+
+fn display_key(display: Option<&scap_targets::Display>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    display.map(|display| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        display.id().to_string().hash(&mut hasher);
+        hasher.finish()
+    })
+}
+
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
+/// Whether a stack showing on display `on` moves to `pointer`, the display
+/// the pointer is on: only to a known display it is not already on.
+fn moves_to(on: Option<u64>, pointer: Option<u64>) -> bool {
+    pointer.is_some() && pointer != on
+}
+
+/// While the stack window is open and "Follow the pointer to other
+/// displays" is on, moves it to the display the pointer is on. Nothing runs
+/// otherwise: the check stops when the last card closes or the setting goes
+/// off, and starts again when a window opens or the setting comes back on.
+fn follow_pointer(model: &Entity<Stack>, cx: &mut App) {
+    let start = model.update(cx, |stack, _| {
+        let start = !stack.following && stack.keeps_following();
+        stack.following |= start;
+        start
+    });
+    if !start {
+        return;
+    }
+    let model = model.downgrade();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(FOLLOW_EVERY).await;
+            let open = cx.update(|cx| {
+                let Some(model) = model.upgrade() else {
+                    return false;
+                };
+                if !model.read(cx).keeps_following() {
+                    model.update(cx, |stack, _| stack.following = false);
+                    return false;
+                }
+                if model.update(cx, |stack, _| stack.move_to_pointer()) {
+                    sync_window(&model, cx);
+                }
+                true
+            });
+            if !open {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 struct StackGlobal(Entity<Stack>);
@@ -562,6 +631,32 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// How often a card asks an open editor to write its edits before giving up,
+/// while a render or export holds the editor's output.
+const OPEN_EDIT_TRIES: usize = 10;
+
+/// An editor open on the capture at `bundle` writes the edits it shows into
+/// the capture first, so whatever the card hands on next (a link, a copy, a
+/// save, a drag) is the image as it is on screen, redactions and all. An
+/// error when the editor cannot write them, rather than handing on what it
+/// would hide.
+async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    for _ in 0..OPEN_EDIT_TRIES {
+        let Some(written) =
+            cx.update(|cx| crate::app_windows::save_open_screenshot_edits(bundle, cx))
+        else {
+            return Ok(());
+        };
+        if written.await == Ok(true) {
+            return Ok(());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+    }
+    Err(tr::screenshot_card::editor_busy().to_string())
+}
+
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
 /// capture took over; that one hands out the link.
@@ -570,6 +665,7 @@ async fn share_link(
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<String>, String> {
+    take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
     match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone())).await? {
         Shared::Link(link) => Ok(Some(link)),
@@ -1213,8 +1309,10 @@ pub fn edited(png: &Path, image: &Path, cx: &mut App) {
         if let Some(card) = stack.card_mut(id) {
             card.edited = (image != png).then(|| image.to_path_buf());
             card.edits += 1;
-            // A save from before the edit no longer matches what is shown.
+            // A save or a drag copy from before the edit no longer matches
+            // what is shown.
             card.saved_to = None;
+            card.drag_file = None;
         }
         stack.prepare_thumbnails(id, cx);
         cx.notify();
@@ -1236,6 +1334,7 @@ pub fn settings_changed(cx: &mut App) {
             stack.reschedule_auto_close(cx);
             cx.notify();
         });
+        follow_pointer(&model, cx);
     }
 }
 
@@ -1421,6 +1520,9 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
     let (Some(key), Some(card)) = (Key::from_id(id), hovered) else {
         return true;
     };
+    if !model.update(cx, |stack, cx| stack.card_key_down(key, cx)) {
+        return true;
+    }
     tracing::info!(?key, "screenshot card key");
     match key {
         Key::Save => {
@@ -1847,6 +1949,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             bounds,
             work_area,
             display_id,
+            on: display_key(display.as_ref()),
         });
     });
     tracing::info!(cards = shape.cards, folded = shape.folded, "screenshot cards shown");
@@ -1871,6 +1974,7 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
         platform::set_window_capture_hidden(native, true);
     }
     crate::app_windows::remove_popup_window_chrome(native, cx);
+    follow_pointer(model, cx);
 }
 
 /// Grows the window downward by `extra` points (shrinks it for a negative
@@ -1990,7 +2094,34 @@ impl Stack {
             card_width: self.prefs.card_width(),
             side: self.prefs.side,
             lifted,
+            display: display_key(self.display.as_ref()),
         })
+    }
+
+    /// Takes the stack to the display the pointer is on, if the setting asks
+    /// for it and no card is in use. True when it changed displays.
+    fn move_to_pointer(&mut self) -> bool {
+        let in_use = self.hovered.is_some()
+            || self.dragging.is_some()
+            || self.fold_anim.is_some()
+            || self.preview.is_some()
+            || self.hidden();
+        if !self.prefs.follow_active_screen || in_use {
+            return false;
+        }
+        let Some(placed) = self.placed else {
+            return false;
+        };
+        let active = active_display();
+        if !moves_to(placed.on, display_key(active.as_ref())) {
+            return false;
+        }
+        self.display = active;
+        true
+    }
+
+    fn keeps_following(&self) -> bool {
+        self.window.is_some() && self.prefs.follow_active_screen
     }
 
     fn set_hidden(&mut self, capture: Capture, hidden: bool, cx: &mut Context<Self>) {
@@ -2016,6 +2147,7 @@ impl Stack {
     /// once (the callers that let it fade hide it first).
     fn release_keys(&mut self, cx: &mut App) {
         self.keys.release(cx);
+        self.typing = None;
         self.hovered = None;
         self.key_row_pending = None;
         if let Some((_, handle)) = self.key_row.take() {
@@ -2491,10 +2623,13 @@ impl Stack {
             self.hovered = Some(id);
             self.pro = crate::store::auth_snapshot().is_upgraded();
             self.keys.hold(cx);
+            self.watch_typing(cx);
             self.schedule_key_row(id, cx);
+            self.take_open_edits_for_drag(id, cx);
         } else if self.hovered == Some(id) {
             self.hovered = None;
             self.keys.release(cx);
+            self.typing = None;
             self.hide_key_row(cx);
             self.schedule_auto_close(id, cx);
         }
@@ -2869,11 +3004,16 @@ impl Stack {
         let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return;
         };
-        // Through the output settings: format, scale, border and sRGB.
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         let then = if keep { Then::Stay } else { Then::Close };
         let task = cx.spawn(async move |this, cx| {
-            let result = copied.await;
+            let result = match take_open_edits(&bundle, cx).await {
+                // Through the output settings: format, scale, border and sRGB.
+                Ok(()) => {
+                    cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
                 .ok();
         });
@@ -2979,18 +3119,6 @@ impl Stack {
     }
 
     fn save_into(&mut self, id: u64, target: SaveTarget, then: Then, cx: &mut Context<Self>) {
-        if let SaveTarget::Folder(_) = target
-            && self
-                .card(id)
-                .and_then(|card| card.saved_to.as_ref())
-                .is_some_and(|saved| saved.exists())
-        {
-            // Already there from After Capture: nothing to write twice.
-            if then == Then::Close {
-                self.close(id, cx);
-            }
-            return;
-        }
         if !self.begin(id, Job::Save, cx) {
             return;
         }
@@ -3000,15 +3128,46 @@ impl Stack {
         // Both through the output settings (format, scale, sRGB, border):
         // a chosen file keeps its place, the folder gets the export location
         // and file name.
-        let write: gpui::Task<Result<Option<PathBuf>, String>> = match target {
-            SaveTarget::File(file) => {
-                let saved = crate::screenshot_output::save_bundle_to(bundle, file, cx);
-                cx.spawn(async move |_, _| saved.await.map(Some))
-            }
-            SaveTarget::Folder(_) => crate::screenshot_output::save_bundle(bundle, cx),
-        };
         let task = cx.spawn(async move |this, cx| {
-            let result = write.await;
+            let written = take_open_edits(&bundle, cx).await;
+            // Already there from After Capture, and no edit written since
+            // (one clears `saved_to`): nothing to write twice.
+            if written.is_ok()
+                && matches!(target, SaveTarget::Folder(_))
+                && this
+                    .update(cx, |stack, _| {
+                        stack
+                            .card(id)
+                            .and_then(|card| card.saved_to.as_ref())
+                            .is_some_and(|saved| saved.exists())
+                    })
+                    .unwrap_or(false)
+            {
+                this.update(cx, |stack, cx| {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.job = None;
+                    }
+                    stack.set_state(id, CardState::Idle, Then::Stay, cx);
+                    if then == Then::Close {
+                        stack.close(id, cx);
+                    }
+                })
+                .ok();
+                return;
+            }
+            let result = match written {
+                Ok(()) => match target {
+                    SaveTarget::File(file) => cx
+                        .update(|cx| crate::screenshot_output::save_bundle_to(bundle, file, cx))
+                        .await
+                        .map(Some),
+                    SaveTarget::Folder(_) => {
+                        cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx))
+                            .await
+                    }
+                },
+                Err(error) => Err(error),
+            };
             this.update(cx, |stack, cx| {
                 let result = match result {
                     // The name prompt was cancelled: nothing was saved.
@@ -3240,6 +3399,52 @@ impl Stack {
         }
     }
 
+    /// Space goes back to the app being typed in once another key has gone
+    /// down during this hover (see [`typing`]).
+    fn watch_typing(&mut self, cx: &mut Context<Self>) {
+        if self.typing.is_some() || !self.keys.owns(Key::QuickLook.hotkey().id()) {
+            return;
+        }
+        let typing = std::sync::Arc::new(typing::Typing::default());
+        let watch = typing.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let timers = cx.background_executor().clone();
+            let typed = cx
+                .background_executor()
+                .spawn(async move {
+                    if !watch.begin() {
+                        return false;
+                    }
+                    while !watch.typed(false) {
+                        timers.timer(typing::EVERY).await;
+                    }
+                    true
+                })
+                .await;
+            if typed {
+                this.update(cx, |stack, cx| stack.keys.release_space(cx))
+                    .ok();
+            }
+        });
+        self.typing = Some((typing, task));
+    }
+
+    /// A card key went down. False for a Space that comes after typing: the
+    /// card lets go of Space and types the one it took into the app.
+    fn card_key_down(&mut self, key: Key, cx: &mut Context<Self>) -> bool {
+        let Some((typing, _)) = &self.typing else {
+            return true;
+        };
+        typing.card_key();
+        let space = key == Key::QuickLook;
+        if typing::card_takes(space, space && typing.typed(true)) {
+            return true;
+        }
+        self.keys.release_space(cx);
+        typing::give_back_space();
+        false
+    }
+
     fn key(&mut self, id: u64, key: Key, cx: &mut Context<Self>) {
         match key {
             Key::Copy => self.copy(id, false, cx),
@@ -3254,6 +3459,44 @@ impl Stack {
 
     /// The file a drag hands over, the picture that follows the pointer and
     /// that picture's size: 130 wide, at the capture's own shape.
+    /// Whether a drag out of the card must wait: an open editor is still
+    /// writing the capture's edits.
+    pub fn committing(&self, id: u64) -> bool {
+        self.committing.contains(&id) || self.edits_unwritten.contains(&id)
+    }
+
+    /// Hovering a card readies it for a drag: an editor open on its capture
+    /// writes its edits now, so the file the drag hands over has them.
+    fn take_open_edits_for_drag(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return;
+        };
+        if self.committing.contains(&id) {
+            return;
+        }
+        self.committing.insert(id);
+        cx.spawn(async move |this, cx| {
+            let written = take_open_edits(&bundle, cx).await;
+            if let Err(error) = &written {
+                tracing::warn!(
+                    error,
+                    "the open editor's edits were not written before a drag"
+                );
+            }
+            this.update(cx, |stack, cx| {
+                stack.committing.remove(&id);
+                if written.is_ok() {
+                    stack.edits_unwritten.remove(&id);
+                } else {
+                    stack.edits_unwritten.insert(id);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
         const DRAG_WIDTH: f64 = 130.;
         let card = self.card(id)?;
@@ -3539,6 +3782,54 @@ fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
             let _ = std::fs::remove_dir_all(dir);
         })
         .detach();
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn a_stack_moves_only_to_another_known_display() {
+        assert!(moves_to(Some(1), Some(2)));
+        assert!(
+            moves_to(None, Some(2)),
+            "placed before its display was known"
+        );
+        assert!(!moves_to(Some(1), Some(1)), "already there");
+        assert!(!moves_to(Some(1), None), "pointer on no display Cap knows");
+    }
+
+    #[test]
+    fn a_stack_stays_while_the_setting_is_off_or_a_card_is_in_use() {
+        let mut stack = Stack::default();
+        stack.prefs.follow_active_screen = false;
+        assert!(!stack.move_to_pointer());
+
+        stack.prefs.follow_active_screen = true;
+        stack.hovered = Some(0);
+        assert!(!stack.move_to_pointer(), "hovered");
+        stack.hovered = None;
+        stack.dragging = Some(0);
+        assert!(!stack.move_to_pointer(), "dragged");
+        stack.dragging = None;
+        stack.fold_anim = Some((Instant::now(), true));
+        assert!(!stack.move_to_pointer(), "folding");
+        stack.fold_anim = None;
+        stack.hidden_for_screenshot = true;
+        assert!(!stack.move_to_pointer(), "hidden for a capture");
+        stack.hidden_for_screenshot = false;
+        // Not placed on any display yet: nothing to move.
+        assert!(!stack.move_to_pointer());
+    }
+
+    #[test]
+    fn the_check_runs_only_while_a_window_is_up_and_the_setting_is_on() {
+        let mut stack = Stack::default();
+        stack.prefs.follow_active_screen = true;
+        assert!(!stack.keeps_following(), "no window: the last card closed");
+        stack.prefs.follow_active_screen = false;
+        assert!(!stack.keeps_following());
+    }
 }
 
 #[cfg(test)]
