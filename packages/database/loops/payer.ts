@@ -3,6 +3,7 @@ import type {
 	ResultSetHeader,
 	RowDataPacket,
 } from "mysql2/promise";
+import { completedVideo } from "./activation";
 import { inFreeExperiment, payerVariant } from "./experiment";
 import { isoDate } from "./profile";
 import { placeholders } from "./sql";
@@ -87,10 +88,13 @@ export const batchPayerUsageQuery = (users: number) => `
 		SUM(v.createdAt >= ${paidSince(users)}) AS recordingsSincePaid,
 		SUM(v.createdAt >= ${paidSince(users)} AND v.firstViewEmailSentAt IS NOT NULL) AS viewedSincePaid
 	FROM videos v
+	LEFT JOIN video_uploads u ON u.video_id = v.id
+	LEFT JOIN video_processing_jobs j ON j.video_id = v.id
 	WHERE v.ownerId IN (${placeholders(users)})
 		AND v.updatedAt >= ?
 		AND v.createdAt >= ?
 		AND v.isScreenshot = 0
+		AND ${completedVideo}
 	GROUP BY v.ownerId
 `;
 
