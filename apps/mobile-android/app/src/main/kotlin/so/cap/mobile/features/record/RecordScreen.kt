@@ -850,6 +850,10 @@ private fun Controls(
                 captureMode == CaptureMode.STUDIO -> studioPreview
                 else -> null
             },
+        dialAccessory =
+            lastProject
+                ?.takeIf { captureMode == CaptureMode.STUDIO && open }
+                ?.let { id -> { StudioResumeButton(onClick = { onOpenStudio(id) }) } },
     ) {
         val cameraFlipVisible = cameraMode && cameraOn && (open || model.isRecording)
         if (open || cameraFlipVisible) {

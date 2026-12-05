@@ -213,6 +213,18 @@ class StudioTest {
     }
 
     @Test
+    fun aStudioRecordingCanBeOpenedAgainAfterTheEditorAndTheAppClose() {
+        record()
+        compose.onNode(hasContentDescription("Close")).performClick()
+        continueLastRecording()
+
+        compose.onNode(hasContentDescription("Close")).performClick()
+        scenario.close()
+        launchStudio()
+        continueLastRecording()
+    }
+
+    @Test
     fun aStudioRecordingKeepsSeparateTracksOpensTheEditorAndUploadsItsExport() {
         val project = record()
 
@@ -616,6 +628,17 @@ class StudioTest {
                 "After $WAIT_MILLIS ms the recording had ${segments("screen")} of $screen screen " +
                     "and ${segments("camera")} of $camera camera segments. $CAMERA_HINT"
             )
+        }
+    }
+
+    private fun continueLastRecording() {
+        val resume = hasText("Continue your last recording")
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(resume).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(resume).performClick()
+        compose.waitUntil(WAIT_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
