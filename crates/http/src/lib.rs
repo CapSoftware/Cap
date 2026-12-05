@@ -17,7 +17,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub use reqwest::{
@@ -266,6 +266,7 @@ impl ClientBuilder {
             inner: Arc::new(Inner {
                 primary,
                 primary_is_rustls,
+                timeout: self.timeout,
                 steps: self.steps,
                 system: OnceLock::new(),
             }),
@@ -276,6 +277,7 @@ impl ClientBuilder {
 struct Inner {
     primary: reqwest::Client,
     primary_is_rustls: bool,
+    timeout: Option<Duration>,
     steps: Vec<Step>,
     system: OnceLock<Option<reqwest::Client>>,
 }
@@ -474,15 +476,14 @@ impl RequestBuilder {
         let retry = request.try_clone();
         let url = request.url().clone();
         let host = url.host_str().unwrap_or_default().to_string();
+        let limit = request.timeout().copied().or(client.inner.timeout);
+        let started = Instant::now();
         let error = match sender.execute(request).await {
             Err(error) if is_tls_setup_failure(&error, &url) => error,
             result => return result,
         };
-        if error.is_timeout() && TIMEOUT_RETRIED.swap(true, Ordering::Relaxed) {
-            return Err(error);
-        }
 
-        let (Some(retry), Some(system)) = (retry, client.system()) else {
+        let (Some(mut retry), Some(system)) = (retry, client.system()) else {
             // Nothing of the request was sent. When rustls itself refused the
             // connection, the caller's next attempt goes to the system stack.
             if has_rustls_error(&error) {
@@ -490,6 +491,17 @@ impl RequestBuilder {
             }
             return Err(error);
         };
+        // The retry gets only what is left of the request's timeout.
+        if let Some(limit) = limit {
+            let remaining = limit.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(error);
+            }
+            *retry.timeout_mut() = Some(remaining);
+        }
+        if error.is_timeout() && TIMEOUT_RETRIED.swap(true, Ordering::Relaxed) {
+            return Err(error);
+        }
         let result = system.execute(retry).await;
         if result.is_ok() {
             fall_back(&host, &error);
