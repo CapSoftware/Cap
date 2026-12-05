@@ -207,14 +207,47 @@ pub fn bounds_above(
     }
 }
 
+fn note_kind(
+    bounds: Bounds<Pixels>,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
+) -> WindowKind {
+    #[cfg(target_os = "linux")]
+    if let Some((parent, placed)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        return WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+            parent,
+            anchor_rect: Bounds {
+                origin: point(
+                    bounds.origin.x - placed.origin.x,
+                    bounds.origin.y - placed.origin.y,
+                ),
+                size: size(px(1.), px(1.)),
+            },
+            anchor: gpui::popup::PopupAnchor::TopLeft,
+            gravity: gpui::popup::PopupGravity::BottomRight,
+            constraint_adjustment: gpui::popup::PopupConstraintAdjustment::SLIDE_X
+                | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
+            offset: point(px(0.), px(0.)),
+            grab: false,
+        });
+    }
+    let _ = (bounds, stack);
+    WindowKind::PopUp
+}
+
 /// The narrowest a note beside the stack may be and still read well.
 const MIN_BESIDE_WIDTH: f32 = 140.;
 
+/// `stack`: the cards' window and where it was placed. On Wayland, which places
+/// no window where an app asks, the note is a popup of it.
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     tip: Tip,
     bounds: Bounds<Pixels>,
     display_id: Option<gpui::DisplayId>,
     excluded: bool,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
     on_done: impl Fn(&mut App) + 'static,
     on_height: impl Fn(f32, &mut App) + 'static,
     cx: &mut App,
@@ -227,7 +260,7 @@ pub fn open(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
                 titlebar: None,
-                kind: WindowKind::PopUp,
+                kind: note_kind(bounds, stack),
                 focus: false,
                 show: true,
                 is_resizable: false,

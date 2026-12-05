@@ -1849,6 +1849,7 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
                 tip,
                 tips::bounds_above(card, placed.work_area, height, stack.prefs.side),
                 placed.display_id,
+                stack.window.map(|window| (window.into(), placed.bounds)),
             ))
         });
         (place, stack.note_window, stack.capture_excluded)
@@ -1862,7 +1863,7 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
             });
             tips::close(handle, cx);
         }
-        (Some((tip, bounds, display_id)), None) => {
+        (Some((tip, bounds, display_id, stack_window)), None) => {
             let weak = model.downgrade();
             let measured = model.downgrade();
             let handle = tips::open(
@@ -1870,6 +1871,7 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
                 bounds,
                 display_id,
                 excluded,
+                stack_window,
                 move |cx| {
                     if let Some(model) = weak.upgrade() {
                         model.update(cx, |stack, cx| {
@@ -1892,7 +1894,7 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
                 stack.note_window = handle.map(|handle| (handle, bounds));
             });
         }
-        (Some((_, bounds, _)), Some((handle, at))) if bounds != at => {
+        (Some((_, bounds, _, _)), Some((handle, at))) if bounds != at => {
             model.update(cx, |stack, _| stack.note_window = Some((handle, bounds)));
             move_window(handle, bounds, cx);
         }

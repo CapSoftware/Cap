@@ -2648,13 +2648,23 @@ impl PinView {
         if !self.bar_visible {
             return;
         }
-        // A popup moves with the pin on its own; only a new width reopens it.
+        // A popup moves with the pin on its own; a new width resizes it, and
+        // the desktop places it again.
         #[cfg(target_os = "linux")]
         if self.wayland != WaylandPin::No {
-            if self.bar.is_some() && (self.wayland_bar_width - self.bar_width).abs() > 0.5 {
-                self.set_wayland_bar(false, window, cx);
-                self.set_wayland_bar(true, window, cx);
+            if let Some(bar) = self.bar
+                && (self.wayland_bar_width - self.bar_width).abs() > 0.5
+            {
+                let width = self.bar_width;
+                self.wayland_bar_width = width;
+                cx.defer(move |cx| {
+                    bar.update(cx, |_, window, _| {
+                        window.resize(size(px(width), px(bar::BAR_HEIGHT)))
+                    })
+                    .ok();
+                });
             }
+            let _ = window;
             return;
         }
         let (x, y, width, height) = self.bar_frame(window, cx);
