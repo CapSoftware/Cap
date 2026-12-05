@@ -2,10 +2,10 @@
 
 import { DropdownMenuItem } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
 import { useIsMutating } from "@tanstack/react-query";
+import { Copy } from "lucide-react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 
 /**
@@ -44,7 +44,7 @@ export default function DuplicateCapMenuItem({
 			disabled={isDuplicating || disabled}
 			className="flex items-center gap-2 rounded-lg"
 		>
-			<FontAwesomeIcon className="size-3" icon={faCopy} />
+			<Icon icon={Copy} size={14} />
 			<p className="text-sm text-gray-12">
 				{isDuplicating ? "Duplicating..." : "Duplicate Cap"}
 			</p>

@@ -526,7 +526,7 @@ export const Toolbar = ({
 								</MotionButton>
 								<MotionButton
 									layout="position"
-									variant="primary"
+									variant="dark"
 									disabled={comment.length === 0 || posting}
 									onClick={() => {
 										handleCommentSubmit();

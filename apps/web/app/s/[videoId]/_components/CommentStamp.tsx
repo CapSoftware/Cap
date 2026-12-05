@@ -29,7 +29,9 @@ const CommentStamp: React.FC<CommentStampsProps> = ({
 		<div
 			key={comment.id}
 			data-comment-stamp=""
-			className="absolute z-[50]"
+			// On phones the markers crowd into each other and a tap leaves the
+			// hover card stuck open; the comments sit right below the player.
+			className="absolute z-[50] max-sm:hidden"
 			style={{
 				left: adjustedPosition,
 				transform: "translateX(-50%)",
