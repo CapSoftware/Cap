@@ -3,6 +3,7 @@ import { Button } from "@cap/ui";
 // effect runtime (~250 KB gz) into the share page's entry chunk. The branded
 // ids carry no constraints, so plain casts replace `.make()` losslessly.
 import type { Comment } from "@cap/web-domain";
+import { MessageCircle } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
 import { startTransition, useEffect, useRef, useState } from "react";
@@ -41,19 +42,20 @@ interface EmojiButtonProps {
 	onClick: () => void;
 }
 
+// Hover is gated on (hover: hover): on touch screens a tap leaves :hover set,
+// which would paint a grey disc behind the emoji until the next tap elsewhere.
 const EmojiButton = ({ label, emoji, onClick }: EmojiButtonProps) => (
-	<motion.div layout className="relative size-10">
-		<motion.button
-			layout
-			className="inline-flex relative justify-center items-center p-1 text-xl leading-6 align-middle bg-transparent rounded-full transition-colors ease-in-out size-full font-emoji sm:text-2xl duration-600 hover:bg-gray-200 active:bg-blue-500 active:duration-0"
-			role="img"
-			aria-label={label ? label : ""}
-			aria-hidden={label ? "false" : "true"}
-			onClick={onClick}
-		>
-			{emoji}
-		</motion.button>
-	</motion.div>
+	<motion.button
+		layout
+		type="button"
+		whileTap={{ scale: 0.82 }}
+		transition={{ type: "spring", stiffness: 600, damping: 20 }}
+		className="flex justify-center items-center h-11 w-full text-2xl leading-none rounded-xl font-emoji select-none transition-colors [-webkit-tap-highlight-color:transparent] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 [@media(hover:hover)]:hover:bg-gray-3 sm:size-10 sm:rounded-full"
+		aria-label={label}
+		onClick={onClick}
+	>
+		{emoji}
+	</motion.button>
 );
 
 export const Toolbar = ({
@@ -252,7 +254,7 @@ export const Toolbar = ({
 		<>
 			<motion.div
 				layout
-				className="flex overflow-hidden p-2 mx-auto max-w-full bg-white rounded-full border border-gray-5 md:max-w-fit"
+				className="flex overflow-hidden p-1.5 mx-auto w-full max-w-full bg-white rounded-2xl border border-gray-5 sm:p-2 sm:w-fit sm:rounded-full"
 			>
 				<AnimatePresence initial={false} mode="popLayout">
 					{commentBoxOpen && canComment ? (
@@ -261,8 +263,10 @@ export const Toolbar = ({
 							key="comment-box"
 							initial={{ scale: 0.9 }}
 							animate={{ scale: 1 }}
-							className="flex justify-between items-center w-full"
+							className="flex flex-wrap gap-2 justify-between items-center w-full sm:flex-nowrap"
 						>
+							{/* 16px on phones: anything smaller makes iOS zoom the page
+							    when the field takes focus. */}
 							<motion.input
 								layout
 								autoFocus
@@ -270,7 +274,7 @@ export const Toolbar = ({
 								value={comment}
 								onChange={(e) => setComment(e.target.value)}
 								placeholder="Add a comment"
-								className="flex-grow px-3 h-full outline-none"
+								className="flex-1 px-3 h-10 min-w-0 text-base rounded-xl outline-none basis-full bg-gray-2 sm:h-full sm:text-sm sm:bg-transparent sm:basis-auto sm:rounded-none"
 								maxLength={255}
 								onKeyDown={(e) => {
 									if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -285,7 +289,7 @@ export const Toolbar = ({
 							/>
 							<motion.div
 								layout="position"
-								className="flex items-center space-x-2"
+								className="flex gap-2 items-center ml-auto"
 							>
 								{canRecordMedia && (
 									// preventDefault on the way down: the input is focused, and
@@ -330,10 +334,10 @@ export const Toolbar = ({
 							animate={{ scale: 1 }}
 							exit={{ scale: 0.9 }}
 							transition={{ duration: 0.2, ease: "easeInOut" }}
-							className="flex flex-col gap-2 items-center mx-auto w-full md:justify-center sm:grid sm:grid-flow-col md:w-fit min-h-[28px]"
+							className="flex flex-col gap-1.5 w-full sm:flex-row sm:items-center sm:w-fit"
 						>
 							{canReact && (
-								<div className="flex gap-2 justify-evenly items-center w-full md:w-fit md:justify-center">
+								<div className="grid grid-flow-col auto-cols-fr w-full sm:flex sm:gap-1 sm:w-fit">
 									{REACTIONS.map((reaction) => (
 										<EmojiButton
 											key={reaction.emoji}
@@ -346,26 +350,33 @@ export const Toolbar = ({
 							)}
 
 							{canReact && canComment && (
-								<motion.div className="hidden sm:block w-px bg-gray-5 h-[16px] mx-4" />
+								<div className="hidden mx-3 w-px h-4 sm:block bg-gray-5" />
 							)}
 
 							{canComment && (
-								<div
-									className={
-										canReact ? "ml-auto w-full sm:w-auto" : "w-full sm:w-auto"
-									}
-								>
+								<>
+									<button
+										type="button"
+										onClick={handleCommentClick}
+										className="flex gap-2 items-center px-3 w-full h-10 text-sm text-left rounded-xl border transition-colors border-gray-4 bg-gray-2 text-gray-10 [-webkit-tap-highlight-color:transparent] active:bg-gray-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 sm:hidden"
+									>
+										<MessageCircle
+											className="size-4 shrink-0 text-gray-9"
+											aria-hidden
+										/>
+										Add a comment
+									</button>
 									<MotionButton
 										onClick={handleCommentClick}
 										variant="dark"
 										layout="position"
 										kbd="c"
 										size="sm"
-										className="mx-auto w-fit"
+										className="hidden w-fit sm:flex"
 									>
 										Comment
 									</MotionButton>
-								</div>
+								</>
 							)}
 						</motion.div>
 					)}

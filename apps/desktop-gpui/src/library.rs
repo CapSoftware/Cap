@@ -478,6 +478,7 @@ pub fn find_incomplete_recordings_in(
                     &recording.meta.pretty_name,
                     recording.sort_time_millis,
                 )
+                && !cap_recording::recovery::is_recording_elsewhere(&recording.path)
         })
         .filter_map(|recording| {
             let ScannedRecording { path, meta, .. } = recording;
@@ -555,6 +556,9 @@ fn recover_incomplete_recording_in(
         return Err("Path is not inside a recordings directory".to_string());
     }
 
+    if cap_recording::recovery::is_recording_elsewhere(&canonical_path) {
+        return Err(tr::main::recovery::error::still_recording().to_string());
+    }
     let meta = RecordingMeta::load_for_project(&canonical_path)
         .map_err(|error| format!("Failed to load recording metadata: {error}"))?;
     if matches!(meta.inner, RecordingMetaInner::Instant(_)) {
@@ -574,7 +578,11 @@ fn recover_incomplete_recording_in(
     let incomplete = RecoveryManager::inspect_recording(&canonical_path).ok_or_else(|| {
         tr::main::recovery::error::nothing_saved(canonical_path.display()).to_string()
     })?;
-    crate::recording::ensure_finalization_storage(&canonical_path).map_err(|error| {
+    crate::recording::ensure_finalization_storage(
+        &canonical_path,
+        cap_utils::disk_space::FinalizationKind::Studio,
+    )
+    .map_err(|error| {
         tr::main::recovery::error::storage(format!("{error:#}"), canonical_path.display())
             .to_string()
     })?;
@@ -690,6 +698,11 @@ fn recover_interrupted_for_editing_in(
     let Some(studio) = meta.studio_meta() else {
         return Ok(false);
     };
+    if !matches!(studio.status(), StudioRecordingStatus::Complete)
+        && cap_recording::recovery::is_recording_elsewhere(project_path)
+    {
+        return Err(tr::main::recovery::error::still_recording().to_string());
+    }
     let interrupted = match studio.status() {
         StudioRecordingStatus::Complete => false,
         // The editor reads only the top-level fragments, so footage from a
@@ -702,6 +715,10 @@ fn recover_interrupted_for_editing_in(
     };
     if !interrupted {
         return Ok(false);
+    }
+    #[cfg(windows)]
+    if cap_recording::recovery::finishing::contains(project_path) {
+        return Err(tr::dialog::saving::in_background().to_string());
     }
     if RecoveryManager::inspect_recording(project_path).is_none() {
         let has_segments = match studio {
@@ -822,7 +839,9 @@ pub fn is_recording_in_progress(path: &Path) -> bool {
 /// Refuses a project folder a live recording still owns, under any path that
 /// leads to it.
 pub fn ensure_not_recording_in_progress(path: &Path) -> Result<(), String> {
-    if IN_PROGRESS_PROJECTS.holds_resolved(path) {
+    if IN_PROGRESS_PROJECTS.holds_resolved(path)
+        || cap_recording::recovery::is_recording_elsewhere(path)
+    {
         return Err(tr::dialog::delete_recording::recording_active().to_string());
     }
     Ok(())
@@ -1463,7 +1482,7 @@ fn drain_decode_jobs<J, R>(
 /// this app's own identifier (cache data is regenerable, so it belongs where
 /// backups and migration skip it), not the `so.cap.desktop` app-data dir both
 /// apps share.
-fn thumbnail_cache_dir() -> PathBuf {
+pub(crate) fn thumbnail_cache_dir() -> PathBuf {
     // Verification runs point CAP_GPUI_APP_DATA_DIR at a sandbox; a cache that
     // still wrote to the user's real one would leak state across runs.
     if std::env::var("CAP_GPUI_APP_DATA_DIR").is_ok_and(|dir| !dir.trim().is_empty()) {
@@ -1783,6 +1802,92 @@ pub fn create_screenshot(
             let _ = std::fs::remove_file(&staged);
             e.to_string()
         })
+}
+
+/// Skips a near-black first frame (camera warm-up, fade in) for one a tenth
+/// in. Only the Library uses it: `create_screenshot` keeps the first frame
+/// so bundle thumbnails and uploads stay as they were.
+pub fn write_representative_frame(input: &Path, output: &Path) -> Result<(), String> {
+    let mut frame = first_video_frame(input)?;
+    if mean_luma(&frame) < 0.08
+        && let Ok(later) = video_frame_at_fraction(input, 0.1)
+        && mean_luma(&later) > mean_luma(&frame)
+    {
+        frame = later;
+    }
+    let (w, h) = (frame.width().max(1), frame.height().max(1));
+    let width = w.min(640);
+    let height = ((u64::from(h) * u64::from(width) / u64::from(w)).max(2) as u32) & !1;
+    let jpeg = match encode_mjpeg(&frame, (width & !1, height)) {
+        Some(jpeg) => jpeg,
+        None => encode_rgb_jpeg(&frame, (width & !1, height))?,
+    };
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let staged = output.with_extension(format!("jpg.tmp-{}", crate::store::new_uuid_v4()));
+    std::fs::write(&staged, jpeg)
+        .and_then(|()| std::fs::rename(&staged, output))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            e.to_string()
+        })
+}
+
+fn mean_luma(frame: &ffmpeg::frame::Video) -> f32 {
+    use ffmpeg::format::Pixel;
+    let (plane, step, offset) = match frame.format() {
+        Pixel::BGRA | Pixel::RGBA | Pixel::ARGB | Pixel::ABGR => (0, 4, 1),
+        Pixel::RGB24 | Pixel::BGR24 => (0, 3, 1),
+        _ => (0, 1, 0),
+    };
+    let data = frame.data(plane);
+    let stride = frame.stride(plane).max(1);
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for y in (0..h).step_by((h / 24).max(1)) {
+        for x in (0..w).step_by((w / 32).max(1)) {
+            if let Some(v) = data.get(y * stride + x * step + offset) {
+                sum += u64::from(*v);
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return 1.;
+    }
+    sum as f32 / n as f32 / 255.
+}
+
+fn video_frame_at_fraction(input: &Path, fraction: f64) -> Result<ffmpeg::frame::Video, String> {
+    let mut ictx = ffmpeg::format::input(input).map_err(|e| e.to_string())?;
+    let duration = ictx.duration();
+    if duration > 0 {
+        let at = (duration as f64 * fraction) as i64;
+        ictx.seek(at, ..at).map_err(|e| e.to_string())?;
+    }
+    let input_stream = ictx
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .ok_or("No video stream found")?;
+    let video_stream_index = input_stream.index();
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(input_stream.parameters())
+        .map_err(|e| e.to_string())?
+        .decoder()
+        .video()
+        .map_err(|e| e.to_string())?;
+    let mut frame = ffmpeg::frame::Video::empty();
+    for (stream, packet) in ictx.packets() {
+        if stream.index() != video_stream_index {
+            continue;
+        }
+        decoder.send_packet(&packet).map_err(|e| e.to_string())?;
+        if decoder.receive_frame(&mut frame).is_ok() {
+            return Ok(frame);
+        }
+    }
+    Err("No frame there".to_string())
 }
 
 fn first_video_frame(input: &Path) -> Result<ffmpeg::frame::Video, String> {
@@ -4071,6 +4176,23 @@ mod tests {
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("display.mp4"), b"left behind").unwrap();
         assert_eq!(delete_recording_directory_in(&dirs, &second), Ok(()));
+        assert_eq!(names_in(&recordings), Vec::<String>::new());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn delete_right_after_a_stop_removes_the_recording_while_its_lock_is_held() {
+        let root = temp_dir("delete-locked");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        let dirs = vec![recordings.clone()];
+        let (project, _) = write_recorded_bundle(&recordings, "stopped");
+        let lock = cap_recording::recovery::RecordingLock::acquire(&project).unwrap();
+
+        assert_eq!(delete_recording_directory_in(&dirs, &project), Ok(()));
+        assert!(!project.exists());
+        drop(lock);
         assert_eq!(names_in(&recordings), Vec::<String>::new());
 
         std::fs::remove_dir_all(root).unwrap();

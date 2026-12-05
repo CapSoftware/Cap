@@ -184,7 +184,6 @@ export const ShareHeader = ({
 	linkOpenToAnyone?: boolean;
 	sharedOrganizations?: { id: string; name: string }[];
 	viewerCount?: number;
-	userOrganizations?: { id: string; name: string }[];
 	sharedSpaces?: {
 		id: string;
 		name: string;
@@ -323,6 +322,16 @@ export const ShareHeader = ({
 	const effectiveSharedSpaces = contextSharedSpaces || sharedSpaces;
 
 	const isOwner = user && user.id === data.owner.id;
+
+	useEffect(() => {
+		if (!isOwner) return;
+		const url = new URL(window.location.href);
+		if (url.searchParams.get("share") !== "1") return;
+		url.searchParams.delete("share");
+		window.history.replaceState(window.history.state, "", url);
+		setSharingDialogMounted(true);
+		setIsSharingDialogOpenRaw(true);
+	}, [isOwner]);
 
 	const { webUrl } = usePublicEnv();
 	const { download, isDownloading } = useVideoDownload(data.id);
@@ -1458,6 +1467,7 @@ export const ShareHeader = ({
 				<UpgradeModal
 					open={upgradeModalOpen}
 					onOpenChange={setUpgradeModalOpen}
+					organizationId={data.orgId ?? undefined}
 				/>
 			)}
 		</>

@@ -7,7 +7,8 @@
 		"**/*.ts",
 		"**/*.tsx",
 		"./package.json",
-		"./auth/disposable-email-domains.json"
+		"./auth/disposable-email-domains.json",
+		"./auth/free-email-domains.json"
 	],
 	"compilerOptions": {
 		"composite": true,

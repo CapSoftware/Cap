@@ -26,8 +26,8 @@ use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix};
 use super::frame_converter::{copy_bgra_to_rgba, copy_rgba_plane};
 use super::multi_position::{DecoderPoolManager, MultiPositionDecoderConfig, ScrubDetector};
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage, pts_to_frame,
-    record_pts_hole,
+    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, FrameRequest, VideoDecoderMessage,
+    pts_to_frame, record_pts_hole,
 };
 
 const MAX_RELAXED_FALLBACK_DISTANCE: u32 = 8;
@@ -815,7 +815,10 @@ impl AVAssetReaderDecoder {
                 match message {
                     VideoDecoderMessage::GetFrame(
                         requested_time,
-                        max_fallback_distance,
+                        FrameRequest {
+                            max_fallback_distance,
+                            ..
+                        },
                         sender,
                     ) => {
                         let frame = super::request_frame(requested_time, fps);
@@ -834,7 +837,10 @@ impl AVAssetReaderDecoder {
                     match message {
                         VideoDecoderMessage::GetFrame(
                             requested_time,
-                            max_fallback_distance,
+                            FrameRequest {
+                                max_fallback_distance,
+                                ..
+                            },
                             sender,
                         ) => {
                             let frame = super::request_frame(requested_time, fps);

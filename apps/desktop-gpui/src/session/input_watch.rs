@@ -7,6 +7,11 @@
 //! camera track simply has no new frames. When the same device is listed
 //! again it is reopened on the feed the recording reads from, and the warning
 //! clears once it is running.
+//!
+//! On Linux "default" is present only while the sound server's default source
+//! is a microphone, so it can read as missing from the start while its stream
+//! records (a monitor as the default source). For "default" the warning is
+//! for a microphone this recording has seen present; the reopen is unchanged.
 
 use std::time::Duration;
 
@@ -17,6 +22,14 @@ use super::{InputKind, Phase, RecordingSession};
 use crate::feeds::Feeds;
 
 const POLL: Duration = Duration::from_secs(1);
+
+/// Linux checks right away, so a microphone that goes missing in the first
+/// second was seen present first and still warns.
+const FIRST_POLL: Duration = if cfg!(target_os = "linux") {
+    Duration::ZERO
+} else {
+    POLL
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DisconnectedInputs {
@@ -29,6 +42,10 @@ pub(crate) struct InputWatchState {
     pub(super) disconnected: DisconnectedInputs,
     reconnecting: DisconnectedInputs,
     task: Option<Task<()>>,
+    /// The watched microphone last found present in this recording.
+    microphone_seen: Option<String>,
+    /// Whether a missing microphone is shown and logged as disconnected.
+    microphone_warns: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,6 +58,12 @@ struct WatchedInputs {
 struct Presence {
     microphone: Option<bool>,
     camera: Option<bool>,
+}
+
+/// Whether a missing `watched` microphone is a disconnect. On Linux "default"
+/// is one only once this recording has seen it present.
+fn microphone_warns(seen: Option<&str>, watched: Option<&str>, linux: bool) -> bool {
+    !linux || watched != Some("default") || seen == watched
 }
 
 /// What a poll means: which inputs are now gone, and which came back and
@@ -74,6 +97,9 @@ impl RecordingSession {
             return DisconnectedInputs::default();
         }
         let mut disconnected = self.input_watch.disconnected;
+        if cfg!(target_os = "linux") && !self.input_watch.microphone_warns {
+            disconnected.microphone = false;
+        }
         if self.mode() == Some(crate::recording::RecordingMode::Instant) && self.mic_muted {
             disconnected.microphone = false;
         }
@@ -84,8 +110,10 @@ impl RecordingSession {
         self.input_watch = InputWatchState::default();
         let generation = self.recording_generation;
         self.input_watch.task = Some(cx.spawn(async move |this, cx| {
+            let mut wait = FIRST_POLL;
             loop {
-                cx.background_executor().timer(POLL).await;
+                cx.background_executor().timer(wait).await;
+                wait = POLL;
                 let Ok(Some(watched)) = this.update(cx, |this, cx| {
                     (this.recording_generation == generation
                         && matches!(this.phase, Phase::Recording { .. }))
@@ -102,7 +130,7 @@ impl RecordingSession {
                     .update(cx, |this, cx| {
                         let current = this.watched_inputs(cx);
                         let presence = presence_for_current(&watched, &current, presence);
-                        this.apply_presence(generation, presence, cx)
+                        this.apply_presence(generation, current.microphone, presence, cx)
                     })
                     .is_err()
                 {
@@ -131,18 +159,45 @@ impl RecordingSession {
         }
     }
 
-    fn apply_presence(&mut self, generation: u64, presence: Presence, cx: &mut Context<Self>) {
+    fn apply_presence(
+        &mut self,
+        generation: u64,
+        microphone: Option<String>,
+        presence: Presence,
+        cx: &mut Context<Self>,
+    ) {
         if generation != self.recording_generation || !matches!(self.phase, Phase::Recording { .. })
         {
             return;
+        }
+        let linux = cfg!(target_os = "linux");
+        // Seen once it is running: one found missing at the start is
+        // reopened first, and is not shown as disconnected meanwhile.
+        if linux && presence.microphone == Some(true) && !self.input_watch.disconnected.microphone {
+            self.input_watch.microphone_seen = microphone.clone();
+        }
+        let warns = microphone_warns(
+            self.input_watch.microphone_seen.as_deref(),
+            microphone.as_deref(),
+            linux,
+        );
+        if linux && warns != self.input_watch.microphone_warns {
+            self.input_watch.microphone_warns = warns;
+            cx.notify();
         }
         let current = self.input_watch.disconnected;
         let (next, reopen) = presence_update(current, presence);
         if next != current {
             if next.microphone && !current.microphone {
-                tracing::warn!(
-                    "recording microphone disconnected; recording continues with silence"
-                );
+                if warns {
+                    tracing::warn!(
+                        "recording microphone disconnected; recording continues with silence"
+                    );
+                } else {
+                    tracing::info!(
+                        "recording microphone missing since the recording started; not shown as disconnected"
+                    );
+                }
             }
             if next.camera && !current.camera {
                 tracing::warn!("recording camera disconnected; recording continues without it");
@@ -164,6 +219,7 @@ impl RecordingSession {
         let Some(label) = Feeds::global(cx).read(cx).microphone.clone() else {
             return;
         };
+        let reopened = label.clone();
         let actor = self
             .active
             .as_ref()
@@ -197,6 +253,12 @@ impl RecordingSession {
                     Ok(()) => {
                         tracing::info!("recording microphone reconnected");
                         this.input_watch.disconnected.microphone = false;
+                        if cfg!(target_os = "linux")
+                            && Feeds::global(cx).read(cx).microphone.as_ref() == Some(&reopened)
+                        {
+                            this.input_watch.microphone_seen = Some(reopened);
+                            this.input_watch.microphone_warns = true;
+                        }
                         cx.notify();
                     }
                     Err(error) => {
@@ -351,6 +413,16 @@ mod tests {
             presence_for_current(&polled, &current, presence(Some(false), Some(false))),
             presence(Some(false), None)
         );
+    }
+
+    #[test]
+    fn on_linux_default_warns_only_once_seen_present() {
+        assert!(microphone_warns(None, Some("default"), false));
+        assert!(!microphone_warns(None, Some("default"), true));
+        assert!(microphone_warns(Some("default"), Some("default"), true));
+        assert!(!microphone_warns(Some("pulse"), Some("default"), true));
+        assert!(microphone_warns(None, Some("pulse"), true));
+        assert!(microphone_warns(None, Some("USB Microphone"), true));
     }
 
     #[test]

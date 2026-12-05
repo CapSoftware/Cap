@@ -1,6 +1,6 @@
-// Rich "Copy link" for Cap videos — writes text/html alongside the plain URL
-// so pasting into Gmail/Outlook produces a branded, clickable thumbnail (the
-// way Loom share links behave), while Slack/plain fields still get the URL.
+// Rich "Copy link" for Cap videos. Writes text/html alongside the plain URL so
+// pasting into an email gives a clickable thumbnail. The HTML also shows the
+// URL itself, so apps that paste the HTML as text still get a working link.
 
 const escapeHtml = (value: string) =>
 	value
@@ -39,15 +39,19 @@ export const richVideoLinkHtml = ({
 	const safeUrl = escapeHtml(canonicalVideoShareUrl(url));
 	const safeTitle = escapeHtml(title);
 	const safeImage = escapeHtml(previewImageUrl);
-	// Keep the markup minimal and inline-styled — email clients strip most
-	// other things. The image links to the video, with a text link below.
+	// Keep the markup minimal and inline-styled, since email clients strip most
+	// other things. The image links to the video, then the title, then the URL
+	// as visible text for apps that turn pasted HTML into plain text.
 	return (
 		`<div>` +
 		`<a href="${safeUrl}" title="${safeTitle}">` +
 		`<img src="${safeImage}" alt="${safeTitle}" width="420" style="display:block;width:420px;max-width:100%;border-radius:10px;" />` +
 		`</a>` +
 		`<p style="margin:8px 0 0 0;">` +
-		`<a href="${safeUrl}">${safeTitle}</a> — Watch on Cap` +
+		`<a href="${safeUrl}">${safeTitle}</a>` +
+		`</p>` +
+		`<p style="margin:2px 0 0 0;">` +
+		`<a href="${safeUrl}">${safeUrl}</a>` +
 		`</p>` +
 		`</div>`
 	);
@@ -81,7 +85,7 @@ export const copyRichVideoLink = async (link: RichVideoLink) => {
 			return;
 		}
 	} catch {
-		// Rich copy denied or unsupported — fall through to plain text.
+		// Rich copy denied or unsupported, so fall back to plain text.
 	}
 	await navigator.clipboard.writeText(canonicalLink.url);
 };
