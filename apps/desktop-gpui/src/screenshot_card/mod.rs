@@ -271,7 +271,6 @@ pub(crate) struct Stack {
     /// Space was pressed for this card and its preview is about to open.
     preview_opening: Option<u64>,
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
-    /// The window is watching which display the pointer is on.
     following: bool,
     /// While a card is hovered: whether the person has typed since the
     /// pointer arrived, which hands Space back to their app.
@@ -283,7 +282,6 @@ struct Placed {
     bounds: gpui::Bounds<gpui::Pixels>,
     work_area: gpui::Bounds<gpui::Pixels>,
     display_id: Option<gpui::DisplayId>,
-    /// The display it opened on, as [`display_key`].
     on: Option<u64>,
 }
 
@@ -298,7 +296,6 @@ struct Shape {
     display: Option<u64>,
 }
 
-/// A display, compared by its id.
 fn display_key(display: Option<&scap_targets::Display>) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     display.map(|display| {
@@ -308,7 +305,6 @@ fn display_key(display: Option<&scap_targets::Display>) -> Option<u64> {
     })
 }
 
-/// How often a showing stack checks which display the pointer is on.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
 /// While the stack window is open, moves it to the display the pointer is
