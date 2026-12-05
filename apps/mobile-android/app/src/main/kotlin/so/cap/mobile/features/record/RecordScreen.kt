@@ -416,7 +416,6 @@ fun RecordScreen(
                     granted,
                     screenshotDelay.seconds,
                     statusBar(),
-
                 )
                 activity?.moveTaskToBack(true)
             }
