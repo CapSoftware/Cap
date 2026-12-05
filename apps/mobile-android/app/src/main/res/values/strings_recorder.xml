@@ -32,7 +32,8 @@
     <string name="recorder_stopped_studio_caption">Saved on this phone. Open it to edit.</string>
     <string name="recorder_stopped_screenshot_caption">Saved. Open it to mark it up.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
-    <string name="recorder_stopped_instant_caption">Stopped. The link is already copied.</string>
+    <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
+    <string name="recorder_stopped_instant_caption">Stopped. Saving your recording.</string>
     <string name="recorder_mode_camera">Camera</string>
     <string name="recorder_mode_screen">Screen</string>
     <string name="recorder_microphone_on">Microphone on</string>
