@@ -1796,7 +1796,9 @@ describe.runIf(Boolean(databaseUrl))(
 				async (before, after) => {
 					const user = await makeUser();
 					try {
-						fixture.env.CAP_DERIVED_SERVER_SECRETS = before ? "true" : undefined;
+						fixture.env.CAP_DERIVED_SERVER_SECRETS = before
+							? "true"
+							: undefined;
 						const issued = await issueStepUpCode(user.id);
 						if (issued.status !== "issued") throw new Error("No code.");
 						fixture.env.CAP_DERIVED_SERVER_SECRETS = after ? "true" : undefined;
