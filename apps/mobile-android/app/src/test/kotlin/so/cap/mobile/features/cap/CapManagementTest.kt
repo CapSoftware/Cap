@@ -20,6 +20,7 @@ import so.cap.kit.CapId
 import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
 import so.cap.kit.ShareTarget
+import so.cap.kit.SharingAudience
 import so.cap.kit.SnapshotCache
 import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.ApiServer.Companion.json
@@ -425,10 +426,8 @@ class CapManagementTest {
     @Test
     fun theSharingAudienceUsesTheOrganisationRestrictionAndOverride() = runBlocking {
         val model = loaded {
-            if (it.path == "/api/mobile/organization/settings") {
-                json(
-                    """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":"cap.so","allowPublicLinkOverride":true,"customDomain":null,"domainVerified":true}"""
-                )
+            if (it.path == "/api/mobile/caps/cap_a/sharing/audience") {
+                json("""{"hasOrganizationRestriction":true,"canOpenToAnyone":true}""")
             } else {
                 null
             }
@@ -445,10 +444,8 @@ class CapManagementTest {
     @Test
     fun theSharingAudienceNeedsAnEmailRestriction() = runBlocking {
         val model = loaded {
-            if (it.path == "/api/mobile/organization/settings") {
-                json(
-                    """{"id":"org_cap","name":"Cap","role":"owner","canManage":true,"iconUrl":null,"allowedEmailDomain":null,"allowPublicLinkOverride":true,"customDomain":null,"domainVerified":true}"""
-                )
+            if (it.path == "/api/mobile/caps/cap_a/sharing/audience") {
+                json("""{"hasOrganizationRestriction":false,"canOpenToAnyone":false}""")
             } else {
                 null
             }
@@ -460,6 +457,36 @@ class CapManagementTest {
             SharingAudience(hasOrganizationRestriction = false, canOpenToAnyone = false),
             model.management.sharingAudience,
         )
+    }
+
+    @Test
+    fun aFailedSharingAudienceLoadCanBeRetried() = runBlocking {
+        val attempts = AtomicInteger()
+        val model = loaded {
+            if (it.path == "/api/mobile/caps/cap_a/sharing/audience") {
+                if (attempts.getAndIncrement() == 0) {
+                    json("{}", status = 500)
+                } else {
+                    json("""{"hasOrganizationRestriction":true,"canOpenToAnyone":false}""")
+                }
+            } else {
+                null
+            }
+        }
+
+        model.management.loadSharingAudience()?.join()
+
+        assertNull(model.management.sharingAudience)
+        assertEquals(CapApiError.Server(500), model.management.sharingAudienceError)
+
+        model.management.loadSharingAudience()?.join()
+
+        assertEquals(
+            SharingAudience(hasOrganizationRestriction = true, canOpenToAnyone = false),
+            model.management.sharingAudience,
+        )
+        assertNull(model.management.sharingAudienceError)
+        assertEquals(2, sent("GET", "/api/mobile/caps/cap_a/sharing/audience").size)
     }
 
     @Test
