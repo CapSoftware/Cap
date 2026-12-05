@@ -1111,7 +1111,7 @@ fn write_harness_log(log: Option<&Path>, cx: &mut App) {
     let mut text = String::new();
     for handle in handles {
         if let Ok(line) = handle.update(cx, |view, window, _| {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             format!(
                 "pin={} frame=({:.0},{:.0},{:.0}x{:.0}) zoom={} opacity={:.2} locked={} hidden={} settings={:?}\n",
                 view.id,
@@ -1621,7 +1621,7 @@ impl PinView {
 
     fn sync_frame(&mut self, window: &Window) {
         if self.applied.get() == self.generation.get() {
-            self.frame = window.bounds();
+            self.frame = global_bounds(window);
         }
     }
 
@@ -2061,7 +2061,7 @@ impl PinView {
         let Some(pointer) = global_pointer(window) else {
             return;
         };
-        let pin = window.bounds();
+        let pin = global_bounds(window);
         let (pin_x, pin_y, pin_width, pin_height) = (
             f32::from(pin.origin.x),
             f32::from(pin.origin.y),
@@ -2106,13 +2106,6 @@ impl PinView {
 
     /// The bar's frame for the pin's current one, in screen points.
     fn bar_frame(&self, window: &Window, cx: &App) -> (f32, f32, f32, f32) {
-        let pin = window.bounds();
-        let pin = (
-            f32::from(pin.origin.x),
-            f32::from(pin.origin.y),
-            f32::from(pin.size.width),
-            f32::from(pin.size.height),
-        );
         let rect = |bounds: Bounds<Pixels>| {
             (
                 f32::from(bounds.origin.x),
@@ -2121,16 +2114,31 @@ impl PinView {
                 f32::from(bounds.size.height),
             )
         };
-        // The display the pin is on now: gpui's `window.display` stays the
-        // one it opened on after a drag to another display.
+        let pin = rect(global_bounds(window));
+        // Every display, in the same global space as the pin, so the bar
+        // goes to the one the pin is on now.
+        #[cfg(target_os = "macos")]
+        let displays: Vec<_> = {
+            let _ = cx;
+            let primary = primary_height();
+            let flip = |(x, y, width, height): (f64, f64, f64, f64)| {
+                (x as f32, (primary - (y + height)) as f32, width as f32, height as f32)
+            };
+            platform::screen_geometries()
+                .iter()
+                .map(|screen| (flip(screen.frame), flip(screen.visible)))
+                .collect()
+        };
+        #[cfg(not(target_os = "macos"))]
         let displays: Vec<_> = cx
             .displays()
             .iter()
             .map(|display| (rect(display.bounds()), rect(display.visible_bounds())))
             .collect();
-        let area = bar::display_area(pin, &displays)
-            .or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())))
-            .unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
+        let area = bar::display_area(pin, &displays);
+        #[cfg(not(target_os = "macos"))]
+        let area = area.or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())));
+        let area = area.unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
         let (x, y) = bar::bar_origin(pin, self.bar_width, area);
         (x, y, self.bar_width, bar::BAR_HEIGHT)
     }
@@ -2275,7 +2283,7 @@ impl PinView {
         let Some(pointer) = global_pointer(window) else {
             return true;
         };
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
@@ -2578,7 +2586,7 @@ fn capture_overlay_up(cx: &App) -> bool {
 
 fn pointer_inside(window: &Window) -> bool {
     global_pointer(window).is_some_and(|pointer| {
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
@@ -2591,25 +2599,43 @@ fn pointer_inside(window: &Window) -> bool {
 }
 
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
-    let origin = window.bounds().origin;
+    let origin = global_bounds(window).origin;
     (
         f32::from(position.x + origin.x),
         f32::from(position.y + origin.y),
     )
 }
 
+/// The primary display's height in points: AppKit's frames start at its
+/// bottom-left, y up; the pin's at its top-left, y down.
+#[cfg(target_os = "macos")]
+fn primary_height() -> f64 {
+    scap_targets::Display::primary()
+        .logical_size()
+        .map(|size| size.height())
+        .unwrap_or(0.)
+}
+
+/// The pin window's frame in the global space its frame is set in (the
+/// primary display's top-left, y down). On macOS gpui's `window.bounds()`
+/// is relative to the display the window is on, which is not that space
+/// once a pin is dragged onto another display.
+fn global_bounds(window: &Window) -> Bounds<Pixels> {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = platform::native_window(window) {
+        let (x, y, width, height) = platform::window_frame(&native);
+        return Bounds {
+            origin: point(px(x as f32), px((primary_height() - (y + height)) as f32)),
+            size: size(px(width as f32), px(height as f32)),
+        };
+    }
+    window.bounds()
+}
+
 /// Place the window at a global top-left frame in points.
 fn apply_native_frame(native: &platform::NativeWindow, x: f64, y: f64, width: f64, height: f64) {
     #[cfg(target_os = "macos")]
-    {
-        // gpui's global space is the primary display's top-left, y down;
-        // AppKit's is its bottom-left, y up.
-        let primary_height = scap_targets::Display::primary()
-            .logical_size()
-            .map(|size| size.height())
-            .unwrap_or(0.);
-        platform::set_window_frame(native, x, primary_height - (y + height), width, height);
-    }
+    platform::set_window_frame(native, x, primary_height() - (y + height), width, height);
     #[cfg(target_os = "windows")]
     platform::set_window_logical_frame(native, x, y, width, height);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -2715,7 +2741,7 @@ impl Render for PinView {
         // A locked pin closing under the pointer shrinks away from it, and
         // stops dimming once it no longer covers it.
         if self.closing && self.locked_dim.target() < 1. {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             let covered = global_pointer(window).is_some_and(|pointer| {
                 let x = pointer.0 - f32::from(bounds.origin.x) - stage.0;
                 let y = pointer.1 - f32::from(bounds.origin.y) - stage.1;
