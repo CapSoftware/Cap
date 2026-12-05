@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -83,12 +84,22 @@ fun RuntimeAppPermission.required(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
 fun RuntimeAppPermission.granted(context: Context): Boolean =
-    !required() ||
+    if (this == RuntimeAppPermission.Notifications) {
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+    } else {
         ContextCompat.checkSelfPermission(context, manifestPermission) ==
             PackageManager.PERMISSION_GRANTED
+    }
 
 fun RuntimeAppPermission.shouldShowRationale(activity: Activity?): Boolean =
     required() && activity?.shouldShowRequestPermissionRationale(manifestPermission) == true
+
+fun openNotificationSettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    )
+}
 
 fun openAppSettings(context: Context) {
     context.startActivity(
@@ -125,7 +136,7 @@ class RuntimePermissionRequester(
     private val isGranted: (RuntimeAppPermission) -> Boolean,
     private val shouldShowRationale: (RuntimeAppPermission) -> Boolean,
     private val launch: (RuntimeAppPermission) -> Unit,
-    private val openSettings: () -> Unit,
+    private val openSettings: (RuntimeAppPermission) -> Unit,
 ) {
     var prime by mutableStateOf<PermissionPrime?>(null)
         private set
@@ -145,7 +156,7 @@ class RuntimePermissionRequester(
         val current = prime ?: return
         if (current.permanentlyDenied) {
             prime = current.copy(waitingForSettings = true)
-            openSettings()
+            openSettings(current.permission)
         } else {
             launch(current.permission)
         }
@@ -184,9 +195,10 @@ class RuntimePermissionRequester(
     }
 
     private fun permanentlyDenied(permission: RuntimeAppPermission): Boolean =
-        preferences.permissionAsked(permission.manifestPermission) &&
-            !isGranted(permission) &&
-            !shouldShowRationale(permission)
+        (!permission.required() && !isGranted(permission)) ||
+            (preferences.permissionAsked(permission.manifestPermission) &&
+                !isGranted(permission) &&
+                !shouldShowRationale(permission))
 
     private fun finish(result: PermissionOutcome) {
         val callback = continuation
@@ -218,7 +230,13 @@ fun rememberRuntimePermissionRequester(
                     isGranted = { it.granted(context) },
                     shouldShowRationale = { it.shouldShowRationale(activity) },
                     launch = { launcher.launch(arrayOf(it.manifestPermission)) },
-                    openSettings = { openAppSettings(context) },
+                    openSettings = {
+                        if (it == RuntimeAppPermission.Notifications) {
+                            openNotificationSettings(context)
+                        } else {
+                            openAppSettings(context)
+                        }
+                    },
                 )
                 .also { reference.requester = it }
         }
