@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -174,23 +175,31 @@ private fun WallpaperChoices(
     onChange: (BackgroundConfiguration) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val gap = 12.dp
-        val fit = ((maxWidth.value - gap.value * 5f) / 6f - 4f).coerceIn(36f, 48f)
+        val gap = 12.dp - SwatchRing * 2
+        val count = Studio.WALLPAPER_PRESETS.size
+        val fit =
+            ((maxWidth + SwatchRing * 2 - gap * (count - 1)) / count - SwatchRing * 2).coerceIn(
+                36.dp,
+                48.dp,
+            )
         Row(
-            Modifier.padding(top = 6.dp, bottom = 4.dp),
+            Modifier.offset(x = -SwatchRing).padding(bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             Studio.WALLPAPER_PRESETS.forEach { source ->
                 WallpaperSwatch(
                     source = source,
                     selected = background.source == source,
-                    size = fit.dp,
+                    size = fit,
                     onClick = { onChange(background.copy(source = source)) },
                 )
             }
         }
     }
 }
+
+private val SwatchRing = 4.dp
+private val InkEdge = Color(0xFF3A3A3A)
 
 @Composable
 private fun WallpaperSwatch(
@@ -205,22 +214,26 @@ private fun WallpaperSwatch(
             ?: stringResource(R.string.background_swatch, 1, 1)
     val shape = RoundedCornerShape(12.dp)
     Box(
-        Modifier.size(size + 4.dp)
+        Modifier.size(size + SwatchRing * 2)
             .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
             .semantics {
                 contentDescription = label
                 this.selected = selected
-            },
+            }
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, CapTheme.colors.editorText, RoundedCornerShape(16.dp))
+                } else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier.size(size)
+                .clip(shape)
                 .then(
-                    if (selected) Modifier.border(2.dp, CapTheme.colors.editorText, shape)
+                    if (wallpaper == DesignWallpaper.Ink) Modifier.border(1.dp, InkEdge, shape)
                     else Modifier
                 )
-                .padding(2.dp)
-                .clip(shape)
         ) {
             if (wallpaper != null) {
                 Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(wallpaper) }
