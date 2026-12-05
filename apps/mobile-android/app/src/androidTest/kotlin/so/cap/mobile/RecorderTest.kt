@@ -94,20 +94,27 @@ class RecorderTest {
         compose.onNode(hasText("Camera")).assertIsSelected()
         compose.onNode(hasText("Screen")).assertIsNotSelected()
         assertTrue(cameraFlipVisible())
+        compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
+            .assertDoesNotExist()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 
     @Test
     fun leavingCapDuringTheCameraCountdownDoesNotStartRecording() {
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
         scenario.moveToState(Lifecycle.State.CREATED)
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                while (app.services.recordingUploads.jobs.isEmpty()) {
+                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                while (found == null) {
                     kotlinx.coroutines.yield()
+                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
-                app.services.recordingUploads.jobs.firstOrNull()
+                found
             }
         }
         scenario.moveToState(Lifecycle.State.RESUMED)
@@ -117,15 +124,18 @@ class RecorderTest {
 
     @Test
     fun tappingTheShutterDuringTheCameraCountdownCancelsIt() {
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasContentDescription("Cancel")).performClick()
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                while (app.services.recordingUploads.jobs.isEmpty()) {
+                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                while (found == null) {
                     kotlinx.coroutines.yield()
+                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
-                app.services.recordingUploads.jobs.firstOrNull()
+                found
             }
         }
 
