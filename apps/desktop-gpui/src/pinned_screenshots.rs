@@ -822,26 +822,6 @@ fn start_hover_events(cx: &mut App) {
     .detach();
 }
 
-/// The X11 monitor holding `point` (gpui's global points), where the X screen
-/// has more than one.
-#[cfg(target_os = "linux")]
-fn x11_monitor_at(point: (f32, f32), cx: &App) -> Option<(f32, f32, f32, f32)> {
-    scap_targets::Display::list()
-        .iter()
-        .filter_map(|display| crate::app_windows::x11_monitor_area(display, cx))
-        .map(|area| {
-            (
-                f32::from(area.origin.x),
-                f32::from(area.origin.y),
-                f32::from(area.size.width),
-                f32::from(area.size.height),
-            )
-        })
-        .find(|(x, y, width, height)| {
-            point.0 >= *x && point.0 < x + width && point.1 >= *y && point.1 < y + height
-        })
-}
-
 /// The pin's hover bar window: hidden until the pointer is over the pin.
 fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar::PinBar>> {
     let entity = pin.update(cx, |_, _, cx| cx.entity()).ok()?;
@@ -1363,8 +1343,7 @@ impl MenuAction {
     }
 }
 
-/// The key a menu row shows, with ⌘ (Ctrl on Windows) or bare. Only the
-/// native menus read rows, and Linux has none.
+/// The key a menu row shows, with ⌘ (Ctrl on Windows and Linux) or bare.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuKey {
@@ -1391,6 +1370,33 @@ pub struct MenuState {
     pub locked: bool,
     pub settings: PinSettings,
     pub shadow_option: bool,
+}
+
+/// The rows as the X11 pop-up menu draws them: shortcuts with Ctrl, as on
+/// Windows.
+#[cfg(target_os = "linux")]
+fn linux_menu_entries(rows: &[MenuRow]) -> Vec<crate::linux_menu::Entry> {
+    use crate::linux_menu::Entry;
+    rows.iter()
+        .map(|row| match row {
+            MenuRow::Item {
+                title, checked, key, ..
+            } => Entry::Item {
+                label: title.clone().into(),
+                keys: key.map(|key| {
+                    let letter = key.key.to_uppercase();
+                    if key.command {
+                        format!("Ctrl+{letter}").into()
+                    } else {
+                        letter.into()
+                    }
+                }),
+                checked: *checked,
+            },
+            MenuRow::Header(title) => Entry::Header(title.clone().into()),
+            MenuRow::Separator => Entry::Separator,
+        })
+        .collect()
 }
 
 pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
@@ -2316,7 +2322,8 @@ impl PinView {
         // gpui's X11 display is the whole X screen: the room above or below
         // the pin is on the monitor it is on.
         #[cfg(target_os = "linux")]
-        let area = x11_monitor_at((pin.0 + pin.2 / 2., pin.1 + pin.3 / 2.), cx).unwrap_or(area);
+        let area = crate::app_windows::x11_monitor_at((pin.0 + pin.2 / 2., pin.1 + pin.3 / 2.), cx)
+            .unwrap_or(area);
         let (x, y) = bar::bar_origin(pin, self.bar_width, area);
         (x, y, self.bar_width, bar::BAR_HEIGHT)
     }
@@ -2612,6 +2619,8 @@ impl PinView {
         });
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
+        #[cfg(target_os = "linux")]
+        let at = crate::linux_menu::pointer(window.scale_factor());
         // The menu tracks the mouse modally, which runs gpui's own callbacks,
         // so it opens on a fresh runloop turn with no borrow held.
         cx.spawn_in(window, async move |this, cx| {
@@ -2619,7 +2628,17 @@ impl PinView {
             let chosen = mac::show_menu(&rows);
             #[cfg(target_os = "windows")]
             let chosen = hwnd.and_then(|hwnd| win::show_menu(hwnd, &rows));
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(target_os = "linux")]
+            let chosen = match at {
+                Some(at) => crate::linux_menu::choose(linux_menu_entries(&rows), at, cx)
+                    .await
+                    .and_then(|index| match rows.get(index) {
+                        Some(MenuRow::Item { id, .. }) => Some(*id),
+                        _ => None,
+                    }),
+                None => None,
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             let chosen: Option<u32> = {
                 let _ = rows;
                 None

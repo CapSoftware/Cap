@@ -241,6 +241,8 @@ impl CardView {
         let hwnd = native::hwnd(window);
         #[cfg(target_os = "macos")]
         let stack_window = crate::platform::native_window(window);
+        #[cfg(target_os = "linux")]
+        let at = crate::linux_menu::pointer(window.scale_factor());
         cx.spawn_in(window, async move |this, cx| {
             // The menu runs its own event loop: nothing of the app may be
             // borrowed while it is up, so it runs here between updates.
@@ -259,7 +261,35 @@ impl CardView {
             };
             #[cfg(windows)]
             let picked = hwnd.and_then(|hwnd| native::context_menu_for(hwnd, &rows));
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(target_os = "linux")]
+            let picked = match at {
+                Some(at) => {
+                    let entries = rows
+                        .iter()
+                        .map(|row| match row {
+                            Some((label, key)) => crate::linux_menu::Entry::Item {
+                                label: label.clone().into(),
+                                keys: key.map(|key| {
+                                    key.chips()
+                                        .iter()
+                                        .map(|chip| match *chip {
+                                            "ctrl" => "Ctrl",
+                                            chip => chip,
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("+")
+                                        .into()
+                                }),
+                                checked: false,
+                            },
+                            None => crate::linux_menu::Entry::Separator,
+                        })
+                        .collect();
+                    crate::linux_menu::choose(entries, at, cx).await
+                }
+                None => None,
+            };
+            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             let picked: Option<usize> = {
                 let _ = &rows;
                 None

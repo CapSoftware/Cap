@@ -227,6 +227,26 @@ pub(crate) fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Opt
     x11_points(capture_display_bounds(display)?, root_width, screen.size.width)
 }
 
+/// The X11 monitor holding `point` (gpui's global points), where the X screen
+/// has more than one.
+#[cfg(target_os = "linux")]
+pub(crate) fn x11_monitor_at(point: (f32, f32), cx: &App) -> Option<(f32, f32, f32, f32)> {
+    scap_targets::Display::list()
+        .iter()
+        .filter_map(|display| x11_monitor_area(display, cx))
+        .map(|area| {
+            (
+                f32::from(area.origin.x),
+                f32::from(area.origin.y),
+                f32::from(area.size.width),
+                f32::from(area.size.height),
+            )
+        })
+        .find(|(x, y, width, height)| {
+            point.0 >= *x && point.0 < x + width && point.1 >= *y && point.1 < y + height
+        })
+}
+
 /// Monitor `bounds` in X11 pixels as gpui points, given the root's width in
 /// pixels and in points.
 #[cfg(target_os = "linux")]
