@@ -56,6 +56,10 @@ import so.cap.mobile.features.edit.seconds
 private val ClipFill = Color(0xFF222222)
 private val ClipStripe = Color.White.copy(alpha = 0.06f)
 private val CutShade = Color.Black.copy(alpha = 0.62f)
+private val FilmShade = Color.Black.copy(alpha = 0.28f)
+private val ClipGap = Color(0xFF111111)
+private val LabelPill = Color(0xFF111111).copy(alpha = 0.78f)
+private const val MIN_TILE_ASPECT = 0.8f
 private const val EDGE_REACH = 22.0
 private const val ACCESSIBILITY_STEP = 0.5
 
@@ -92,16 +96,18 @@ fun StudioTimeline(
                     FilmStrip(
                         filmstrip = filmstrip,
                         track = track,
-                        aspect = aspect,
+                        aspect = aspect.coerceAtLeast(MIN_TILE_ASPECT),
                         inset = 0.dp,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    Box(Modifier.fillMaxSize().background(FilmShade))
                 }
                 RemovedRanges(shown, track)
+                ClipGaps(shown, track)
             }
             ZoomMarkers(model, track)
             shown.clips.forEachIndexed { index, clip ->
-                ClipFrame(model, shown, track, index, clip, big)
+                ClipFrame(model, shown, track, index, clip, big && shown.clips.size > 1)
             }
             Playhead(model, shown, track)
         }
@@ -135,6 +141,19 @@ private fun RemovedRanges(timeline: EditTimeline, track: TrimTrack) {
                 Offset(start * points, 0f),
                 Size((end - start).coerceAtLeast(0f) * points, size.height),
             )
+        }
+    }
+}
+
+@Composable
+private fun ClipGaps(timeline: EditTimeline, track: TrimTrack) {
+    if (timeline.clips.size < 2) return
+    Canvas(Modifier.fillMaxSize()) {
+        val points = 1.dp.toPx()
+        val gap = 3.dp.toPx()
+        timeline.clips.drop(1).forEach { clip ->
+            val x = track.position(clip.start).toFloat() * points
+            drawRect(ClipGap, Offset(x - gap / 2, 0f), Size(gap, size.height))
         }
     }
 }
@@ -194,12 +213,16 @@ private fun ClipFrame(
             TrimHandleSemantics(model, track, index, clip, TrimEdge.START, Alignment.CenterStart)
             TrimHandleSemantics(model, track, index, clip, TrimEdge.END, Alignment.CenterEnd)
         }
-        if (big && width >= 34f) {
+        if (big && width >= 48f) {
             Text(
                 CapFormat.timestamp(clip.duration),
                 modifier =
-                    Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 5.dp),
-                color = CapColorTokens.SecondaryTextDark,
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(start = 8.dp, bottom = 6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(LabelPill)
+                        .padding(horizontal = 6.dp),
+                color = CapColorTokens.TextDark,
                 style = CapType.smallStrong.monospacedDigit(),
                 maxLines = 1,
             )
