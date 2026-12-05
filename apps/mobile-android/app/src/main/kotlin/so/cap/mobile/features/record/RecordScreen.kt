@@ -123,7 +123,8 @@ fun RecordScreen(
     firstRun: FirstRunPreferences,
     launch: DeepLink.OpenRecorder?,
     surfaces: RecorderSurfaceCenter,
-    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onOpenStudio: (String) -> Unit,
     onOpenScreenshot: (String) -> Unit,
     onOpenCap: (String) -> Unit,
@@ -360,11 +361,9 @@ fun RecordScreen(
             cancelCountdown()
         } else if (model.isRecording) {
             confirmingDiscard = true
-        } else if (model.phase != RecordPhase.Finishing) {
-            onClose()
         }
     }
-    BackHandler(onBack = close)
+    BackHandler(enabled = countingDown || model.isRecording, onBack = close)
 
     val startCameraRecording = {
         val begin: () -> Unit = { countdown.start(defaults.countdownSeconds) { model.record() } }
@@ -527,7 +526,6 @@ fun RecordScreen(
                         onClick = {
                             confirmingDiscard = false
                             model.discard()
-                            onClose()
                         }
                     ) {
                         Text(
@@ -573,7 +571,9 @@ fun RecordScreen(
                 startStudioCapture,
                 onOpenStudio,
                 onOpenCap,
-                close,
+                onOpenSettings,
+                onOpenLibrary,
+                session,
                 countdown,
                 defaults.countdownSeconds,
                 cancelCountdown,
@@ -640,7 +640,9 @@ private fun Controls(
     onStudioShutter: () -> Unit,
     onOpenStudio: (String) -> Unit,
     onOpenCap: (String) -> Unit,
-    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    session: SessionModel,
     countdown: RecordingCountdown,
     countdownSeconds: Int,
     onCancelCountdown: () -> Unit,
@@ -842,7 +844,6 @@ private fun Controls(
             }
         }
     }
-    val latest = coordinator.recent.firstOrNull()
     RecorderHome(
         modes = modes,
         mode = captureMode.name,
@@ -909,15 +910,10 @@ private fun Controls(
         onCamera = {
             if (captureMode == CaptureMode.STUDIO) onToggleStudioCamera()
         },
-        onLibrary = {
-            if (captureMode == CaptureMode.STUDIO) {
-                onCancelCountdown()
-                lastProject?.let(onOpenStudio)
-            } else {
-                latest?.capId?.let(onOpenCap)
-            }
-        },
-        onClose = onClose,
+        onLibrary = onOpenLibrary,
+        onSettings = onOpenSettings,
+        accountName = session.bootstrap?.user?.displayName.orEmpty(),
+        accountImageUrl = session.bootstrap?.user?.imageUrl,
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
         if (screenshotMode && open) {

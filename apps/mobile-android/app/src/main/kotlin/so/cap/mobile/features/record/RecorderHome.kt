@@ -55,6 +55,7 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapEasing
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
@@ -106,7 +107,9 @@ fun RecorderHome(
     onMicrophone: () -> Unit,
     onCamera: () -> Unit,
     onLibrary: () -> Unit,
-    onClose: () -> Unit,
+    onSettings: () -> Unit,
+    accountName: String,
+    accountImageUrl: String?,
     modifier: Modifier = Modifier,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
@@ -212,7 +215,13 @@ fun RecorderHome(
             )
         }
 
-        CloseButton(onClose, Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 34.dp))
+        AccountButton(
+            name = accountName,
+            imageUrl = accountImageUrl,
+            onClick = onSettings,
+            modifier =
+                Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 34.dp).alpha(dialAlpha),
+        )
 
         val cameraTop = centerY - 358.dp
         val cameraStart = centerX - 174.dp
@@ -461,26 +470,25 @@ private fun DialLabels(
 }
 
 @Composable
-private fun CloseButton(onClose: () -> Unit, modifier: Modifier) {
-    val colors = CapTheme.colors
+private fun AccountButton(
+    name: String,
+    imageUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     Box(
         modifier
             .size(44.dp)
             .clip(CircleShape)
             .clickable(
                 role = Role.Button,
-                onClickLabel = stringResource(R.string.recorder_close),
-                onClick = onClose,
+                onClickLabel = stringResource(R.string.recorder_open_settings),
+                onClick = onClick,
             )
-            .semantics { contentDescription = "Close" },
+            .semantics { contentDescription = "Account and settings" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(R.drawable.ic_cap_close),
-            contentDescription = null,
-            modifier = Modifier.size(22.dp),
-            tint = colors.textSecondary,
-        )
+        Avatar(name = name, imageUrl = imageUrl, size = 44.dp)
     }
 }
 
