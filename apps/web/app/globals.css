@@ -1252,3 +1252,265 @@ footer a {
 [data-player-brand-accent] [data-slot="media-player-controls"].dark {
 	--ring: var(--player-brand-ring);
 }
+
+/* App theme for the shared @cap/ui primitives. The dashboard and the share
+   page set [data-app-surface] (on their root, and on <body> for portalled
+   dialogs and menus); marketing and auth pages keep the primitives as they
+   are. Attribute selectors outrank the utility classes the primitives carry,
+   which is what lets one block bring every dialog in line. */
+[data-app-surface] [data-cap-button] {
+	gap: 6px;
+	border-radius: 8px;
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: 500;
+	letter-spacing: 0;
+	white-space: nowrap;
+	transition:
+		background-color 150ms var(--app-ease),
+		border-color 150ms var(--app-ease),
+		color 150ms var(--app-ease),
+		box-shadow 150ms var(--app-ease),
+		transform 150ms var(--app-ease),
+		opacity 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-button][data-size="xs"]:not([data-own-size]) {
+	height: 28px;
+	padding-inline: 10px;
+}
+[data-app-surface] [data-cap-button][data-size="sm"]:not([data-own-size]) {
+	height: 32px;
+	padding-inline: 12px;
+}
+[data-app-surface] [data-cap-button][data-size="md"]:not([data-own-size]),
+[data-app-surface] [data-cap-button][data-size="lg"]:not([data-own-size]) {
+	height: 36px;
+	padding-inline: 14px;
+}
+[data-app-surface] [data-cap-button][data-size="icon"]:not([data-own-size]) {
+	width: 32px;
+	height: 32px;
+	padding: 0;
+}
+[data-app-surface] [data-cap-button]:active:not(:disabled) {
+	transform: scale(0.97);
+}
+[data-app-surface] [data-cap-button]:focus-visible {
+	outline: none;
+	box-shadow: var(--app-shadow-ring);
+}
+[data-app-surface] [data-cap-button]:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="dark"],
+		[data-variant="darkgradient"]
+	) {
+	background: var(--gray-12);
+	color: var(--gray-1);
+	border: 0;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="dark"],
+		[data-variant="darkgradient"]
+	):hover:not(:disabled) {
+	background: var(--gray-12);
+	opacity: 0.88;
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"]
+	) {
+	background: var(--app-surface);
+	color: var(--app-fg);
+	border: 1px solid var(--app-line-strong);
+	box-shadow: var(--app-shadow-xs);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"]
+	):hover:not(:disabled) {
+	background: var(--app-sunken);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="blue"],
+		[data-variant="radialblue"]
+	) {
+	background: var(--app-accent);
+	color: #fff;
+	border: 0;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.18),
+		0 1px 2px rgba(0, 0, 0, 0.12);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="blue"],
+		[data-variant="radialblue"]
+	):hover:not(:disabled) {
+	background: var(--app-accent-hover);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill])[data-variant="destructive"] {
+	background: var(--app-record);
+	color: #fff;
+	border: 0;
+}
+[data-app-surface]
+	[data-cap-button][data-variant="destructive"]:hover:not(:disabled) {
+	background: #dc3e42;
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="dark"],
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"],
+		[data-variant="blue"],
+		[data-variant="destructive"]
+	):disabled {
+	background: var(--app-sunken);
+	color: var(--app-fg-subtle);
+	border-color: transparent;
+	box-shadow: none;
+	opacity: 1;
+}
+
+[data-app-surface] [data-cap-input] {
+	height: 36px;
+	padding-inline: 12px;
+	border-radius: 8px;
+	border: 1px solid var(--app-line-strong);
+	background: var(--app-surface);
+	color: var(--app-fg);
+	font-size: 16px;
+	font-weight: 400;
+	box-shadow: none;
+	transition:
+		border-color 150ms var(--app-ease),
+		box-shadow 150ms var(--app-ease);
+}
+@media (min-width: 768px) {
+	[data-app-surface] [data-cap-input] {
+		font-size: 14px;
+	}
+}
+[data-app-surface] [data-cap-input]::placeholder {
+	color: var(--app-fg-subtle);
+}
+[data-app-surface] [data-cap-input]:hover:not(:disabled):not(:focus) {
+	border-color: var(--gray-a8);
+	background: var(--app-surface);
+}
+[data-app-surface] [data-cap-input]:focus {
+	outline: none;
+	background: var(--app-surface);
+	border-color: var(--app-accent);
+	box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+[data-app-surface] [data-cap-input]:disabled {
+	background: var(--app-sunken);
+	color: var(--app-fg-subtle);
+}
+
+[data-app-surface] [data-cap-switch] {
+	width: 34px;
+	height: 20px;
+	padding: 2px;
+}
+[data-app-surface] [data-cap-switch] > span {
+	width: 16px;
+	height: 16px;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+[data-app-surface] [data-cap-switch][data-state="checked"] {
+	background: var(--app-accent);
+}
+[data-app-surface] [data-cap-switch][data-state="unchecked"] {
+	background: var(--gray-a6);
+}
+[data-app-surface] [data-cap-switch]:focus-visible {
+	outline: none;
+	box-shadow: var(--app-shadow-ring);
+}
+
+[data-app-surface] [data-cap-dialog] {
+	border-radius: 14px;
+	border: 1px solid var(--app-line);
+	background: var(--app-raised);
+	box-shadow: var(--app-shadow-pop);
+	overflow: hidden;
+}
+[data-app-surface] [data-cap-dialog-header] {
+	gap: 12px;
+	padding: 16px 20px;
+	border-color: var(--app-line);
+}
+[data-app-surface] [data-cap-dialog-icon] {
+	width: 32px;
+	height: 32px;
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: 8px;
+	border: 0;
+	background: var(--app-sunken);
+	color: var(--app-fg-muted);
+}
+[data-app-surface] [data-cap-dialog-title] {
+	font-size: 16px;
+	line-height: 22px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+	color: var(--app-fg);
+}
+[data-app-surface] [data-cap-dialog-header] p {
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--app-fg-muted);
+}
+[data-app-surface] [data-cap-dialog-footer] {
+	gap: 8px;
+	padding: 12px 20px;
+	border-color: var(--app-line);
+	background: var(--app-bg);
+}
+[data-app-surface] [data-cap-dialog-footer] > * + * {
+	margin-left: 0;
+}
+[data-app-surface] [data-cap-dialog-close] {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	top: 14px;
+	right: 14px;
+	border-radius: 8px;
+	opacity: 1;
+	color: var(--app-fg-subtle);
+	transition: background-color 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-dialog-close]:hover {
+	background: var(--app-hover);
+	color: var(--app-fg);
+}
+[data-app-surface] [data-cap-dialog-close] svg {
+	width: 16px;
+	height: 16px;
+	color: currentColor;
+}

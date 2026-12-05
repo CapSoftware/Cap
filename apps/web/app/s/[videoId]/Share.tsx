@@ -22,6 +22,7 @@ import {
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
+import { AppSurface } from "@/components/app-ui/app-surface";
 import { AppButton } from "@/components/app-ui/button";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
@@ -791,6 +792,7 @@ export const Share = ({
 				stageRef={stageRef}
 				fallbackDuration={data.duration}
 			>
+				<AppSurface />
 				{/*
 				 * The page bar. It spans the video column AND the comments rail, so
 				 * the rail hangs beneath it the way Loom's panel hangs beneath its

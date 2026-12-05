@@ -41,6 +41,7 @@ const DialogContent = React.forwardRef<
 		<div className="flex fixed inset-0 z-[501] justify-center items-center">
 			<DialogPrimitive.Content
 				ref={ref}
+				data-cap-dialog=""
 				// A plain fade, on the same keyframes as the overlay, so the two
 				// read as one surface appearing rather than a panel travelling
 				// into place. Keyed off data-state so closing animates too:
@@ -59,7 +60,10 @@ const DialogContent = React.forwardRef<
 			>
 				{children}
 				{!hideCloseButton && (
-					<DialogPrimitive.Close className="absolute right-4 top-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground">
+					<DialogPrimitive.Close
+						data-cap-dialog-close=""
+						className="absolute right-4 top-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground"
+					>
 						<X className="w-5 h-5 text-gray-9" />
 						<span className="sr-only">Close</span>
 					</DialogPrimitive.Close>
@@ -83,6 +87,7 @@ const DialogHeader = ({
 	...props
 }: DialogHeaderProps) => (
 	<div
+		data-cap-dialog-header=""
 		className={classNames(
 			"flex flex-col gap-3 items-start p-5 border-b md:items-center md:flex-row border-gray-4",
 			className,
@@ -90,7 +95,10 @@ const DialogHeader = ({
 		{...props}
 	>
 		{icon && (
-			<div className="flex justify-center items-center rounded-full border md:mb-0 text-gray-12 border-gray-5 bg-gray-3 min-w-10 min-h-10 size-10">
+			<div
+				data-cap-dialog-icon=""
+				className="flex justify-center items-center rounded-full border md:mb-0 text-gray-12 border-gray-5 bg-gray-3 min-w-10 min-h-10 size-10"
+			>
 				{icon}
 			</div>
 		)}
@@ -107,6 +115,7 @@ const DialogFooter = ({
 	...props
 }: React.HTMLAttributes<HTMLDivElement>) => (
 	<div
+		data-cap-dialog-footer=""
 		className={classNames(
 			"flex flex-col-reverse gap-1 p-5 border-t border-gray-4 sm:flex-row sm:justify-end sm:space-x-2",
 			className,
@@ -122,6 +131,7 @@ const DialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
 	<DialogPrimitive.Title
 		ref={ref}
+		data-cap-dialog-title=""
 		className={classNames("text-lg font-medium text-gray-12", className)}
 		{...props}
 	/>

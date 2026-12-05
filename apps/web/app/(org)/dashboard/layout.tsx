@@ -9,6 +9,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthContextProvider } from "@/app/Layout/AuthContext";
 import { resolveCurrentUser } from "@/app/Layout/current-user";
+import { AppSurface } from "@/components/app-ui/app-surface";
 import { shouldOfferPasskey } from "@/lib/passkey-prompt";
 import { runPromise } from "@/lib/server";
 import { getShareableLinkUsage } from "@/lib/shareable-link-quota";
@@ -138,7 +139,8 @@ export default async function DashboardLayout({
 				>
 					<DashboardPasteImport />
 					{offerPasskey && <PasskeyPrompt />}
-					<div className="dashboard-chrome dashboard-grid">
+					<div className="dashboard-chrome dashboard-grid" data-app-surface="">
+						<AppSurface />
 						<DesktopNav />
 						<div className="flex h-full [grid-area:main] focus:outline-none">
 							<MobileNav />
