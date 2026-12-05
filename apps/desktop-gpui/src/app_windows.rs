@@ -3550,6 +3550,15 @@ fn open_overlay(
             tracing::warn!(%capture_display_id, "could not match capture display to a Wayland output");
             return;
         };
+        let capture_display_id = display.id();
+        let uuid = display.raw_handle().wayland_uuid();
+        tracing::info!(
+            %capture_display_id,
+            ?uuid,
+            output = ?matched.id(),
+            output_uuid = ?matched.uuid().ok(),
+            "picker overlay opens on its Wayland output"
+        );
         Some(matched)
     } else {
         None
@@ -3667,6 +3676,23 @@ fn open_overlay(
                         window.refresh();
                     })
                     .ok();
+                // GNOME at times puts a new fullscreen window on the output
+                // already in use: once the overlay knows which output it is
+                // on, one on the wrong one moves to its own.
+                #[cfg(target_os = "linux")]
+                if uses_wayland() {
+                    for wait in [150, 350] {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(wait))
+                            .await;
+                        let moved = handle
+                            .update(cx, |_, window, _| window.fullscreen_on_preferred_output())
+                            .unwrap_or(false);
+                        if moved {
+                            tracing::info!("picker overlay moved to its own output");
+                        }
+                    }
+                }
                 raise_camera_above_overlays(cx);
             })
             .detach();
@@ -8761,6 +8787,14 @@ fn open_controls(
 /// an overlay still on screen would be in the shot. Returns whether anything
 /// was up -- the caller's cue to wait the same 150ms the Tauri command waits.
 pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
+    let overlay_was_visible = hide_cards_for_screenshot(cx);
+    if cx.global::<AppWindows>().overlays.is_empty() {
+        return hide_main_for_pickerless_capture(cx) || overlay_was_visible;
+    }
+    close_picker_for_screenshot(cx) || overlay_was_visible
+}
+
+pub fn hide_cards_for_screenshot(cx: &mut App) -> bool {
     // Recent closes when a new capture starts, so it is never in the shot.
     let history_was_open = crate::capture_history::close_now(cx);
     let overlay_was_visible =
@@ -8768,15 +8802,23 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
             || history_was_open;
     // Where captures leave the cards out on their own they stay up: nothing
     // to take down and nothing to wait for.
-    let overlay_was_visible = if crate::screenshot_card::stays_out_of_captures(cx) {
+    if crate::screenshot_card::stays_out_of_captures(cx) {
         overlay_was_visible
     } else {
         crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
             || overlay_was_visible
-    };
-    if cx.global::<AppWindows>().overlays.is_empty() {
-        return hide_main_for_pickerless_capture(cx) || overlay_was_visible;
     }
+}
+
+fn close_picker_for_screenshot(cx: &mut App) -> bool {
+    if cx.global::<AppWindows>().overlays.is_empty() {
+        return false;
+    }
+    hand_off_picker(cx);
+    true
+}
+
+fn hand_off_picker(cx: &mut App) {
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
     release_camera_park(cx);
@@ -8787,7 +8829,29 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, _window, cx| view.end_capture_mode(cx))
         .ok();
-    true
+}
+
+/// The longest a held picker waits for the copy before it closes anyway.
+const HELD_PICKER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Wayland: only a focused app may set the clipboard, and Cap is focused
+/// through its picker, so a screenshot that is copied keeps its emptied
+/// picker windows up until the copy is written. The picker is handed off as
+/// it would be closed, so a new one can open meanwhile; the windows go with
+/// this capture to `screenshot_finished`, which closes only them.
+#[cfg(target_os = "linux")]
+pub fn hold_picker_for_copy(cx: &mut App) -> Vec<WindowHandle<OverlayWindow>> {
+    hide_cards_for_screenshot(cx);
+    let held: Vec<_> = std::mem::take(&mut cx.global_mut::<AppWindows>().overlays)
+        .into_iter()
+        .map(|(_, handle)| handle)
+        .collect();
+    hand_off_picker(cx);
+    tracing::info!(
+        windows = held.len(),
+        "picker held until the screenshot is copied"
+    );
+    held
 }
 
 /// How long the overlays get to show their empty frame before a screenshot
@@ -8866,6 +8930,7 @@ pub fn screenshot_finished(
     rule_deletes: bool,
     after_capture: Option<crate::screenshot_entry::AfterCapture>,
     options: crate::capture_overlay::CaptureOptions,
+    held_picker: Vec<WindowHandle<OverlayWindow>>,
     cx: &mut App,
 ) {
     tracing::info!(
@@ -8875,13 +8940,32 @@ pub fn screenshot_finished(
     );
     crate::pinned_screenshots::release_chrome_after_capture(cx);
     captures_taken_over(cx);
-    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    // A "Capture Area & ..." shortcut adds its action to the after-capture
+    // settings for this one capture.
+    let mut card_settings = crate::screenshot_card::settings::Settings::load();
+    if let Some(after) = after_capture {
+        card_settings.after = after.card_actions(card_settings.after);
+    }
+    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
+    // setting says.
+    let copies = card_settings.after.copy || options.copy_to_clipboard;
+    let held_picker: Vec<gpui::AnyWindowHandle> = held_picker.into_iter().map(Into::into).collect();
+    let picker_held = !held_picker.is_empty();
+    if !picker_held {
+        crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    }
     take_picker_cleared_history(cx);
     let main_still_away = pickerless_capture_finished(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
+        if picker_held {
+            release_held_picker(held_picker, cx);
+        }
         return;
     }
     let Some(png) = captured else {
+        if picker_held {
+            release_held_picker(held_picker, cx);
+        }
         crate::recordings_overlay::screenshot_captured(None, cx);
         if main_still_away {
             return;
@@ -8893,16 +8977,108 @@ pub fn screenshot_finished(
         return;
     };
 
-    // A "Capture Area & ..." shortcut adds its action to the after-capture
-    // settings for this one capture.
-    let mut card_settings = crate::screenshot_card::settings::Settings::load();
-    if let Some(after) = after_capture {
-        card_settings.after = after.card_actions(card_settings.after);
+    if picker_held && copies {
+        // Wayland: the copy is written first, while the held picker keeps Cap
+        // focused; a card or window opening now would take the focus. The
+        // picker closes once it is written, or after the limit so a stalled
+        // copy never leaves it over the desktop, and the capture carries on.
+        let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
+        cx.spawn(async move |cx| {
+            // A window just opened gets the keyboard a frame or two after the
+            // desktop shows it; a held picker has it already.
+            for _ in 0..30 {
+                let focused = cx.update(|cx| {
+                    held_picker.iter().any(|handle| {
+                        handle
+                            .update(cx, |_, window, _| window.is_window_active())
+                            .unwrap_or(false)
+                    })
+                });
+                if focused {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+            }
+            let copied = cx.update(|cx| crate::screenshot_output::copy_bundle(bundle, cx));
+            let limit = cx.background_executor().timer(HELD_PICKER_LIMIT);
+            let mut copied = std::pin::pin!(copied);
+            let written =
+                match futures_util::future::select(copied.as_mut(), std::pin::pin!(limit)).await {
+                    futures_util::future::Either::Left((result, _)) => Some(result),
+                    futures_util::future::Either::Right(_) => {
+                        tracing::warn!("the held picker closes before the copy finished");
+                        None
+                    }
+                };
+            let _ = cx.update(|cx| {
+                release_held_picker(held_picker, cx);
+                screenshot_landed(
+                    png,
+                    card_settings,
+                    after_capture,
+                    editor_choice,
+                    rule_deletes,
+                    false,
+                    main_still_away,
+                    cx,
+                );
+            });
+            let result = match written {
+                Some(result) => result,
+                None => copied.await,
+            };
+            if let Err(error) = result {
+                tracing::error!("copying the screenshot to the clipboard failed: {error}");
+            }
+        })
+        .detach();
+        return;
     }
-    // ⌃ held as the screenshot was taken: copy it whatever the after-capture
-    // setting says. First, so the clipboard does not wait on the card and the
-    // other follow-up work below.
-    if card_settings.after.copy || options.copy_to_clipboard {
+    if picker_held {
+        release_held_picker(held_picker, cx);
+    }
+    screenshot_landed(
+        png,
+        card_settings,
+        after_capture,
+        editor_choice,
+        rule_deletes,
+        copies,
+        main_still_away,
+        cx,
+    );
+}
+
+/// This capture's held windows go, and the cards they hid come back.
+fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
+    tracing::info!(windows = held.len(), "held windows close after the copy");
+    for handle in held {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
+    crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+}
+
+/// The rest of [`screenshot_finished`] once the screenshot has landed: the
+/// lists refresh, the card and the editor open, and `copy` copies it.
+/// `main_still_away`: a picker-less capture keeps the main window away.
+#[allow(clippy::too_many_arguments)]
+fn screenshot_landed(
+    png: PathBuf,
+    card_settings: crate::screenshot_card::settings::Settings,
+    after_capture: Option<crate::screenshot_entry::AfterCapture>,
+    editor_choice: Option<bool>,
+    rule_deletes: bool,
+    copy: bool,
+    main_still_away: bool,
+    cx: &mut App,
+) {
+    // First, so the clipboard does not wait on the card and the other
+    // follow-up work below.
+    if copy {
         let bundle = png.parent().map_or_else(|| png.clone(), Path::to_path_buf);
         let copied = crate::screenshot_output::copy_bundle(bundle, cx);
         cx.spawn(async move |_| {
@@ -8964,6 +9140,42 @@ pub fn screenshot_finished(
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        #[cfg(target_os = "linux")]
+        if main_waits_for_cards(!rule_deletes && card_settings.after.show_card) {
+            cx.set_global(MainAfterCards);
+            tracing::info!("the main window comes back once the cards go");
+            return;
+        }
+        show_main_window(cx);
+    }
+}
+
+/// GNOME on Wayland: the main window comes back after a capture only once its
+/// cards are gone. Mutter has no layer shell to keep the cards above it, and
+/// gives a window mapped again the keyboard, which the app the capture was
+/// taken from keeps instead.
+#[cfg(target_os = "linux")]
+struct MainAfterCards;
+
+#[cfg(target_os = "linux")]
+impl gpui::Global for MainAfterCards {}
+
+#[cfg(target_os = "linux")]
+fn main_waits_for_cards(card_shown: bool) -> bool {
+    card_shown
+        && cap_recording::screenshot::uses_wayland_portal()
+        && crate::linux_portal_id::is_gnome_session()
+}
+
+/// The last card went: a main window held back for the cards comes back.
+#[cfg(target_os = "linux")]
+pub fn cards_gone(cx: &mut App) {
+    if !cx.has_global::<MainAfterCards>() {
+        return;
+    }
+    cx.remove_global::<MainAfterCards>();
+    if RecordingSession::global(cx).read(cx).phase == Phase::Idle {
+        tracing::info!("the cards are gone: the main window comes back");
         show_main_window(cx);
     }
 }

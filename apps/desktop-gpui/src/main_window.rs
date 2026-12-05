@@ -2984,19 +2984,28 @@ impl MainWindow {
                         tracing::error!("auto-record selected window is no longer available");
                         return;
                     }
+                    // `CAP_GPUI_AUTO_OVERLAY_WAIT_MS`: how long the overlays
+                    // stay up before the start, for a harness that changes the
+                    // screen under a frozen picker.
+                    let wait = std::env::var("CAP_GPUI_AUTO_OVERLAY_WAIT_MS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(1500);
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(1500))
+                        .timer(std::time::Duration::from_millis(wait))
                         .await;
                     if let Some(area) = area {
                         tracing::info!(?area, "seeding area selection");
-                        cx.update(|_, cx| app_windows::seed_area_selection(None, area, cx))
+                        cx.update(|_, cx| {
+                            app_windows::seed_area_selection(auto_display(), area, cx)
+                        })
                             .ok();
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(300))
                             .await;
                     }
                     tracing::info!("auto-record start requested");
-                    cx.update(|_, cx| app_windows::start_from_overlay(None, cx))
+                    cx.update(|_, cx| app_windows::start_from_overlay(auto_display(), cx))
                         .unwrap_or(false)
                 }
             };
@@ -3099,6 +3108,16 @@ impl MainWindow {
         // Re-armed for something else: a text capture waiting on the picker
         // is over. `text_capture::start` sets its own after arming.
         crate::text_capture::cancel_pending();
+        // Wayland shows no app the other apps' windows, so the desktop's own
+        // window picker chooses and Cap's overlay has nothing to offer.
+        #[cfg(target_os = "linux")]
+        if kind == TargetType::Window
+            && capture_mode.unwrap_or(self.mode) == Mode::Screenshot
+            && crate::app_windows::uses_wayland()
+        {
+            crate::screenshot::take_wayland_window_screenshot(cx);
+            return;
+        }
         self.capture_mode = capture_mode;
         if kind == TargetType::Window {
             self.selected_window = match auto_window_title() {
@@ -9448,6 +9467,13 @@ pub(crate) fn auto_window_title() -> Option<String> {
 
 fn window_matches(window: &crate::devices::WindowOption, title: &str) -> bool {
     window.label == title
+}
+
+/// `CAP_GPUI_AUTO_DISPLAY=<n>`: the overlay on the n-th display as listed,
+/// where a person would click; the first overlay without it.
+fn auto_display() -> Option<scap_targets::DisplayId> {
+    let index = std::env::var("CAP_GPUI_AUTO_DISPLAY").ok()?.parse::<usize>().ok()?;
+    scap_targets::Display::list().get(index).map(|display| display.id())
 }
 
 /// `CAP_GPUI_AUTO_AREA=x,y,width,height`, the harness's stand-in for drawing a

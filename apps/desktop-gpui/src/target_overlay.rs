@@ -2558,7 +2558,11 @@ impl Render for OverlayWindow {
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`).
             .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
-            .children(self.frozen_frame(cx).map(crate::capture_overlay::frozen_layer))
+            .children(
+                self.frozen_frame(cx)
+                    .or_else(|| self.still_under_gnome_picker(cx))
+                    .map(crate::capture_overlay::frozen_layer),
+            )
             .child(self.backdrop.layer());
 
         let root = if self.recording_area {
@@ -6461,7 +6465,10 @@ impl OverlayWindow {
             return None;
         }
         let pointer = self.pointer?;
-        let image = self.frozen_frame(cx).or_else(|| self.backdrop.image())?;
+        let image = self
+            .frozen_frame(cx)
+            .or_else(|| self.backdrop.image())
+            .or_else(|| self.opening_still(cx))?;
         crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
     }
 
@@ -6557,6 +6564,17 @@ impl OverlayWindow {
         (!crate::overlay_backdrop::SUPPORTED)
             .then(|| crate::capture_overlay::opening_backdrop(&self.display_id, cx))
             .flatten()
+    }
+
+    /// See `capture_overlay::stills_under_gnome_picker`.
+    fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        if self.select.read(cx).recording_mode != Mode::Screenshot
+            || cx.global::<app_windows::AppWindows>().overlays.len() < 2
+            || !crate::capture_overlay::stills_under_gnome_picker()
+        {
+            return None;
+        }
+        crate::capture_overlay::opening_backdrop(&self.display_id, cx)
     }
 
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {

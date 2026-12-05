@@ -34,6 +34,9 @@ pub const HOTKEY: &str = "scrollingCapture";
 const LARGE_LINES: usize = 20_000;
 const MAX_BYTES: usize = 640 * 1024 * 1024;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// How long one Wayland frame request may take before it counts as lost.
+#[cfg(target_os = "linux")]
+const WAYLAND_GRAB_TIMEOUT: Duration = Duration::from_secs(3);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
@@ -86,23 +89,18 @@ static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Linux needs panels the mouse goes through and a region the backdrop
-/// leaves open, which X11 shapes give and Wayland has no way to ask for.
+/// leaves open: X11 shapes, or on Wayland input regions, with the panels
+/// anchored to a backdrop that fills its display.
 pub fn supported() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !cap_recording::screenshot::uses_wayland_portal()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        cfg!(any(target_os = "macos", target_os = "windows"))
-    }
+    cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 }
 
-/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11.
+/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11. Wayland
+/// lets no app post them without the RemoteDesktop portal.
 fn auto_scroll_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
-        supported()
+        !cap_recording::screenshot::uses_wayland_portal()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -260,6 +258,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
                 false,
                 None,
                 crate::capture_overlay::CaptureOptions::default(),
+                Vec::new(),
                 cx,
             );
         }
@@ -1102,6 +1101,32 @@ impl Grabber {
         _below: u32,
         _panels: &[u32],
     ) -> Option<Frame> {
+        // Wayland: each frame is a portal request, which must not hold the
+        // session up if the desktop never answers it.
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            let started = Instant::now();
+            let image = self
+                .runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        WAYLAND_GRAB_TIMEOUT,
+                        cap_recording::screenshot::capture_screenshot(target.clone()),
+                    )
+                    .await
+                })
+                .map_err(|_| anyhow::anyhow!("no answer in {:?}", WAYLAND_GRAB_TIMEOUT))
+                .and_then(|grabbed| grabbed)
+                .inspect_err(|error| tracing::info!("scrolling capture grab failed: {error:#}"))
+                .ok()?
+                .to_rgba8();
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "scrolling capture grabbed a frame"
+            );
+            let (width, height) = image.dimensions();
+            return Frame::new(width, height, image.into_raw());
+        }
         let image = self
             .runtime
             .block_on(cap_recording::screenshot::capture_screenshot(
@@ -1790,19 +1815,54 @@ fn open(
     let mut clear_until_handoff = Vec::new();
     let mut panels = Vec::new();
     let level = platform::target_overlay_level();
-    if let Some(handle) = open_panel(display, false, true, level, cx, {
+    let backdrop = {
         let session = session.clone();
-        move |_, cx| Backdrop::new(session, cx)
-    }) {
+        move |_: &mut Window, cx: &mut Context<Backdrop>| Backdrop::new(session, cx)
+    };
+    #[cfg(target_os = "linux")]
+    let wayland = cap_recording::screenshot::uses_wayland_portal();
+    #[cfg(target_os = "linux")]
+    let backdrop = if wayland {
+        open_wayland_panel(
+            Rect {
+                x: 0.,
+                y: 0.,
+                width: display.width,
+                height: display.height,
+            },
+            &region.display,
+            None,
+            true,
+            cx,
+            backdrop,
+        )
+    } else {
+        open_panel(display, false, true, level, cx, backdrop)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let backdrop = open_panel(display, false, true, level, cx, backdrop);
+    #[cfg(target_os = "linux")]
+    let mut parent = None;
+    if let Some(handle) = backdrop {
         #[cfg(target_os = "linux")]
         handle
             .update(cx, |_, window, _| {
-                platform::set_x11_shape_hole(
-                    window,
-                    (selection.x, selection.y, selection.width, selection.height),
-                )
+                if wayland {
+                    // The pointer reaches the app through the region: the
+                    // backdrop takes input only on the dim around it.
+                    window.set_input_region(Some(&around(display, selection)));
+                } else {
+                    platform::set_x11_shape_hole(
+                        window,
+                        (selection.x, selection.y, selection.width, selection.height),
+                    );
+                }
             })
             .ok();
+        #[cfg(target_os = "linux")]
+        {
+            parent = Some(gpui::AnyWindowHandle::from(handle));
+        }
         clear_until_handoff.push(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
@@ -1814,26 +1874,38 @@ fn open(
         }
         windows.push(handle.into());
     }
-    if let Some((frame, _)) = preview_box
-        && let Some(handle) = open_panel(
-            preview_window(frame, counter_below).offset(display),
-            false,
-            false,
-            level,
-            cx,
-            {
-                let session = session.clone();
-                move |_, cx| Preview::new(session, cx)
-            },
-        )
-    {
-        windows.push(handle.into());
-        panels.extend(window_number(handle.into(), cx));
+    if let Some((frame, _)) = preview_box {
+        let frame = preview_window(frame, counter_below);
+        let preview = {
+            let session = session.clone();
+            move |_: &mut Window, cx: &mut Context<Preview>| Preview::new(session, cx)
+        };
+        #[cfg(target_os = "linux")]
+        let preview = if wayland {
+            open_wayland_panel(frame, &region.display, parent, false, cx, preview)
+        } else {
+            open_panel(frame.offset(display), false, false, level, cx, preview)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let preview = open_panel(frame.offset(display), false, false, level, cx, preview);
+        if let Some(handle) = preview {
+            windows.push(handle.into());
+            panels.extend(window_number(handle.into(), cx));
+        }
     }
-    match open_panel(controls.offset(display), true, true, level, cx, {
+    let bar = {
         let session = session.clone();
-        move |_, cx| Bar::new(session, cx)
-    }) {
+        move |_: &mut Window, cx: &mut Context<Bar>| Bar::new(session, cx)
+    };
+    #[cfg(target_os = "linux")]
+    let bar = if wayland {
+        open_wayland_panel(controls, &region.display, parent, true, cx, bar)
+    } else {
+        open_panel(controls.offset(display), true, true, level, cx, bar)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let bar = open_panel(controls.offset(display), true, true, level, cx, bar);
+    match bar {
         Some(handle) => {
             windows.push(handle.into());
             clear_until_handoff.push(handle.into());
@@ -1969,6 +2041,94 @@ fn open_panel<V: Render + 'static>(
     }
     #[cfg(not(target_os = "linux"))]
     place_native_panel(handle, frame, takes_mouse, clear_while_handing_off, level, cx)
+}
+
+/// The dim around `hole` in a backdrop that fills `display`, as the rects
+/// that take the pointer (display-local points).
+#[cfg(target_os = "linux")]
+fn around(display: Rect, hole: Rect) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    [
+        (0., 0., display.width, hole.y),
+        (0., hole.bottom(), display.width, display.height - hole.bottom()),
+        (0., hole.y, hole.x, hole.height),
+        (hole.right(), hole.y, display.width - hole.right(), hole.height),
+    ]
+    .into_iter()
+    .filter(|(_, _, width, height)| *width > 0. && *height > 0.)
+    .map(|(x, y, width, height)| gpui::Bounds {
+        origin: point(px(x as f32), px(y as f32)),
+        size: size(px(width as f32), px(height as f32)),
+    })
+    .collect()
+}
+
+/// Wayland places no window where an app asks: the backdrop (no `parent`)
+/// fills its display's output, and the other panels are popups anchored to
+/// it at `frame` (display-local points).
+#[cfg(target_os = "linux")]
+fn open_wayland_panel<V: Render + 'static>(
+    frame: Rect,
+    display: &DisplayId,
+    parent: Option<gpui::AnyWindowHandle>,
+    takes_mouse: bool,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+) -> Option<WindowHandle<V>> {
+    let size_of = size(px(frame.width as f32), px(frame.height as f32));
+    let (kind, bounds) = match parent {
+        Some(parent) => (
+            WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+                parent,
+                anchor_rect: gpui::Bounds {
+                    origin: point(px(frame.x as f32), px(frame.y as f32)),
+                    size: size(px(1.), px(1.)),
+                },
+                anchor: gpui::popup::PopupAnchor::TopLeft,
+                gravity: gpui::popup::PopupGravity::BottomRight,
+                constraint_adjustment: gpui::popup::PopupConstraintAdjustment::empty(),
+                offset: point(px(0.), px(0.)),
+                grab: false,
+            }),
+            WindowBounds::Windowed(gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size_of,
+            }),
+        ),
+        None => (
+            WindowKind::PopUp,
+            WindowBounds::Fullscreen(gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size_of,
+            }),
+        ),
+    };
+    let display_id = scap_targets::Display::from_id(display)
+        .and_then(|display| crate::app_windows::gpui_display_id(Some(&display), cx));
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                app_id: Some(crate::app_windows::app_id().into()),
+                titlebar: None,
+                kind,
+                focus: false,
+                show: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| build(window, cx)),
+        )
+        .inspect_err(|error| tracing::warn!("scrolling capture panel failed to open: {error:#}"))
+        .ok()?;
+    if !takes_mouse {
+        handle
+            .update(cx, |_, window, _| crate::linux_input::set_click_through(window, true))
+            .ok();
+    }
+    Some(handle)
 }
 
 /// gpui has placed the panel already (an override-redirect window); it
@@ -2219,6 +2379,7 @@ fn done(cx: &mut App) {
                     false,
                     None,
                     crate::capture_overlay::CaptureOptions::default(),
+                    Vec::new(),
                     cx,
                 );
             }
@@ -2320,7 +2481,9 @@ impl Render for Backdrop {
             .backdrop_shown
             .load(Ordering::Acquire);
         #[cfg(target_os = "linux")]
-        let visible = shown_before || platform::x11_window_viewable(window);
+        let visible = shown_before
+            || platform::x11_window_viewable(window)
+            || window.wayland_surface().is_some();
         #[cfg(not(target_os = "linux"))]
         let visible = {
             let _ = shown_before;

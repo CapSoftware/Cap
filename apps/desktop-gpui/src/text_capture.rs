@@ -326,6 +326,31 @@ impl Found {
 }
 
 pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+    // Wayland lets only a focused app set the clipboard, and Cap is focused
+    // through its picker: the picker stays up, drawing nothing, until the text
+    // is on the clipboard.
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal()
+        && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
+    {
+        cx.spawn(async move |cx| {
+            emptied.await;
+            cx.update(|cx| recognise(target, line_breaks, true, cx));
+        })
+        .detach();
+        return;
+    }
+    recognise(target, line_breaks, false, cx);
+}
+
+/// `picker_held`: the picker is still up (emptied) and closes once the text
+/// is on the clipboard.
+fn recognise(
+    target: ScreenCaptureTarget,
+    line_breaks: LineBreaks,
+    picker_held: bool,
+    cx: &mut App,
+) {
     let anchor = toast::Anchor::for_target(&target, cx);
     // Before the one-time model compile for this macOS build has finished, the
     // first recognition waits for it (up to ~25 s), so say so.
@@ -333,7 +358,7 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
     if !is_warm() {
         toast::show(toast::Kind::Initializing, anchor, cx);
     }
-    let settle = app_windows::prepare_for_screenshot_capture(cx)
+    let settle = (!picker_held && app_windows::prepare_for_screenshot_capture(cx))
         | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
@@ -372,14 +397,47 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
     });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| finished(result, anchor, cx));
+        cx.update(|cx| {
+            let written = if picker_held {
+                let written = write_while_focused(&result, cx);
+                app_windows::prepare_for_screenshot_capture(cx);
+                written
+            } else {
+                None
+            };
+            finished(result, anchor, written, cx)
+        });
     })
     .detach();
 }
 
-fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
+/// The clip written while Cap still had the keyboard (Wayland's held picker),
+/// with what the clipboard held before it.
+struct Written {
+    before: Option<gpui::ClipboardItem>,
+    result: Result<(), String>,
+}
+
+/// Wayland lets only a focused app set the clipboard, so the clip goes there
+/// while the picker is still up; a link from a code is left for Open or Copy.
+fn write_while_focused(result: &anyhow::Result<Found>, cx: &mut App) -> Option<Written> {
+    let clip = result.as_ref().ok()?.clip()?;
+    if offered_link(&clip, never_open_links()).is_some() {
+        return None;
+    }
+    let before = cx.read_from_clipboard();
+    let result = write_clip(&clip, cx);
+    Some(Written { before, result })
+}
+
+fn finished(
+    result: anyhow::Result<Found>,
+    anchor: Option<toast::Anchor>,
+    written: Option<Written>,
+    cx: &mut App,
+) {
     app_windows::restore_captures_after_capture(cx);
-    deliver(result, anchor, cx);
+    deliver(result, anchor, written, cx);
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
@@ -395,7 +453,12 @@ fn finished(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &m
 /// and a bubble at the selection saying what was copied or that nothing was
 /// found there. A link from a code is offered (Open, Copy) rather than copied,
 /// unless "Ask before opening links" is off.
-fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mut App) {
+fn deliver(
+    result: anyhow::Result<Found>,
+    anchor: Option<toast::Anchor>,
+    written: Option<Written>,
+    cx: &mut App,
+) {
     let found = match result {
         Ok(found) => found,
         Err(error) => {
@@ -410,6 +473,7 @@ fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mu
         return;
     };
     if let Some(link) = offered_link(&clip, never_open_links()) {
+        log_for_automation(&clip);
         sound::play();
         toast::show(
             toast::Kind::FoundLink {
@@ -420,8 +484,11 @@ fn deliver(result: anyhow::Result<Found>, anchor: Option<toast::Anchor>, cx: &mu
         );
         return;
     }
-    let before = cx.read_from_clipboard();
-    if let Err(error) = write_clip(&clip, cx) {
+    let Written { before, result } = written.unwrap_or_else(|| Written {
+        before: cx.read_from_clipboard(),
+        result: write_clip(&clip, cx),
+    });
+    if let Err(error) = result {
         tracing::error!("copying the recognised text failed: {error}");
         toast::show(toast::Kind::ClipboardFailed, anchor, cx);
         return;
@@ -469,7 +536,7 @@ pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let result = task.await.map_err(anyhow::Error::msg);
-        cx.update(|cx| deliver(result, None, cx));
+        cx.update(|cx| deliver(result, None, None, cx));
     })
     .detach();
 }
@@ -588,7 +655,22 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
     }
 }
 
+/// `CAP_GPUI_AUTO_TEXT_LOG=<file>` (debug builds): the harness reads what was
+/// recognised where it cannot read the clipboard, a link offered for Open or
+/// Copy included.
+fn log_for_automation(clip: &Clip) {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("CAP_GPUI_AUTO_TEXT_LOG")
+        && let Err(error) = std::fs::write(&path, clip.text())
+    {
+        tracing::warn!(%error, "CAP_GPUI_AUTO_TEXT_LOG not written");
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = clip;
+}
+
 pub fn write_clip(clip: &Clip, cx: &mut App) -> Result<(), String> {
+    log_for_automation(clip);
     #[cfg(target_os = "macos")]
     if let Clip::Link(link) | Clip::CodeLink(link) = clip {
         return write_link(link);

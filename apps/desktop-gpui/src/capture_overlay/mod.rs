@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use gpui::{
-    App, Corners, FontWeight, Global, Hsla, IntoElement, ParentElement as _, RenderImage,
+    App, Corners, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderImage,
     Styled as _, canvas, div, prelude::FluentBuilder as _, px,
 };
 use scap_targets::{
@@ -83,16 +84,9 @@ pub fn magnifier_supported() -> bool {
 }
 
 /// The countdown overlay has to let clicks through so the user can set up
-/// the shot: an X11 input shape on Linux, which Wayland overlays cannot do.
+/// the shot: an X11 input shape or an empty Wayland input region on Linux.
 pub fn self_timer_supported() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !cap_recording::screenshot::uses_wayland_portal()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        cfg!(any(target_os = "macos", windows))
-    }
+    cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -740,9 +734,30 @@ pub fn opening_grab(mode: TargetType, recording_mode: Mode, freeze: bool) -> Opt
 }
 
 /// Whether a picker needs `grab` taken: where there is no glass (Linux) the
-/// still under a live picker only feeds the magnifier.
+/// still under a live picker feeds the magnifier, and on GNOME with more than
+/// one display it is what the picker shows.
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
-    grab == OpeningGrab::Freeze || crate::overlay_backdrop::SUPPORTED || magnifier
+    grab == OpeningGrab::Freeze
+        || crate::overlay_backdrop::SUPPORTED
+        || magnifier
+        || (stills_under_gnome_picker() && scap_targets::Display::list().len() > 1)
+}
+
+/// GNOME paints black behind a see-through fullscreen window, and with more
+/// than one display the picker's displays showed it: there they show the
+/// still grabbed as the picker opened.
+pub fn stills_under_gnome_picker() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static GNOME_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *GNOME_WAYLAND.get_or_init(|| {
+            crate::app_windows::uses_wayland() && crate::linux_portal_id::is_gnome_session()
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Grab the screen before a Screenshot picker opens over it: to freeze it
@@ -825,12 +840,9 @@ pub fn freeze_first(
             Vec::new()
         };
         let mut frozen = HashMap::new();
-        for display in displays {
-            let id = display.id();
-            if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
-            {
-                frozen.insert(id.to_string(), still_image(image));
-            }
+        let ids = displays.iter().map(|display| display.id()).collect();
+        for (id, image) in crate::overlay_backdrop::capture_displays_bgra(ids, cx).await {
+            frozen.insert(id.to_string(), still_image(image));
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         cx.update(|cx| entry_mark("still ready", cx));
@@ -848,6 +860,8 @@ pub fn freeze_first(
         }
         #[cfg(target_os = "macos")]
         let shown = frozen.clone();
+        #[cfg(target_os = "linux")]
+        let grabbed_nothing = frozen.is_empty();
         cx.update(|cx| {
             let current = state(cx);
             current.freezing = false;
@@ -859,6 +873,10 @@ pub fn freeze_first(
                 OpeningGrab::Backdrop => current.backdrop = frozen,
             }
             reopen(cx);
+            #[cfg(target_os = "linux")]
+            if grabbed_nothing {
+                crate::screenshot::ask_for_wayland_screenshots_with_picker(cx);
+            }
         });
         // It lands only on the picker that froze it.
         #[cfg(target_os = "macos")]
@@ -902,6 +920,12 @@ pub fn start_countdown(
                 .timer(Duration::from_millis(33))
                 .await;
             ticks = ticks.wrapping_add(1);
+            // Wayland: the overlays' surfaces can be mapped again while the
+            // countdown runs, which drops their input region; keep asking.
+            #[cfg(target_os = "linux")]
+            if ticks % 15 == 0 && cap_recording::screenshot::uses_wayland_portal() {
+                cx.update(|cx| set_overlays_click_through(true, cx));
+            }
             let space = space_held();
             let now = space && !space_was_down;
             space_was_down = space;
@@ -961,6 +985,23 @@ pub fn start_countdown(
         _tick: Arc::new(tick),
     });
     set_overlays_click_through(true, cx);
+    // Wayland: the pointer is still over the overlay it just selected on, and
+    // the desktop goes on sending it there until it looks again.
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        let overlays: Vec<gpui::AnyWindowHandle> = cx
+            .global::<crate::app_windows::AppWindows>()
+            .overlays
+            .iter()
+            .map(|(_, handle)| (*handle).into())
+            .collect();
+        // After the regions, which `set_overlays_click_through` defers too.
+        cx.defer(move |cx| {
+            for overlay in overlays {
+                crate::linux_input::look_again_under_pointer(overlay, cx);
+            }
+        });
+    }
     crate::app_windows::refresh_target_overlays(cx);
 }
 
@@ -1027,32 +1068,70 @@ fn space_held() -> bool {
 }
 
 fn set_overlays_click_through(click_through: bool, cx: &mut App) {
+    // The ring's place on its display, while it shows.
+    let ring_at = countdown(cx)
+        .filter(|countdown| ring_shown(countdown.seconds, countdown.started.elapsed()))
+        .map(|countdown| (countdown.display, countdown.region));
     let handles: Vec<_> = cx
         .global::<crate::app_windows::AppWindows>()
         .overlays
         .iter()
-        .map(|(_, handle)| *handle)
+        .map(|(display, handle)| {
+            let ring_at = ring_at
+                .as_ref()
+                .filter(|(on, _)| on == display)
+                .map(|(_, region)| *region);
+            (*handle, ring_at)
+        })
         .collect();
     cx.defer(move |cx| {
-        for handle in handles {
-            if !set_click_through(handle.into(), click_through, cx) {
-                tracing::debug!("this platform keeps the countdown overlay clickable");
+        for (handle, ring_at) in handles {
+            if !set_click_through(handle.into(), click_through, ring_at, cx) {
+                tracing::info!("this platform keeps the countdown overlay clickable");
             }
         }
     });
 }
 
+/// Wayland has no Escape to read while another app has the keyboard, so the
+/// countdown's ring keeps taking clicks there, and a click on it cancels.
 #[cfg(target_os = "linux")]
-fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+fn set_click_through(
+    handle: gpui::AnyWindowHandle,
+    click_through: bool,
+    ring_at: Option<(f32, f32, f32, f32)>,
+    cx: &mut App,
+) -> bool {
     handle
         .update(cx, |_, window, _| {
-            crate::platform::set_x11_click_through(window, click_through)
+            if click_through
+                && let Some(region) = ring_at
+                && window.wayland_surface().is_some()
+            {
+                let display = window.bounds().size;
+                let center = ring_center(
+                    region,
+                    (f32::from(display.width), f32::from(display.height)),
+                );
+                let ring = [gpui::Bounds {
+                    origin: gpui::point(px(center.0 - RING_SIZE / 2.), px(center.1 - RING_SIZE / 2.)),
+                    size: gpui::size(px(RING_SIZE), px(RING_SIZE)),
+                }];
+                window.set_input_region(Some(&ring[..]));
+                return true;
+            }
+            crate::linux_input::set_click_through(window, click_through)
         })
         .unwrap_or(false)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn set_click_through(handle: gpui::AnyWindowHandle, click_through: bool, cx: &mut App) -> bool {
+fn set_click_through(
+    handle: gpui::AnyWindowHandle,
+    click_through: bool,
+    _ring: Option<(f32, f32, f32, f32)>,
+    cx: &mut App,
+) -> bool {
     let native = handle
         .update(cx, |_, window, _| crate::platform::native_window(window))
         .ok()
@@ -2522,6 +2601,13 @@ fn ring(center: (f32, f32), seconds: u32, elapsed: Duration) -> [gpui::AnyElemen
             .left(px(center.0 - RING_SIZE / 2.))
             .top(px(center.1 - RING_SIZE / 2.))
             .size(px(RING_SIZE))
+            // Reached only where the overlay keeps taking clicks on its ring
+            // (Wayland); elsewhere clicks go through it.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+                tracing::info!("self-timer cancelled from its ring");
+                crate::app_windows::dismiss_target_overlays(cx);
+            })
             .rounded_full()
             .bg(RING_FILL)
             .flex()
