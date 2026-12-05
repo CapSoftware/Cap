@@ -30,6 +30,7 @@ export default async function BillingPage({
 	return (
 		<BillingContent
 			cancelFlow={serverEnv().CAP_CANCEL_FLOW}
+			pauseReminders={serverEnv().CAP_PAUSE_REMINDER_EMAILS}
 			addOns={
 				<Suspense fallback={<AddOnsSummary />}>
 					<AddOnsStatus />

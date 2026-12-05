@@ -72,7 +72,9 @@ export function CancelPlanDialog({
 	details,
 	onChanged,
 	onManageBilling,
+	pauseReminders,
 }: {
+	pauseReminders: boolean;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	details: SubscriptionDetails;
@@ -219,7 +221,7 @@ export function CancelPlanDialog({
 		});
 		finish(
 			"Cap Pro is paused",
-			`You keep Cap Pro until ${formatDate(result.startsAt)}, then it pauses and you won't be charged. It comes back on ${formatDate(result.resumesAt)} and we'll email you three days before. Your videos stay shareable the whole time.`,
+			`You keep Cap Pro until ${formatDate(result.startsAt)}, then it pauses and you won't be charged. It comes back on ${formatDate(result.resumesAt)}${pauseReminders ? " and we'll email you three days before" : ""}. Your videos stay shareable the whole time.`,
 		);
 	};
 
@@ -308,7 +310,7 @@ export function CancelPlanDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="max-w-lg">
+			<DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
 				{step.name === "reason" && (
 					<>
 						<DialogHeader description="One quick question before you go.">

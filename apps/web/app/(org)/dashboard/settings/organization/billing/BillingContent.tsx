@@ -17,9 +17,11 @@ import { SeatManagementCard } from "../components/SeatManagementCard";
 export function BillingContent({
 	addOns,
 	cancelFlow = false,
+	pauseReminders = false,
 }: {
 	addOns: ReactNode;
 	cancelFlow?: boolean;
+	pauseReminders?: boolean;
 }) {
 	const { activeOrganization, user } = useDashboardContext();
 	const currentMember = activeOrganization?.members.find(
@@ -48,7 +50,10 @@ export function BillingContent({
 		<div className="flex flex-col gap-10">
 			<SettingsSection title="Plan">
 				<SettingsCard>
-					<BillingSummaryCard cancelFlow={cancelFlow} />
+					<BillingSummaryCard
+						cancelFlow={cancelFlow}
+						pauseReminders={pauseReminders}
+					/>
 					{activeOrganization?.hasActiveProSeatProvider && (
 						<SeatManagementCard />
 					)}

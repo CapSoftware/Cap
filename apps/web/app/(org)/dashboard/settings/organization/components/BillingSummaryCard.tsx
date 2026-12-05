@@ -22,8 +22,10 @@ import { CancelPlanDialog } from "./CancelPlanDialog";
 
 export function BillingSummaryCard({
 	cancelFlow = false,
+	pauseReminders = false,
 }: {
 	cancelFlow?: boolean;
+	pauseReminders?: boolean;
 }) {
 	const { activeOrganization, setUpgradeModalOpen } = useDashboardContext();
 	const router = useRouter();
@@ -262,6 +264,7 @@ export function BillingSummaryCard({
 							details={subscription}
 							onChanged={refreshPlan}
 							onManageBilling={handleManageBilling}
+							pauseReminders={pauseReminders}
 						/>
 					) : null}
 				</>
