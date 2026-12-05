@@ -7548,7 +7548,18 @@ fn hide_editor_window(project_path: &Path, cx: &mut App) {
         return;
     };
     let native = handle
-        .update(cx, |_, window, _| platform::native_window(window))
+        .update(cx, |_, window, _| {
+            // X11 has no native handle here: the window is unmapped, as the
+            // main window is, so it stays out of the recording.
+            #[cfg(target_os = "linux")]
+            if !cap_recording::screenshot::uses_wayland_portal() {
+                match platform::set_x11_window_visible(window, false) {
+                    Ok(()) => tracing::info!("editor window hidden for picker"),
+                    Err(error) => tracing::warn!(%error, "could not hide the X11 editor window"),
+                }
+            }
+            platform::native_window(window)
+        })
         .ok()
         .flatten();
     cx.spawn(async move |cx| {
@@ -7570,7 +7581,14 @@ fn reveal_editor_window(project_path: &Path, cx: &mut App) {
         return;
     };
     let native = handle
-        .update(cx, |_, window, _| platform::native_window(window))
+        .update(cx, |_, window, _| {
+            // Mapping a window already on screen changes nothing.
+            #[cfg(target_os = "linux")]
+            if let Err(error) = platform::set_x11_window_visible(window, true) {
+                tracing::warn!(%error, "could not show the X11 editor window");
+            }
+            platform::native_window(window)
+        })
         .ok()
         .flatten();
     cx.spawn(async move |cx| {
