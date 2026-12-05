@@ -684,6 +684,7 @@ fun ZoomPanel(model: StudioEditorModel, modifier: Modifier = Modifier) {
 
 @Composable
 internal fun ZoomSummary(count: Int) {
+    if (count == 0) return
     Row(verticalAlignment = Alignment.Bottom) {
         Text(
             count.toString(),
@@ -698,6 +699,30 @@ internal fun ZoomSummary(count: Int) {
         )
     }
 }
+
+@Composable
+internal fun zoomPlace(zoom: ZoomSegment): String {
+    fun third(value: Double) =
+        when {
+            value < 1.0 / 3 -> 0
+            value > 2.0 / 3 -> 2
+            else -> 1
+        }
+    return stringResource(ZoomPlaces[third(zoom.y) * 3 + third(zoom.x)])
+}
+
+private val ZoomPlaces =
+    listOf(
+        R.string.zoom_place_top_left,
+        R.string.zoom_place_top,
+        R.string.zoom_place_top_right,
+        R.string.zoom_place_left,
+        R.string.zoom_place_centre,
+        R.string.zoom_place_right,
+        R.string.zoom_place_bottom_left,
+        R.string.zoom_place_bottom,
+        R.string.zoom_place_bottom_right,
+    )
 
 @Composable
 internal fun ZoomRow(
@@ -722,7 +747,7 @@ internal fun ZoomRow(
             style = CapType.bodyStrong.monospacedDigit(),
         )
         Text(
-            stringResource(R.string.zoom_manual_label),
+            stringResource(R.string.zoom_manual_label, zoomPlace(zoom)),
             Modifier.weight(1f),
             color = if (selected) CapTheme.colors.editorText else CapTheme.colors.textSecondary,
             style = CapType.body,

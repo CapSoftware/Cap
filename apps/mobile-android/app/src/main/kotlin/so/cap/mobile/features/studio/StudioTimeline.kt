@@ -409,6 +409,6 @@ private fun beginDrag(
 private fun tapTimeline(model: StudioEditorModel, track: TrimTrack, position: Double) {
     val shown = model.displayedTimeline
     val time = track.time(position).coerceIn(0.0, shown.sourceDuration)
-    shown.clipIndex(time)?.let(model::select)
+    if (model.tool == null) shown.clipIndex(time)?.let(model::select)
     model.seekSource(time)
 }
