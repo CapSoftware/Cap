@@ -13,7 +13,8 @@
     <string name="recorder_take_screenshot">Take a screenshot</string>
     <string name="recorder_camera_preview_off">Camera preview. Tap to turn the camera off</string>
     <string name="recorder_camera_preview_on">Camera is off. Tap to turn it on</string>
-    <string name="recorder_open_last_cap">Open the library. Last Cap</string>
+    <string name="recorder_open_library">Open the library</string>
+    <string name="recorder_latest_cap">Latest Cap: %1$s</string>
     <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
     <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
