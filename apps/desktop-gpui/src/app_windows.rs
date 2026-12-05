@@ -9021,6 +9021,7 @@ pub fn screenshot_finished(
                     editor_choice,
                     rule_deletes,
                     false,
+                    main_still_away,
                     cx,
                 );
             });
@@ -9045,6 +9046,7 @@ pub fn screenshot_finished(
         editor_choice,
         rule_deletes,
         copies,
+        main_still_away,
         cx,
     );
 }
@@ -9062,6 +9064,8 @@ fn release_held_picker(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
 
 /// The rest of [`screenshot_finished`] once the screenshot has landed: the
 /// lists refresh, the card and the editor open, and `copy` copies it.
+/// `main_still_away`: a picker-less capture keeps the main window away.
+#[allow(clippy::too_many_arguments)]
 fn screenshot_landed(
     png: PathBuf,
     card_settings: crate::screenshot_card::settings::Settings,
@@ -9069,6 +9073,7 @@ fn screenshot_landed(
     editor_choice: Option<bool>,
     rule_deletes: bool,
     copy: bool,
+    main_still_away: bool,
     cx: &mut App,
 ) {
     // First, so the clipboard does not wait on the card and the other
