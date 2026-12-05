@@ -36,6 +36,10 @@
 			"schedule": "23 * * * *"
 		},
 		{
+			"path": "/api/cron/pause-reminders",
+			"schedule": "11 * * * *"
+		},
+		{
 			"path": "/api/cron/payment-recovery",
 			"schedule": "11 * * * *"
 		}
