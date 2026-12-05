@@ -7,6 +7,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -360,14 +363,20 @@ private fun ScreenshotCanvas(
         val slop = with(density) { 16.dp.toPx() } / geometry.scale
         fun image(offset: Offset): AnnotationPoint =
             geometry.toImage(offset).let { (x, y) -> AnnotationPoint(x, y) }
+        var pressedAt by remember { mutableStateOf(Offset.Zero) }
         val gestures =
             if (gesturesEnabled) {
-                Modifier.pointerInput(model.tool, geometry.display) {
+                Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            pressedAt = awaitFirstDown(requireUnconsumed = false).position
+                        }
+                    }
+                    .pointerInput(model.tool, geometry.display) {
                         detectTapGestures { model.tap(image(it), slop) }
                     }
                     .pointerInput(model.tool, geometry.display) {
                         detectDragGestures(
-                            onDragStart = { model.press(image(it), slop) },
+                            onDragStart = { model.press(image(pressedAt), slop) },
                             onDragEnd = model::release,
                             onDragCancel = model::release,
                         ) { change, _ ->
@@ -738,27 +747,33 @@ private fun StylePanel(model: ScreenshotEditorModel) {
 @Composable
 private fun WallpaperSwatches(model: ScreenshotEditorModel) {
     val scrollState = rememberScrollState()
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
-                .horizontalScroll(scrollState)
-                .padding(top = 6.dp, bottom = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        DesignWallpaper.entries.forEach { wallpaper ->
-            val source = BackgroundSource.Wallpaper(wallpaper.id)
-            WallpaperSwatch(
-                wallpaper = wallpaper,
-                selected = model.project.background.source == source,
-                onClick = {
-                    model.change(
-                        model.project.copy(
-                            background = model.project.background.copy(source = source)
+    val spacing = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val count = DesignWallpaper.entries.size
+        val size = ((maxWidth - spacing * (count - 1)) / count.toFloat() - 4.dp).coerceAtMost(52.dp)
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .horizontalScrollFade(scrollState, MaterialTheme.colorScheme.background)
+                    .horizontalScroll(scrollState)
+                    .padding(top = 6.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            DesignWallpaper.entries.forEach { wallpaper ->
+                val source = BackgroundSource.Wallpaper(wallpaper.id)
+                WallpaperSwatch(
+                    wallpaper = wallpaper,
+                    selected = model.project.background.source == source,
+                    size = size,
+                    onClick = {
+                        model.change(
+                            model.project.copy(
+                                background = model.project.background.copy(source = source)
+                            )
                         )
-                    )
-                },
-            )
+                    },
+                )
+            }
         }
     }
 }
@@ -767,6 +782,7 @@ private fun WallpaperSwatches(model: ScreenshotEditorModel) {
 private fun WallpaperSwatch(
     wallpaper: DesignWallpaper,
     selected: Boolean,
+    size: Dp,
     onClick: () -> Unit,
 ) {
     val label =
@@ -782,7 +798,7 @@ private fun WallpaperSwatch(
         )
     Box(
         modifier =
-            Modifier.size(52.dp)
+            Modifier.size(size)
                 .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
                 .semantics {
                     contentDescription = label
@@ -791,10 +807,11 @@ private fun WallpaperSwatch(
         contentAlignment = Alignment.Center,
     ) {
         val shape = RoundedCornerShape(12.dp)
-        Box(Modifier.size(48.dp).clip(shape)) {
+        Box(Modifier.size(size - 4.dp).clip(shape)) {
             Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(wallpaper) }
         }
-        if (selected) Box(Modifier.size(48.dp).border(2.dp, CapTheme.colors.editorText, shape))
+        if (selected)
+            Box(Modifier.size(size - 4.dp).border(2.dp, CapTheme.colors.editorText, shape))
     }
 }
 
