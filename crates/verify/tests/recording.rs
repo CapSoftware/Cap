@@ -3749,7 +3749,14 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 START_COVERAGE_SECS * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(
+            case,
+            check
+                .truth
+                .range(first_due..lo)
+                .filter(|(i, _)| countable(i))
+                .map(|(_, t)| *t),
+        );
     }
     if let Some((&last_due, &due_at)) = check
         .truth
@@ -3758,11 +3765,13 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
         .find(|(i, t)| **t <= end && **t >= start && countable(i))
         && hi < last_due
     {
-        let lost = check
+        let lost_at: Vec<f64> = check
             .truth
             .range(hi + 1..=last_due)
             .filter(|(i, _)| countable(i))
-            .count();
+            .map(|(_, t)| *t)
+            .collect();
+        let lost = lost_at.len();
         case.measure("coverage", &format!("{name}-end-lost"), lost as f64);
         case.problem(
             "coverage",
@@ -3771,7 +3780,7 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 (end - due_at) * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(case, lost_at);
     }
     let mut skipped = Vec::new();
     let mut startup = Vec::new();
