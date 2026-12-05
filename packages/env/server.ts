@@ -144,6 +144,12 @@ function createServerEnv() {
 			CAP_SEAT_REQUESTS: boolString(false).describe(
 				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
 			),
+			CAP_CANCEL_FLOW: boolString(false).describe(
+				"Ask why before a Cap Pro owner cancels, offer a pause, discount, yearly switch or help, and email help requests to the team",
+			),
+			CAP_PAUSE_REMINDER_EMAILS: boolString(false).describe(
+				"Email paused Cap Pro owners three days before their plan resumes",
+			),
 			CAP_TEAM_PATH_EXCLUDED_DOMAINS: z
 				.string()
 				.optional()
