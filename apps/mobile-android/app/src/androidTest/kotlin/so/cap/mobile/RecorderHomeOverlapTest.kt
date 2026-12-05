@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
@@ -40,36 +43,8 @@ class RecorderHomeOverlapTest {
     }
 
     private fun assertRecorderHomeIsClear(width: Int, fontScale: Float) {
-        setRecorderHome(width, fontScale, RecorderVisualPhase.Idle, notice = null)
-        assertClearOfDial("recorder-timer-caption")
-
-        RecorderVisualPhase.entries.forEach { phase ->
-            setRecorderHome(width, fontScale, phase, notice = null)
-            assertClearOfDial("recorder-timer-caption")
-        }
-
-        setRecorderHome(
-            width,
-            fontScale,
-            RecorderVisualPhase.Idle,
-            notice =
-                RecorderNotice(
-                    title = "Cap needs your camera",
-                    message = "Cap records the bubble in the corner. Nothing is filmed until you press the shutter.",
-                    primary = RecorderNoticeAction("Allow camera") {},
-                    secondary = RecorderNoticeAction("Use screen") {},
-                ),
-        )
-        compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
-        assertClearOfDial("recorder-permission")
-    }
-
-    private fun setRecorderHome(
-        width: Int,
-        fontScale: Float,
-        phase: RecorderVisualPhase,
-        notice: RecorderNotice?,
-    ) {
+        var phase by mutableStateOf(RecorderVisualPhase.Idle)
+        var notice by mutableStateOf<RecorderNotice?>(null)
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
@@ -92,10 +67,15 @@ class RecorderHomeOverlapTest {
                             onMode = {},
                             phase = phase,
                             readout = if (phase == RecorderVisualPhase.Countdown) "3" else "0:10",
-                            caption = "Uploads while you record. The link is ready when you stop.",
+                            caption =
+                                if (phase == RecorderVisualPhase.Countdown) {
+                                    "Tap the shutter to cancel."
+                                } else {
+                                    "Uploads while you record. The link is ready when you stop."
+                                },
                             clock = "0:10",
                             microphoneOn = true,
-                            cameraOn = true,
+                            cameraOn = notice == null,
                             cameraVisible = true,
                             cameraInteractive = false,
                             readoutWarning = false,
@@ -120,6 +100,31 @@ class RecorderHomeOverlapTest {
             }
         }
         compose.waitForIdle()
+        assertClearOfDial("recorder-timer-caption")
+
+        RecorderVisualPhase.entries.forEach { nextPhase ->
+            compose.runOnIdle {
+                notice = null
+                phase = nextPhase
+            }
+            compose.waitForIdle()
+            assertClearOfDial("recorder-timer-caption")
+        }
+
+        compose.runOnIdle {
+            phase = RecorderVisualPhase.Idle
+            notice =
+                RecorderNotice(
+                    title = "Cap needs your camera",
+                    message =
+                        "Cap records the bubble in the corner. Nothing is filmed until you press the shutter.",
+                    primary = RecorderNoticeAction("Allow camera") {},
+                    secondary = RecorderNoticeAction("Use screen") {},
+                )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
+        assertClearOfDial("recorder-permission")
     }
 
     private fun assertClearOfDial(subjectTag: String) {
@@ -133,7 +138,7 @@ class RecorderHomeOverlapTest {
                 "recorder-camera",
             )
         obstacles.forEach { tag ->
-            val obstacle = bounds(tag)
+            val obstacle = boundsOrNull(tag) ?: return@forEach
             assertFalse(
                 "$subjectTag $subject intersects $tag $obstacle",
                 subject.intersects(obstacle),
@@ -143,6 +148,16 @@ class RecorderHomeOverlapTest {
 
     private fun bounds(tag: String) =
         compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+    private fun boundsOrNull(tag: String) =
+        compose
+            .onAllNodes(
+                androidx.compose.ui.test.hasTestTag(tag),
+                useUnmergedTree = true,
+            )
+            .fetchSemanticsNodes()
+            .firstOrNull()
+            ?.boundsInRoot
 
     private fun Rect.intersects(other: Rect) =
         left < other.right - 0.5f &&

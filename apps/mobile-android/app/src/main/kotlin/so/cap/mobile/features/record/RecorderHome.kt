@@ -14,10 +14,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -25,8 +29,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -39,17 +45,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
@@ -57,6 +67,7 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapEasing
 import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capFloatingShadow
@@ -81,6 +92,15 @@ data class RecorderDialMode(
     val title: String,
     val label: String,
     val enabled: Boolean = true,
+)
+
+data class RecorderNoticeAction(val label: String, val onClick: () -> Unit)
+
+data class RecorderNotice(
+    val title: String,
+    val message: String,
+    val primary: RecorderNoticeAction? = null,
+    val secondary: RecorderNoticeAction? = null,
 )
 
 @Composable
@@ -110,6 +130,8 @@ fun RecorderHome(
     accountName: String,
     accountImageUrl: String?,
     modifier: Modifier = Modifier,
+    notice: RecorderNotice? = null,
+    preparing: Boolean = false,
     cameraPreview: (@Composable (Modifier) -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
@@ -134,6 +156,8 @@ fun RecorderHome(
             animationSpec = tween(if (open) 200 else 150, easing = CapEasing.linear),
             label = "recorder-dial-alpha",
         )
+    val fontScale = LocalDensity.current.fontScale
+    val dialAccessibilityScale = recorderDialAccessibilityScale(fontScale)
     BoxWithConstraints(
         modifier.fillMaxSize().background(colors.background).pointerInput(modes, selected, open) {
             var total = 0f
@@ -160,58 +184,60 @@ fun RecorderHome(
         val height = maxHeight
         val centerX = width / 2
         val centerY = height - DialBottomSpace
+        val visualDialScale = dialScale * dialAccessibilityScale
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                scaleX = dialScale
-                scaleY = dialScale
-                translationX = (1f - dialScale) * (size.width / 2f - centerX.toPx())
-                translationY = (1f - dialScale) * (size.height / 2f - centerY.toPx())
+                scaleX = visualDialScale
+                scaleY = visualDialScale
+                translationX = (1f - visualDialScale) * (size.width / 2f - centerX.toPx())
+                translationY = (1f - visualDialScale) * (size.height / 2f - centerY.toPx())
                 alpha = dialAlpha
             }
         ) {
             DialRings(dialRotation, centerX, centerY)
             Crown(microphoneOn, centerX, centerY)
-            DialLabels(modes, selected, dialRotation, centerX, centerY, open, onMode)
+        }
+        Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
+            DialLabels(
+                modes,
+                selected,
+                dialRotation,
+                centerX,
+                centerY,
+                visualDialScale,
+                open,
+                onMode,
+            )
         }
 
-        val readoutTop = if (height < 700.dp) height * 0.18f else 196.dp
-        Box(
-            Modifier.fillMaxSize().padding(top = readoutTop),
-            contentAlignment = Alignment.TopCenter,
+        val cameraAffordanceVisible = cameraVisible && (cameraOn || notice == null)
+        val cameraObstructionTop =
+            if (cameraAffordanceVisible) centerY - 358.dp * dialAccessibilityScale else centerY
+        val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
+        val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
+        val upperMinTop = if (accessory != null && accessoryVisible) 146.dp else 92.dp
+        val upperPreferredTop = if (height < 700.dp) height * 0.18f else 196.dp
+        UpperContent(
+            minimumTop = upperMinTop,
+            preferredTop = upperPreferredTop,
+            maxBottom = upperMaxBottom,
         ) {
-            val counting = phase == RecorderVisualPhase.Countdown
-            val countScale by
-                animateFloatAsState(
-                    targetValue = if (counting) 2.2f else 1f,
-                    animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.emphasized),
-                    label = "recorder-count-scale",
-                )
-            val size =
-                when {
-                    readout.length > 5 -> 54
-                    readout.length > 4 -> 124
-                    else -> 152
-                }
-            Text(
-                readout,
-                modifier =
-                    Modifier.graphicsLayer {
-                        scaleX = countScale
-                        scaleY = countScale
-                    },
-                style = CapType.hugeNumeric.copy(fontSize = recorderNumericSize(size)),
-                color = if (readoutWarning) colors.warning else colors.text,
-                maxLines = 1,
-                softWrap = false,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                caption,
-                modifier = Modifier.width(280.dp).padding(top = (if (counting) 212 else 156).dp),
-                style = CapType.body,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
+            when {
+                notice != null ->
+                    RecorderNoticeContent(
+                        notice,
+                        width = upperContentWidth(width, fontScale, 328.dp),
+                    )
+                preparing -> CircularProgressIndicator(color = colors.text)
+                else ->
+                    TimerReadout(
+                        phase = phase,
+                        readout = readout,
+                        caption = caption,
+                        warning = readoutWarning,
+                        width = upperContentWidth(width, fontScale, 280.dp),
+                    )
+            }
         }
 
         AccountButton(
@@ -222,7 +248,7 @@ fun RecorderHome(
                 Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 34.dp).alpha(dialAlpha),
         )
 
-        val cameraTop = centerY - 358.dp
+        val cameraTop = centerY - 358.dp * dialAccessibilityScale
         val cameraStart = centerX - 174.dp
         val cameraScale by
             animateFloatAsState(
@@ -230,10 +256,11 @@ fun RecorderHome(
                 animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
                 label = "recorder-camera-scale",
             )
-        if (cameraOn) {
+        if (cameraOn && cameraVisible) {
             Box(
                 Modifier.offset(x = cameraStart, y = cameraTop)
                     .size(88.dp)
+                    .testTag("recorder-camera")
                     .graphicsLayer {
                         scaleX = cameraScale
                         scaleY = cameraScale
@@ -264,10 +291,11 @@ fun RecorderHome(
                     CameraPreviewPlaceholder()
                 }
             }
-        } else if (cameraVisible && open) {
+        } else if (cameraAffordanceVisible && open) {
             Box(
                 Modifier.offset(x = cameraStart + 22.dp, y = cameraTop + 22.dp)
                     .size(44.dp)
+                    .testTag("recorder-camera")
                     .clip(CircleShape)
                     .border(1.dp, colors.dialRim, CircleShape)
                     .clickable(
@@ -322,6 +350,137 @@ fun RecorderHome(
             onMicrophone = onMicrophone,
             modifier = Modifier.offset(x = centerX - 122.dp, y = centerY - 48.dp),
         )
+    }
+}
+
+private fun recorderDialAccessibilityScale(fontScale: Float) =
+    if (fontScale <= 1.15f) {
+        1f
+    } else {
+        (1f - (fontScale - 1.15f) * 0.25f).coerceAtLeast(0.76f)
+    }
+
+private fun upperContentWidth(width: Dp, fontScale: Float, baseWidth: Dp): Dp {
+    val pageWidth = (width - 48.dp).coerceAtLeast(240.dp)
+    return if (fontScale > 1.3f) pageWidth else minOf(baseWidth, pageWidth)
+}
+
+@Composable
+private fun UpperContent(
+    minimumTop: Dp,
+    preferredTop: Dp,
+    maxBottom: Dp,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
+        val lowestTop = maxBottom.roundToPx() - placeable.height
+        val y = minOf(preferredTop.roundToPx(), lowestTop).coerceAtLeast(minimumTop.roundToPx())
+        layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
+    }
+}
+
+private fun TextStyle.capFontScale(fontScale: Float, maximumScale: Float): TextStyle {
+    if (fontScale <= maximumScale) return this
+    val multiplier = maximumScale / fontScale
+    return copy(fontSize = fontSize * multiplier, lineHeight = lineHeight * multiplier)
+}
+
+@Composable
+private fun TimerReadout(
+    phase: RecorderVisualPhase,
+    readout: String,
+    caption: String,
+    warning: Boolean,
+    width: Dp,
+) {
+    val colors = CapTheme.colors
+    val counting = phase == RecorderVisualPhase.Countdown
+    val countScale by
+        animateFloatAsState(
+            targetValue = if (counting) 2.2f else 1f,
+            animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.emphasized),
+            label = "recorder-count-scale",
+        )
+    val size =
+        when {
+            readout.length > 5 -> 54
+            readout.length > 4 -> 124
+            else -> 152
+        }
+    val numericSize = recorderNumericSize(size)
+    Column(
+        modifier = Modifier.width(width).testTag("recorder-timer-caption"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            readout,
+            modifier =
+                Modifier.graphicsLayer {
+                    scaleX = countScale
+                    scaleY = countScale
+                },
+            style = CapType.hugeNumeric.copy(fontSize = numericSize, lineHeight = numericSize),
+            color = if (warning) colors.warning else colors.text,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(if (counting) 60.dp else 4.dp))
+        Text(
+            caption,
+            style = CapType.body,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
+    val colors = CapTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    Column(
+        modifier = Modifier.width(width).testTag("recorder-permission"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            notice.title,
+            style = CapType.detailTitle.capFontScale(fontScale, 1.5f),
+            color = colors.text,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            notice.message,
+            style =
+                CapType.rowTitle
+                    .copy(fontWeight = FontWeight.Normal, lineHeight = 24.sp)
+                    .capFontScale(fontScale, 1.5f),
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        if (notice.primary != null) {
+            CapPrimaryButton(
+                text = notice.primary.label,
+                onClick = notice.primary.onClick,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            )
+        }
+        if (notice.secondary != null) {
+            TextButton(
+                onClick = notice.secondary.onClick,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                Text(
+                    notice.secondary.label,
+                    style = CapType.rowTitle,
+                    color = colors.text,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
     }
 }
 
@@ -432,15 +591,18 @@ private fun DialLabels(
     rotation: Float,
     centerX: Dp,
     centerY: Dp,
+    radiusScale: Float,
     open: Boolean,
     onMode: (String) -> Unit,
 ) {
     val colors = CapTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val labelRadius = DialLabelRadius * radiusScale
     modes.forEachIndexed { index, item ->
         val angle = (index - 1) * 26f + rotation
         val radians = Math.toRadians(angle.toDouble())
-        val x = centerX + (sin(radians) * DialLabelRadius.value).dp - LabelWidth / 2
-        val y = centerY - (cos(radians) * DialLabelRadius.value).dp - LabelHeight / 2
+        val x = centerX + (sin(radians) * labelRadius.value).dp - LabelWidth / 2
+        val y = centerY - (cos(radians) * labelRadius.value).dp - LabelHeight / 2
         val chosen = index == selected
         Text(
             item.label,
@@ -448,6 +610,7 @@ private fun DialLabels(
                 Modifier.offset(x = x, y = y)
                     .width(LabelWidth)
                     .height(LabelHeight)
+                    .testTag("recorder-dial-label-${item.id}")
                     .rotate(angle)
                     .clickable(enabled = open && item.enabled, role = Role.Tab) {
                         onMode(item.id)
@@ -456,8 +619,11 @@ private fun DialLabels(
                         contentDescription = item.title
                         this.selected = chosen
                     }
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-            style = CapType.bodyStrong,
+                    .padding(
+                        horizontal = 10.dp,
+                        vertical = if (fontScale > 1.3f) 9.dp else 14.dp,
+                    ),
+            style = CapType.bodyStrong.capFontScale(fontScale, 1.3f),
             fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
             color = if (chosen) colors.text else colors.textSecondary,
             maxLines = 1,
@@ -660,6 +826,7 @@ private fun RecorderShutter(
         Box(
             Modifier.width(width)
                 .height(height)
+                .testTag("recorder-shutter")
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
