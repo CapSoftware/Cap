@@ -132,16 +132,6 @@ const BASE_CONTROLS_HEIGHT: f32 = 168.;
 const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
     ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
 
-/// The screenshot shortcut the "Keyboard shortcuts" row starts recording:
-/// the first one unbound in tile order, else Area.
-fn first_unbound_screenshot_action(bound: [bool; 3]) -> &'static str {
-    SCREENSHOT_SHORTCUT_ACTIONS
-        .into_iter()
-        .zip(bound)
-        .find(|(_, bound)| !bound)
-        .map_or("screenshotArea", |(action, _)| action)
-}
-
 fn load_screenshot_hotkeys() -> [Option<crate::store::Hotkey>; 3] {
     let raw = crate::store::hotkeys_raw();
     SCREENSHOT_SHORTCUT_ACTIONS
@@ -8582,9 +8572,8 @@ impl MainWindow {
                         None,
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let action = this.first_unbound_shortcut(cx);
-                        cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.defer(app_windows::open_screenshot_shortcuts);
                     })),
                 ),
             )
@@ -8628,26 +8617,6 @@ impl MainWindow {
                     })),
                 ),
             )
-    }
-
-    fn first_unbound_shortcut(&self, cx: &gpui::App) -> &'static str {
-        let Some(hooks) = screenshot_mode_hooks(cx) else {
-            return first_unbound_screenshot_action(
-                self.screenshot_hotkeys.each_ref().map(Option::is_some),
-            );
-        };
-        SCREENSHOT_SHORTCUT_ACTIONS
-            .into_iter()
-            .zip(&self.screenshot_hotkeys)
-            .chain(
-                hooks
-                    .tiles
-                    .iter()
-                    .map(|tile| tile.store_key)
-                    .zip(&self.extra_hotkeys),
-            )
-            .find(|(_, hotkey)| hotkey.is_none())
-            .map_or("screenshotArea", |(action, _)| action)
     }
 
     fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
@@ -8793,10 +8762,8 @@ impl MainWindow {
                             None,
                             cx,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let bound = this.screenshot_hotkeys.each_ref().map(Option::is_some);
-                            let action = first_unbound_screenshot_action(bound);
-                            cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.defer(app_windows::open_screenshot_shortcuts);
                         })),
                     ),
             )
@@ -10376,27 +10343,6 @@ mod after_screenshot_tests {
             ..AfterCapture::NONE
         };
         assert_eq!(only_copy.with(Action::Copy, false), None);
-    }
-
-    #[test]
-    fn shortcut_setup_starts_on_the_first_unbound_screenshot_action() {
-        assert_eq!(
-            first_unbound_screenshot_action([false; 3]),
-            "screenshotDisplay"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([true, false, false]),
-            "screenshotWindow"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([true, true, false]),
-            "screenshotArea"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([false, true, true]),
-            "screenshotDisplay"
-        );
-        assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
     }
 
     #[test]
