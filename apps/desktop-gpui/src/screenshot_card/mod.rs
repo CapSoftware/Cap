@@ -272,6 +272,8 @@ pub(crate) struct Stack {
     preview_opening: Option<u64>,
     preview_watch: Option<(native::ClickWatch, Task<()>)>,
     following: bool,
+    /// Cards whose ring is an update of their capture's shared link.
+    updating_link: std::collections::HashSet<u64>,
     /// While a card is hovered: whether the person has typed since the
     /// pointer arrived, which hands Space back to their app.
     typing: Option<(std::sync::Arc<typing::Typing>, Task<()>)>,
@@ -548,12 +550,14 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
 
 /// The fingerprint a link made from an edit is saved with: the edited image's
 /// own bytes, so a link is reused only while it carries exactly that image.
+const EDIT_FINGERPRINT_PREFIX: &str = "edited-png-sha256:";
+
 fn edit_fingerprint(edited: &Path) -> Option<String> {
     use sha2::Digest as _;
     let bytes = std::fs::read(edited).ok()?;
     let digest = sha2::Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(format!("edited-png-sha256:{hex}"))
+    Some(format!("{EDIT_FINGERPRINT_PREFIX}{hex}"))
 }
 
 /// What Get link hands out for a capture: the image it shows (the last
@@ -683,6 +687,9 @@ pub(crate) async fn share_link(
             cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
             Err(tr::editor::export::upgrade_message().to_string())
         }
+        Shared::Gone | Shared::NoLink => {
+            Err("The screenshot's record no longer exists.".to_string())
+        }
     }
 }
 
@@ -694,6 +701,10 @@ enum Shared {
     Superseded,
     SignIn,
     Upgrade,
+    /// The saved record was deleted on the web (a link update only).
+    Gone,
+    /// No saved record to update (a link update only).
+    NoLink,
 }
 
 /// Get link requests for one capture take turns, and the newest one wins:
@@ -743,12 +754,18 @@ trait ShareOps {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource;
     /// The fingerprint of the edit the capture has now, if any.
     async fn current(&self, bundle: &Path) -> Option<String>;
+    /// An `update` never makes a deleted record again.
     async fn upload(
         &self,
         image: PathBuf,
         video_id: Option<String>,
+        update: bool,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String>;
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>);
+    /// See [`crate::recordings_overlay::forget_share_link`].
+    fn forget(&self, bundle: &Path, id: &str);
+    /// The saved record `id` now holds a new image behind its old link.
+    fn replaced(&self, id: &str);
     /// Before an upload into the saved record `id`: see
     /// [`crate::recordings_overlay::distrust_share_link`].
     fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String>;
@@ -777,13 +794,24 @@ impl ShareOps for AppShare {
         &self,
         image: PathBuf,
         video_id: Option<String>,
+        update: bool,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
         let mut cx = self.0.clone();
-        crate::recordings_overlay::upload_screenshot_file(image, video_id, &mut cx).await
+        crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx).await
     }
 
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
         crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+    }
+
+    fn forget(&self, bundle: &Path, id: &str) {
+        crate::recordings_overlay::forget_share_link(bundle, id);
+    }
+
+    fn replaced(&self, id: &str) {
+        let id = id.to_string();
+        let mut cx = self.0.clone();
+        gpui_tokio::Tokio::spawn(&mut cx, crate::upload::screenshot_replaced(id)).detach();
     }
 
     fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
@@ -813,8 +841,27 @@ async fn share_turn(
     shown: &Path,
     ops: &impl ShareOps,
 ) -> Result<Shared, String> {
+    share_turn_as(slot, bundle, shown, ops, true).await
+}
+
+/// A turn as [`share_turn`] takes it. One that does not `take_over` (a link
+/// update, see [`update_link_turn`]) waits its turn like any other but never
+/// makes a Get link step aside, nor steps aside itself: the link a Get link
+/// hands out is the one the person asked for.
+async fn share_turn_as(
+    slot: &UploadSlot,
+    bundle: &Path,
+    shown: &Path,
+    ops: &impl ShareOps,
+    take_over: bool,
+) -> Result<Shared, String> {
     use crate::recordings_overlay::ScreenshotUpload;
-    let ticket = slot.latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let ticket = take_over.then(|| {
+        slot.latest
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    });
+    let overtaken = || ticket.is_some_and(|ticket| slot.overtaken(ticket));
     let _turn = slot.turn.lock().await;
     // A record uploaded into without its result being saved, by this turn or
     // an earlier one: what it holds is unknown, so its saved link is never
@@ -825,11 +872,16 @@ async fn share_turn(
     // out of attempts) leaves it marked.
     let mut record = slot.pending().clone();
     for _ in 0..SHARE_ATTEMPTS {
-        if slot.overtaken(ticket) {
+        if overtaken() {
             *slot.pending() = record;
             return Ok(Shared::Superseded);
         }
         let source = ops.source(bundle, shown).await;
+        // Read again now the turn is this update's: an update before it may
+        // have found the record deleted and forgotten it.
+        if !take_over && source.saved_id.is_none() && record.is_none() {
+            return Ok(Shared::NoLink);
+        }
         if let Some(link) = source.link
             && (record.is_none() || record != source.saved_id)
         {
@@ -840,25 +892,213 @@ async fn share_turn(
             *slot.pending() = Some(id.clone());
             ops.distrust(bundle, id)?;
         }
-        let (id, link) = match ops.upload(source.image, video_id).await? {
+        // A link update never brings back a record deleted on the web.
+        let update = !take_over && video_id.is_some();
+        let into_saved = video_id.is_some();
+        let (id, link) = match ops.upload(source.image, video_id.clone(), update).await? {
             ScreenshotUpload::Uploaded { id, link } => (id, link),
             ScreenshotUpload::SignIn => return Ok(Shared::SignIn),
             ScreenshotUpload::Upgrade => return Ok(Shared::Upgrade),
+            ScreenshotUpload::Gone => {
+                if let Some(id) = &video_id {
+                    ops.forget(bundle, id);
+                }
+                *slot.pending() = None;
+                return Ok(Shared::Gone);
+            }
         };
         if ops.current(bundle).await != source.content_hash {
             record = Some(id.clone());
             *slot.pending() = Some(id);
             continue;
         }
+        if into_saved {
+            ops.replaced(&id);
+        }
         ops.save(bundle, id, link.clone(), source.content_hash);
         *slot.pending() = None;
-        if slot.overtaken(ticket) {
+        if overtaken() {
             return Ok(Shared::Superseded);
         }
         return Ok(Shared::Link(link));
     }
     *slot.pending() = record;
     Err("The screenshot kept changing while it uploaded.".to_string())
+}
+
+/// What updating a capture's shared link ended with.
+#[derive(Debug, PartialEq, Eq)]
+enum LinkUpdate {
+    /// The capture has no saved link.
+    NoLink,
+    /// The link shows the capture's current edit.
+    Updated,
+    /// The link's record was deleted on the web; the capture forgot it.
+    Gone,
+}
+
+/// The capture at `bundle` has a saved link: the image behind it becomes
+/// the capture's current edit, uploaded into the same record in a turn like
+/// Get link's (see [`share_turn_as`]), so the link stays as it is and anyone
+/// holding it sees the edit. Nothing for a capture without a link.
+async fn update_link_turn(
+    slot: &UploadSlot,
+    bundle: &Path,
+    shown: &Path,
+    ops: &impl ShareOps,
+) -> Result<LinkUpdate, String> {
+    if ops.source(bundle, shown).await.saved_id.is_none() {
+        return Ok(LinkUpdate::NoLink);
+    }
+    match share_turn_as(slot, bundle, shown, ops, false).await? {
+        Shared::Link(_) | Shared::Superseded => Ok(LinkUpdate::Updated),
+        Shared::Gone => Ok(LinkUpdate::Gone),
+        Shared::NoLink => Ok(LinkUpdate::NoLink),
+        Shared::SignIn => Err(tr::editor::export::sign_in_required().to_string()),
+        Shared::Upgrade => Err(tr::editor::export::upgrade_message().to_string()),
+    }
+}
+
+/// The capture at `bundle` has a saved link that is owed its last Done edit:
+/// the record is untrusted (an update failed, or Cap quit during one), or it
+/// was made from an earlier Done edit. A link the editor's Share made before
+/// it took these turns carries a different kind of fingerprint and shows what
+/// the editor did, so it is left alone.
+fn link_behind_edit(bundle: &Path) -> bool {
+    let Some(sharing) = RecordingMeta::load_for_project(bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+    else {
+        return false;
+    };
+    let owed = match &sharing.content_hash {
+        None => true,
+        Some(hash) => hash.starts_with(EDIT_FINGERPRINT_PREFIX),
+    };
+    owed && crate::screenshot_canvas::output::edited_image(bundle)
+        .and_then(|edited| edit_fingerprint(&edited))
+        .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
+}
+
+/// Link updates running with no card to show them, which an app restart
+/// waits for like a card's upload.
+static LINK_UPDATES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct LinkUpdateRunning;
+
+impl LinkUpdateRunning {
+    fn start() -> Self {
+        LINK_UPDATES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LinkUpdateRunning {
+    fn drop(&mut self) {
+        LINK_UPDATES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The capture image of every bundle in `dir` whose link is behind its edit.
+fn links_behind_edits(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|bundle| bundle.extension().and_then(|ext| ext.to_str()) == Some("cap"))
+        .filter(|bundle| link_behind_edit(bundle))
+        .filter_map(|bundle| crate::screenshot_editor::bundle_image_path(&bundle))
+        .collect()
+}
+
+/// Launch is busy for its first seconds; nothing here is urgent.
+const RESUME_LINK_UPDATES_AFTER: Duration = Duration::from_secs(10);
+
+/// At launch: every shared capture whose link is behind its edit gets the
+/// update it is owed (see [`update_shared_link`]).
+pub fn resume_link_updates(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(RESUME_LINK_UPDATES_AFTER)
+            .await;
+        let dir = crate::library::screenshots_dir();
+        let behind = cx
+            .background_executor()
+            .spawn(async move { links_behind_edits(&dir) })
+            .await;
+        if !behind.is_empty() {
+            tracing::info!(count = behind.len(), "updating shared screenshot links");
+        }
+        for png in behind {
+            cx.update(|cx| update_shared_link(&png, cx));
+        }
+    })
+    .detach();
+}
+
+/// The editor wrote an edit of the capture at `png` (its Done, or a card
+/// taking an open editor's edits): a link the capture already has is
+/// updated to show it, with no new link and nothing on the clipboard. A
+/// card of the capture shows the ring meanwhile. A failure leaves the record
+/// untrusted, so the next Get link or launch uploads again, and says so
+/// quietly.
+fn update_shared_link(png: &Path, cx: &mut App) {
+    let Some(bundle) = png
+        .parent()
+        .filter(|parent| parent.extension().and_then(|ext| ext.to_str()) == Some("cap"))
+        .map(Path::to_path_buf)
+    else {
+        return;
+    };
+    let png = png.to_path_buf();
+    let running = LinkUpdateRunning::start();
+    cx.spawn(async move |cx| {
+        let _running = running;
+        let has_link = {
+            let bundle = bundle.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    RecordingMeta::load_for_project(&bundle)
+                        .ok()
+                        .is_some_and(|meta| meta.sharing.is_some())
+                })
+                .await
+        };
+        if !has_link {
+            return;
+        }
+        let card = cx.update(|cx| {
+            existing_model(cx)
+                .and_then(|model| model.update(cx, |stack, cx| stack.begin_link_update(&png, cx)))
+        });
+        let slot = upload_slot(&bundle);
+        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone())).await;
+        match &result {
+            Ok(LinkUpdate::Updated) => tracing::info!("screenshot share link updated to the edit"),
+            Ok(LinkUpdate::Gone) => tracing::info!("screenshot share link was deleted on the web"),
+            Ok(LinkUpdate::NoLink) => {}
+            Err(error) => tracing::warn!(error, "updating the screenshot share link failed"),
+        }
+        let failed = result.is_err();
+        let shown = cx.update(|cx| {
+            existing_model(cx).is_some_and(|model| {
+                model.update(cx, |stack, cx| stack.end_link_update(card, failed, cx))
+            })
+        });
+        if failed && !shown && crate::notifications::enabled() {
+            let notice = tr::screenshot_card::link_update_failed().to_string();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = crate::notifications::show("Cap", &notice) {
+                        tracing::warn!(error, "the link update notice did not show");
+                    }
+                })
+                .await;
+        }
+    })
+    .detach();
 }
 
 /// The three Quick Access Overlay shortcut slots, for the shortcut list to
@@ -1300,6 +1540,7 @@ pub(crate) fn hooks(cx: &App) -> Hooks {
 /// file, or a rendered copy): the card stays and shows, copies, saves and
 /// drags the edited image from now on.
 pub fn edited(png: &Path, image: &Path, cx: &mut App) {
+    update_shared_link(png, cx);
     let Some(model) = existing_model(cx) else {
         return;
     };
@@ -1492,7 +1733,7 @@ pub fn work_in_flight(cx: &App) -> bool {
             .cards
             .iter()
             .any(|card| card.state.is_busy() || card.saving)
-    })
+    }) || LINK_UPDATES.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 /// A global shortcut went down or up. True when it was one of the card keys
@@ -2907,6 +3148,37 @@ impl Stack {
         })
     }
 
+    /// The ring on the card of `png`, if it has one at rest, while its
+    /// shared link is updated (see [`update_shared_link`]).
+    fn begin_link_update(&mut self, png: &Path, cx: &mut Context<Self>) -> Option<u64> {
+        let id = self.visible_cards().find(|card| card.png == png)?.id;
+        if !self.can_start(id) {
+            return None;
+        }
+        self.updating_link.insert(id);
+        self.set_state(id, CardState::Busy(Job::Upload), Then::Stay, cx);
+        Some(id)
+    }
+
+    /// The update the card's ring showed has ended: back to rest, or the
+    /// notice that it failed. True when a card showed the notice.
+    fn end_link_update(&mut self, card: Option<u64>, failed: bool, cx: &mut Context<Self>) -> bool {
+        let Some(id) = card.filter(|id| self.updating_link.remove(id)) else {
+            return false;
+        };
+        let visible = self.card(id).is_some_and(|card| card.visible);
+        let state = if failed {
+            CardState::Failed(
+                Job::Upload,
+                tr::screenshot_card::link_update_failed().to_string(),
+            )
+        } else {
+            CardState::Idle
+        };
+        self.set_state(id, state, Then::Stay, cx);
+        failed && visible
+    }
+
     fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
         if !self.can_start(id) {
             return false;
@@ -4216,6 +4488,10 @@ mod share_turn_tests {
         fail: Mutex<Option<usize>>,
         /// Marking the saved record fails, as a read-only metadata file would.
         distrust_fails: Mutex<bool>,
+        /// The saved record was deleted on the web.
+        gone: Mutex<bool>,
+        /// Records announced as holding a new image.
+        replaced: Mutex<Vec<String>>,
     }
 
     impl FakeShare {
@@ -4226,6 +4502,8 @@ mod share_turn_tests {
                 release: tokio::sync::Notify::new(),
                 fail: Mutex::new(None),
                 distrust_fails: Mutex::new(false),
+                gone: Mutex::new(false),
+                replaced: Mutex::new(Vec::new()),
             }
         }
     }
@@ -4243,7 +4521,11 @@ mod share_turn_tests {
             &self,
             image: PathBuf,
             video_id: Option<String>,
+            update: bool,
         ) -> Result<ScreenshotUpload, String> {
+            if update && *self.gone.lock().unwrap() {
+                return Ok(ScreenshotUpload::Gone);
+            }
             let bytes = std::fs::read(&image).map_err(|error| error.to_string())?;
             let number = {
                 let mut uploads = self.uploads.lock().unwrap();
@@ -4266,6 +4548,14 @@ mod share_turn_tests {
 
         fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
             crate::recordings_overlay::save_share_link(bundle, id, link, content_hash);
+        }
+
+        fn forget(&self, bundle: &Path, id: &str) {
+            crate::recordings_overlay::forget_share_link(bundle, id);
+        }
+
+        fn replaced(&self, id: &str) {
+            self.replaced.lock().unwrap().push(id.to_string());
         }
 
         fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String> {
@@ -4320,6 +4610,191 @@ mod share_turn_tests {
 
     fn saved(bundle: &Path) -> cap_project::SharingMeta {
         RecordingMeta::load_for_project(bundle).unwrap().sharing.unwrap()
+    }
+
+    /// A shared capture is redacted and Done, and the update of its link
+    /// fails: the record stays untrusted and the capture shows as behind its
+    /// edit (what launch looks for). The next update uploads the edit into
+    /// the same record, and the link stays the same.
+    #[tokio::test]
+    async fn a_failed_link_update_is_owed_until_the_edit_lands() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        assert!(!link_behind_edit(bundle));
+        let b = edit(bundle, 180);
+        let b_bytes = std::fs::read(&b).unwrap();
+        let ops = FakeShare::new();
+        ops.release.notify_one();
+        *ops.fail.lock().unwrap() = Some(1);
+        let slot = UploadSlot::new();
+
+        let result = update_link_turn(&slot, bundle, &original, &ops).await;
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(saved(bundle).content_hash, None);
+        assert_eq!(saved(bundle).link, "https://cap.link/saved");
+        assert_eq!(slot.pending().as_deref(), Some("saved"));
+        assert!(link_behind_edit(bundle));
+
+        *ops.fail.lock().unwrap() = None;
+        let result = update_link_turn(&slot, bundle, &original, &ops).await;
+
+        assert_eq!(result, Ok(LinkUpdate::Updated));
+        let uploads = ops.uploads.lock().unwrap().clone();
+        assert_eq!(
+            uploads,
+            vec![
+                (sha(&b_bytes), Some("saved".into())),
+                (sha(&b_bytes), Some("saved".into())),
+            ]
+        );
+        let record = saved(bundle);
+        assert_eq!(record.id, "saved");
+        assert_eq!(record.link, "https://cap.link/saved");
+        assert_eq!(record.content_hash, edit_fingerprint(&b));
+        assert_eq!(*slot.pending(), None);
+        assert!(!link_behind_edit(bundle));
+        assert_eq!(*ops.replaced.lock().unwrap(), vec!["saved".to_string()]);
+    }
+
+    /// A link the editor's own Share made (its own kind of fingerprint) is
+    /// not owed the older Done edit at launch.
+    #[test]
+    fn an_editor_share_is_not_taken_for_an_unfinished_update() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        assert!(!link_behind_edit(bundle));
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            Some("editor-share-hash".into()),
+        );
+        assert!(!link_behind_edit(bundle));
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            None,
+        );
+        assert!(link_behind_edit(bundle));
+    }
+
+    /// The shared screenshot was deleted on the web: a link update does not
+    /// make its record again. The capture forgets the link, so nothing is
+    /// owed at launch, while a Get link still makes a new one.
+    #[tokio::test]
+    async fn a_link_update_never_brings_back_a_deleted_record() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        edit(bundle, 180);
+        let ops = FakeShare::new();
+        *ops.gone.lock().unwrap() = true;
+        let slot = UploadSlot::new();
+
+        let result = update_link_turn(&slot, bundle, &original, &ops).await;
+
+        assert_eq!(result, Ok(LinkUpdate::Gone));
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        assert!(
+            RecordingMeta::load_for_project(bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+        assert_eq!(*slot.pending(), None);
+        assert!(!link_behind_edit(bundle));
+
+        // A second update queued behind the first (it saw the record before
+        // the first forgot it) uploads nothing either.
+        let result = share_turn_as(&slot, bundle, &original, &ops, false).await;
+        assert_eq!(result, Ok(Shared::NoLink));
+        assert!(ops.uploads.lock().unwrap().is_empty());
+
+        ops.release.notify_one();
+        let result = share_turn(&slot, bundle, &original, &ops).await;
+        assert_eq!(result, Ok(Shared::Link("https://cap.link/shot1".into())));
+        // A brand new record replaced nothing, so no CDN copy is refreshed.
+        assert!(ops.replaced.lock().unwrap().is_empty());
+    }
+
+    /// Done on a capture that was never shared uploads nothing.
+    #[tokio::test]
+    async fn a_link_update_leaves_an_unshared_capture_alone() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        edit(bundle, 90);
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let result = update_link_turn(&slot, bundle, &original, &ops).await;
+
+        assert_eq!(result, Ok(LinkUpdate::NoLink));
+        assert!(ops.uploads.lock().unwrap().is_empty());
+        assert!(
+            RecordingMeta::load_for_project(bundle)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
+        assert!(!link_behind_edit(bundle));
+    }
+
+    /// A Get link is uploading when a link update queues behind it: the Get
+    /// link still hands out its link, and the update finds it current and
+    /// uploads nothing more.
+    #[tokio::test]
+    async fn a_link_update_never_makes_a_get_link_step_aside() {
+        let (dir, original) = capture();
+        let bundle = dir.path();
+        let a = edit(bundle, 60);
+        crate::recordings_overlay::save_share_link(
+            bundle,
+            "saved".into(),
+            "https://cap.link/saved".into(),
+            edit_fingerprint(&a),
+        );
+        let b = edit(bundle, 120);
+        let ops = FakeShare::new();
+        let slot = UploadSlot::new();
+
+        let get_link = share_turn(&slot, bundle, &original, &ops);
+        let update = async {
+            ops.started.notified().await;
+            let update = update_link_turn(&slot, bundle, &original, &ops);
+            let release = async {
+                tokio::task::yield_now().await;
+                ops.release.notify_one();
+            };
+            tokio::join!(update, release).0
+        };
+        let (get_link, update) = tokio::join!(get_link, update);
+
+        assert_eq!(get_link, Ok(Shared::Link("https://cap.link/saved".into())));
+        assert_eq!(update, Ok(LinkUpdate::Updated));
+        assert_eq!(ops.uploads.lock().unwrap().len(), 1);
+        assert_eq!(saved(bundle).content_hash, edit_fingerprint(&b));
     }
 
     /// The image editor's Get link used to save a link with a hash of its

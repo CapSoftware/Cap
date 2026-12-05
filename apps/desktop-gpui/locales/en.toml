@@ -4922,6 +4922,7 @@ nothing_to_restore = "Nothing to bring back"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 sign_in_to_upload = "Sign in to upload screenshots"
 editor_busy = "Finish what the editor is doing, then try again."
+link_update_failed = "Couldn't update the shared link. Cap will retry."
 
 [screenshot_card.menu]
 close = "Close"

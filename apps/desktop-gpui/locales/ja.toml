@@ -4920,6 +4920,7 @@ nothing_to_restore = "戻せる項目はありません"
 nothing_to_restore_body = "最近閉じたキャプチャが見つかりませんでした。"
 sign_in_to_upload = "スクリーンショットをアップロードするにはサインインしてください"
 editor_busy = "エディタの処理が終わってから、もう一度お試しください。"
+link_update_failed = "共有リンクを更新できませんでした。Cap が再試行します。"
 
 [screenshot_card.menu]
 close = "閉じる"
