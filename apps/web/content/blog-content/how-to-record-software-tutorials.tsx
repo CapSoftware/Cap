@@ -84,7 +84,8 @@ export const howToRecordSoftwareTutorialsContent = {
 					content: `
             <p>In the Studio editor you can edit the video by editing its transcript.</p>
             <ul>
-              <li>In <strong>Transcript</strong>, select words and press Delete to cut them from the video, which is how the first attempt at a sentence disappears.</li>
+              <li>The first time, <strong>Transcript</strong> asks you to download a transcription model. Click the download button, and when it finishes, click <strong>Transcribe</strong>. The model only downloads once.</li>
+              <li>When the words appear, select the ones you want gone and press Delete to cut them from the video, which is how the first attempt at a sentence disappears.</li>
               <li>Click <strong>Clean up</strong> to remove filler words and shorten pauses.</li>
             </ul>
             <p>On the timeline you can also split, delete, merge, mute and change the speed of clips, for example to speed through a page that takes a while to load.</p>
@@ -103,7 +104,7 @@ export const howToRecordSoftwareTutorialsContent = {
 				{
 					title: "Add captions",
 					content: `
-            <p>Open the <strong>Captions</strong> tab and click <strong>Generate Captions</strong>. Captions are generated on your own computer after a one-time model download.</p>
+            <p>Open the <strong>Captions</strong> tab. If you have not downloaded a model yet, click the download button first, then click <strong>Generate Captions</strong>. Captions are generated on your own computer.</p>
             <p>Pick a style such as Classic, Highlight, Karaoke, Minimal or Pop. To put the captions on a help page or in a course, download them as <strong>SubRip (.srt)</strong> or <strong>WebVTT (.vtt)</strong>.</p>
           `,
 				},
@@ -164,7 +165,7 @@ export const howToRecordSoftwareTutorialsContent = {
 				{
 					title: "Let viewers ask questions at the right moment",
 					content: `
-            <p>Viewers can leave timestamped comments, replies and emoji reactions on a shared recording, so a question about step three sits at step three. Comments can be written, or recorded as video or audio, which helps when the answer is easier to show than to type.</p>
+            <p>Viewers can leave timestamped comments, replies and emoji reactions on a shared recording, so a question about step three sits at step three. When the recording's owner has Cap Pro, signed-in viewers can also record a comment as video or audio, which helps when the answer is easier to show than to type.</p>
           `,
 				},
 				{
@@ -233,17 +234,17 @@ export const howToRecordSoftwareTutorialsContent = {
 		{
 			question: "How do I cut mistakes out of a tutorial?",
 			answer:
-				"In the Studio editor you can edit the video by editing its transcript: select the words you want gone and press Delete to cut them from the video. Clean up removes filler words and shortens pauses, and on the timeline you can split, delete and speed up clips.",
+				"In the Studio editor you can edit the video by editing its transcript. The first time, download the transcription model and click Transcribe, then select the words you want gone and press Delete to cut them from the video. Clean up removes filler words and shortens pauses, and on the timeline you can split, delete and speed up clips.",
 		},
 		{
 			question: "How do I add captions to a tutorial video?",
 			answer:
-				"Open the Captions tab in the Studio editor and click Generate Captions. Captions are generated on your own computer after a one-time model download, with styles such as Classic, Highlight, Karaoke, Minimal and Pop. You can download them as SRT or VTT files.",
+				"Open the Captions tab in the Studio editor, download a model the first time, then click Generate Captions. Captions are generated on your own computer, with styles such as Classic, Highlight, Karaoke, Minimal and Pop. You can download them as SRT or VTT files.",
 		},
 		{
 			question: "How do teammates ask questions about a tutorial?",
 			answer:
-				"Share the tutorial as a Cap link. Viewers can leave timestamped comments, replies and emoji reactions, and comments can be written or recorded as video or audio.",
+				"Share the tutorial as a Cap link. Viewers can leave timestamped comments, replies and emoji reactions. When the recording's owner has Cap Pro, signed-in viewers can also record comments as video or audio.",
 		},
 		{
 			question: "Can I record software tutorials for free?",
