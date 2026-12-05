@@ -93,7 +93,7 @@ class UploadFlowTest {
                 }
         await { sessions.session != null }
         compose.waitForIdle()
-        compose.onNode(hasContentDescription("Open the library. Last Cap")).performClick()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
         checkNotNull(scenario).onActivity { activity ->
             val toasts = checkNotNull(sessions.session).toasts
             activity.lifecycleScope.launch {
