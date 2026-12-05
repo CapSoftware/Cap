@@ -149,7 +149,7 @@ fn tap_band(target_uv: vec2<f32>, path_uv: vec2<f32>, taps: f32) -> f32 {
 
 fn corners_differ() -> bool {
     let radii = uniforms.corner_radii;
-    return any(radii.xyz != radii.yzw);
+    return uniforms.rounding_px > 0.0 && any(radii.xyz != radii.yzw);
 }
 
 // The path kernel's code sits in its own layer filter region, so the plain
