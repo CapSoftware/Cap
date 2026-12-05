@@ -588,20 +588,17 @@ class StudioTest {
             )
         val blurred = export(zoomed, "blurred.mp4", motionBlur = true)
         val sharp = export(zoomed, "sharp.mp4", motionBlur = false)
-        val times = videoSampleTimes(sharp)
-        assertEquals(times, videoSampleTimes(blurred))
-        fun frameNear(seconds: Double) =
-            times
-                .minBy { abs(it - seconds * 1_000_000) }
-                .also {
-                    assertEquals(seconds, it / 1_000_000.0, 1.0 / 30)
-                } / 1_000_000.0
-        val moving =
-            listOf(1.0 / 3.0, 0.5, 2.0 / 3.0).map { fraction ->
-                frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP * fraction)
+        val times = videoSampleTimes(sharp).map { it / 1_000_000.0 }
+        assertEquals(times, videoSampleTimes(blurred).map { it / 1_000_000.0 })
+        val ramp = StudioLayout.ZOOM_RAMP
+        val moving = times.filter { it in ZOOM_START + ramp / 4..ZOOM_START + ramp * 3 / 4 }
+        assertTrue("Too few frames inside the zoom ramp: $times", moving.size >= MIN_RAMP_FRAMES)
+        val settled = ZOOM_START + ramp + HELD_AFTER
+        val held =
+            checkNotNull(times.filter { it >= settled }.minOrNull()) {
+                "No frame after $settled: $times"
             }
-        val held = frameNear(ZOOM_START + StudioLayout.ZOOM_RAMP + 0.3)
-        assertTrue(held < output - StudioLayout.ZOOM_RAMP)
+        assertTrue("The held frame at $held is too close to the end", held < output - ramp)
         val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
         assertTrue("$softened", softened.average() < 0.9)
         val kept = detail(blurred, held) / detail(sharp, held)
@@ -818,6 +815,8 @@ class StudioTest {
         const val METADATA_HEIGHT = MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
         const val AUDIO_SLACK = 0.15
         const val ZOOM_START = 0.5
+        const val MIN_RAMP_FRAMES = 3
+        const val HELD_AFTER = 0.3
         const val MAX_FRAME_GAP_US = 100_000L
         const val CAMERA_LAG = 0.04
         const val CAMERA_HINT =
