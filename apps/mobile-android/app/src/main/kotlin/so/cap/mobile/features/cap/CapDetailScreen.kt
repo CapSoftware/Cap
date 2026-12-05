@@ -291,8 +291,9 @@ private fun LoadedContent(
             val width = maxWidth
             val height = maxHeight
             val showsVideo = layout != CapPageLayout.VideoAside
-            LaunchedEffect(showsVideo) {
-                if (showsVideo) return@LaunchedEffect
+            var composerFocused by remember { mutableStateOf(false) }
+            LaunchedEffect(showsVideo, composerFocused) {
+                if (showsVideo || !composerFocused) return@LaunchedEffect
                 val reply = model.replyingTo?.id
                 if (reply == null && list.firstVisibleItemIndex > 0) return@LaunchedEffect
                 val target =
@@ -430,6 +431,7 @@ private fun LoadedContent(
                             model,
                             player,
                             ownerName = if (owned) null else detail.cap.ownerName,
+                            onFocusChange = { composerFocused = it },
                         )
                     }
                 }
