@@ -49,6 +49,7 @@ import {
 	reverseDisputedPayment,
 	reverseRefundedCharge,
 } from "@/lib/infra-credit-reversal";
+import { recordPauseFromStripe } from "@/lib/paused-plan";
 import { trackServerEvent } from "@/lib/server-analytics";
 import {
 	attachSsoCheckout,
@@ -984,6 +985,9 @@ export const POST = async (req: Request) => {
 						inviteQuota: inviteQuota,
 					})
 					.where(eq(users.id, dbUser.id));
+				if (subscription.pause_collection) {
+					await recordPauseFromStripe(dbUser.id, subscription);
+				}
 				await enqueueLoopsSync(db(), dbUser.id);
 
 				console.log(

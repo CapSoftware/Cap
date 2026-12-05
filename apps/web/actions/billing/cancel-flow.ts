@@ -42,6 +42,7 @@ import {
 } from "@/lib/cancel-flow";
 import { planPriceId } from "@/lib/checkout/plans";
 import { countVideosLockedOnFreePlan } from "@/lib/free-plan-impact";
+import { recordPauseFromStripe, savePause } from "@/lib/paused-plan";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 
 const HELP_INBOX = "richie@cap.so";
@@ -413,18 +414,26 @@ export async function pauseSubscription(
 		const window = pauseWindow(subscription.current_period_end, months);
 
 		if (subscription.pause_collection?.resumes_at === window.resumesAt) {
-			await recordPause(owned.user.id, subscription);
+			await recordPauseFromStripe(owned.user.id, subscription);
 			return { ok: true, ...window };
 		}
 
 		const { eligibility } = await eligibilityFor(owned);
 		if (!eligibility.canPause) throw new CancelFlowError(UNAVAILABLE);
 
+		// Saved before Stripe so a request that dies after Stripe commits still
+		// leaves the dates that keep older videos shareable, then saved again
+		// from Stripe's response so racing requests end on the committed pause.
+		await savePause(owned.user.id, {
+			subscriptionId: subscription.id,
+			startsAt: window.startsAt,
+			resumesAt: window.resumesAt,
+		});
 		const updated = await stripe().subscriptions.update(subscription.id, {
 			pause_collection: { behavior: "void", resumes_at: window.resumesAt },
 			metadata: { [CAP_PAUSE_STARTS_AT_METADATA]: String(window.startsAt) },
 		});
-		await recordPause(owned.user.id, updated);
+		await recordPauseFromStripe(owned.user.id, updated);
 
 		revalidatePath("/dashboard/settings/organization/billing");
 		return { ok: true, ...window };
@@ -438,30 +447,6 @@ export async function pauseSubscription(
 			message: errorMessage(error, "Couldn't pause your plan."),
 		};
 	}
-}
-
-// Saved from Stripe's response rather than the request, so the stored dates
-// always match the pause Stripe actually committed, even when two requests
-// race.
-async function recordPause(
-	userId: Owned["user"]["id"],
-	subscription: Stripe.Subscription,
-) {
-	const resumesAt = subscription.pause_collection?.resumes_at;
-	const startsAt = Number(
-		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
-	);
-	if (!resumesAt || !Number.isFinite(startsAt) || startsAt <= 0) return;
-	const pause = {
-		pauseSubscriptionId: subscription.id,
-		pauseStartsAt: new Date(startsAt * 1000),
-		pauseResumesAt: new Date(resumesAt * 1000),
-		pauseReminderSentAt: null,
-	};
-	await db()
-		.insert(subscriptionRetention)
-		.values({ userId, ...pause })
-		.onDuplicateKeyUpdate({ set: pause });
 }
 
 export async function resumeSubscription(): Promise<CancelFlowResult> {
