@@ -1032,6 +1032,10 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 				[videoId],
 			);
 			await connection.query(
+				"INSERT INTO imported_videos (id, orgId, source, source_id) VALUES (?, ?, 'loom', ?)",
+				[videoId, organizationId, id()],
+			);
+			await connection.query(
 				"INSERT INTO loom_migration_imports (videoId, requestId, createdAt) VALUES (?, ?, NOW())",
 				[videoId, requestId],
 			);
