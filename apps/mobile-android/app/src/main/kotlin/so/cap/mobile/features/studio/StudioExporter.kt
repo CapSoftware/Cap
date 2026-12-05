@@ -207,10 +207,22 @@ fun startStudioExport(
 }
 
 @OptIn(UnstableApi::class)
-private class StudioEncoderFactory(private val delegate: Codec.EncoderFactory) :
+internal class StudioEncoderFactory(private val delegate: Codec.EncoderFactory) :
     Codec.EncoderFactory by delegate {
     override fun createForVideoEncoding(format: Format, logSessionId: LogSessionId?): Codec {
-        val codec = delegate.createForVideoEncoding(format, logSessionId)
+        val input =
+            format.colorInfo
+                ?.takeIf {
+                    Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                        it.colorSpace == C.COLOR_SPACE_BT709
+                }
+                ?.let {
+                    format
+                        .buildUpon()
+                        .setColorInfo(it.buildUpon().setColorSpace(C.COLOR_SPACE_BT601).build())
+                        .build()
+                } ?: format
+        val codec = delegate.createForVideoEncoding(input, logSessionId)
         // Android 10's software AVC encoder leaves its input surface without a default size, so
         // frames rendered into it are 1x1 and the encoder rejects them. Relay them at the codec's
         // configured size, as recording already does in GlFrameRenderer.
