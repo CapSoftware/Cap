@@ -49,6 +49,34 @@ class LiveUpdateTest {
     }
 
     @Test
+    fun anActiveCopiedUploadLeadsWithItsPercentAndSaysTheLinkIsCopied() {
+        val state =
+            LiveState(
+                LivePhase.Uploading,
+                0.64,
+                capId = "cap_up0",
+                shareUrl = "https://cap.so/s/cap_up0",
+                linkCopied = true,
+            )
+
+        assertEquals("64%", LiveCopy.headline("Checkout bug repro", state))
+        assertEquals(
+            "Uploading Checkout bug repro. The link is already copied.",
+            LiveCopy.body("Checkout bug repro", LiveKind.Recording, state, stale = false),
+        )
+    }
+
+    @Test
+    fun anActiveUploadWithoutACopiedLinkDoesNotClaimItWasCopied() {
+        val state = LiveState(LivePhase.Uploading, 0.64)
+
+        assertEquals(
+            "Uploading Clip.",
+            LiveCopy.body("Clip", LiveKind.Video, state, stale = false),
+        )
+    }
+
+    @Test
     fun percentagesRoundAndStayInRange() {
         assertEquals(13, LiveState(LivePhase.Uploading, 0.125).percent)
         assertEquals(100, LiveState(LivePhase.Uploading, 1.4).percent)
