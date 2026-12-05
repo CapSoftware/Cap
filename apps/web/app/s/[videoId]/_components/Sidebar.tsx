@@ -4,7 +4,7 @@ import type { ImageUpload, Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
-import { forwardRef, Suspense, useState } from "react";
+import { forwardRef, Suspense, useMemo, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
@@ -153,6 +153,12 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			(summaryEditingState !== "dirty" ||
 				window.confirm("Discard your unsaved summary and chapter changes?"));
 
+		const commentCount = useMemo(
+			() =>
+				optimisticComments.filter((comment) => comment.type !== "emoji").length,
+			[optimisticComments],
+		);
+
 		const [activeTab, setActiveTab] = useState<TabType>(defaultTab);
 		const [[page, direction], setPage] = useState([0, 0]);
 
@@ -254,13 +260,13 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		// Desktop: a flush pane that fills its rail, so the comment list gets the
 		// viewport's height rather than the video's. Phones keep the card.
 		return (
-			<div className="bg-white rounded-2xl border border-gray-4 overflow-hidden h-[70svh] flex flex-col lg:h-full lg:rounded-none lg:border-0">
+			<div className="flex overflow-hidden flex-col h-[70svh] bg-white rounded-2xl border border-app-line lg:h-full lg:border-0 lg:shadow-app-md">
 				<div className="flex-none">
 					<div
 						role="tablist"
 						aria-label="Cap details"
 						className={clsx(
-							"flex gap-1 items-center px-3 h-12 border-b border-gray-4",
+							"flex gap-5 items-end px-4 h-12 border-b border-app-line",
 							allTabsDisabled && "hidden",
 						)}
 					>
@@ -278,26 +284,29 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 										onPointerEnter={() => prefetchTab(tab.id)}
 										onFocus={() => prefetchTab(tab.id)}
 										className={classNames(
-											"relative px-2.5 h-7 rounded-md text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8",
-											selected
-												? "text-gray-12"
-												: "text-gray-10 hover:text-gray-12 hover:bg-gray-a3",
+											"relative flex gap-1.5 items-center h-full font-medium transition-colors duration-150 text-ui focus-visible:outline-none focus-visible:text-fg-1",
+											selected ? "text-fg-1" : "text-fg-3 hover:text-fg-1",
 										)}
 									>
+										{tab.label}
+										{tab.id === "activity" && commentCount > 0 && (
+											<span className="px-1.5 rounded-full text-micro bg-app-sunken text-fg-2">
+												{commentCount}
+											</span>
+										)}
 										{selected && (
 											<motion.span
 												layoutId="activeTab"
 												aria-hidden
-												className="absolute inset-0 rounded-md bg-gray-3"
+												className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-fg-1"
 												initial={false}
 												transition={{
-													type: "spring",
-													stiffness: 500,
-													damping: 38,
+													type: "tween",
+													ease: [0.77, 0, 0.175, 1],
+													duration: 0.24,
 												}}
 											/>
 										)}
-										<span className="relative z-10">{tab.label}</span>
 									</button>
 								);
 							})}
@@ -311,7 +320,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								title="Hide sidebar"
 								aria-controls={sidebarId}
 								aria-expanded={true}
-								className="hidden justify-center items-center ml-auto rounded-md transition-colors size-7 text-gray-10 hover:bg-gray-a3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 lg:flex"
+								className="hidden justify-center items-center self-center ml-auto rounded-lg transition-colors size-7 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-visible:outline-none focus-visible:shadow-app-ring lg:flex"
 							>
 								<svg
 									viewBox="0 0 16 16"

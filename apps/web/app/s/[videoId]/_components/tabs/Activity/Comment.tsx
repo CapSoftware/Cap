@@ -2,11 +2,13 @@ import type { Comment } from "@cap/web-domain";
 import { faReply } from "@fortawesome/free-solid-svg-icons/faReply";
 import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
+import { X } from "lucide-react";
 import { motion } from "motion/react";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import { memo } from "react";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { Icon } from "@/components/app-ui/icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { LinkifiedText } from "@/components/LinkifiedText";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -70,6 +72,64 @@ const CommentComponent: React.FC<{
 	const commentDate = new Date(comment.createdAt);
 
 	const highlighted = (commentParams || replyParams) === comment.id;
+
+	if (comment.type === "emoji" && replies.length === 0) {
+		return (
+			<div
+				id={`comment-${comment.id}`}
+				className={clsx(
+					"group/comment flex gap-2.5 items-center px-2 py-1.5 -mx-2 rounded-xl",
+					level > 0 && "ml-[13px] pl-[19px]",
+					comment.sending ? "opacity-40" : "opacity-100",
+				)}
+			>
+				<SignedImageUrl
+					image={comment.authorImage}
+					name={comment.authorName || "Anonymous"}
+					className="size-6 shrink-0"
+					letterClass="text-micro"
+				/>
+				<p className="flex flex-1 gap-1.5 items-center min-w-0 text-ui text-fg-3">
+					<span className="font-medium truncate text-fg-2">
+						{comment.authorName || "Anonymous"}
+					</span>
+					<span className="shrink-0">reacted</span>
+					<span
+						data-comment-text
+						className="text-base leading-none font-emoji shrink-0"
+					>
+						{comment.content}
+					</span>
+					{comment.timestamp !== null && (
+						<button
+							type="button"
+							onClick={() => onSeek?.(Number(comment.timestamp))}
+							aria-label={`Jump to ${formatCommentTime(comment.timestamp)}`}
+							className="inline-flex items-center px-1.5 h-5 font-medium rounded-md transition-colors shrink-0 text-caption bg-blue-3 text-blue-11 hover:bg-blue-4 focus-visible:outline-none focus-visible:shadow-app-ring"
+						>
+							{formatCommentTime(comment.timestamp)}
+						</button>
+					)}
+				</p>
+				{isOwnComment && !comment.sending ? (
+					<Tooltip content="Remove reaction">
+						<button
+							type="button"
+							aria-label="Remove reaction"
+							onClick={handleDelete}
+							className="flex justify-center items-center rounded-md opacity-0 transition-opacity size-6 text-fg-3 hover:bg-app-hover hover:text-fg-1 group-hover/comment:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-app-ring [@media(hover:none)]:opacity-100"
+						>
+							<Icon icon={X} size={14} />
+						</button>
+					</Tooltip>
+				) : (
+					<span className="text-caption text-fg-3 shrink-0">
+						<RelativeTime date={commentDate} format={formatTimeAgo} />
+					</span>
+				)}
+			</div>
+		);
+	}
 
 	return (
 		<div

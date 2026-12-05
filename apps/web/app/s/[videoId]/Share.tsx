@@ -22,6 +22,7 @@ import {
 	useState,
 } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
+import { AppButton } from "@/components/app-ui/button";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import type { SpaceUpNext } from "@/lib/space-up-next";
@@ -222,6 +223,8 @@ interface ShareProps {
 	 * view is active.
 	 */
 	header?: React.ReactNode;
+	/** Title, owner and meta, shown under the player in the classic view. */
+	titleBlock?: React.ReactNode;
 	dashboardDestination?: ShareDashboardDestination | null;
 }
 
@@ -344,6 +347,7 @@ export const Share = ({
 	canRecordMedia = false,
 	viewerSignedIn = false,
 	header,
+	titleBlock,
 	dashboardDestination = null,
 	upNext = null,
 }: ShareProps) => {
@@ -604,6 +608,18 @@ export const Share = ({
 			(comment) => !(comment.sending && settledKeys.has(comment.id)),
 		);
 	}, [optimisticComments]);
+
+	const reactionCounts = useMemo(() => {
+		const counts = new Map<string, { count: number; mine: boolean }>();
+		for (const comment of visibleComments) {
+			if (comment.type !== "emoji") continue;
+			const entry = counts.get(comment.content) ?? { count: 0, mine: false };
+			entry.count += 1;
+			if (viewerId && comment.authorId === viewerId) entry.mine = true;
+			counts.set(comment.content, entry);
+		}
+		return counts;
+	}, [visibleComments, viewerId]);
 
 	// Stable identities for the spreads handed to ShareVideo and Sidebar —
 	// without these, every Share render (each 2s status poll while a video is
@@ -1033,46 +1049,51 @@ export const Share = ({
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
 											>
-												{/*
-												 * The view toggle sits to the left under the player; the
-												 * absolute placement (desktop) keeps the toolbar pill
-												 * centred rather than pushed aside.
-												 */}
-												<div
-													className={clsx(
-														"relative",
-														showRail && railCollapsed && "lg:min-h-10 lg:px-40",
-													)}
-												>
-													{timelineAvailable && (
-														<div className="mb-3 flex justify-start xl:absolute xl:left-0 xl:top-1/2 xl:mb-0 xl:-translate-y-1/2">
-															<ShareViewToggle
-																view={view}
-																onChange={setViewAndUrl}
-																disabled={stageFullscreen || timelineRecording}
-																prefetch={prefetchTimeline}
-															/>
+												<div className="flex flex-col gap-4">
+													<div className="flex flex-col gap-4 lg:flex-row lg:gap-6 lg:justify-between lg:items-start">
+														{titleBlock && (
+															<div className="min-w-0 lg:flex-1">
+																{titleBlock}
+															</div>
+														)}
+														<Toolbar
+															onOptimisticComment={handleOptimisticComment}
+															onCommentSuccess={handleCommentSuccess}
+															disableComments={areCommentStampsDisabled}
+															disableReactions={areReactionStampsDisabled}
+															canRecordMedia={canRecordMedia && !isScreenshot}
+															data={data}
+															reactionCounts={reactionCounts}
+														/>
+													</div>
+													{(timelineAvailable ||
+														(showRail && railCollapsed)) && (
+														<div className="flex gap-2 justify-between items-center">
+															{timelineAvailable ? (
+																<ShareViewToggle
+																	view={view}
+																	onChange={setViewAndUrl}
+																	disabled={
+																		stageFullscreen || timelineRecording
+																	}
+																	prefetch={prefetchTimeline}
+																/>
+															) : (
+																<span />
+															)}
+															{showRail && railCollapsed && (
+																<AppButton
+																	variant="secondary"
+																	onClick={toggleRail}
+																	aria-controls={sidebarId}
+																	aria-expanded={false}
+																	className="hidden lg:inline-flex"
+																>
+																	<ChevronGlyph direction="left" />
+																	Show comments
+																</AppButton>
+															)}
 														</div>
-													)}
-													<Toolbar
-														onOptimisticComment={handleOptimisticComment}
-														onCommentSuccess={handleCommentSuccess}
-														disableComments={areCommentStampsDisabled}
-														disableReactions={areReactionStampsDisabled}
-														canRecordMedia={canRecordMedia && !isScreenshot}
-														data={data}
-													/>
-													{showRail && railCollapsed && (
-														<button
-															type="button"
-															onClick={toggleRail}
-															aria-controls={sidebarId}
-															aria-expanded={false}
-															className="hidden absolute right-0 top-1/2 items-center justify-center gap-1.5 -translate-y-1/2 rounded-lg bg-white h-8 px-2.5 text-[13px] font-medium text-gray-11 shadow-app-sm transition-colors hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8 lg:flex"
-														>
-															<ChevronGlyph direction="left" />
-															Show sidebar
-														</button>
 													)}
 												</div>
 											</motion.div>
@@ -1180,18 +1201,18 @@ export const Share = ({
 						<aside
 							id={sidebarId}
 							className={clsx(
-								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:border-l lg:border-gray-4 lg:bg-white lg:overflow-hidden",
+								"shrink-0 px-4 pb-8 lg:p-0 lg:h-full lg:overflow-hidden",
 								reduceMotion
 									? undefined
 									: "lg:transition-[width] lg:duration-300 lg:ease-out",
 								railCollapsed
 									? "lg:w-0"
-									: "lg:w-[22rem] xl:w-[24rem] min-[1800px]:w-[26rem]",
+									: "lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 							)}
 						>
 							<div
 								className={clsx(
-									"lg:h-full lg:w-[22rem] xl:w-[24rem] min-[1800px]:w-[26rem]",
+									"lg:h-full lg:py-4 lg:pr-4 lg:w-[23rem] xl:w-[25rem] min-[1800px]:w-[27rem]",
 									railCollapsed && "lg:invisible",
 								)}
 							>

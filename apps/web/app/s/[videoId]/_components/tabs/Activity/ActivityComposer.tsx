@@ -7,7 +7,10 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { CommentType } from "../../../Share";
 import { RecordActionButtons } from "../../media-comment/record-actions";
-import { useOptionalPlayback } from "../../playback/PlaybackContext";
+import {
+	useCoarseTime,
+	useOptionalPlayback,
+} from "../../playback/PlaybackContext";
 import type { RecordIntentKind } from "../../timeline/TimelineComposer";
 import CommentInput from "./CommentInput";
 
@@ -98,7 +101,12 @@ export function ActivityComposer({
 				placeholder={
 					ownerName ? `Respond to ${ownerName}...` : "Leave a comment"
 				}
-				buttonLabel="Comment"
+				buttonLabel={
+					<>
+						Comment
+						<ComposerTime />
+					</>
+				}
 				avatar={
 					<SignedImageUrl
 						image={user.imageUrl}
@@ -133,3 +141,28 @@ export function ActivityComposer({
 		</>
 	);
 }
+
+function ComposerTime() {
+	const playback = useOptionalPlayback();
+	if (!playback || !(playback.getDuration() > 0)) return null;
+	return <ComposerTimeLabel />;
+}
+
+function ComposerTimeLabel() {
+	const time = useCoarseTime(1000);
+	return (
+		<span className="px-1 font-medium rounded bg-white/15 text-micro">
+			{formatComposerTime(time)}
+		</span>
+	);
+}
+
+const formatComposerTime = (seconds: number) => {
+	const total = Math.max(0, Math.floor(seconds));
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const secs = String(total % 60).padStart(2, "0");
+	return hours > 0
+		? `${hours}:${String(minutes).padStart(2, "0")}:${secs}`
+		: `${minutes}:${secs}`;
+};

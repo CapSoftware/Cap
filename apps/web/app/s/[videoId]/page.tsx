@@ -1215,6 +1215,50 @@ async function AuthorizedContent({
 						dashboardDestination={dashboardDestination}
 					/>
 				}
+				titleBlock={
+					<ShareHeader
+						part="title"
+						canMoveToFolder={
+							user?.id === video.owner.id && videoOrganizationRole !== null
+						}
+						data={{
+							...videoWithOrganizationInfo,
+							createdAt: video.metadata?.customCreatedAt
+								? new Date(video.metadata.customCreatedAt)
+								: video.createdAt,
+						}}
+						customDomain={customDomain}
+						domainVerified={domainVerified}
+						allowedEmailDomain={video.allowedEmailDomain}
+						allowLinkOverride={
+							video.orgSettings?.allowPublicLinkOverride === true
+						}
+						linkOpenToAnyone={video.videoSettings?.linkAccess === "anyone"}
+						sharedOrganizations={
+							videoWithOrganizationInfo.sharedOrganizations || []
+						}
+						sharedSpaces={sharedSpaces}
+						viewerCount={viewerCount}
+						spacesData={spacesData}
+						branding={getSharePageBranding(videoWithOrganizationInfo)}
+						canManageSharePageBranding={canManageOrganizationSettings(
+							videoOrganizationRole,
+						)}
+						brandColor={
+							getPlayerBrand({
+								ownerIsPro,
+								organizationMetadata,
+							})?.color ?? null
+						}
+						canDownload={canDownloadVideo}
+						hasEdits={videoHasEdits}
+						// Caught separately from the copy the sidebar consumes: the
+						// header renders for everyone, and a failed count is worth
+						// less than the header it would otherwise take down.
+						views={viewsPromise.catch(() => null)}
+						dashboardDestination={dashboardDestination}
+					/>
+				}
 				dashboardDestination={dashboardDestination}
 				upNext={upNextPromise}
 				data={videoWithOrganizationInfo}

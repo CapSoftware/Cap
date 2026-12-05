@@ -42,41 +42,43 @@ const SummaryChapters = ({
 	if (aiLoading || (!hasSummary && !hasChapters)) return null;
 
 	return (
-		<div className="p-5 bg-white rounded-xl shadow-app-sm">
-			{hasSummary && (
-				<>
-					<h3 className="text-[15px] font-semibold leading-6 tracking-[-0.01em] text-gray-12">
-						Summary
-					</h3>
-					<div className="text-sm prose prose-sm prose-gray max-w-none prose-p:my-2 prose-ul:my-2 prose-li:my-0 prose-strong:text-gray-12">
-						<ReactMarkdown>{aiData.summary}</ReactMarkdown>
-					</div>
-				</>
-			)}
-
+		<div className="flex flex-col gap-6">
 			{hasChapters && (
-				<div className={hasSummary ? "mt-6" : ""}>
-					<h3 className="mb-2 text-[15px] font-semibold leading-6 tracking-[-0.01em] text-gray-12">
+				<section aria-label="Chapters">
+					<h3 className="flex gap-1.5 items-baseline mb-3 font-medium text-title-sm text-fg-1">
 						Chapters
+						<span className="text-ui text-fg-3">{aiData.chapters?.length}</span>
 					</h3>
-					<div className="-mx-2">
+					<div className="flex overflow-x-auto gap-2 px-1 pr-10 pb-1 -mx-1 snap-x hide-scroll [scrollbar-width:none] [mask-image:linear-gradient(to_right,#000_calc(100%-48px),transparent)]">
 						{aiData.chapters?.map((chapter) => (
 							<button
 								type="button"
 								key={chapter.start}
-								className="flex items-center px-2 w-full h-9 text-left rounded-lg transition-colors hover:bg-gray-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+								className="flex flex-col gap-1 p-3 w-44 text-left rounded-xl border transition-colors duration-150 snap-start shrink-0 border-app-line bg-app-surface hover:bg-app-sunken focus-visible:outline-none focus-visible:shadow-app-ring"
 								onClick={() => handleSeek(chapter.start)}
 							>
-								<span className="w-14 text-xs font-medium tabular-nums text-blue-11">
+								<span className="font-medium text-caption text-app-accent-text">
 									{formatPlayerTime(chapter.start)}
 								</span>
-								<span className="ml-2 text-sm truncate text-gray-12">
+								<span className="font-medium text-ui text-fg-1 line-clamp-2">
 									{chapter.title}
 								</span>
 							</button>
 						))}
 					</div>
-				</div>
+				</section>
+			)}
+
+			{hasSummary && (
+				<section
+					aria-label="Summary"
+					className="p-5 rounded-xl border border-app-line bg-app-surface"
+				>
+					<h3 className="mb-2 font-medium text-title-sm text-fg-1">Summary</h3>
+					<div className="max-w-none prose prose-sm text-body text-fg-2 prose-p:my-2 prose-p:text-fg-2 prose-ul:my-2 prose-li:my-0 prose-strong:font-medium prose-strong:text-fg-1">
+						<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+					</div>
+				</section>
 			)}
 		</div>
 	);
