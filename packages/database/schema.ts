@@ -192,6 +192,36 @@ export const checkoutRecoveryEmails = mysqlTable("checkout_recovery_emails", {
 	sentAt: datetime("sentAt", { mode: "date" }).notNull(),
 });
 
+export type PaymentRecoveryStep = "first" | "reminder" | "final";
+
+export const paymentRecoveries = mysqlTable(
+	"payment_recoveries",
+	{
+		invoiceId: varchar("invoiceId", { length: 255 }).notNull().primaryKey(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		customerId: varchar("customerId", { length: 255 }).notNull(),
+		subscriptionId: varchar("subscriptionId", { length: 255 }),
+		firstFailedAt: datetime("firstFailedAt", { mode: "date" }).notNull(),
+		nextStepAt: datetime("nextStepAt", { mode: "date" }),
+		firstSentAt: datetime("firstSentAt", { mode: "date" }),
+		reminderSentAt: datetime("reminderSentAt", { mode: "date" }),
+		finalSentAt: datetime("finalSentAt", { mode: "date" }),
+		leaseUntil: datetime("leaseUntil", { mode: "date" }),
+		clicks: int("clicks").notNull().default(0),
+		lastClickedAt: datetime("lastClickedAt", { mode: "date" }),
+		recoveredAt: datetime("recoveredAt", { mode: "date" }),
+		recoveredAfterStep: varchar("recoveredAfterStep", { length: 16 }).$type<
+			PaymentRecoveryStep | "none"
+		>(),
+		closedAt: datetime("closedAt", { mode: "date" }),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => ({
+		nextStepIndex: index("payment_recovery_next_step_idx").on(table.nextStepAt),
+		userIndex: index("payment_recovery_user_idx").on(table.userId),
+	}),
+);
+
 export const accounts = mysqlTable(
 	"accounts",
 	{
@@ -478,6 +508,29 @@ export type OrganizationSeatRequestStatus =
 	| "approved"
 	| "declined"
 	| "cancelled";
+
+export const subscriptionRetention = mysqlTable(
+	"subscription_retention",
+	{
+		userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+		discountOfferedAt: timestamp("discountOfferedAt"),
+		discountClaimedAt: timestamp("discountClaimedAt"),
+		discountRedeemedAt: timestamp("discountRedeemedAt"),
+		discountCouponId: varchar("discountCouponId", { length: 64 }),
+		pauseSubscriptionId: varchar("pauseSubscriptionId", { length: 255 }),
+		pauseStartsAt: timestamp("pauseStartsAt"),
+		pauseResumesAt: timestamp("pauseResumesAt"),
+		pauseReminderSentAt: timestamp("pauseReminderSentAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		pauseReminderIndex: index("subscription_retention_pause_reminder_idx").on(
+			table.pauseReminderSentAt,
+			table.pauseResumesAt,
+		),
+	}),
+);
 
 export const organizationSeatRequests = mysqlTable(
 	"organization_seat_requests",
