@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -101,7 +102,7 @@ fun StudioStage(
                     with(density) { sizeDp.width.toDp() },
                     with(density) { sizeDp.height.toDp() },
                 )
-                .clip(RoundedCornerShape(10.dp))
+                .clipToBounds()
         ) {
             val left = zoom.left(output, frame.display).toFloat()
             val top = zoom.top(output, frame.display).toFloat()
