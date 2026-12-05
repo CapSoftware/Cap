@@ -13,9 +13,11 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,12 +91,9 @@ class TranscriptionTest {
                 }
         }
         assertEquals(WorkInfo.State.RUNNING, transcribing.state)
-        val shown =
-            app.getSystemService(NotificationManager::class.java).activeNotifications.single {
-                it.id == id.hashCode()
-            }
-        assertEquals("transcription", shown.notification.channelId)
-        assertTrue(shown.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
+        val shown = awaitNotification(id)
+        assertEquals("transcription", shown.channelId)
+        assertTrue(shown.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
 
         workManager.cancelUniqueWork(TranscriptionWorker.name(id))
         val finished = finished(id)
@@ -171,7 +170,7 @@ class TranscriptionTest {
 
         assertEquals(
             app.getString(R.string.captions_time_unknown),
-            notification(id)?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            awaitNotification(id).extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
     }
 
@@ -254,6 +253,18 @@ class TranscriptionTest {
             .first {
                 it.state.isFinished || it.progress.getString(TranscriptionWorker.PHASE) == phase
             }
+    }
+
+    private fun awaitNotification(id: String): Notification = runBlocking {
+        withTimeout(10_000) {
+            while (true) {
+                notification(id)?.let {
+                    return@withTimeout it
+                }
+                delay(50)
+            }
+            error("unreachable")
+        }
     }
 
     private fun notification(id: String): Notification? =
