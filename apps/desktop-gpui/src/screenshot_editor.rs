@@ -460,7 +460,7 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
 }
 
