@@ -110,6 +110,9 @@ jobs:
             curl -sf http://127.0.0.1:9000/minio/health/live && break
             sleep 1
           done
+          docker run --rm --network host --entrypoint /bin/sh \
+            "pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd" \
+            -c "mc alias set ci http://127.0.0.1:9000 cap-ci cap-ci-secret && mc mb ci/cap-loom-tests"
       # Every database suite skips itself when its database variable is
       # missing, so the run fails if any file ran no tests.
       - name: Run database suites
@@ -124,6 +127,10 @@ jobs:
           CAP_COMMENT_MEDIA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           CAP_COMMENT_MEDIA_TEST_S3_KEY: cap-ci
           CAP_COMMENT_MEDIA_TEST_S3_SECRET: cap-ci-secret
+          CAP_LOOM_CONCIERGE_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          CAP_LOOM_CONCIERGE_TEST_S3_BUCKET: cap-loom-tests
+          CAP_LOOM_CONCIERGE_TEST_S3_KEY: cap-ci
+          CAP_LOOM_CONCIERGE_TEST_S3_SECRET: cap-ci-secret
         run: |
           set -euo pipefail
           bun run vitest run __tests__/integration/*-database.test.ts \
