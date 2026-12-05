@@ -2336,7 +2336,6 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
         }
         picker_screen_ready(cx);
     } else if opened {
-        // A recording picker is a new capture too: Recent closes.
         crate::capture_history::close_now(cx);
     }
     if !opened {

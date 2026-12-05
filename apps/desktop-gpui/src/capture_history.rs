@@ -871,25 +871,55 @@ fn drag_name(pretty_name: &str) -> String {
     )
 }
 
-/// A screenshot drags out as a copy under its own name, like a card's, not
-/// as the library's `original.png` or `edited.png`. Other items drag their
-/// file as it is.
-fn drag_file(item: &HistoryItem) -> Option<PathBuf> {
-    let file = item.file()?;
-    if item.kind != Kind::Screenshot {
-        return Some(file);
+/// Where named drag copies live; each is kept long enough for a drop.
+fn drag_dir() -> PathBuf {
+    std::env::temp_dir().join("cap-recent-drag")
+}
+
+const DRAG_COPY_KEEP: Duration = Duration::from_secs(60 * 60);
+
+/// Drops named drag copies older than [`DRAG_COPY_KEEP`]. Blocking.
+fn sweep_drag_copies() {
+    let Ok(entries) = std::fs::read_dir(drag_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > DRAG_COPY_KEEP);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
+}
+
+/// Which copy a drag would hand out: the file and when it last changed, so a
+/// later edit gets a fresh copy.
+type DragKey = (PathBuf, Option<SystemTime>);
+
+fn drag_key(file: &Path) -> DragKey {
+    let modified = std::fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .ok();
+    (file.to_path_buf(), modified)
+}
+
+/// A screenshot's named copy, made ahead of a drag: a drag hands over a file
+/// under the capture's own name, like a card's, not the library's
+/// `original.png` or `edited.png`. Blocking: copies the image.
+fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
+    let file = item.file()?;
     let bundle_key = item
         .bundle
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let dir = std::env::temp_dir()
-        .join("cap-recent-drag")
-        .join(bundle_key);
+    let dir = drag_dir().join(bundle_key);
     let named = dir.join(drag_name(&item.name));
     let copied = std::fs::create_dir_all(&dir).and_then(|_| {
-        // Fresh each time, so a later edit is what goes out.
         let _ = std::fs::remove_file(&named);
         std::fs::copy(&file, &named)
     });
@@ -897,7 +927,7 @@ fn drag_file(item: &HistoryItem) -> Option<PathBuf> {
         Ok(_) => Some(named),
         Err(error) => {
             tracing::warn!(%error, "capture history: naming the dragged file failed");
-            Some(file)
+            None
         }
     }
 }
@@ -1086,6 +1116,9 @@ pub fn open(cx: &mut App) {
     // The screenshot cards step under the band while it is up.
     crate::screenshot_card::set_history_open(true, cx);
     tracing::info!("capture history opened");
+    cx.background_executor()
+        .spawn(async { sweep_drag_copies() })
+        .detach();
     cx.spawn(async move |cx| {
         handle
             .update(cx, |view, window, cx| {
@@ -1402,6 +1435,9 @@ pub struct HistoryView {
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
+    /// Named copies made for a drag out, ready before the drag starts.
+    drag_copies: HashMap<DragKey, PathBuf>,
+    drag_preparing: HashSet<DragKey>,
     preview: bool,
     popup: Option<Popup>,
     press: Option<Press>,
@@ -1459,6 +1495,8 @@ impl HistoryView {
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
             durations: HashMap::new(),
+            drag_copies: HashMap::new(),
+            drag_preparing: HashSet::new(),
             preview: false,
             popup: None,
             press: None,
@@ -1492,6 +1530,7 @@ impl HistoryView {
                 view.now = now;
                 view.in_window = items;
                 view.apply_prefs(cx);
+                view.prepare_drag(cx);
             })
             .ok();
         })
@@ -1532,7 +1571,66 @@ impl HistoryView {
         if self.preview {
             self.show_preview(cx);
         }
+        self.prepare_drag(cx);
         cx.notify();
+    }
+
+    /// Makes the selected screenshot's named copy in the background, so a
+    /// drag out never waits on a copy.
+    fn prepare_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if item.kind != Kind::Screenshot {
+            return;
+        }
+        let Some(file) = item.file() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let key = cx
+                .background_executor()
+                .spawn(async move { drag_key(&file) })
+                .await;
+            let start = this
+                .update(cx, |view, _| {
+                    let ready = view
+                        .drag_copies
+                        .get(&key)
+                        .is_some_and(|copy| copy.is_file());
+                    !ready && view.drag_preparing.insert(key.clone())
+                })
+                .unwrap_or(false);
+            if !start {
+                return;
+            }
+            let copy = cx
+                .background_executor()
+                .spawn(async move { make_drag_copy(&item) })
+                .await;
+            this.update(cx, |view, _| {
+                view.drag_preparing.remove(&key);
+                if let Some(copy) = copy {
+                    view.drag_copies.insert(key, copy);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What a drag of `item` hands over: its named copy when it is ready.
+    fn drag_file(&self, item: &HistoryItem) -> Option<PathBuf> {
+        let file = item.file()?;
+        if item.kind != Kind::Screenshot {
+            return Some(file);
+        }
+        let ready = self
+            .drag_copies
+            .get(&drag_key(&file))
+            .filter(|copy| copy.is_file())
+            .cloned();
+        Some(ready.unwrap_or(file))
     }
 
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -1893,7 +1991,7 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| drag_file(&item)) else {
+        let Some(file) = self.item_at(slot).and_then(|item| self.drag_file(&item)) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -2059,6 +2157,7 @@ impl HistoryView {
                 if self.preview {
                     self.show_preview(cx);
                 }
+                self.prepare_drag(cx);
                 true
             }
             _ => false,
@@ -3494,7 +3593,7 @@ mod tests {
             thumbnail: None,
             name: "Mi TV (Area) 2026-12-04 11.28 PM".into(),
         };
-        let file = drag_file(&shot).unwrap();
+        let file = make_drag_copy(&shot).unwrap();
         assert_eq!(
             file.file_name().unwrap().to_string_lossy(),
             drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
