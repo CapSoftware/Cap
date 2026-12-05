@@ -1454,6 +1454,11 @@ footer a {
 	border: 1px solid var(--app-line);
 	background: var(--app-raised);
 	box-shadow: var(--app-shadow-pop);
+}
+/* Clip the header and footer fills to the rounded corners, but never take
+   scrolling away from a dialog that asks for it (a scroll container clips to
+   its radius on its own). */
+[data-app-surface] [data-cap-dialog]:not([class*="overflow-"]) {
 	overflow: hidden;
 }
 [data-app-surface] [data-cap-dialog-header] {
