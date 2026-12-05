@@ -46,6 +46,8 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.InkButton
 
+private const val POST_NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
+
 enum class RuntimeAppPermission(
     val manifestPermission: String,
     @StringRes val title: Int,
@@ -68,7 +70,7 @@ enum class RuntimeAppPermission(
         R.string.permission_microphone_settings_title,
     ),
     Notifications(
-        Manifest.permission.POST_NOTIFICATIONS,
+        POST_NOTIFICATIONS_PERMISSION,
         R.string.permission_notifications_title,
         R.string.permission_notifications_message,
         R.string.permission_notifications_allow,
