@@ -2828,6 +2828,19 @@ where
 mod replaced_tests {
     use super::*;
 
+    #[test]
+    fn only_the_record_step_can_say_a_record_is_gone() {
+        let missing = || AuthApiError::Status(StatusCode::NOT_FOUND, "Video not found".into());
+        assert!(matches!(
+            confirmed_gone::<()>(Err(missing()), true),
+            Ok(None)
+        ));
+        // A Get link (no requirement) never takes a 404 for a deletion.
+        assert!(confirmed_gone::<()>(Err(missing()), false).is_err());
+        assert!(matches!(confirmed_gone(Ok(()), true), Ok(Some(()))));
+        assert!(confirmed_gone::<()>(Err(AuthApiError::Other("storage".into())), true).is_err());
+    }
+
     async fn answered(status: Result<StatusCode, String>) -> Announced {
         announce_replaced(|| async move { status }).await
     }
@@ -2884,24 +2897,24 @@ async fn rendered_screenshot(
     )
     .await
     {
-        Ok(item) => Ok(Some(ScreenshotShareOutcome::Uploaded(item))),
+        Ok(item) => Ok(item.map(ScreenshotShareOutcome::Uploaded)),
         Err(AuthApiError::InvalidAuthentication) => {
             Ok(Some(ScreenshotShareOutcome::NotAuthenticated))
         }
         Err(AuthApiError::UpgradeRequired) => Ok(Some(ScreenshotShareOutcome::UpgradeRequired)),
-        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
-/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`).
+/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`). `Ok(None)`
+/// only when a record that must exist is confirmed gone.
 async fn upload_screenshot_bytes(
     image_bytes: Vec<u8>,
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
     require_existing: bool,
-) -> Result<UploadedItem, AuthApiError> {
+) -> Result<Option<UploadedItem>, AuthApiError> {
     let created = create_or_get_video_with_mode(
         true,
         video_id,
@@ -2911,15 +2924,33 @@ async fn upload_screenshot_bytes(
         "desktopMP4",
         require_existing,
     )
-    .await?;
+    .await;
+    let Some(created) = confirmed_gone(created, require_existing)? else {
+        return Ok(None);
+    };
     let link = created.link();
     let s3_config = created.config;
     let subpath = screenshot_upload_subpath(content_type);
     presigned_put_bytes(&s3_config.id, subpath, image_bytes).await?;
-    Ok(UploadedItem {
+    Ok(Some(UploadedItem {
         link,
         id: s3_config.id,
-    })
+    }))
+}
+
+/// The record step's answer when the record must already exist: `None` when
+/// the server confirms it is not there (its "Video not found" 404). Every
+/// other error, and any error from the upload itself, stays an error, so a
+/// failed upload is retried rather than taken for a deleted record.
+fn confirmed_gone<T>(
+    created: Result<T, AuthApiError>,
+    require_existing: bool,
+) -> Result<Option<T>, AuthApiError> {
+    match created {
+        Ok(created) => Ok(Some(created)),
+        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn compress_image(path: &Path) -> Result<Vec<u8>, AuthApiError> {
