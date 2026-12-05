@@ -51,7 +51,7 @@ export const FilterTabs = ({
 					<button
 						type="button"
 						onClick={() => setActiveFilter(filter)}
-						className="flex relative gap-1.5 items-center py-3 cursor-pointer group bg-transparent border-0 focus-visible:outline-none"
+						className="flex relative gap-1.5 items-center px-1 -mx-1 py-3 rounded-md cursor-pointer group bg-transparent border-0 focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--blue-9)]"
 					>
 						<p
 							className={clsx(
