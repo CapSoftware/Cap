@@ -905,6 +905,46 @@ fn camera_format_choices(
     }
 }
 
+/// The window a picker request is pinned to. The window screenshot picker
+/// follows the pointer on every display, so the window auto-selected for
+/// recording never narrows it: pinning it would put the picker on that
+/// window's display only, and refuse to open once that window has closed.
+fn overlay_pinned_window(
+    mode: TargetType,
+    recording_mode: Mode,
+    selected: Option<&scap_targets::WindowId>,
+) -> Option<scap_targets::WindowId> {
+    match (mode, recording_mode) {
+        (TargetType::Window, Mode::Screenshot) => None,
+        (TargetType::Window, _) => selected.cloned(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod overlay_pin_tests {
+    use std::str::FromStr as _;
+
+    use super::*;
+
+    #[test]
+    fn the_window_screenshot_picker_is_never_pinned_to_the_auto_target() {
+        let target = scap_targets::WindowId::from_str("42").unwrap();
+        assert_eq!(
+            overlay_pinned_window(TargetType::Window, Mode::Screenshot, Some(&target)),
+            None
+        );
+        assert_eq!(
+            overlay_pinned_window(TargetType::Window, Mode::Studio, Some(&target)),
+            Some(target.clone())
+        );
+        assert_eq!(
+            overlay_pinned_window(TargetType::Area, Mode::Studio, Some(&target)),
+            None
+        );
+    }
+}
+
 #[cfg(test)]
 mod camera_format_choice_tests {
     use super::*;
@@ -2642,9 +2682,10 @@ impl MainWindow {
             cx.defer(app_windows::dismiss_target_overlays);
             return;
         };
+        let recording_mode = self.effective_mode(cx);
         let request = app_windows::OverlayRequest {
             mode,
-            recording_mode: self.effective_mode(cx),
+            recording_mode,
             // A display picked from the dropdown narrows the overlays to that
             // display; otherwise every display gets one.
             display: match mode {
@@ -2654,13 +2695,11 @@ impl MainWindow {
                     .map(|display| display.id.clone()),
                 _ => None,
             },
-            pinned_window: match mode {
-                TargetType::Window => self
-                    .selected_window
-                    .as_ref()
-                    .map(|window| window.id.clone()),
-                _ => None,
-            },
+            pinned_window: overlay_pinned_window(
+                mode,
+                recording_mode,
+                self.selected_window.as_ref().map(|window| &window.id),
+            ),
         };
         let editor_target = self.session.read(cx).editor_recording_target();
         cx.defer(move |cx: &mut gpui::App| {
