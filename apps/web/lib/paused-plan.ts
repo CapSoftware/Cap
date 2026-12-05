@@ -1,6 +1,6 @@
 import { db } from "@cap/database";
 import { subscriptionRetention, users, videos } from "@cap/database/schema";
-import { CAP_PAUSE_STARTS_AT_METADATA } from "@cap/utils";
+import { capPauseStartsAt } from "@cap/utils";
 import type { User, Video } from "@cap/web-domain";
 import { and, eq, lt } from "drizzle-orm";
 import type Stripe from "stripe";
@@ -57,10 +57,8 @@ export async function recordPauseFromStripe(
 	>,
 ) {
 	const resumesAt = subscription.pause_collection?.resumes_at;
-	const startsAt = Number(
-		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
-	);
-	if (!resumesAt || !Number.isFinite(startsAt) || startsAt <= 0) return;
+	const startsAt = capPauseStartsAt(subscription);
+	if (!resumesAt || startsAt === null) return;
 	const [current] = await db()
 		.select({
 			subscriptionId: subscriptionRetention.pauseSubscriptionId,

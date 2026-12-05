@@ -10,6 +10,7 @@ import {
 } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import {
+	capPauseStartsAt,
 	isProSubscription,
 	isSsoSubscription,
 	isStandaloneScimSubscription,
@@ -987,7 +988,7 @@ export const POST = async (req: Request) => {
 					.where(eq(users.id, dbUser.id));
 				// Events can arrive after a newer change, so the pause is read
 				// from Stripe rather than copied from this event.
-				if (subscription.pause_collection) {
+				if (capPauseStartsAt(subscription) !== null) {
 					const current = await stripe().subscriptions.retrieve(
 						subscription.id,
 					);

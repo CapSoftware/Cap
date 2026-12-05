@@ -1,4 +1,4 @@
-import { proEntitlementStatus, userIsPro } from "@cap/utils";
+import { capPauseStartsAt, proEntitlementStatus, userIsPro } from "@cap/utils";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@cap/env", () => ({
@@ -222,10 +222,25 @@ describe("proEntitlementStatus", () => {
 		expect(userIsPro({ stripeSubscriptionStatus: "paused" })).toBe(false);
 	});
 
-	it("treats a pause set outside Cap as paused straight away", () => {
+	it("keeps the status of a pause set outside Cap", () => {
 		expect(proEntitlementStatus(paused(at("2027-01-01T00:00:00Z")))).toBe(
-			"paused",
+			"active",
 		);
+		const paidYearDraftPause = {
+			status: "active",
+			current_period_start: at("2026-04-02T00:00:00Z"),
+			pause_collection: { behavior: "keep_as_draft", resumes_at: null },
+			metadata: {},
+		};
+		expect(proEntitlementStatus(paidYearDraftPause)).toBe("active");
+		expect(capPauseStartsAt(paidYearDraftPause)).toBeNull();
+		expect(
+			proEntitlementStatus({
+				...paidYearDraftPause,
+				metadata: { cap_pause_starts_at: "not-a-date" },
+			}),
+		).toBe("active");
+		expect(userIsPro({ stripeSubscriptionStatus: "active" })).toBe(true);
 	});
 
 	it("passes every unpaused status through unchanged", () => {

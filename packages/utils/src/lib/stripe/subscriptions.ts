@@ -94,22 +94,26 @@ type PausableSubscription = {
 	metadata?: Record<string, string> | null;
 };
 
-// Stripe keeps a subscription "active" while its collection is paused, so the
-// entitlement stored on the user is "paused" once the paused period begins.
-// A pause chosen in Cap starts when the paid period ends; until the renewal
-// moves current_period_start onto that date the plan stays active.
-export function proEntitlementStatus(subscription: PausableSubscription) {
-	if (!subscription.pause_collection || subscription.status !== "active") {
-		return subscription.status;
-	}
+export function capPauseStartsAt(subscription: {
+	pause_collection?: unknown;
+	metadata?: Record<string, string> | null;
+}) {
+	if (!subscription.pause_collection) return null;
 	const startsAt = Number(
 		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
 	);
-	if (
-		Number.isFinite(startsAt) &&
-		startsAt > 0 &&
-		subscription.current_period_start < startsAt
-	) {
+	return Number.isFinite(startsAt) && startsAt > 0 ? startsAt : null;
+}
+
+// Stripe keeps a subscription "active" while its collection is paused, so the
+// entitlement stored on the user is "paused" once a pause chosen in Cap
+// begins at the end of the paid period. A pause set anywhere else carries no
+// start date and keeps the subscription's own status, because it can be on a
+// plan that is already paid for.
+export function proEntitlementStatus(subscription: PausableSubscription) {
+	if (subscription.status !== "active") return subscription.status;
+	const startsAt = capPauseStartsAt(subscription);
+	if (startsAt === null || subscription.current_period_start < startsAt) {
 		return subscription.status;
 	}
 	return "paused";

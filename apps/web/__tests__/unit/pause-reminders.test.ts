@@ -21,7 +21,8 @@ vi.mock("@cap/database/emails/config", () => ({ sendEmail: mocks.sendEmail }));
 vi.mock("@cap/database/emails/plan-resuming", () => ({
 	PlanResuming: () => null,
 }));
-vi.mock("@cap/utils", () => ({
+vi.mock("@cap/utils", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/utils")>()),
 	stripe: () => ({ subscriptions: { retrieve: mocks.retrieve } }),
 }));
 
@@ -29,6 +30,7 @@ import { sendPauseReminders } from "@/lib/pause-reminders";
 
 const NOW = new Date("2027-03-01T12:00:00Z");
 const RESUMES = Math.floor(NOW.getTime() / 1000) + 2 * 86400;
+const CAP_PAUSE = { cap_pause_starts_at: String(RESUMES - 60 * 86400) };
 
 const updates = () =>
 	mocks.query.mock.calls.filter(([sql]) =>
@@ -57,6 +59,7 @@ beforeEach(() => {
 		status: "active",
 		cancel_at_period_end: false,
 		pause_collection: { behavior: "void", resumes_at: RESUMES },
+		metadata: CAP_PAUSE,
 	});
 	mocks.sendEmail
 		.mockReset()
@@ -99,7 +102,7 @@ describe("sendPauseReminders", () => {
 		expect(updates()).toHaveLength(0);
 	});
 
-	it("skips plans that are no longer paused or are canceling", async () => {
+	it("skips plans that are no longer paused, are canceling, or were paused outside Cap", async () => {
 		mocks.retrieve.mockResolvedValueOnce({
 			status: "active",
 			cancel_at_period_end: false,
@@ -110,6 +113,14 @@ describe("sendPauseReminders", () => {
 			status: "active",
 			cancel_at_period_end: true,
 			pause_collection: { behavior: "void", resumes_at: RESUMES },
+			metadata: CAP_PAUSE,
+		});
+		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
+		mocks.retrieve.mockResolvedValueOnce({
+			status: "active",
+			cancel_at_period_end: false,
+			pause_collection: { behavior: "void", resumes_at: RESUMES },
+			metadata: {},
 		});
 		expect(await sendPauseReminders(NOW)).toMatchObject({ skipped: 1 });
 		expect(mocks.sendEmail).not.toHaveBeenCalled();

@@ -5,7 +5,7 @@ import { sendEmail } from "@cap/database/emails/config";
 import { PlanResuming } from "@cap/database/emails/plan-resuming";
 import { subscriptionRetention, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import { stripe } from "@cap/utils";
+import { capPauseStartsAt, stripe } from "@cap/utils";
 import { and, asc, eq, gt, isNull, lte } from "drizzle-orm";
 
 const REMINDER_LEAD_MS = 3 * 24 * 60 * 60 * 1000;
@@ -57,6 +57,7 @@ export async function sendPauseReminders(now = new Date()) {
 		if (
 			subscription.status !== "active" ||
 			subscription.cancel_at_period_end ||
+			capPauseStartsAt(subscription) === null ||
 			!resumesAt ||
 			resumesAt * 1000 <= now.getTime() ||
 			resumesAt * 1000 > now.getTime() + REMINDER_LEAD_MS
