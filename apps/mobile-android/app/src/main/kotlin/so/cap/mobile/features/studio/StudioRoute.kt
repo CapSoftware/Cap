@@ -173,7 +173,6 @@ private fun StudioSession(
     }
     StudioEditorScreen(
         model = model,
-        filmstrip = preview.filmstrip,
         onClose = onClose,
         onExport = exports::open,
         export = exports,
