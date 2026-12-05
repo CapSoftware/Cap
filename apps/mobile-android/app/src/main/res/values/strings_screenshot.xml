@@ -61,4 +61,5 @@
     <string name="screenshot_saved">Saved to Pictures/Cap</string>
     <string name="screenshot_save_failed">Cap couldn\'t save the screenshot to your phone.</string>
     <string name="screenshot_uploading">Uploading your screenshot</string>
+    <string name="screenshot_import_failed">Cap couldn\'t open that image.</string>
 </resources>
