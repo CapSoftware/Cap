@@ -11,6 +11,7 @@ import org.junit.Test
 import so.cap.kit.PendingUpload
 import so.cap.mobile.features.home.loomImportUrl
 import so.cap.mobile.services.ProgressThrottle
+import so.cap.mobile.services.uploadNotificationCopy
 
 class UploadTest {
     @Test
@@ -19,6 +20,15 @@ class UploadTest {
         assertEquals("Video.mov", uploadFileName("  ", "mov", fallback = "Video"))
         assertEquals("Photo.jpg", uploadFileName(null, "jpg", fallback = "Photo"))
         assertEquals("a".repeat(120) + ".jpg", uploadFileName("a".repeat(200), "jpg", "Photo"))
+    }
+
+    @Test
+    fun uploadNotificationCopyOnlySaysTheLinkIsCopiedWhenItIs() {
+        assertEquals(
+            "Uploading Clip. The link is already copied.",
+            uploadNotificationCopy("Clip", linkCopied = true),
+        )
+        assertEquals("Uploading Clip.", uploadNotificationCopy("Clip", linkCopied = false))
     }
 
     @Test
