@@ -35,6 +35,11 @@ const SEGMENT_RETRY_MIN_DELAY: Duration = Duration::from_secs(2);
 const SEGMENT_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 const MANIFEST_UPLOAD_INTERVAL: Duration = Duration::from_secs(1);
 const MANIFEST_SUBPATH: &str = "segments/manifest.json";
+/// Shown when the account's Google Drive has no room left. Retrying cannot
+/// help until its owner frees space, so the upload stops and waits for Retry.
+pub(crate) const GOOGLE_DRIVE_FULL: &str =
+    "Your Google Drive is full. Free up space in Google Drive, then retry the upload.";
+const GOOGLE_DRIVE_FULL_CODE: &str = "google_drive_storage_full";
 // Presigned S3 PUT URLs are signed for 30 minutes and accept repeated PUTs, so
 // the manifest reuses one well inside that window instead of signing a new URL
 // every second. Google Drive upload sessions are single use and never reused.
@@ -852,6 +857,10 @@ async fn upload_segments(
         Ok(transport.prefetch(video_id, 1, SEGMENT_URL_PREFETCH).await)
     })
     .await?;
+    let prefetched = match prefetched {
+        Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
+        prefetched => prefetched,
+    };
     let signed_urls = Arc::new(Mutex::new(prefetched.unwrap_or_else(|error| {
         tracing::warn!("Failed to prefetch instant upload URLs: {error}");
         HashMap::new()
@@ -920,6 +929,7 @@ async fn upload_segments(
                                     signed_urls.lock().unwrap_or_else(|error| error.into_inner()).extend(urls);
                                     next_prefetch = next_prefetch.saturating_add(SEGMENT_URL_PREFETCH);
                                 }
+                                Err(error) if error == GOOGLE_DRIVE_FULL => return Err(error),
                                 Err(error) => tracing::warn!("Failed to extend instant upload URLs: {error}"),
                             }
                         }
@@ -988,6 +998,9 @@ async fn upload_segments(
                     let uploaded = transport.manifest(video_id, &manifest, &cancel).await;
                     check_segment_cancelled(&cancel)?;
                     if let Err(error) = uploaded {
+                        if error == GOOGLE_DRIVE_FULL {
+                            return Err(error);
+                        }
                         tracing::warn!("Instant progress manifest upload failed; retrying at the next interval: {error}");
                     }
                     last_manifest_upload = Some(tokio::time::Instant::now());
@@ -1092,6 +1105,10 @@ async fn prefetch_segment_urls(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        if signed_upload_refused_for_full_drive(&body) {
+            return Err(google_drive_full(status));
+        }
         return Err(AuthApiError::Other(format!(
             "api/upload_signed_batch/{status}"
         )));
@@ -1147,6 +1164,9 @@ async fn upload_segment_with_retry(
                 return Err(SegmentUploadError::Fatal(
                     "Authentication expired while uploading the instant recording".into(),
                 ));
+            }
+            Err(error) if is_google_drive_full(&error) => {
+                return Err(SegmentUploadError::Fatal(GOOGLE_DRIVE_FULL.into()));
             }
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => {
                 return Err(exhausted_segment_error(event, error));
@@ -1237,6 +1257,7 @@ async fn upload_segment_manifest(
                 transport.keep_manifest_target(Some(reusable));
                 return Ok(());
             }
+            Err(error) if is_google_drive_full(&error) => return Err(GOOGLE_DRIVE_FULL.into()),
             Err(error @ AuthApiError::Status(..)) => {
                 check_segment_cancelled(cancel)?;
                 tracing::debug!(
@@ -1278,6 +1299,9 @@ async fn upload_segment_manifest_with_retry(
         .await
         {
             Ok(()) => return Ok(()),
+            Err(error) if error.contains(GOOGLE_DRIVE_FULL) => {
+                return Err(GOOGLE_DRIVE_FULL.into());
+            }
             Err(error) if attempt + 1 == SEGMENT_UPLOAD_ATTEMPTS => return Err(error),
             Err(error) => {
                 tracing::warn!(
@@ -2621,6 +2645,10 @@ async fn presign_put_target(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        if signed_upload_refused_for_full_drive(&body) {
+            return Err(google_drive_full(status));
+        }
         return Err(AuthApiError::Status(
             status,
             format!("api/upload_signed/{}", status.as_u16()),
@@ -2673,6 +2701,7 @@ async fn upload_signed_bytes_inner(
 ) -> Result<(), AuthApiError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
+    let google_drive = is_google_drive_resumable_url(&target.url);
     let request = signed_upload_request(CLIENT.get_or_init(upload_client), target, subpath, bytes);
     let response = optional_upload_step(cancel, || async {
         send_upload_request(request).await.map_err(|error| {
@@ -2686,12 +2715,44 @@ async fn upload_signed_bytes_inner(
     .await?;
     let status = response.status();
     if !status.is_success() {
+        if google_drive && status == StatusCode::FORBIDDEN {
+            let body = response.text().await.unwrap_or_default();
+            if google_drive_storage_quota_exceeded(&body) {
+                return Err(google_drive_full(status));
+            }
+        }
         return Err(AuthApiError::Status(
             status,
             format!("upload failed: {status}"),
         ));
     }
     Ok(())
+}
+
+fn google_drive_full(status: StatusCode) -> AuthApiError {
+    AuthApiError::Status(status, GOOGLE_DRIVE_FULL.into())
+}
+
+pub(crate) fn is_google_drive_full(error: &AuthApiError) -> bool {
+    matches!(error, AuthApiError::Status(_, message) if message == GOOGLE_DRIVE_FULL)
+}
+
+fn signed_upload_refused_for_full_drive(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .is_ok_and(|body| body.get("code").and_then(Value::as_str) == Some(GOOGLE_DRIVE_FULL_CODE))
+}
+
+/// Google Drive answers a PUT into a full Drive with 403 `storageQuotaExceeded`.
+fn google_drive_storage_quota_exceeded(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|body| {
+        body.pointer("/error/errors")
+            .and_then(Value::as_array)
+            .is_some_and(|errors| {
+                errors.iter().any(|error| {
+                    error.get("reason").and_then(Value::as_str) == Some("storageQuotaExceeded")
+                })
+            })
+    })
 }
 
 fn upload_client() -> reqwest::Client {
@@ -2767,40 +2828,190 @@ pub async fn upload_rendered_screenshot(
     video_id: Option<String>,
     organization_id: Option<String>,
 ) -> Result<ScreenshotShareOutcome, String> {
+    rendered_screenshot(image_bytes, content_type, video_id, organization_id, false)
+        .await?
+        .ok_or_else(|| "The screenshot's record no longer exists.".to_string())
+}
+
+/// Tells the server the existing screenshot record `video_id` now holds a
+/// new image, so the copy its CDN serves is refreshed. Fire and forget: it
+/// never holds up or fails the upload, and a failure only leaves the old copy
+/// until it expires there.
+pub async fn screenshot_replaced(video_id: String) {
+    announce_replaced(|| async move {
+        auth::authed_request(
+            reqwest::Method::POST,
+            "/api/desktop/screenshot/replaced",
+            Some(json!({ "videoId": video_id })),
+        )
+        .await
+        .map(|response| response.status())
+        .map_err(|error| error.to_string())
+    })
+    .await;
+}
+
+/// What telling the server about a replaced image ended with.
+#[derive(Debug, PartialEq, Eq)]
+enum Announced {
+    Done,
+    /// A 404: the server has no such route yet (a web deploy before it).
+    NotDeployed,
+    Failed,
+}
+
+async fn announce_replaced<F, Fut>(request: F) -> Announced
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<StatusCode, String>>,
+{
+    match request().await {
+        Ok(status) if status.is_success() => Announced::Done,
+        Ok(StatusCode::NOT_FOUND) => {
+            tracing::debug!("the server cannot refresh screenshot copies yet");
+            Announced::NotDeployed
+        }
+        Ok(status) => {
+            tracing::warn!(%status, "refreshing the replaced screenshot's CDN copy failed");
+            Announced::Failed
+        }
+        Err(error) => {
+            tracing::warn!(
+                error,
+                "refreshing the replaced screenshot's CDN copy failed"
+            );
+            Announced::Failed
+        }
+    }
+}
+
+#[cfg(test)]
+mod replaced_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_record_step_can_say_a_record_is_gone() {
+        let missing = || AuthApiError::Status(StatusCode::NOT_FOUND, "Video not found".into());
+        assert!(matches!(
+            confirmed_gone::<()>(Err(missing()), true),
+            Ok(None)
+        ));
+        // A Get link (no requirement) never takes a 404 for a deletion.
+        assert!(confirmed_gone::<()>(Err(missing()), false).is_err());
+        assert!(matches!(confirmed_gone(Ok(()), true), Ok(Some(()))));
+        assert!(confirmed_gone::<()>(Err(AuthApiError::Other("storage".into())), true).is_err());
+    }
+
+    async fn answered(status: Result<StatusCode, String>) -> Announced {
+        announce_replaced(|| async move { status }).await
+    }
+
+    #[tokio::test]
+    async fn a_missing_route_is_not_deployed_yet_and_nothing_else() {
+        assert_eq!(answered(Ok(StatusCode::OK)).await, Announced::Done);
+        assert_eq!(
+            answered(Ok(StatusCode::NOT_FOUND)).await,
+            Announced::NotDeployed
+        );
+        assert_eq!(
+            answered(Ok(StatusCode::INTERNAL_SERVER_ERROR)).await,
+            Announced::Failed
+        );
+        assert_eq!(answered(Err("offline".into())).await, Announced::Failed);
+    }
+}
+
+/// Like [`upload_rendered_screenshot`], into the saved record `video_id`
+/// only: `Ok(None)` when that record no longer exists (deleted on the web),
+/// and it is never made again.
+pub async fn update_rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: String,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
+    rendered_screenshot(image_bytes, content_type, Some(video_id), None, true).await
+}
+
+async fn rendered_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    video_id: Option<String>,
+    organization_id: Option<String>,
+    require_existing: bool,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
     let auth = crate::store::auth_snapshot();
     if !auth.signed_in() {
         // The Tauri command resets a corrupt/absent auth store on this path.
         let _ = crate::store::set_auth(None);
-        return Ok(ScreenshotShareOutcome::NotAuthenticated);
+        return Ok(Some(ScreenshotShareOutcome::NotAuthenticated));
     }
     if !auth.is_upgraded() {
-        return Ok(ScreenshotShareOutcome::UpgradeRequired);
+        return Ok(Some(ScreenshotShareOutcome::UpgradeRequired));
     }
 
-    match upload_screenshot_bytes(image_bytes, content_type, video_id, organization_id).await {
-        Ok(item) => Ok(ScreenshotShareOutcome::Uploaded(item)),
-        Err(AuthApiError::InvalidAuthentication) => Ok(ScreenshotShareOutcome::NotAuthenticated),
-        Err(AuthApiError::UpgradeRequired) => Ok(ScreenshotShareOutcome::UpgradeRequired),
+    match upload_screenshot_bytes(
+        image_bytes,
+        content_type,
+        video_id,
+        organization_id,
+        require_existing,
+    )
+    .await
+    {
+        Ok(item) => Ok(item.map(ScreenshotShareOutcome::Uploaded)),
+        Err(AuthApiError::InvalidAuthentication) => {
+            Ok(Some(ScreenshotShareOutcome::NotAuthenticated))
+        }
+        Err(AuthApiError::UpgradeRequired) => Ok(Some(ScreenshotShareOutcome::UpgradeRequired)),
         Err(error) => Err(error.to_string()),
     }
 }
 
-/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`).
+/// `upload_screenshot_bytes` (`src-tauri/upload.rs:279-307`). `Ok(None)`
+/// only when a record that must exist is confirmed gone.
 async fn upload_screenshot_bytes(
     image_bytes: Vec<u8>,
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
-) -> Result<UploadedItem, AuthApiError> {
-    let created = create_or_get_video(true, video_id, None, None, organization_id).await?;
+    require_existing: bool,
+) -> Result<Option<UploadedItem>, AuthApiError> {
+    let created = create_or_get_video_with_mode(
+        true,
+        video_id,
+        None,
+        None,
+        organization_id,
+        "desktopMP4",
+        require_existing,
+    )
+    .await;
+    let Some(created) = confirmed_gone(created, require_existing)? else {
+        return Ok(None);
+    };
     let link = created.link();
     let s3_config = created.config;
     let subpath = screenshot_upload_subpath(content_type);
     presigned_put_bytes(&s3_config.id, subpath, image_bytes).await?;
-    Ok(UploadedItem {
+    Ok(Some(UploadedItem {
         link,
         id: s3_config.id,
-    })
+    }))
+}
+
+/// The record step's answer when the record must already exist: `None` when
+/// the server confirms it is not there (its "Video not found" 404). Every
+/// other error, and any error from the upload itself, stays an error, so a
+/// failed upload is retried rather than taken for a deleted record.
+fn confirmed_gone<T>(
+    created: Result<T, AuthApiError>,
+    require_existing: bool,
+) -> Result<Option<T>, AuthApiError> {
+    match created {
+        Ok(created) => Ok(Some(created)),
+        Err(AuthApiError::Status(StatusCode::NOT_FOUND, _)) if require_existing => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn compress_image(path: &Path) -> Result<Vec<u8>, AuthApiError> {
@@ -4591,6 +4802,43 @@ mod tests {
         assert!(segment_error_is_retryable(&AuthApiError::Timeout));
         assert!(segment_error_is_retryable(&AuthApiError::Other(
             "error sending request".into()
+        )));
+    }
+
+    #[test]
+    fn full_google_drive_is_read_only_from_its_own_code_and_reason() {
+        assert!(signed_upload_refused_for_full_drive(
+            r#"{"error":"full","code":"google_drive_storage_full"}"#
+        ));
+        for body in [
+            r#"{"error":"Internal server error"}"#,
+            r#"{"error":"Forbidden"}"#,
+            "google_drive_storage_full",
+            "",
+        ] {
+            assert!(!signed_upload_refused_for_full_drive(body), "{body}");
+        }
+        let drive = |reason: &str| {
+            format!(r#"{{"error":{{"code":403,"errors":[{{"reason":"{reason}"}}]}}}}"#)
+        };
+        assert!(google_drive_storage_quota_exceeded(&drive(
+            "storageQuotaExceeded"
+        )));
+        for reason in ["userRateLimitExceeded", "rateLimitExceeded", "forbidden"] {
+            assert!(
+                !google_drive_storage_quota_exceeded(&drive(reason)),
+                "{reason}"
+            );
+        }
+        assert!(is_google_drive_full(&google_drive_full(
+            StatusCode::FORBIDDEN
+        )));
+        assert!(!is_google_drive_full(&AuthApiError::Status(
+            StatusCode::FORBIDDEN,
+            "api/upload_signed/403".into()
+        )));
+        assert!(!segment_error_is_retryable(&google_drive_full(
+            StatusCode::FORBIDDEN
         )));
     }
 

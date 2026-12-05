@@ -21,8 +21,8 @@ fn nothing_saved_means_freeze_on_everything_else_off_and_a_five_second_timer() {
     assert!(!settings.show_cursor);
     assert!(!settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 5);
-    assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
-    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
+    assert_eq!(settings.magnifier_enabled(), magnifier_supported());
+    assert_eq!(settings.freeze_enabled(), freeze_supported());
     assert!(!settings.cursor_enabled());
 }
 
@@ -40,8 +40,8 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
     assert!(settings.magnifier && settings.freeze && settings.show_cursor);
     assert!(settings.show_coordinates);
     assert_eq!(settings.timer_seconds, 12);
-    assert_eq!(settings.magnifier_enabled(), MAGNIFIER_SUPPORTED);
-    assert_eq!(settings.freeze_enabled(), FREEZE_SUPPORTED);
+    assert_eq!(settings.magnifier_enabled(), magnifier_supported());
+    assert_eq!(settings.freeze_enabled(), freeze_supported());
     assert_eq!(settings.cursor_enabled(), CURSOR_SUPPORTED);
 
     let bad = CaptureSettings::from_section(&section(json!({
@@ -108,7 +108,7 @@ fn the_magnifier_shows_with_or_without_crosshair_lines() {
             crosshair,
             ..CaptureSettings::default()
         };
-        assert_eq!(on.magnifier_enabled(), MAGNIFIER_SUPPORTED);
+        assert_eq!(on.magnifier_enabled(), magnifier_supported());
         let off = CaptureSettings {
             magnifier: false,
             ..on
@@ -361,6 +361,34 @@ fn only_screenshot_pickers_grab_the_screen_before_opening() {
 }
 
 #[test]
+fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
+    // A freeze is always grabbed.
+    assert!(opening_grab_needed(OpeningGrab::Freeze, false));
+    assert!(opening_grab_needed(OpeningGrab::Freeze, true));
+    // With the glass (macOS, Windows) the still feeds it; without (Linux)
+    // only the magnifier reads it.
+    assert!(opening_grab_needed(OpeningGrab::Backdrop, true));
+    assert_eq!(
+        opening_grab_needed(OpeningGrab::Backdrop, false),
+        crate::overlay_backdrop::SUPPORTED
+    );
+}
+
+#[test]
+fn freeze_and_magnifier_follow_the_still_grab() {
+    let on = CaptureSettings {
+        crosshair: CrosshairMode::Always,
+        ..CaptureSettings::default()
+    };
+    assert_eq!(on.freeze_enabled(), crate::overlay_backdrop::still_supported());
+    assert_eq!(on.magnifier_enabled(), crate::overlay_backdrop::still_supported());
+    // macOS and Windows keep both whatever the session.
+    if cfg!(any(target_os = "macos", windows)) {
+        assert!(on.freeze_enabled() && on.magnifier_enabled());
+    }
+}
+
+#[test]
 fn the_desktop_is_what_sits_below_app_windows() {
     // kCGDesktopWindowLevel, kCGDesktopIconWindowLevel and the icon cover.
     assert!(is_desktop_layer(-2_147_483_623));
@@ -460,6 +488,39 @@ fn the_timer_ring_sits_in_the_middle_of_the_area_and_on_the_display() {
     let above = ring_keys_top(bottom, 982.);
     assert_eq!(above, bottom - 14. - 28.);
     assert!(above + 28. <= 982.);
+}
+
+#[test]
+fn a_ring_beside_the_area_leaves_it_clear() {
+    let display = (1920., 1080.);
+    let half = RING_SIZE / 2.;
+    let reach = 16. + half;
+    let clear = |region: (f32, f32, f32, f32), (cx, cy): (f32, f32)| {
+        let (x, y, w, h) = region;
+        cx + half <= x || cx - half >= x + w || cy + half <= y || cy - half >= y + h
+    };
+    // Under the area when it fits there.
+    let region = (300., 200., 400., 300.);
+    let center = ring_center_beside(region, display);
+    assert_eq!(center, (500., 500. + reach));
+    assert!(clear(region, center));
+    // Above an area at the bottom, right of one as tall as the display,
+    // left of one that also reaches the right edge.
+    let region = (300., 700., 400., 380.);
+    assert_eq!(ring_center_beside(region, display), (500., 700. - reach));
+    let region = (300., 0., 400., 1080.);
+    assert_eq!(ring_center_beside(region, display), (700. + reach, 540.));
+    let region = (600., 0., 1320., 1080.);
+    assert_eq!(ring_center_beside(region, display), (600. - reach, 540.));
+    // The whole display: in the middle, as the composited ring.
+    let region = (0., 0., 1920., 1080.);
+    assert_eq!(
+        ring_center_beside(region, display),
+        ring_center(region, display)
+    );
+    // Whole on the display under an area at the left edge.
+    let center = ring_center_beside((0., 0., 20., 20.), display);
+    assert!(center.0 - half >= 0. && clear((0., 0., 20., 20.), center));
 }
 
 #[test]
@@ -957,3 +1018,62 @@ fn capture_defaults_follow_the_shared_install_test() {
     }
 }
 
+
+#[cfg(target_os = "linux")]
+#[test]
+fn keys_held_on_x11_reach_the_capture() {
+    use crate::x11_query::Held;
+    let none = with_held_keys(Modifiers::default(), Some(flags_of(Held::default())));
+    assert_eq!(none, Modifiers::default());
+    let held = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            control: true,
+            shift: true,
+            alt: false,
+        })),
+    );
+    let options = CaptureOptions::from_modifiers(&held);
+    assert!(options.copy_to_clipboard && options.skip_preset);
+    assert!(!held.alt);
+    let alt = with_held_keys(
+        Modifiers::default(),
+        Some(flags_of(Held {
+            alt: true,
+            ..Held::default()
+        })),
+    );
+    assert!(alt.alt && !alt.control && !alt.shift);
+}
+
+#[test]
+fn only_display_and_area_captures_read_a_display() {
+    let display: DisplayId = "4".parse().unwrap();
+    assert_eq!(
+        capture_screen(&ScreenCaptureTarget::Display {
+            id: display.clone()
+        }),
+        Some(&display)
+    );
+    assert_eq!(
+        capture_screen(&area(0., 0., 10., 10.)),
+        Some(&"7".parse().unwrap())
+    );
+    let window = ScreenCaptureTarget::Window {
+        id: "12".parse().unwrap(),
+    };
+    assert_eq!(capture_screen(&window), None);
+}
+
+#[test]
+fn an_unplugged_display_drops_only_its_own_overlay() {
+    let ids =
+        |list: &[&str]| -> Vec<DisplayId> { list.iter().map(|id| id.parse().unwrap()).collect() };
+    assert_eq!(
+        unplugged_displays(&ids(&["1", "2"]), &ids(&["1"])),
+        ids(&["2"])
+    );
+    assert!(unplugged_displays(&ids(&["1", "2"]), &ids(&["2", "1", "3"])).is_empty());
+    assert_eq!(unplugged_displays(&ids(&["2"]), &ids(&["1"])), ids(&["2"]));
+    assert!(unplugged_displays(&ids(&["1", "2"]), &[]).is_empty());
+}

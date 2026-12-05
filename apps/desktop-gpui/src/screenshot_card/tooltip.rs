@@ -251,6 +251,10 @@ pub fn open(
                 },
             );
             platform::show_window_without_focus(window);
+            // X11 has no native handle: the pointer passes through its
+            // input shape instead.
+            #[cfg(target_os = "linux")]
+            platform::set_x11_click_through(window, true);
             platform::native_window(window)
         })
         .ok()

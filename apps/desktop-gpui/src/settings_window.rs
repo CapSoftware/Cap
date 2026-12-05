@@ -906,6 +906,9 @@ pub struct SettingsWindow {
     instant_quality_anchor: ScrollAnchor,
     studio_quality_anchor: ScrollAnchor,
     quality_scroll_request: Option<Mode>,
+    /// Shortcuts' Screenshots group, which Set up in the main window opens at.
+    pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
+    pub(crate) screenshot_shortcuts_scroll_request: bool,
     has_cap_pro: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
@@ -1087,6 +1090,8 @@ impl SettingsWindow {
             menu: None,
             instant_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             studio_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_scroll_request: false,
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
@@ -1157,9 +1162,11 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.screenshot_shortcuts_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
+        self.screenshot_shortcuts_scroll_request = false;
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
         #[cfg(not(target_os = "linux"))]
@@ -2041,6 +2048,12 @@ impl Render for SettingsWindow {
                 Mode::Studio => self.studio_quality_anchor.scroll_to(window, cx),
                 Mode::Screenshot => {}
             }
+            window.request_animation_frame();
+        }
+        if self.page == Page::Shortcuts
+            && std::mem::take(&mut self.screenshot_shortcuts_scroll_request)
+        {
+            self.screenshot_shortcuts_anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
         if self.page == Page::Screenshots

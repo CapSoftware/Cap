@@ -271,10 +271,26 @@ pipewire = "0.10.0"
 # GNOME's wallpapers are JPEG XL, which `image` cannot read.
 jxl-oxide = { version = "0.12", features = ["image"] }
 wayland-client = "0.31"
+# Clipboard writes with no window of Cap's focused (`src/wayland_clipboard.rs`).
+# Already in the tree through gpui.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
-x11rb = "0.13"
+# XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
+# and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
+# parts out of X11 overlays.
+x11rb = { version = "0.13", features = ["shape", "xtest"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# QR codes in Capture Text where the system recogniser reads text only
+# (`src/text_capture/qr.rs`). Pure Rust, no image-crate dependency.
+rqrr = { version = "0.9", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+# Generates the QR fixtures for the decoder's tests.
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # QR codes in Capture Text where the system recogniser reads text only

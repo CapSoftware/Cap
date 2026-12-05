@@ -981,12 +981,14 @@ const PIN_CARD_ORDER: [&str; 3] = [
     crate::pinned_screenshots::PIN_LAST_HOTKEY,
 ];
 
-/// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
-const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
-    &crate::pinned_screenshots::HOTKEYS
-} else {
-    &[]
-};
+/// Pins exist only where [`crate::pinned_screenshots::available`] holds.
+fn pin_shortcuts() -> &'static [&'static str] {
+    if crate::pinned_screenshots::available() {
+        &crate::pinned_screenshots::HOTKEYS
+    } else {
+        &[]
+    }
+}
 
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -997,7 +999,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
         .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-        .chain(PIN_SHORTCUTS.iter())
+        .chain(pin_shortcuts().iter())
         .copied()
         .chain(new_screenshot_shortcuts())
 }
@@ -1033,7 +1035,7 @@ fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static 
             PIN_CARD_ORDER
                 .iter()
                 .copied()
-                .filter(|key| PIN_SHORTCUTS.contains(key)),
+                .filter(|key| pin_shortcuts().contains(key)),
         );
     }
     keys
@@ -1209,7 +1211,7 @@ const EDITOR_CLOSE_OUTCOMES: [(bool, OutcomeOption); 2] = [
     ),
 ];
 
-fn shortcut_label(action: &str) -> &'static str {
+pub(crate) fn shortcut_label(action: &str) -> &'static str {
     match action {
         "screenshotArea" => tr::settings::shortcuts::label::screenshot_area(),
         "screenshotWindow" => tr::settings::shortcuts::label::screenshot_window(),
@@ -1700,21 +1702,25 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Open on the Shortcuts page with `action` already recording: the main
-    /// window's "Keyboard shortcuts" row lands here, so one click then the
-    /// keys is all it takes. The Screenshots group leads the page, so the
-    /// page opens at the top.
-    pub(crate) fn listen_for_shortcut(
+    /// The main window's "Keyboard shortcuts" row lands here: the page
+    /// scrolls to its Screenshots group, and nothing records until a slot is
+    /// clicked.
+    pub(crate) fn show_screenshot_shortcuts(
         &mut self,
-        action: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.page != Page::Shortcuts {
             self.set_page(Page::Shortcuts, window, cx);
         }
-        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.shortcuts_start_listening(action, window, cx);
+        self.shortcuts_cancel(cx);
+        // A search left from earlier would list matches in place of the group.
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.pages.shortcut_query.clear();
+        self.screenshot_shortcuts_scroll_request = true;
+        cx.notify();
     }
 
     pub(crate) fn shortcut_listening(&self) -> bool {
@@ -1928,6 +1934,10 @@ impl SettingsWindow {
         {
             screenshots.push(self.render_macos_shortcuts_notice(cx));
         }
+        #[cfg(target_os = "linux")]
+        if !searching && let Some(state) = crate::wayland_shortcuts::state(cx) {
+            screenshots.push(self.render_wayland_shortcuts_notice(state, cx));
+        }
         screenshots.extend(rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[0]), cx));
         let screenshot_combos = rows_for(&shot_card_keys(SETTINGS_SCREENSHOTS[1]), cx);
         let later: Vec<(&'static str, &'static str, Vec<gpui::AnyElement>)> =
@@ -2077,17 +2087,20 @@ impl SettingsWindow {
                 vec![card("shortcuts-general", general, cx)],
             )
             .into_any_element(),
-            self.section(
-                tr::settings::shortcuts::screenshots_title(),
-                Some(tr::settings::shortcuts::screenshots_description()),
-                None,
-                vec![
-                    card("shortcuts-screenshots", screenshots, cx),
-                    card("shortcuts-screenshot-combos", screenshot_combos, cx),
-                    card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
-                ],
-            )
-            .into_any_element(),
+            div()
+                .id("shortcuts-screenshots-section")
+                .anchor_scroll(Some(self.screenshot_shortcuts_anchor.clone()))
+                .child(self.section(
+                    tr::settings::shortcuts::screenshots_title(),
+                    Some(tr::settings::shortcuts::screenshots_description()),
+                    None,
+                    vec![
+                        card("shortcuts-screenshots", screenshots, cx),
+                        card("shortcuts-screenshot-combos", screenshot_combos, cx),
+                        card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
+                    ],
+                ))
+                .into_any_element(),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),
@@ -2259,6 +2272,83 @@ impl SettingsWindow {
                         },
                     )),
             )
+            .into_any_element()
+    }
+
+    /// Wayland: whether the desktop took Cap's screenshot shortcuts.
+    #[cfg(target_os = "linux")]
+    fn render_wayland_shortcuts_notice(
+        &self,
+        state: crate::wayland_shortcuts::State,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::wayland_shortcuts::State;
+        let (message, icon, color): (&'static str, &'static str, Hsla) = match state {
+            State::Pending => (
+                tr::wayland_shortcuts::pending(),
+                "icons/info.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Ready => (
+                tr::wayland_shortcuts::ready(),
+                "icons/circle-check.svg",
+                self.theme.settings_muted(),
+            ),
+            State::Declined => (
+                tr::wayland_shortcuts::declined(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+            State::Unavailable => (
+                tr::wayland_shortcuts::unavailable(),
+                "icons/triangle-alert.svg",
+                self.theme.amber_11.into(),
+            ),
+        };
+        div()
+            .id("shortcuts-wayland-notice")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(color)
+                    .child(
+                        svg()
+                            .path(icon)
+                            .flex_shrink_0()
+                            .mt(px(2.))
+                            .size(px(12.))
+                            .text_color(color),
+                    )
+                    .child(div().min_w_0().child(message)),
+            )
+            .when(state == State::Declined, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.button(
+                            "shortcuts-wayland-approve",
+                            (ui::ButtonVariant::Gray, None),
+                            tr::wayland_shortcuts::approve(),
+                            false,
+                            cx,
+                            |_this, _window, cx| crate::wayland_shortcuts::ask_again(cx),
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -8945,12 +9035,12 @@ mod tests {
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-            .chain(PIN_SHORTCUTS.iter())
+            .chain(pin_shortcuts().iter())
             .copied()
             .collect();
         assert_eq!(
             shown.len(),
-            20 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+            20 + usize::from(crate::live_draw::SUPPORTED) + pin_shortcuts().len()
         );
         let settings = store::GeneralSettings::default();
         for action in &shown {

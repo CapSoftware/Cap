@@ -57,7 +57,7 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 					const video = yield* Effect.tryPromise(() =>
 						getPublicShareVideo(Video.VideoId.make(videoId)),
 					);
-					if (!video) {
+					if (!video || video.isScreenshot) {
 						return jsonResponse({ error: "Video not found" }, 404);
 					}
 					return jsonResponse(

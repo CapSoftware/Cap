@@ -70,10 +70,10 @@ system_status = "System Status"
 discord = "Join Discord Community"
 
 [tray]
-import_media = "Import Media..."
-no_recent_items = "No recent items"
+import_media = "Import Media…"
+no_recent_items = "No Recent Recordings"
 open_main_window = "Open Main Window"
-previous = { text = "Previous", context = "Submenu listing the most recent recordings and screenshots." }
+previous = { text = "Recent Recordings", context = "Submenu listing the most recent studio and instant recordings." }
 recording_mode = "Recording Mode"
 quit = "Quit Cap"
 record_area = "Record Area"
@@ -84,14 +84,14 @@ screenshot_area = "Screenshot Area"
 screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
-settings = "Settings..."
+settings = "Settings…"
 streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
 tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
-view_all_recordings = "View all recordings"
-view_all_screenshots = "View all screenshots"
+view_all_recordings = "View All Recordings"
+view_all_screenshots = "View All Screenshots"
 
 [streaming_mode]
 meeting = { text = "Meeting", context = "Stands in for a hidden meeting or calendar event title in streaming mode, followed by a short code, for example Meeting 7KQ2." }
@@ -510,9 +510,9 @@ record_area = "Record an area"
 record_display = "Record a display"
 record_window = "Record a window"
 restart = "Restart recording"
-screenshot_area = "Capture area"
-screenshot_display = "Capture fullscreen"
-screenshot_window = "Capture window"
+screenshot_area = "Screenshot area"
+screenshot_display = "Screenshot display"
+screenshot_window = "Screenshot window"
 start_instant = "Start Instant recording"
 start_selected = "Start in selected mode"
 start_studio = "Start Studio recording"
@@ -1385,7 +1385,7 @@ description = "Global hotkeys for recording, screenshots, and switching modes"
 title = "Keyboard Shortcuts"
 
 [onboarding.demo]
-background = "BACKGROUND"
+background = "Background"
 copied = "Copied!"
 copied_to_clipboard = "Copied to clipboard"
 copy = "Copy"
@@ -1397,7 +1397,7 @@ link_ready = "Link ready to share!"
 save = "Save"
 start_recording = "Start Recording"
 stopped = "Stopped"
-style = "STYLE"
+style = "Style"
 
 [onboarding.demo.steps]
 beautify = "Beautify"
@@ -1484,9 +1484,10 @@ title = "Switch modes anytime"
 
 [onboarding.welcome]
 click_or_press = "Click here, or press"
+enter_key = "Enter"
 get_started = "Get Started"
-space_key = "Space"
 tagline = "The open source screen sharing app for everyone."
+title = "Welcome"
 
 [menu.update]
 badge_progress = "v{version} · {percent}%"
@@ -1877,7 +1878,7 @@ wallpaper = { text = "Wallpaper", context = "Background source tab; four tabs sh
 [screenshot_editor.corner]
 rounded = "Rounded"
 squircle = "Squircle"
-style = { text = "CORNER STYLE", context = "Small all-caps heading above the corner style picker." }
+style = { text = "Corner style", context = "Small heading above the corner style picker." }
 
 [screenshot_editor.crop]
 full = "Full"
@@ -1887,19 +1888,13 @@ position = "Position"
 [screenshot_editor.error]
 encode = { text = "Failed to encode screenshot export: {error}", context = "{error} is a technical error message, usually in English." }
 load_meta = { text = "Failed to load screenshot meta: {error}", context = "{error} is a technical error message, usually in English." }
-load_metadata = { text = "Failed to load screenshot metadata: {error}", context = "{error} is a technical error message, usually in English." }
 no_image = { text = "No PNG found in {path}", context = "{path} is a folder path." }
 not_screenshot = "Not a screenshot bundle"
 open_image = { text = "Failed to open image: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_failed = { text = "The GPU renderer failed to start: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_not_running = "The screenshot renderer is not running"
 renderer_stopped = "The renderer stopped before the export finished"
-save_project = { text = "Error saving project: {error}", context = "{error} is a technical error message, usually in English." }
-serialize = { text = "Failed to serialize screenshot config: {error}", context = "{error} is a technical error message, usually in English." }
-sign_in_to_share = "Sign in to Cap in your browser, then share again"
 too_large = { text = "Image dimensions exceed maximum: {width}x{height}", context = "{width} and {height} are pixel sizes." }
-upgrade_required = "This feature requires an upgraded plan"
-upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
 
 [screenshot_editor.layers]
 empty = "No layers yet"
@@ -1928,7 +1923,7 @@ width = "Width"
 
 [screenshot_editor.toast]
 copied = "Screenshot copied to clipboard!"
-link_copied = "Share link copied to clipboard"
+link_copied = "Link copied to clipboard"
 saved = "Screenshot saved!"
 
 [screenshot_editor.tool]
@@ -3717,6 +3712,7 @@ paused = "Upload paused; the local recording is preserved"
 worker_failed = "The upload worker failed; the local recording is preserved"
 deleted_on_web = "This recording was deleted on the web; the local recording is preserved"
 empty = "The saved recording is empty"
+drive_full = "Your Google Drive is full. Free up space in Google Drive, then retry the upload."
 no_resumable_state = "This recording has no resumable upload state"
 verification_failed = { text = "Recording verification failed: {status}", context = "{status} is a technical status, usually in English." }
 
@@ -4687,21 +4683,21 @@ show_desktop_icons = "Show Desktop Icons"
 
 [shot_entry.label]
 all_in_one = "Quick capture"
-area_annotate = "Capture area & annotate"
-area_copy = "Capture area & copy to clipboard"
-area_pin = "Capture area & pin to the screen"
-area_save = "Capture area & save"
-copy_text = "Capture text"
-desktop_icons = "Toggle desktop icons"
-history = "Open capture history"
-open_file = "Open file"
-open_clipboard = "Open from clipboard"
-annotate_last = "Annotate last screenshot"
-pin_image = "Choose and pin an image"
-previous_area = "Capture previous area"
-restore_last = "Restore last capture"
-scrolling = "Scrolling capture"
-self_timer = "Self-timer"
+area_annotate = "Screenshot an area and edit it"
+area_copy = "Screenshot an area to the clipboard"
+area_pin = "Screenshot an area and pin it"
+area_save = "Screenshot an area and save it"
+copy_text = "Copy text from screen"
+desktop_icons = "Show or hide desktop icons"
+history = "Recent captures"
+open_file = "Edit an image"
+open_clipboard = "Edit the clipboard image"
+annotate_last = "Edit the last screenshot"
+pin_image = "Pin an image"
+previous_area = "Same area again"
+restore_last = "Bring back the last capture"
+scrolling = "Scrolling screenshot"
+self_timer = "Screenshot with timer"
 
 [shot_entry.effect]
 all_in_one = { text = "pick an area, window or display, then screenshot or record it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
@@ -4740,11 +4736,11 @@ scrolling = "Capture a page longer than your screen."
 self_timer = "Capture your screen after a short countdown."
 
 [shot_entry.sections]
-annotate = "Annotate"
+annotate = "Image editor"
 general = "General"
-ocr = "OCR"
-pin = "Pin"
-scrolling = "Scrolling capture"
+ocr = "Copy text from screen"
+pin = "Pins"
+scrolling = "Scrolling screenshot"
 
 [shot_entry.shortcuts]
 no_results = "No shortcuts match."
@@ -4783,7 +4779,7 @@ shortcuts = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
-set_up = { text = "Set Up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
+set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Use Cap for screenshots?"
 
 [url_api.prompt]
@@ -4898,6 +4894,7 @@ hold_super = "While holding Super"
 hint_title = "Timer"
 hint_body = "Select, and Cap waits a few seconds before it captures."
 keys = "Space capture now · Esc cancel"
+display_disconnected = "Display disconnected. Screenshot cancelled."
 
 [capture_overlay.settings]
 capture_title = "Picker"
@@ -4927,6 +4924,8 @@ uploading = "Uploading…"
 nothing_to_restore = "Nothing to bring back"
 nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
 sign_in_to_upload = "Sign in to upload screenshots"
+editor_busy = "Finish what the editor is doing, then try again."
+link_update_failed = "Couldn't update the shared link. Cap will retry."
 
 [screenshot_card.menu]
 close = "Close"
@@ -4953,11 +4952,11 @@ save_description = "Saves the screenshot to your export location."
 show_card = "Show a card"
 show_card_description = "A small preview in the corner. Drag it into any app, or hover for more."
 title = "After you capture"
-upload = "Copy a share link"
+upload = "Get link"
 upload_description = "Needs Cap Pro."
 clipboard = "Clipboard"
 clipboard_description = "Two of these use the clipboard. Pick which one wins."
-clipboard_link = "Share link"
+clipboard_link = "Link"
 clipboard_image = "Image"
 
 [screenshot_card.settings]
@@ -4967,6 +4966,7 @@ auto_close_action = "Then"
 close = "Close"
 close_after_drag = "Close when dragged out"
 close_after_drag_description = "Hold ⌥ while dragging to keep it."
+close_after_drag_description_alt = "Hold Alt while dragging to keep it."
 close_after_upload = "Close once the link is copied"
 follow_active_screen = "Follow the pointer to other displays"
 interval = "After"
@@ -5049,7 +5049,7 @@ title = "Found a link"
 ask_before_opening_links = "Ask before opening links"
 ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
 automatic_language = "Detect language"
-description = "How Capture Text reads a selection. Recognition runs on this device."
+description = "How Copy Text from Screen reads a selection. Recognition runs on this device."
 detect_links = "Detect links"
 detect_links_description = "When the text is a single link, copy it as a link."
 keep_line_breaks = "Keep line breaks"
@@ -5087,10 +5087,10 @@ tooltip_lock = "Click-through"
 [pinned_screenshots.menu]
 close = "Close"
 copy = "Copy"
-extract_text = "Extract text"
+extract_text = "Copy Text"
 lock = "Click-Through"
 open_annotation_tool = "Edit"
-save = "Save As..."
+save = "Save As…"
 border = "Border"
 opacity = "Opacity"
 rounded_corners = "Rounded Corners"
@@ -5111,7 +5111,7 @@ close_all_sentence = "Close every pinned screenshot."
 pin_last = "Pin last screenshot"
 pin_last_effect = "pin your last screenshot to the screen"
 pin_last_sentence = "Pin your last screenshot to the screen."
-toggle = "Toggle pins visibility"
+toggle = "Show or hide pins"
 toggle_effect = "show or hide your pinned screenshots"
 toggle_sentence = "Show or hide your pinned screenshots."
 
@@ -5389,7 +5389,8 @@ pixels = "pixels"
 resize = "Resize"
 revert = "Back to Original"
 rotate = "Rotate"
-snap_hint = "Hold Command ⌘ to disable snapping."
+snap_hint = "Hold Ctrl to disable snapping."
+snap_hint_mac = "Hold Command ⌘ to disable snapping."
 snap_to_edges = "Snap to edges"
 square = "Square"
 width = "Width:"
@@ -5408,7 +5409,8 @@ background = "Add background (B)"
 crop_resize = "Crop & Resize (K)"
 
 [screenshot_canvas.save]
-done_tooltip = "Done (⌘S)"
+done_tooltip = "Done (Ctrl+S)"
+done_tooltip_mac = "Done (⌘S)"
 failed = "Couldn't save. Try again."
 format_help = "Cap files stay editable. Images don't."
 format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
@@ -5417,7 +5419,8 @@ project = "Cap file (editable)"
 redactions_detail = "Export as an image to share it with the redactions locked in."
 redactions_title = "Redactions can be undone in a Cap file"
 save_as = "Export…"
-save_as_tooltip = "Export (⇧⌘S)"
+save_as_tooltip = "Export (Ctrl+Shift+S)"
+save_as_tooltip_mac = "Export (⇧⌘S)"
 
 [screenshot_canvas.settings]
 always_on_top = "Always on top"
@@ -5468,3 +5471,10 @@ save = "save it"
 show_card = "show a card"
 summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
 upload = "get a link"
+
+[wayland_shortcuts]
+approve = "Approve shortcuts"
+declined = "Screenshot shortcuts were not approved, so they may not work in every app."
+pending = "Approve Cap's screenshot shortcuts when your desktop asks."
+ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
+unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."

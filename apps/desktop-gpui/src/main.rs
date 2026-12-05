@@ -77,6 +77,10 @@ mod linux_dialog;
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
+mod linux_input;
+#[cfg(target_os = "linux")]
+mod linux_menu;
+#[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
 mod linux_wallpaper;
@@ -157,8 +161,16 @@ mod unused_media;
 mod updates;
 mod upload;
 mod url_api;
+#[cfg(target_os = "linux")]
+mod wayland_clipboard;
+#[cfg(target_os = "linux")]
+mod wayland_shortcuts;
 mod window_arrange;
 mod window_shot;
+#[cfg(target_os = "linux")]
+mod x11_drag;
+#[cfg(target_os = "linux")]
+mod x11_query;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 

@@ -191,6 +191,7 @@ impl ScreenshotEditorWindow {
                     && state_key(&this.project) != started
                 {
                     let _ = std::fs::remove_file(this.bundle.join(name));
+                    this.drain_queued_writes(window, cx);
                     cx.notify();
                     return;
                 }
@@ -208,6 +209,9 @@ impl ScreenshotEditorWindow {
                     }
                     Err(error) => this.toast_error(error, window, cx),
                 }
+                // Writes waiting on the flatten: now, or after the reload it
+                // started has its renderer (`renderer_restarted`).
+                this.drain_queued_writes(window, cx);
                 cx.notify();
             })
             .ok();
@@ -328,6 +332,7 @@ impl ScreenshotEditorWindow {
                         if std::mem::take(&mut this.canvas.close_after_reload) {
                             this.close_saving_edits(window, cx);
                         }
+                        this.drain_queued_writes(window, cx);
                     }
                 }
                 cx.notify();

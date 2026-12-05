@@ -67,6 +67,8 @@ pub enum Kind {
     FoundLink {
         link: String,
     },
+    /// The display a screenshot was waiting on was unplugged.
+    DisplayDisconnected,
 }
 
 /// Text that went on the clipboard: what was read and how it is laid out, and
@@ -105,6 +107,7 @@ impl Kind {
             Self::NothingFound | Self::Failed | Self::ClipboardFailed => {
                 Duration::from_millis(1800)
             }
+            Self::DisplayDisconnected => Duration::from_secs(3),
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
@@ -120,6 +123,9 @@ impl Kind {
             Self::Copied(copied) => tr::text_capture::toast::copied_words(copied.words()),
             Self::CopiedLink { .. } => tr::text_capture::toast::copied_link().to_string(),
             Self::FoundLink { .. } => tr::text_capture::link::title().to_string(),
+            Self::DisplayDisconnected => {
+                tr::capture_overlay::timer::display_disconnected().to_string()
+            }
         }
     }
 
@@ -133,6 +139,7 @@ impl Kind {
             Self::CopiedLink { .. } | Self::FoundLink { .. } => {
                 ("icons/link.svg", theme.blue_9.into())
             }
+            Self::DisplayDisconnected => ("icons/unplug.svg", theme.gray_11.into()),
         }
     }
 
@@ -592,6 +599,12 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         }
     };
     cx.set_global(ToastWindow { handle, generation });
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |_, window, _| {
+            platform::set_x11_click_through(window, !interactive)
+        })
+        .ok();
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
         platform::set_window_click_through(&native, !interactive);
         platform::set_window_capture_hidden(&native, !recordable());
@@ -653,6 +666,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Copied(_) => "copied",
         Kind::CopiedLink { .. } => "copied link",
         Kind::FoundLink { .. } => "found link",
+        Kind::DisplayDisconnected => "display disconnected",
     }
 }
 

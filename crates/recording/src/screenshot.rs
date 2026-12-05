@@ -1204,9 +1204,18 @@ pub async fn request_wayland_screenshot_permission() -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Result<RgbImage> {
+    // The screenshot portal cannot isolate a window; the ScreenCast portal
+    // lets the user pick one in the desktop's own window picker.
+    if let ScreenCaptureTarget::Window { id } = target {
+        return crate::sources::screen_capture::capture_wayland_window_frame(id.clone()).await;
+    }
+
     let display_id = wayland_screenshot_display_id(target)?;
 
     let displays = scap_targets::Display::list();
+    if displays.len() > 1 {
+        return capture_wayland_layout_display(target, display_id, &displays).await;
+    }
     let [display] = displays.as_slice() else {
         return Err(anyhow!(
             "Wayland screenshot portal cannot safely isolate the selected display"
@@ -1229,6 +1238,489 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
         .ok_or_else(|| anyhow!("Selected Wayland display logical size unavailable"))?;
     let crop = checked_wayland_screenshot_crop(target, width, height, logical_size)?;
 
+    let image = take_wayland_desktop_screenshot().await?;
+
+    if !wayland_screenshot_matches_display(image.width(), image.height(), width, height) {
+        return Err(anyhow!(
+            "Wayland screenshot contains content outside the selected display"
+        ));
+    }
+
+    match crop {
+        Some((x, y, width, height)) => {
+            Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
+        }
+        None => Ok(image),
+    }
+}
+
+/// With more than one display the portal shoots the whole desktop. Each
+/// output's place in that image follows from the layout the compositor
+/// reports, as long as the image is that layout at one scale; anything else
+/// is refused rather than guessed.
+#[cfg(target_os = "linux")]
+async fn capture_wayland_layout_display(
+    target: &ScreenCaptureTarget,
+    display_id: &scap_targets::DisplayId,
+    displays: &[scap_targets::Display],
+) -> anyhow::Result<RgbImage> {
+    let selected = displays
+        .iter()
+        .position(|display| display.id() == *display_id)
+        .ok_or_else(|| anyhow!("Selected Wayland display is no longer available"))?;
+    let outputs = displays
+        .iter()
+        .map(wayland_output_layout)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let display = outputs[selected];
+    checked_wayland_screenshot_crop(
+        target,
+        display.physical.0,
+        display.physical.1,
+        scap_targets::bounds::LogicalSize::new(display.width, display.height),
+    )?;
+    let area = match target {
+        ScreenCaptureTarget::Area { bounds, .. } => Some((
+            bounds.position().x(),
+            bounds.position().y(),
+            bounds.size().width(),
+            bounds.size().height(),
+        )),
+        _ => None,
+    };
+
+    let image = take_wayland_desktop_screenshot().await?;
+    let crop = wayland_layout_crop(&outputs, selected, image.width(), image.height(), area)?;
+    tracing::info!(
+        displays = outputs.len(),
+        image_width = image.width(),
+        image_height = image.height(),
+        ?crop,
+        "Wayland screenshot cut from the desktop layout"
+    );
+    tokio::task::spawn_blocking(move || crop.apply(&image))
+        .await
+        .context("Wayland screenshot crop task failed")
+}
+
+/// Every display, cut from one portal screenshot of the whole desktop: a
+/// picker that freezes the screen grabs it once before it opens.
+#[cfg(target_os = "linux")]
+pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
+{
+    let displays = scap_targets::Display::list();
+    anyhow::ensure!(!displays.is_empty(), "No Wayland displays to capture");
+    let outputs = displays
+        .iter()
+        .map(wayland_output_layout)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let image = take_wayland_desktop_screenshot().await?;
+    let crops = (0..outputs.len())
+        .map(|selected| {
+            wayland_layout_crop(&outputs, selected, image.width(), image.height(), None)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let ids: Vec<_> = displays.iter().map(|display| display.id()).collect();
+    tokio::task::spawn_blocking(move || {
+        ids.into_iter()
+            .zip(crops)
+            .map(|(id, crop)| (id, crop.apply(&image)))
+            .collect()
+    })
+    .await
+    .context("Wayland desktop crop task failed")
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_output_layout(display: &scap_targets::Display) -> anyhow::Result<WaylandOutputLayout> {
+    let logical = display
+        .raw_handle()
+        .logical_bounds()
+        .ok_or_else(|| anyhow!("Wayland display layout unavailable"))?;
+    let physical = display
+        .physical_size()
+        .ok_or_else(|| anyhow!("Wayland display size unavailable"))?;
+    Ok(WaylandOutputLayout {
+        x: logical.position().x(),
+        y: logical.position().y(),
+        width: logical.size().width(),
+        height: logical.size().height(),
+        physical: checked_wayland_display_size(physical.width(), physical.height())?,
+    })
+}
+
+/// One output in the compositor's logical layout, and its size in pixels.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WaylandOutputLayout {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    physical: (u32, u32),
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandOutputLayout {
+    fn scale(&self) -> f64 {
+        f64::from(self.physical.0) / self.width
+    }
+}
+
+/// The pixels of one display (or an area of it) in a screenshot of the whole
+/// desktop, and the size to hand back: the display's own pixel density.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WaylandLayoutCrop {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    output: (u32, u32),
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandLayoutCrop {
+    fn apply(self, image: &RgbImage) -> RgbImage {
+        let cropped =
+            image::imageops::crop_imm(image, self.x, self.y, self.width, self.height).to_image();
+        if (self.width, self.height) == self.output {
+            return cropped;
+        }
+        image::imageops::resize(
+            &cropped,
+            self.output.0,
+            self.output.1,
+            image::imageops::FilterType::Lanczos3,
+        )
+    }
+}
+
+/// Relative difference under which two scales are the same one.
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_TOLERANCE: f64 = 0.005;
+
+#[cfg(target_os = "linux")]
+fn wayland_layout_crop(
+    outputs: &[WaylandOutputLayout],
+    selected: usize,
+    image_width: u32,
+    image_height: u32,
+    area: Option<(f64, f64, f64, f64)>,
+) -> anyhow::Result<WaylandLayoutCrop> {
+    let ambiguous = || {
+        anyhow!(
+            "The desktop screenshot does not match the display layout, so the selected display cannot be told apart"
+        )
+    };
+    let display = *outputs
+        .get(selected)
+        .ok_or_else(|| anyhow!("Selected Wayland display is not in the layout"))?;
+    if outputs.iter().any(|output| {
+        ![output.x, output.y, output.width, output.height]
+            .iter()
+            .all(|value| value.is_finite())
+            || output.width <= 0.0
+            || output.height <= 0.0
+            || output.physical.0 == 0
+            || output.physical.1 == 0
+    }) {
+        return Err(anyhow!("Wayland display layout is invalid"));
+    }
+    if image_width == 0 || image_height == 0 {
+        return Err(ambiguous());
+    }
+
+    let left = outputs.iter().map(|o| o.x).fold(f64::INFINITY, f64::min);
+    let top = outputs.iter().map(|o| o.y).fold(f64::INFINITY, f64::min);
+    let right = outputs
+        .iter()
+        .map(|o| o.x + o.width)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = outputs
+        .iter()
+        .map(|o| o.y + o.height)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let (layout_width, layout_height) = (right - left, bottom - top);
+    let (image_w, image_h) = (f64::from(image_width), f64::from(image_height));
+
+    // The longer side gives the finer reading of the scale; the other side
+    // must agree with it to the pixel.
+    let scale = if layout_width >= layout_height {
+        image_w / layout_width
+    } else {
+        image_h / layout_height
+    };
+    if ((layout_width * scale).round() - image_w).abs() > 1.0
+        || ((layout_height * scale).round() - image_h).abs() > 1.0
+    {
+        return Err(ambiguous());
+    }
+    // Compositors shoot the desktop at the densest output's scale, or at 1.
+    // Below that the image is not the whole desktop (one output of a grid
+    // has the grid's shape); above it is not this layout at all.
+    let lowest = outputs
+        .iter()
+        .map(WaylandOutputLayout::scale)
+        .fold(1.0, f64::min);
+    let highest = outputs
+        .iter()
+        .map(WaylandOutputLayout::scale)
+        .fold(0.0, f64::max);
+    if scale < lowest * (1.0 - WAYLAND_SCALE_TOLERANCE)
+        || scale > highest * (1.0 + WAYLAND_SCALE_TOLERANCE)
+    {
+        return Err(ambiguous());
+    }
+
+    let display_left = ((display.x - left) * scale).round();
+    let display_top = ((display.y - top) * scale).round();
+    let display_right = ((display.x + display.width - left) * scale)
+        .round()
+        .min(image_w);
+    let display_bottom = ((display.y + display.height - top) * scale)
+        .round()
+        .min(image_h);
+    if display_right <= display_left || display_bottom <= display_top {
+        return Err(ambiguous());
+    }
+    let display_scale = display.scale();
+    let same_scale = (scale / display_scale - 1.0).abs() <= WAYLAND_SCALE_TOLERANCE;
+    // Hand back the display's own density: a sparser display shot at a
+    // denser one's scale comes back down; nothing is ever scaled up.
+    let density = (scale > display_scale && !same_scale).then_some(display_scale / scale);
+
+    let Some((x, y, width, height)) = area else {
+        let (physical_width, physical_height) = display.physical;
+        if same_scale
+            && f64::from(physical_width) <= image_w
+            && f64::from(physical_height) <= image_h
+            && (display_right - display_left - f64::from(physical_width)).abs() <= 1.0
+            && (display_bottom - display_top - f64::from(physical_height)).abs() <= 1.0
+        {
+            // Rounding at a fractional scale can leave the cut a pixel off
+            // the display's own size; take exactly its size.
+            let x = display_left.min(image_w - f64::from(physical_width)) as u32;
+            let y = display_top.min(image_h - f64::from(physical_height)) as u32;
+            return Ok(WaylandLayoutCrop {
+                x,
+                y,
+                width: physical_width,
+                height: physical_height,
+                output: display.physical,
+            });
+        }
+        let width = (display_right - display_left) as u32;
+        let height = (display_bottom - display_top) as u32;
+        return Ok(WaylandLayoutCrop {
+            x: display_left as u32,
+            y: display_top as u32,
+            width,
+            height,
+            output: if density.is_some() {
+                display.physical
+            } else {
+                (width, height)
+            },
+        });
+    };
+
+    if ![x, y, width, height].iter().all(|value| value.is_finite())
+        || x < 0.0
+        || y < 0.0
+        || width <= 0.0
+        || height <= 0.0
+        || x + width > display.width
+        || y + height > display.height
+    {
+        return Err(anyhow!(
+            "Selected Wayland screenshot area exceeds the selected display"
+        ));
+    }
+    let area_left = ((display.x - left + x) * scale).ceil().max(display_left);
+    let area_top = ((display.y - top + y) * scale).ceil().max(display_top);
+    let area_right = ((display.x - left + x + width) * scale)
+        .floor()
+        .min(display_right);
+    let area_bottom = ((display.y - top + y + height) * scale)
+        .floor()
+        .min(display_bottom);
+    if area_right <= area_left || area_bottom <= area_top {
+        return Err(anyhow!("Selected Wayland screenshot area is empty"));
+    }
+    let width = (area_right - area_left) as u32;
+    let height = (area_bottom - area_top) as u32;
+    let output = match density {
+        Some(density) => (
+            ((f64::from(width) * density).round() as u32).max(1),
+            ((f64::from(height) * density).round() as u32).max(1),
+        ),
+        None => (width, height),
+    };
+    Ok(WaylandLayoutCrop {
+        x: area_left as u32,
+        y: area_top as u32,
+        width,
+        height,
+        output,
+    })
+}
+
+/// One non-interactive screenshot from the portal: the whole desktop.
+/// The whole desktop in one image, without the pointer, as on every other
+/// desktop. On Plasma through KWin's ScreenShot2, which leaves the pointer
+/// out (the KDE screenshot portal always draws it in); KWin answers only an
+/// app whose installed desktop entry asks for that interface, so elsewhere,
+/// and when KWin refuses (an AppImage, an older KWin), through the portal.
+/// `CAP_KWIN_SCREENSHOTS=off` keeps Cap on the portal.
+#[cfg(target_os = "linux")]
+async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    static KWIN_REFUSED: AtomicBool = AtomicBool::new(false);
+    static LAST_PATH: AtomicU8 = AtomicU8::new(0);
+    let log_path = |path: u8, name: &str| {
+        if LAST_PATH.swap(path, Ordering::Relaxed) != path {
+            tracing::info!(path = name, "Wayland screenshots taken through {name}");
+        }
+    };
+
+    if is_kde_session()
+        && !KWIN_REFUSED.load(Ordering::Relaxed)
+        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
+    {
+        match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
+            Ok(Ok(image)) => {
+                log_path(1, "KWin");
+                return Ok(image);
+            }
+            Ok(Err(error)) => {
+                KWIN_REFUSED.store(true, Ordering::Relaxed);
+                tracing::info!("KWin screenshots unavailable, using the portal: {error:#}");
+            }
+            Err(_) => {
+                KWIN_REFUSED.store(true, Ordering::Relaxed);
+                tracing::info!("KWin did not answer a screenshot, using the portal");
+            }
+        }
+    }
+    let image = take_wayland_portal_screenshot().await?;
+    log_path(2, "the portal");
+    Ok(image)
+}
+
+/// KWin answers in tens of milliseconds; a stall must leave a picker (which
+/// gives its whole grab 1.5 s) time for the portal.
+#[cfg(target_os = "linux")]
+const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(target_os = "linux")]
+fn is_kde_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("KDE"))
+    })
+}
+
+/// KWin's `org.kde.KWin.ScreenShot2.CaptureWorkspace`: the whole workspace at
+/// its highest output scale, written raw into a pipe.
+#[cfg(target_os = "linux")]
+async fn kwin_workspace_screenshot() -> anyhow::Result<RgbImage> {
+    use std::collections::HashMap;
+    use std::io::Read as _;
+    use std::os::fd::AsFd as _;
+
+    use ashpd::zvariant::{Fd, OwnedValue, Value};
+
+    let connection = ashpd::zbus::Connection::session()
+        .await
+        .context("connecting to the session bus")?;
+    let (mut reader, writer) = std::io::pipe().context("making a pipe for KWin")?;
+    let options: HashMap<&str, Value<'_>> = HashMap::from([
+        ("include-cursor", Value::from(false)),
+        ("native-resolution", Value::from(true)),
+        // KWin leaves the caller's windows out by default. Cap takes its own
+        // windows down before a capture, and pins stay in, as on the portal.
+        ("hide-caller-windows", Value::from(false)),
+    ]);
+    let reply = connection
+        .call_method(
+            Some("org.kde.KWin"),
+            "/org/kde/KWin/ScreenShot2",
+            Some("org.kde.KWin.ScreenShot2"),
+            "CaptureWorkspace",
+            &(options, Fd::from(writer.as_fd())),
+        )
+        .await
+        .context("KWin refused the screenshot")?;
+    drop(writer);
+    let results: HashMap<String, OwnedValue> = reply
+        .body()
+        .deserialize()
+        .context("reading KWin's screenshot description")?;
+    let number = |key: &str| -> anyhow::Result<u32> {
+        let value = results
+            .get(key)
+            .ok_or_else(|| anyhow!("KWin's screenshot has no {key}"))?;
+        u32::try_from(&**value).map_err(|error| anyhow!("KWin's screenshot {key}: {error}"))
+    };
+    let (width, height, stride, format) = (
+        number("width")?,
+        number("height")?,
+        number("stride")?,
+        number("format")?,
+    );
+    let bytes = tokio::task::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    })
+    .await
+    .context("the KWin screenshot read task died")?
+    .context("reading KWin's screenshot")?;
+    kwin_raw_to_rgb(&bytes, width, height, stride, format)
+}
+
+/// KWin's raw screenshot (a `QImage` buffer) as RGB.
+#[cfg(target_os = "linux")]
+fn kwin_raw_to_rgb(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: u32,
+) -> anyhow::Result<RgbImage> {
+    // QImage formats: RGB32, ARGB32 and ARGB32_Premultiplied are 32-bit
+    // words, BGRA in memory on little-endian machines; RGBX8888, RGBA8888
+    // and RGBA8888_Premultiplied are RGBA bytes.
+    let (red, green, blue) = match format {
+        4..=6 => (2, 1, 0),
+        16..=18 => (0, 1, 2),
+        other => return Err(anyhow!("KWin's screenshot has an unknown format {other}")),
+    };
+    let row = width as usize * 4;
+    anyhow::ensure!(
+        stride as usize >= row && bytes.len() >= stride as usize * height as usize,
+        "KWin's screenshot is shorter than {width}x{height}"
+    );
+    let mut image = RgbImage::new(width, height);
+    for (y, line) in bytes
+        .chunks(stride as usize)
+        .take(height as usize)
+        .enumerate()
+    {
+        for (x, pixel) in line[..row].chunks_exact(4).enumerate() {
+            image.put_pixel(
+                x as u32,
+                y as u32,
+                image::Rgb([pixel[red], pixel[green], pixel[blue]]),
+            );
+        }
+    }
+    Ok(image)
+}
+
+#[cfg(target_os = "linux")]
+async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -1257,7 +1749,7 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
         ));
     }
 
-    let image = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         use std::os::unix::fs::MetadataExt;
 
         let file = std::fs::File::open(&path).context("Open Wayland screenshot portal image")?;
@@ -1281,20 +1773,7 @@ async fn capture_screenshot_wayland(target: &ScreenCaptureTarget) -> anyhow::Res
             .context("Decode Wayland screenshot portal image")
     })
     .await
-    .context("Wayland screenshot image task failed")??;
-
-    if !wayland_screenshot_matches_display(image.width(), image.height(), width, height) {
-        return Err(anyhow!(
-            "Wayland screenshot contains content outside the selected display"
-        ));
-    }
-
-    match crop {
-        Some((x, y, width, height)) => {
-            Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
-        }
-        None => Ok(image),
-    }
+    .context("Wayland screenshot image task failed")?
 }
 
 #[cfg(target_os = "linux")]
@@ -2425,6 +2904,189 @@ mod wayland_screenshot_tests {
     fn wayland_camera_only_screenshots_are_rejected_before_portal_capture() {
         assert!(wayland_screenshot_display_id(&ScreenCaptureTarget::CameraOnly).is_err());
     }
+
+    fn output(x: f64, y: f64, width: f64, height: f64, scale: f64) -> WaylandOutputLayout {
+        WaylandOutputLayout {
+            x,
+            y,
+            width,
+            height,
+            physical: ((width * scale) as u32, (height * scale) as u32),
+        }
+    }
+
+    fn crop(x: u32, y: u32, width: u32, height: u32) -> WaylandLayoutCrop {
+        WaylandLayoutCrop {
+            x,
+            y,
+            width,
+            height,
+            output: (width, height),
+        }
+    }
+
+    #[test]
+    fn side_by_side_displays_are_cut_from_the_desktop_screenshot() {
+        let outputs = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 0.0, 1920.0, 1080.0, 1.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 0, 3840, 1080, None).unwrap(),
+            crop(0, 0, 1920, 1080)
+        );
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 3840, 1080, None).unwrap(),
+            crop(1920, 0, 1920, 1080)
+        );
+    }
+
+    #[test]
+    fn a_display_left_of_the_primary_is_placed_from_the_layout_origin() {
+        let outputs = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(-1280.0, 200.0, 1280.0, 720.0, 1.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 0, 3200, 1080, None).unwrap(),
+            crop(1280, 0, 1920, 1080)
+        );
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 3200, 1080, None).unwrap(),
+            crop(0, 200, 1280, 720)
+        );
+    }
+
+    #[test]
+    fn an_area_on_the_second_display_is_cut_at_its_place_in_the_desktop() {
+        let outputs = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 0.0, 2560.0, 1440.0, 1.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 4480, 1440, Some((100.0, 50.0, 400.0, 300.0)))
+                .unwrap(),
+            crop(2020, 50, 400, 300)
+        );
+        assert!(
+            wayland_layout_crop(&outputs, 0, 4480, 1440, Some((1800.0, 50.0, 400.0, 300.0)))
+                .is_err(),
+            "an area past its display's edge"
+        );
+    }
+
+    #[test]
+    fn a_sparser_display_comes_back_at_its_own_density() {
+        // GNOME and KWin shoot the desktop at the densest output's scale.
+        let outputs = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 0.0, 1280.0, 720.0, 2.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 0, 6400, 2160, None).unwrap(),
+            WaylandLayoutCrop {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                output: (1920, 1080),
+            }
+        );
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 6400, 2160, None).unwrap(),
+            crop(3840, 0, 2560, 1440)
+        );
+        assert_eq!(
+            wayland_layout_crop(&outputs, 0, 6400, 2160, Some((10.0, 20.0, 400.0, 300.0))).unwrap(),
+            WaylandLayoutCrop {
+                x: 20,
+                y: 40,
+                width: 800,
+                height: 600,
+                output: (400, 300),
+            }
+        );
+    }
+
+    #[test]
+    fn a_desktop_shot_at_one_is_never_scaled_up() {
+        let outputs = [
+            output(0.0, 0.0, 1280.0, 720.0, 2.0),
+            output(1280.0, 0.0, 1280.0, 720.0, 2.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 2560, 720, None).unwrap(),
+            crop(1280, 0, 1280, 720)
+        );
+    }
+
+    #[test]
+    fn fractional_scales_take_the_display_size_exactly() {
+        let outputs = [
+            output(0.0, 0.0, 1536.0, 864.0, 1.25),
+            output(1536.0, 0.0, 1920.0, 1080.0, 1.0),
+        ];
+        assert_eq!(
+            wayland_layout_crop(&outputs, 0, 4320, 1350, None).unwrap(),
+            crop(0, 0, 1920, 1080)
+        );
+        assert_eq!(
+            wayland_layout_crop(&outputs, 1, 4320, 1350, None).unwrap(),
+            WaylandLayoutCrop {
+                x: 1920,
+                y: 0,
+                width: 2400,
+                height: 1350,
+                output: (1920, 1080),
+            }
+        );
+    }
+
+    #[test]
+    fn a_screenshot_that_is_not_the_whole_layout_is_refused() {
+        let pair = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 0.0, 1920.0, 1080.0, 1.0),
+        ];
+        // One display only: the wrong shape.
+        assert!(wayland_layout_crop(&pair, 1, 1920, 1080, None).is_err());
+        // One display of a 2x2 grid has the grid's shape, at half the scale.
+        let grid = [
+            output(0.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 0.0, 1920.0, 1080.0, 1.0),
+            output(0.0, 1080.0, 1920.0, 1080.0, 1.0),
+            output(1920.0, 1080.0, 1920.0, 1080.0, 1.0),
+        ];
+        assert!(wayland_layout_crop(&grid, 3, 1920, 1080, None).is_err());
+        assert_eq!(
+            wayland_layout_crop(&grid, 3, 3840, 2160, None).unwrap(),
+            crop(1920, 1080, 1920, 1080)
+        );
+        // Denser than any output.
+        assert!(wayland_layout_crop(&pair, 0, 7680, 2160, None).is_err());
+        assert!(wayland_layout_crop(&pair, 0, 0, 0, None).is_err());
+        assert!(wayland_layout_crop(&pair, 2, 3840, 1080, None).is_err());
+    }
+
+    #[test]
+    fn layout_crops_cut_the_expected_pixels() {
+        let mut desktop = RgbImage::new(8, 2);
+        for (x, _, pixel) in desktop.enumerate_pixels_mut() {
+            *pixel = image::Rgb([x as u8 * 10, 0, 0]);
+        }
+        let right = crop(4, 0, 4, 2).apply(&desktop);
+        assert_eq!(right.dimensions(), (4, 2));
+        assert_eq!(right.get_pixel(0, 0).0[0], 40);
+        let halved = WaylandLayoutCrop {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+            output: (2, 1),
+        }
+        .apply(&desktop);
+        assert_eq!(halved.dimensions(), (2, 1));
+    }
 }
 
 #[cfg(test)]
@@ -3510,5 +4172,35 @@ mod area_pixel_edge_tests {
             area_pixel_edges((600., 300.), (400., 300.), 2.),
             (1200., 600., 2000., 1200.)
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod kwin_screenshot_tests {
+    use super::kwin_raw_to_rgb;
+
+    #[test]
+    fn argb32_words_are_bgra_bytes_and_the_stride_padding_is_skipped() {
+        // Two pixels a row, stride 12: four bytes of padding after each row.
+        let bytes = [
+            1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 0, //
+            7, 8, 9, 255, 10, 11, 12, 255, 0, 0, 0, 0,
+        ];
+        let image = kwin_raw_to_rgb(&bytes, 2, 2, 12, 6).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [3, 2, 1]);
+        assert_eq!(image.get_pixel(1, 1).0, [12, 11, 10]);
+    }
+
+    #[test]
+    fn rgba8888_bytes_keep_their_order() {
+        let bytes = [1, 2, 3, 255];
+        let image = kwin_raw_to_rgb(&bytes, 1, 1, 4, 17).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_unknown_format_or_a_short_buffer_is_refused() {
+        assert!(kwin_raw_to_rgb(&[0; 4], 1, 1, 4, 99).is_err());
+        assert!(kwin_raw_to_rgb(&[0; 4], 2, 1, 8, 6).is_err());
     }
 }

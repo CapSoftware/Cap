@@ -24,6 +24,18 @@ pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
 }
 
+/// A window screenshot on Wayland: the desktop's window picker (the
+/// ScreenCast portal) chooses the window once the capture starts.
+#[cfg(target_os = "linux")]
+pub(crate) fn take_wayland_window_screenshot(cx: &mut App) {
+    let Some(window) = scap_targets::Window::list().into_iter().next() else {
+        tracing::error!("screenshot capture failed: no Wayland session to pick a window in");
+        return;
+    };
+    tracing::info!("window screenshot through the desktop's window picker");
+    cx.defer(move |cx| take_screenshot(ScreenCaptureTarget::Window { id: window.id() }, cx));
+}
+
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
 /// frozen frame to cut it from, the cursor.
 pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
@@ -44,6 +56,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    tracing::debug!(?target, "screenshot target");
     // ⇧ held as it was taken: the output settings leave the background
     // preset off this one capture.
     if options.skip_preset {
@@ -108,6 +121,38 @@ fn window_shot_plan(target: &ScreenCaptureTarget, desktop: bool) -> Option<Windo
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// A portal screenshot came back, so the desktop allows Cap's screenshots.
+#[cfg(target_os = "linux")]
+pub fn wayland_screenshots_allowed() {
+    WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Wayland: the picker opened without its still, and the desktop has not
+/// allowed Cap's screenshots yet. GNOME Shell asks only while Cap is focused,
+/// which the picker now is, so ask here: the capture then needs no question,
+/// and the next picker freezes.
+#[cfg(target_os = "linux")]
+pub fn ask_for_wayland_screenshots_with_picker(cx: &mut App) {
+    if !cap_recording::screenshot::uses_wayland_portal()
+        || WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let request = gpui_tokio::Tokio::spawn_result(cx, async {
+        // The picker takes the focus once the desktop has shown it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cap_recording::screenshot::request_wayland_screenshot_permission().await
+    });
+    cx.spawn(async move |_| match request.await {
+        Ok(()) => {
+            wayland_screenshots_allowed();
+            tracing::info!("the desktop allows Cap's screenshots");
+        }
+        Err(error) => tracing::info!("the desktop has not allowed Cap's screenshots: {error:#}"),
+    })
+    .detach();
+}
+
 fn capture(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
@@ -126,27 +171,78 @@ fn capture(
     if cap_recording::screenshot::uses_wayland_portal()
         && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
     {
+        let hold = copies_on_landing(after, &options);
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, cx));
+            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, hold, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, after, options, window_shot, cx);
+    capture_without_overlays(target, after, options, window_shot, false, cx);
 }
 
+/// Wayland: whether the screenshot is copied as soon as it lands, with no
+/// name asked for first. Only a focused app may set the clipboard there, and
+/// Cap is focused through its picker, so the emptied picker stays up until
+/// the copy is written.
+#[cfg(target_os = "linux")]
+fn copies_on_landing(
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    options: &CaptureOptions,
+) -> bool {
+    let mut actions = crate::screenshot_card::settings::Settings::load().after;
+    if let Some(after) = after {
+        actions = after.card_actions(actions);
+    }
+    (actions.copy || options.copy_to_clipboard)
+        && !crate::screenshot_output::OutputSettings::load().ask_for_name
+}
+
+/// `picker_held`: the picker stays up, emptied, and closes once the
+/// screenshot is copied (`app_windows::screenshot_finished`).
 fn capture_without_overlays(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
     window_shot: Option<WindowShotPlan>,
+    picker_held: bool,
     cx: &mut App,
 ) {
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx);
+    #[cfg(target_os = "linux")]
+    let (settle, held_picker) = if picker_held {
+        // It has drawn its empty frame already; the pause stays for what
+        // the compositor draws around the cards that leave now.
+        (true, app_windows::hold_picker_for_copy(cx))
+    } else {
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (settle, held_picker) = {
+        let _ = picker_held;
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
+    };
     // As the overlays leave, not after the capture: the shutter follows the
-    // picker's exit by a frame or two, before the settle pause below.
-    crate::screenshot_output::play_screenshot_sound(crate::screenshot_output::ScreenshotSound::Shutter);
+    // picker's exit by a frame or two, before the settle pause below. A
+    // Wayland window is still to be picked in the desktop's own picker, so
+    // there the shutter waits for the capture.
+    #[cfg(target_os = "linux")]
+    let shutter_on_capture = cap_recording::screenshot::uses_wayland_portal()
+        && matches!(target, ScreenCaptureTarget::Window { .. });
+    #[cfg(not(target_os = "linux"))]
+    let shutter_on_capture = false;
+    if !shutter_on_capture {
+        crate::screenshot_output::play_screenshot_sound(
+            crate::screenshot_output::ScreenshotSound::Shutter,
+        );
+    }
     let automation_target = crate::automation::screenshot_target(&target);
     if options.remember_area {
         crate::capture_overlay::remember_previous_area(&target);
@@ -179,7 +275,13 @@ fn capture_without_overlays(
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        capture_and_write(target, frozen, cursor, window_shot).await
+        let png = capture_and_write(target, frozen, cursor, window_shot).await?;
+        if shutter_on_capture {
+            crate::screenshot_output::play_screenshot_sound(
+                crate::screenshot_output::ScreenshotSound::Shutter,
+            );
+        }
+        Ok(png)
     });
     deliver(
         task,
@@ -188,6 +290,7 @@ fn capture_without_overlays(
             after,
             options: finish,
             ends_icon_capture: true,
+            held_picker,
         },
         cx,
     );
@@ -209,6 +312,7 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
             after: None,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
+            held_picker: Vec::new(),
         },
         cx,
     );
@@ -220,6 +324,8 @@ struct Finish {
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
     ends_icon_capture: bool,
+    /// Wayland: the emptied picker windows kept up until the copy is written.
+    held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
 }
 
 fn deliver(
@@ -260,6 +366,7 @@ fn deliver(
                 after,
                 options,
                 ends_icon_capture,
+                held_picker,
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
@@ -270,6 +377,7 @@ fn deliver(
                 rule_deletes,
                 after,
                 options,
+                held_picker,
                 cx,
             );
         });

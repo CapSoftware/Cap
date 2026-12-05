@@ -65,7 +65,7 @@ fn menu(extract_text: bool) -> Vec<Option<(MenuAction, &'static str, Option<Key>
         tr::screenshot_card::menu::open_editor(),
         Some(Key::Annotate),
     ))];
-    if settings::PIN_AVAILABLE {
+    if settings::pin_available() {
         rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
     }
     if extract_text {
@@ -241,6 +241,8 @@ impl CardView {
         let hwnd = native::hwnd(window);
         #[cfg(target_os = "macos")]
         let stack_window = crate::platform::native_window(window);
+        #[cfg(target_os = "linux")]
+        let at = crate::linux_menu::pointer(window.scale_factor());
         cx.spawn_in(window, async move |this, cx| {
             // The menu runs its own event loop: nothing of the app may be
             // borrowed while it is up, so it runs here between updates.
@@ -259,7 +261,42 @@ impl CardView {
             };
             #[cfg(windows)]
             let picked = hwnd.and_then(|hwnd| native::context_menu_for(hwnd, &rows));
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(target_os = "linux")]
+            let picked = match at {
+                Some(at) => {
+                    let entries = rows
+                        .iter()
+                        .map(|row| match row {
+                            Some((label, key)) => crate::linux_menu::Entry::Item {
+                                label: label.clone().into(),
+                                keys: key.map(|key| {
+                                    key.chips()
+                                        .iter()
+                                        .map(|chip| match *chip {
+                                            "ctrl" => "Ctrl",
+                                            chip => chip,
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("+")
+                                        .into()
+                                }),
+                                checked: false,
+                            },
+                            None => crate::linux_menu::Entry::Separator,
+                        })
+                        .collect();
+                    // The card stays while its menu is open. Held and
+                    // released through the live stack, not this view, which a
+                    // new capture can replace while the menu is up.
+                    let app: &mut gpui::AsyncApp = cx;
+                    app.update(|cx| super::set_menu_open(id, true, cx));
+                    let picked = crate::linux_menu::choose(entries, at, app).await;
+                    app.update(|cx| super::set_menu_open(id, false, cx));
+                    picked
+                }
+                None => None,
+            };
+            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             let picked: Option<usize> = {
                 let _ = &rows;
                 None
@@ -649,7 +686,7 @@ impl CardView {
                         }
                     }),
             )
-            .when(settings::PIN_AVAILABLE, |this| {
+            .when(settings::pin_available(), |this| {
                 this.child(
                     div()
                         .absolute()
@@ -859,6 +896,14 @@ impl CardView {
                 }
                 let moved = event.position - origin;
                 if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_THRESHOLD {
+                    return;
+                }
+                // An editor open on the capture is still writing its edits:
+                // the drag starts on a later move, once the file has them.
+                if this.model.read(cx).committing(id) {
+                    // One that failed tries again.
+                    this.model
+                        .update(cx, |stack, cx| stack.take_open_edits_for_drag(id, cx));
                     return;
                 }
                 this.press = None;

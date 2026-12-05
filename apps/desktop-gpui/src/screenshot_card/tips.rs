@@ -207,14 +207,54 @@ pub fn bounds_above(
     }
 }
 
+fn note_kind(
+    bounds: Bounds<Pixels>,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
+) -> WindowKind {
+    #[cfg(target_os = "linux")]
+    if let Some((parent, placed)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        // From the stack window's corner; GNOME closes a popup that does not
+        // touch its parent, so the note keeps at least an edge on it.
+        let offset = point(
+            (bounds.origin.x - placed.origin.x)
+                .max(-bounds.size.width)
+                .min(placed.size.width),
+            (bounds.origin.y - placed.origin.y)
+                .max(-bounds.size.height)
+                .min(placed.size.height),
+        );
+        return WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+            parent,
+            anchor_rect: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1.), px(1.)),
+            },
+            anchor: gpui::popup::PopupAnchor::TopLeft,
+            gravity: gpui::popup::PopupGravity::BottomRight,
+            constraint_adjustment: gpui::popup::PopupConstraintAdjustment::SLIDE_X
+                | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
+            offset,
+            grab: false,
+        });
+    }
+    let _ = (bounds, stack);
+    WindowKind::PopUp
+}
+
 /// The narrowest a note beside the stack may be and still read well.
 const MIN_BESIDE_WIDTH: f32 = 140.;
 
+/// `stack`: the cards' window and where it was placed. On Wayland, which places
+/// no window where an app asks, the note is a popup of it.
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     tip: Tip,
     bounds: Bounds<Pixels>,
     display_id: Option<gpui::DisplayId>,
     excluded: bool,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
     on_done: impl Fn(&mut App) + 'static,
     on_height: impl Fn(f32, &mut App) + 'static,
     cx: &mut App,
@@ -227,7 +267,7 @@ pub fn open(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
                 titlebar: None,
-                kind: WindowKind::PopUp,
+                kind: note_kind(bounds, stack),
                 focus: false,
                 show: true,
                 is_resizable: false,
@@ -247,6 +287,12 @@ pub fn open(
         )
         .map_err(|error| tracing::warn!("screenshot card tip failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    if let Some((parent, _)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        super::popup_opened_on_stack(parent, handle.into(), cx);
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(

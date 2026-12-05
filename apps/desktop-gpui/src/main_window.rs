@@ -132,16 +132,6 @@ const BASE_CONTROLS_HEIGHT: f32 = 168.;
 const SCREENSHOT_SHORTCUT_ACTIONS: [&str; 3] =
     ["screenshotDisplay", "screenshotWindow", "screenshotArea"];
 
-/// The screenshot shortcut the "Keyboard shortcuts" row starts recording:
-/// the first one unbound in tile order, else Area.
-fn first_unbound_screenshot_action(bound: [bool; 3]) -> &'static str {
-    SCREENSHOT_SHORTCUT_ACTIONS
-        .into_iter()
-        .zip(bound)
-        .find(|(_, bound)| !bound)
-        .map_or("screenshotArea", |(action, _)| action)
-}
-
 fn load_screenshot_hotkeys() -> [Option<crate::store::Hotkey>; 3] {
     let raw = crate::store::hotkeys_raw();
     SCREENSHOT_SHORTCUT_ACTIONS
@@ -902,6 +892,46 @@ fn camera_format_choices(
             (choices, None)
         }
         Err(error) => (choices, Some(error)),
+    }
+}
+
+/// The window a picker request is pinned to. The window screenshot picker
+/// follows the pointer on every display, so the window auto-selected for
+/// recording never narrows it: pinning it would put the picker on that
+/// window's display only, and refuse to open once that window has closed.
+fn overlay_pinned_window(
+    mode: TargetType,
+    recording_mode: Mode,
+    selected: Option<&scap_targets::WindowId>,
+) -> Option<scap_targets::WindowId> {
+    match (mode, recording_mode) {
+        (TargetType::Window, Mode::Screenshot) => None,
+        (TargetType::Window, _) => selected.cloned(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod overlay_pin_tests {
+    use std::str::FromStr as _;
+
+    use super::*;
+
+    #[test]
+    fn the_window_screenshot_picker_is_never_pinned_to_the_auto_target() {
+        let target = scap_targets::WindowId::from_str("42").unwrap();
+        assert_eq!(
+            overlay_pinned_window(TargetType::Window, Mode::Screenshot, Some(&target)),
+            None
+        );
+        assert_eq!(
+            overlay_pinned_window(TargetType::Window, Mode::Studio, Some(&target)),
+            Some(target.clone())
+        );
+        assert_eq!(
+            overlay_pinned_window(TargetType::Area, Mode::Studio, Some(&target)),
+            None
+        );
     }
 }
 
@@ -2642,9 +2672,10 @@ impl MainWindow {
             cx.defer(app_windows::dismiss_target_overlays);
             return;
         };
+        let recording_mode = self.effective_mode(cx);
         let request = app_windows::OverlayRequest {
             mode,
-            recording_mode: self.effective_mode(cx),
+            recording_mode,
             // A display picked from the dropdown narrows the overlays to that
             // display; otherwise every display gets one.
             display: match mode {
@@ -2654,13 +2685,11 @@ impl MainWindow {
                     .map(|display| display.id.clone()),
                 _ => None,
             },
-            pinned_window: match mode {
-                TargetType::Window => self
-                    .selected_window
-                    .as_ref()
-                    .map(|window| window.id.clone()),
-                _ => None,
-            },
+            pinned_window: overlay_pinned_window(
+                mode,
+                recording_mode,
+                self.selected_window.as_ref().map(|window| &window.id),
+            ),
         };
         let editor_target = self.session.read(cx).editor_recording_target();
         cx.defer(move |cx: &mut gpui::App| {
@@ -2955,19 +2984,28 @@ impl MainWindow {
                         tracing::error!("auto-record selected window is no longer available");
                         return;
                     }
+                    // `CAP_GPUI_AUTO_OVERLAY_WAIT_MS`: how long the overlays
+                    // stay up before the start, for a harness that changes the
+                    // screen under a frozen picker.
+                    let wait = std::env::var("CAP_GPUI_AUTO_OVERLAY_WAIT_MS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(1500);
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(1500))
+                        .timer(std::time::Duration::from_millis(wait))
                         .await;
                     if let Some(area) = area {
                         tracing::info!(?area, "seeding area selection");
-                        cx.update(|_, cx| app_windows::seed_area_selection(None, area, cx))
+                        cx.update(|_, cx| {
+                            app_windows::seed_area_selection(auto_display(), area, cx)
+                        })
                             .ok();
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(300))
                             .await;
                     }
                     tracing::info!("auto-record start requested");
-                    cx.update(|_, cx| app_windows::start_from_overlay(None, cx))
+                    cx.update(|_, cx| app_windows::start_from_overlay(auto_display(), cx))
                         .unwrap_or(false)
                 }
             };
@@ -3070,6 +3108,16 @@ impl MainWindow {
         // Re-armed for something else: a text capture waiting on the picker
         // is over. `text_capture::start` sets its own after arming.
         crate::text_capture::cancel_pending();
+        // Wayland shows no app the other apps' windows, so the desktop's own
+        // window picker chooses and Cap's overlay has nothing to offer.
+        #[cfg(target_os = "linux")]
+        if kind == TargetType::Window
+            && capture_mode.unwrap_or(self.mode) == Mode::Screenshot
+            && crate::app_windows::uses_wayland()
+        {
+            crate::screenshot::take_wayland_window_screenshot(cx);
+            return;
+        }
         self.capture_mode = capture_mode;
         if kind == TargetType::Window {
             self.selected_window = match auto_window_title() {
@@ -8582,9 +8630,8 @@ impl MainWindow {
                         None,
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let action = this.first_unbound_shortcut(cx);
-                        cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.defer(app_windows::open_screenshot_shortcuts);
                     })),
                 ),
             )
@@ -8628,26 +8675,6 @@ impl MainWindow {
                     })),
                 ),
             )
-    }
-
-    fn first_unbound_shortcut(&self, cx: &gpui::App) -> &'static str {
-        let Some(hooks) = screenshot_mode_hooks(cx) else {
-            return first_unbound_screenshot_action(
-                self.screenshot_hotkeys.each_ref().map(Option::is_some),
-            );
-        };
-        SCREENSHOT_SHORTCUT_ACTIONS
-            .into_iter()
-            .zip(&self.screenshot_hotkeys)
-            .chain(
-                hooks
-                    .tiles
-                    .iter()
-                    .map(|tile| tile.store_key)
-                    .zip(&self.extra_hotkeys),
-            )
-            .find(|(_, hotkey)| hotkey.is_none())
-            .map_or("screenshotArea", |(action, _)| action)
     }
 
     fn render_source_row(&self, tiles: [SourceTile; 3], cx: &mut Context<Self>) -> gpui::Div {
@@ -8793,10 +8820,8 @@ impl MainWindow {
                             None,
                             cx,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let bound = this.screenshot_hotkeys.each_ref().map(Option::is_some);
-                            let action = first_unbound_screenshot_action(bound);
-                            cx.defer(move |cx| app_windows::open_settings_listening(action, cx));
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.defer(app_windows::open_screenshot_shortcuts);
                         })),
                     ),
             )
@@ -9442,6 +9467,13 @@ pub(crate) fn auto_window_title() -> Option<String> {
 
 fn window_matches(window: &crate::devices::WindowOption, title: &str) -> bool {
     window.label == title
+}
+
+/// `CAP_GPUI_AUTO_DISPLAY=<n>`: the overlay on the n-th display as listed,
+/// where a person would click; the first overlay without it.
+fn auto_display() -> Option<scap_targets::DisplayId> {
+    let index = std::env::var("CAP_GPUI_AUTO_DISPLAY").ok()?.parse::<usize>().ok()?;
+    scap_targets::Display::list().get(index).map(|display| display.id())
 }
 
 /// `CAP_GPUI_AUTO_AREA=x,y,width,height`, the harness's stand-in for drawing a
@@ -10376,27 +10408,6 @@ mod after_screenshot_tests {
             ..AfterCapture::NONE
         };
         assert_eq!(only_copy.with(Action::Copy, false), None);
-    }
-
-    #[test]
-    fn shortcut_setup_starts_on_the_first_unbound_screenshot_action() {
-        assert_eq!(
-            first_unbound_screenshot_action([false; 3]),
-            "screenshotDisplay"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([true, false, false]),
-            "screenshotWindow"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([true, true, false]),
-            "screenshotArea"
-        );
-        assert_eq!(
-            first_unbound_screenshot_action([false, true, true]),
-            "screenshotDisplay"
-        );
-        assert_eq!(first_unbound_screenshot_action([true; 3]), "screenshotArea");
     }
 
     #[test]

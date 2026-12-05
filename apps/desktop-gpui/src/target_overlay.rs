@@ -1640,6 +1640,10 @@ pub struct OverlayWindow {
     /// showed is what a compositor animates away when it closes.
     #[cfg(target_os = "linux")]
     emptied_for_capture: bool,
+    /// The X11 shape a ring-only countdown last gave this window: the ring's
+    /// centre, or `None` for nothing on screen. `None` before the first.
+    #[cfg(target_os = "linux")]
+    countdown_shape: Option<Option<(f32, f32)>>,
     /// The mode menu the start pill's caret drops down -- `menuModes()`
     /// popped up at the event location (`target-select-overlay.tsx:2064-2090,
     /// 2206-2210`). `Some` while it is open.
@@ -1741,6 +1745,8 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     window.refresh();
 }
 
+/// When an overlay that moved looks at the display list a second time.
+const UNPLUG_RECHECK: Duration = Duration::from_millis(500);
 
 impl OverlayWindow {
     pub fn new(
@@ -1760,6 +1766,18 @@ impl OverlayWindow {
                 cx.spawn(async move |_, cx| app_windows::raise_camera_above_overlays(cx))
                     .detach();
             }
+        })
+        .detach();
+        // AppKit and Windows move a window off a display that was unplugged.
+        // The display list can lag that move, so it is read again shortly
+        // after.
+        cx.observe_window_bounds(window, |_, _, cx| {
+            cx.defer(app_windows::close_unplugged_overlays);
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(UNPLUG_RECHECK).await;
+                cx.update(app_windows::close_unplugged_overlays);
+            })
+            .detach();
         })
         .detach();
         let session = crate::session::RecordingSession::global(cx);
@@ -1827,7 +1845,9 @@ impl OverlayWindow {
             .logical_bounds()
             .map(|bounds| (bounds.position().x(), bounds.position().y()));
         let pointer = display_origin
-            .and_then(|origin| crate::capture_overlay::pointer_on_display(origin, logical));
+            .and_then(|origin| {
+                crate::capture_overlay::pointer_on_display(origin, logical, f64::from(capture_scale))
+            });
         let locked_area = locked_area_for(
             &area_screen,
             logical,
@@ -1868,6 +1888,8 @@ impl OverlayWindow {
             recording_area: false,
             #[cfg(target_os = "linux")]
             emptied_for_capture: false,
+            #[cfg(target_os = "linux")]
+            countdown_shape: None,
             mode_menu: None,
             countdown_menu: None,
             aspect_menu: None,
@@ -1926,6 +1948,35 @@ impl OverlayWindow {
     pub fn empty_for_capture(&mut self, cx: &mut Context<Self>) {
         self.emptied_for_capture = true;
         cx.notify();
+    }
+
+    /// The countdown where nothing can be see-through: this window is shaped
+    /// to the ring beside the area, so the live screen stays in view around
+    /// it, and to nothing on the other displays and once the ring has left.
+    #[cfg(target_os = "linux")]
+    fn render_ring_only(
+        &mut self,
+        countdown: &crate::capture_overlay::Countdown,
+        window: &mut Window,
+    ) -> impl IntoElement + use<> {
+        let elapsed = countdown.started.elapsed();
+        let center = (countdown.display == self.display_id
+            && crate::capture_overlay::ring_shown(countdown.seconds, elapsed))
+        .then(|| crate::capture_overlay::ring_center_beside(countdown.region, self.display_size));
+        if self.countdown_shape != Some(center) {
+            let disc = center.map(|center| (center, crate::capture_overlay::RING_SIZE / 2.));
+            if !crate::platform::set_x11_disc_shape(window, disc) {
+                tracing::debug!("the countdown window could not be shaped to its ring");
+            }
+            self.countdown_shape = Some(center);
+        }
+        div()
+            .size_full()
+            .relative()
+            .font_family(crate::theme::UI_FONT)
+            .children(center.map(|center| {
+                crate::capture_overlay::countdown_ring_view(center, countdown.seconds, elapsed)
+            }))
     }
 
     pub fn commit_area_for_recording(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2379,6 +2430,10 @@ impl Render for OverlayWindow {
                 window.request_animation_frame();
                 self.frames.keep_moving(cx);
             }
+            #[cfg(target_os = "linux")]
+            if countdown.ring_only {
+                return self.render_ring_only(&countdown, window).into_any_element();
+            }
             return div()
                 .id("overlay-countdown-root")
                 .track_focus(&self.focus)
@@ -2512,7 +2567,11 @@ impl Render for OverlayWindow {
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`).
             .font_weight(FontWeight::MEDIUM)
             .text_color(gpui::white())
-            .children(self.frozen_frame(cx).map(crate::capture_overlay::frozen_layer))
+            .children(
+                self.frozen_frame(cx)
+                    .or_else(|| self.still_under_gnome_picker(cx))
+                    .map(crate::capture_overlay::frozen_layer),
+            )
             .child(self.backdrop.layer());
 
         let root = if self.recording_area {
@@ -4375,7 +4434,13 @@ impl OverlayWindow {
             });
 
         if !visible {
-            // `classList={{ "opacity-0 pointer-events-none": !shouldShowOverlay() }}`
+            // `classList={{ "opacity-0 pointer-events-none": !shouldShowOverlay() }}`.
+            // X11 learns which display the pointer is on from a poll, so a
+            // press right as the pointer arrives here would land before this
+            // display is active: it stays able to take it, drawn clear.
+            if cfg!(target_os = "linux") {
+                return root.opacity(0.);
+            }
             return root.invisible();
         }
 
@@ -5611,7 +5676,7 @@ impl OverlayWindow {
                         .child(self.render_start_button(target, disabled, mode, cx))
                         .when(
                             mode != Mode::Screenshot
-                                || crate::capture_overlay::SELF_TIMER_SUPPORTED,
+                                || crate::capture_overlay::self_timer_supported(),
                             |row| row.child(
                             self.hinted(
                                 self.glass_button(36.).id("overlay-countdown"),
@@ -6102,7 +6167,11 @@ impl OverlayWindow {
 
     /// Where the pointer is, held to this display, while it is on another.
     fn pointer_off_display(&self) -> Option<(f32, f32)> {
-        crate::capture_overlay::pointer_off_display(self.display_origin?, self.display_size)
+        crate::capture_overlay::pointer_off_display(
+            self.display_origin?,
+            self.display_size,
+            f64::from(self.capture_scale),
+        )
     }
 
     fn snap_free_area_to_ratio(
@@ -6376,7 +6445,9 @@ impl OverlayWindow {
         if let Some(crop) = self.crop {
             // A click with no drag is not a selection: it fits the area to
             // the window under it instead.
-            if clicked || crop.width < 2. || crop.height < 2. {
+            let collapsed = self.all_in_one_shown(cx)
+                && crate::all_in_one::usable_selection(crop).is_none();
+            if clicked || collapsed || crop.width < 2. || crop.height < 2. {
                 self.crop = None;
                 self.area_snapped = None;
                 if clicked {
@@ -6410,7 +6481,10 @@ impl OverlayWindow {
             return None;
         }
         let pointer = self.pointer?;
-        let image = self.frozen_frame(cx).or_else(|| self.backdrop.image())?;
+        let image = self
+            .frozen_frame(cx)
+            .or_else(|| self.backdrop.image())
+            .or_else(|| self.opening_still(cx))?;
         crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
     }
 
@@ -6500,6 +6574,25 @@ impl OverlayWindow {
         }
     }
 
+    /// Linux has no glass to lend the still grabbed as the picker opened, so
+    /// the magnifier reads it here. Elsewhere the glass holds it.
+    fn opening_still(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        (!crate::overlay_backdrop::SUPPORTED)
+            .then(|| crate::capture_overlay::opening_backdrop(&self.display_id, cx))
+            .flatten()
+    }
+
+    /// See `capture_overlay::stills_under_gnome_picker`.
+    fn still_under_gnome_picker(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
+        if self.select.read(cx).recording_mode != Mode::Screenshot
+            || cx.global::<app_windows::AppWindows>().overlays.len() < 2
+            || !crate::capture_overlay::stills_under_gnome_picker()
+        {
+            return None;
+        }
+        crate::capture_overlay::opening_backdrop(&self.display_id, cx)
+    }
+
     fn frozen_frame(&self, cx: &App) -> Option<Arc<gpui::RenderImage>> {
         (self.select.read(cx).recording_mode == Mode::Screenshot)
             .then(|| crate::capture_overlay::frozen_frame(&self.display_id, cx))
@@ -6561,7 +6654,11 @@ impl OverlayWindow {
         };
         let source = settings
             .magnifier_enabled()
-            .then(|| self.frozen_frame(cx).or_else(|| self.backdrop.image()))
+            .then(|| {
+                self.frozen_frame(cx)
+                    .or_else(|| self.backdrop.image())
+                    .or_else(|| self.opening_still(cx))
+            })
             .flatten();
         let loupe = source.as_ref().and_then(|image| {
             crate::capture_overlay::loupe(pointer, display, image, label.clone())
