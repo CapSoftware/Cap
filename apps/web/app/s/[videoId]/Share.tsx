@@ -1090,7 +1090,7 @@ export const Share = ({
 																	className="hidden lg:inline-flex"
 																>
 																	<ChevronGlyph direction="left" />
-																	Show comments
+																	Show sidebar
 																</AppButton>
 															)}
 														</div>
