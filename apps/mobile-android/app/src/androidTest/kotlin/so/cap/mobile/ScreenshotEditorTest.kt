@@ -2,16 +2,28 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -137,6 +149,42 @@ class ScreenshotEditorTest {
     }
 
     @Test
+    fun theStylePanelKeepsItsControlsVisibleAtTheLargestFont() {
+        for (width in listOf(360, 412)) {
+            val model =
+                editorModel(
+                    "style-large-$width",
+                    background = Screenshots.DEFAULT_BACKGROUND.copy(rounding = 20.0),
+                )
+            withEditor(model, widthDp = width, fontScale = 2f) {
+                compose.onNode(hasTestTag("screenshot-tool-style")).performScrollTo().performClick()
+
+                val panel = compose.onNodeWithTag("screenshot-panel").fetchSemanticsNode()
+                for (label in listOf("Wallpaper", "Gradient", "Colour", "None")) {
+                    assertInsidePanel(
+                        panel,
+                        compose.onNode(hasText(label)).fetchSemanticsNode(),
+                        label,
+                    )
+                }
+                for ((label, value) in
+                    listOf("Padding" to "10", "Rounding" to "20", "Shadow" to "60")) {
+                    assertInsidePanel(
+                        panel,
+                        compose.onNode(hasText(label)).fetchSemanticsNode(),
+                        label,
+                    )
+                    assertInsidePanel(
+                        panel,
+                        compose.onNode(sliderWithValue(value)).fetchSemanticsNode(),
+                        "$label slider",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
     fun theArrowPanelFitsEveryColourOnADesignWidthPhone() {
         val model = editorModel("arrow-fit", arrow = true)
         withEditor(model) {
@@ -180,6 +228,29 @@ class ScreenshotEditorTest {
                 )
             }
         }
+    }
+
+    private fun sliderWithValue(value: String) =
+        SemanticsMatcher("slider with value $value") { node ->
+            SemanticsProperties.ProgressBarRangeInfo in node.config &&
+                node.config.getOrNull(SemanticsProperties.StateDescription) == value
+        }
+
+    private fun assertInsidePanel(
+        panel: androidx.compose.ui.semantics.SemanticsNode,
+        node: androidx.compose.ui.semantics.SemanticsNode,
+        label: String,
+    ) {
+        val visible = node.boundsInRoot
+        val edge = panel.boundsInRoot
+        assertTrue(
+            "$label is hard-clipped horizontally",
+            abs(visible.width - node.size.width) <= 1f,
+        )
+        assertTrue("$label starts above the panel", visible.top >= edge.top - 1f)
+        assertTrue("$label ends below the panel", visible.bottom <= edge.bottom + 1f)
+        assertTrue("$label starts outside the panel", visible.left >= edge.left - 1f)
+        assertTrue("$label ends outside the panel", visible.right <= edge.right + 1f)
     }
 
     private fun swipeCanvas(
@@ -257,13 +328,31 @@ class ScreenshotEditorTest {
             { 0.0 to 0.0 },
         )
 
-    private fun withEditor(model: ScreenshotEditorModel, test: () -> Unit) {
+    private fun withEditor(
+        model: ScreenshotEditorModel,
+        widthDp: Int? = null,
+        fontScale: Float = 1f,
+        test: () -> Unit,
+    ) {
         val images = ScreenshotImages.of(createBitmap(1000, 1000))
         val intent =
             Intent(ApplicationProvider.getApplicationContext(), GalleryActivity::class.java)
         ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
             scenario.onActivity {
-                it.setContent { ScreenshotEditorScreen(model, images, onClose = {}, onDone = {}) }
+                it.setContent {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density, fontScale = fontScale)
+                    ) {
+                        if (widthDp == null) {
+                            ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
+                        } else {
+                            Box(Modifier.width(widthDp.dp).fillMaxHeight()) {
+                                ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
+                            }
+                        }
+                    }
+                }
             }
             test()
         }
