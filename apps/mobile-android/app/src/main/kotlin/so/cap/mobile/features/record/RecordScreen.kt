@@ -11,12 +11,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -50,9 +46,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -81,7 +75,6 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 
 private val Glass = Color.White.copy(alpha = 0.16f)
-private val Selected = Color.White.copy(alpha = 0.22f)
 
 @Composable
 fun RecordScreen(
@@ -560,77 +553,24 @@ private fun Controls(
         cameraPreview = if (cameraMode) cameraPreview else null,
     ) {
         val cameraFlipVisible = cameraMode && (open || model.isRecording)
-        if (open || cameraFlipVisible) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (open) {
-                    ModePicker(
-                        model.mode,
-                        { mode ->
-                            onCancelCountdown()
-                            model.choose(mode)
-                        },
-                    )
-                }
-                if (cameraFlipVisible) {
-                    val turn by
-                        animateFloatAsState(
-                            if (model.facing == Facing.BACK) 180f else 0f,
-                            spring(stiffness = 300f),
-                        )
-                    GlassIconButton(
-                        icon = R.drawable.ic_cameraswitch,
-                        label =
-                            stringResource(
-                                if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
-                                else R.string.recorder_flip_to_front
-                            ),
-                        size = 40,
-                        enabled =
-                            !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
-                        turn = turn,
-                        onClick = model::flip,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModePicker(
-    mode: RecordMode,
-    onChoose: (RecordMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier.clip(CircleShape).background(Glass).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for ((option, title) in
-            listOf(
-                RecordMode.CAMERA to R.string.recorder_mode_camera,
-                RecordMode.SCREEN to R.string.recorder_mode_screen,
-            )) {
-            val chosen = option == mode
-            Box(
-                Modifier.height(32.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Tab) { onChoose(option) }
-                    .background(if (chosen) Selected else Color.Transparent)
-                    .semantics { selected = chosen }
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+        if (cameraFlipVisible) {
+            val turn by
+                animateFloatAsState(
+                    if (model.facing == Facing.BACK) 180f else 0f,
+                    spring(stiffness = 300f),
                 )
-            }
+            GlassIconButton(
+                icon = R.drawable.ic_cameraswitch,
+                label =
+                    stringResource(
+                        if (model.facing == Facing.FRONT) R.string.recorder_flip_to_back
+                        else R.string.recorder_flip_to_front
+                    ),
+                size = 40,
+                enabled = !model.isFlipping && (phase == RecordPhase.Ready || model.isRecording),
+                turn = turn,
+                onClick = model::flip,
+            )
         }
     }
 }
