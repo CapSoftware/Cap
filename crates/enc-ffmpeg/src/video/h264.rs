@@ -1650,6 +1650,7 @@ impl H264Encoder {
             encoder: std::mem::replace(&mut self.encoder, opened.encoder),
             hardware_session: self.hardware_session.take(),
             hw_upload: std::mem::replace(&mut self.hw_upload, opened.hw_upload),
+            d3d11_hw: self.d3d11_hw.take(),
             #[cfg(test)]
             hold,
         });
