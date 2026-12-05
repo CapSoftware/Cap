@@ -13,7 +13,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.compose.ui.semantics.SemanticsActions
-
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
