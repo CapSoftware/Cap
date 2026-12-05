@@ -30,7 +30,8 @@
     <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
     <string name="recorder_studio_caption">Screen, camera and voice on separate tracks. Edit before anything uploads.</string>
     <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
-    <string name="recorder_stopped_instant_caption">Stopped. The link is already copied.</string>
+    <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
+    <string name="recorder_stopped_instant_caption">Stopped. Saving your recording.</string>
     <string name="recorder_mode_camera">Camera</string>
     <string name="recorder_mode_screen">Screen</string>
     <string name="recorder_microphone_on">Microphone on</string>
