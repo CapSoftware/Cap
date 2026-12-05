@@ -209,11 +209,7 @@ export async function hashPassword(password: string): Promise<string> {
 		return `${PASSWORD_V2_PREFIX}${PASSWORD_V2_ITERATIONS}$${Buffer.from(salt).toString("base64")}$${derived.toString("base64")}`;
 	}
 
-	const derived = await derivePasswordBits(
-		password,
-		salt,
-		PASSWORD_ITERATIONS,
-	);
+	const derived = await derivePasswordBits(password, salt, PASSWORD_ITERATIONS);
 	const result = Buffer.concat([Buffer.from(salt), derived]);
 
 	return result.toString("base64");
@@ -256,11 +252,7 @@ export async function verifyPassword(
 	const salt = new Uint8Array(data.subarray(0, SALT_LENGTH));
 	const hash = data.subarray(SALT_LENGTH);
 
-	const derived = await derivePasswordBits(
-		password,
-		salt,
-		PASSWORD_ITERATIONS,
-	);
+	const derived = await derivePasswordBits(password, salt, PASSWORD_ITERATIONS);
 
 	return timingSafeEqual(Buffer.from(hash), derived);
 }
