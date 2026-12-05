@@ -388,15 +388,15 @@ export function CancelPlanDialog({
 								<div className={blockClass}>
 									{helpSent ? (
 										<p className="text-sm text-gray-12">
-											Thanks, that's with Richie now. You'll get a reply by
-											email, usually within a day.
+											Thanks. Our team will reach out to you soon.
 										</p>
 									) : (
 										<>
 											<p className="text-sm leading-6 text-gray-11">
 												We fix issues fast and we'd love to work with you on
 												this. We ship new features and bug fixes every day. Tell
-												us what happened and we'll help you get it sorted.
+												us what happened and our team will reach out to you
+												soon.
 											</p>
 											<textarea
 												aria-label="What happened"
@@ -415,7 +415,7 @@ export function CancelPlanDialog({
 												disabled={pending !== null}
 												spinner={pending === "help"}
 											>
-												Send to Richie and keep my plan
+												Send and keep my plan
 											</Button>
 										</>
 									)}
