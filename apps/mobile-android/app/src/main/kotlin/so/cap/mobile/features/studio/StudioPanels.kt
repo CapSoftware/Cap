@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -665,10 +666,9 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                 modifier = Modifier.testTag("studio-zoom-amount"),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).heightIn(min = 52.dp),
+        FlowRow(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(26.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             PanelTextButton(
                 text = stringResource(R.string.zoom_keep_all),
@@ -759,13 +759,7 @@ internal fun ZoomRow(
     onKeep: (Boolean) -> Unit,
 ) {
     val hairline = CapTheme.colors.editorHairline
-    val active = !zoom.suggested
-    val foreground =
-        when {
-            selected -> CapTheme.colors.editorText
-            active -> CapTheme.colors.editorText
-            else -> CapTheme.colors.textSecondary
-        }
+    val foreground = CapTheme.colors.editorText
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 52.dp)
@@ -777,7 +771,7 @@ internal fun ZoomRow(
     ) {
         Text(
             so.cap.kit.CapFormat.timestamp(zoom.start),
-            color = foreground,
+            color = if (selected) CapTheme.colors.blue else foreground,
             style = CapType.bodyStrong.monospacedDigit(),
         )
         Text(
@@ -795,7 +789,7 @@ internal fun ZoomRow(
             style = CapType.bodyStrong.monospacedDigit(),
         )
         CapSwitch(
-            checked = active,
+            checked = true,
             onCheckedChange = onKeep,
             contentDescription =
                 stringResource(

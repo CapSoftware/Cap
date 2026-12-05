@@ -548,6 +548,141 @@ class ZoomDetectorTest {
         assertEquals(emptyList<ZoomSegment>(), detector.suggestions(5.0))
     }
 
+    private fun ZoomDetector.openPage(screen: Screen, from: Double, until: Double) {
+        screen.fill(0, 0, screen.width, screen.height, 20)
+        screen.fill(10, 150, 70, 14, 90)
+        hold(screen, from, until)
+    }
+
+    @Test
+    fun aTapThatOpensAPageZoomsOnWhatWasTapped() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(0, 88, screen.width, 14, 200)
+        detector.hold(screen, 2.0, 2.4)
+        detector.openPage(screen, 2.4, 6.0)
+
+        val suggestions = detector.suggestions(6.0)
+
+        assertEquals(1, suggestions.size)
+        val zoom = suggestions.single()
+        assertTrue(zoom.suggested)
+        assertTrue("${zoom.start}", zoom.start <= 2.0 - StudioLayout.ZOOM_RAMP)
+        assertTrue("${zoom.end}", zoom.end >= 2.4 && zoom.end <= 4.0)
+        assertTrue("${zoom.amount}", zoom.amount in 1.5..2.0)
+        zoom.focusesOn(0, 88, screen.width, 14, screen)
+    }
+
+    @Test
+    fun aTapOnASmallButtonZoomsCloserThanATapOnARow() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(60, 30, 16, 16, 150)
+        detector.hold(screen, 2.0, 2.2)
+        detector.openPage(screen, 2.2, 6.0)
+
+        val zoom = detector.suggestions(6.0).single()
+
+        assertEquals(2.0, zoom.amount, 1e-9)
+        zoom.focusesOn(60, 30, 16, 16, screen)
+    }
+
+    @Test
+    fun aTimerTickingBeforeAPageChangeSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        var time = 0.0
+        for (second in 0 until 5) {
+            screen.fill(40, 170, 12, 8, if (second % 2 == 0) 30 else 235)
+            detector.hold(screen, time, time + 1.0)
+            time += 1.0
+        }
+        screen.fill(40, 170, 12, 8, 30)
+        detector.hold(screen, time, time + 0.2)
+        detector.openPage(screen, time + 0.2, time + 4.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(time + 4.0))
+    }
+
+    @Test
+    fun aPressThatFadesWithoutAPageChangeSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(0, 88, screen.width, 14, 200)
+        detector.hold(screen, 2.0, 2.4)
+        screen.fill(0, 88, screen.width, 14, 235)
+        for (line in 0 until 6) screen.fill(10, 90 + line * 12, 30 + line * 7 % 40, 6, 120)
+        detector.hold(screen, 2.4, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun anEdgeSwipeBackSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(screen.width - 6, 120, 6, 12, 120)
+        detector.hold(screen, 2.0, 2.2)
+        detector.openPage(screen, 2.2, 6.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(6.0))
+    }
+
+    @Test
+    fun aTapStillZoomsWhenTheNextPageSlidesIn() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(0, 88, screen.width, 14, 200)
+        detector.hold(screen, 2.0, 2.4)
+        val shift = 24
+        for (row in 0 until screen.height) {
+            val start = row * screen.width
+            System.arraycopy(
+                screen.pixels,
+                start,
+                screen.pixels,
+                start + shift,
+                screen.width - shift,
+            )
+            screen.fill(0, row, shift, 1, 20)
+        }
+        detector.hold(screen, 2.4, 2.6)
+        detector.openPage(screen, 2.6, 6.0)
+
+        val zoom = detector.suggestions(6.0).single()
+
+        zoom.focusesOn(0, 88, screen.width, 14, screen)
+    }
+
+    @Test
+    fun aPressBeforeAScrollSuggestsNoZoom() {
+        val screen = Screen()
+        val detector = ZoomDetector()
+        detector.hold(screen, 0.0, 2.0)
+        screen.fill(0, 88, screen.width, 14, 200)
+        var time = 2.0
+        detector.add(screen.frame(time))
+        time += STEP
+        for (offset in 1 until 12) {
+            for (row in 96 until 176) {
+                val line = (row + offset * 12) / 10
+                val inked = (row + offset * 12) % 10 in 2..7
+                screen.fill(0, row, screen.width, 1, 235)
+                if (inked) screen.fill(8, row, 12 + line * 37 % 30, 1, 40 + line * 53 % 150)
+            }
+            detector.add(screen.frame(time))
+            time += STEP
+        }
+        detector.hold(screen, time, 7.0)
+
+        assertEquals(emptyList<ZoomSegment>(), detector.suggestions(7.0))
+    }
+
     private companion object {
         const val STEP = 0.2
         const val CARET_BLINK = 0.5

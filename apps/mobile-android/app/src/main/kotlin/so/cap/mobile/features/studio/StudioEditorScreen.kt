@@ -388,6 +388,10 @@ private fun RootToolRow(model: StudioEditorModel, modifier: Modifier = Modifier)
                     icon = toolIcon(tool),
                     onClick = { model.choose(tool) },
                     modifier = Modifier.testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
+                    badge =
+                        model.project.zoomSegments.size
+                            .takeIf { tool == StudioEditorModel.Tool.ZOOM && it > 0 }
+                            ?.toString(),
                 )
             }
         }

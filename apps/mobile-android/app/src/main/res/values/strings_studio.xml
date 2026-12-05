@@ -57,7 +57,7 @@
     <string name="zoom_analysing">Finding zoom moments… %1$d%%</string>
     <string name="zoom_stop">Stop</string>
     <string name="zoom_none_found">No zoom moments found. Add one at the playhead.</string>
-    <string name="zoom_analysis_failed">Cap couldn\'t analyze this recording. Add zooms yourself or try again.</string>
+    <string name="zoom_analysis_failed">Cap couldn\'t analyse this recording. Add zooms yourself or try again.</string>
     <string name="zoom_count_suggestions">zooms found from your taps</string>
     <string name="zoom_suggested_label">Suggested zoom</string>
     <string name="zoom_keep_all">Keep all</string>
