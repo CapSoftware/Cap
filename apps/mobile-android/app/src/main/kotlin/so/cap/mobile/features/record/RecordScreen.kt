@@ -309,29 +309,31 @@ fun RecordScreen(
                 permissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
             )
-            when (val phase = model.phase) {
-                RecordPhase.CameraDenied ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam,
-                        title = stringResource(R.string.recorder_camera_denied_title),
-                        message = stringResource(R.string.recorder_camera_denied_message),
-                        action =
-                            R.string.permission_camera_allow to
-                                {
-                                    permissions.ask(RuntimeAppPermission.Camera) {
-                                        refreshPermissions()
-                                    }
-                                },
-                    )
-                is RecordPhase.Unavailable ->
-                    Blocked(
-                        icon = R.drawable.ic_videocam_off,
-                        title = stringResource(R.string.recorder_camera_unavailable),
-                        message = phase.message,
-                        action = null,
-                    )
-                RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
-                else -> Unit
+            if (model.mode == RecordMode.CAMERA) {
+                when (val phase = model.phase) {
+                    RecordPhase.CameraDenied ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam,
+                            title = stringResource(R.string.recorder_camera_denied_title),
+                            message = stringResource(R.string.recorder_camera_denied_message),
+                            action =
+                                R.string.permission_camera_allow to
+                                    {
+                                        permissions.ask(RuntimeAppPermission.Camera) {
+                                            refreshPermissions()
+                                        }
+                                    },
+                        )
+                    is RecordPhase.Unavailable ->
+                        Blocked(
+                            icon = R.drawable.ic_videocam_off,
+                            title = stringResource(R.string.recorder_camera_unavailable),
+                            message = phase.message,
+                            action = null,
+                        )
+                    RecordPhase.Preparing -> CircularProgressIndicator(color = Color.White)
+                    else -> Unit
+                }
             }
         }
         RuntimePermissionPrimeSheet(permissions)

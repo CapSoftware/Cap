@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
@@ -106,15 +107,18 @@ class RecorderTest {
 
     @Test
     fun leavingCapDuringTheCameraCountdownDoesNotStartRecording() {
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
         scenario.moveToState(Lifecycle.State.CREATED)
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                while (app.services.recordingUploads.jobs.isEmpty()) {
+                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                while (found == null) {
                     kotlinx.coroutines.yield()
+                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
-                app.services.recordingUploads.jobs.firstOrNull()
+                found
             }
         }
         scenario.moveToState(Lifecycle.State.RESUMED)
@@ -124,15 +128,18 @@ class RecorderTest {
 
     @Test
     fun tappingTheShutterDuringTheCameraCountdownCancelsIt() {
+        val existingJobs = app.services.recordingUploads.jobs.map { it.id }.toSet()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasContentDescription("Cancel")).performClick()
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                while (app.services.recordingUploads.jobs.isEmpty()) {
+                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                while (found == null) {
                     kotlinx.coroutines.yield()
+                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
-                app.services.recordingUploads.jobs.firstOrNull()
+                found
             }
         }
 
@@ -162,13 +169,13 @@ class RecorderTest {
             .assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
             )
-            .performClick()
+            .assertIsNotEnabled()
         compose
             .onNode(hasContentDescription("Screenshot Mode"))
             .assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Coming soon")
             )
-            .performClick()
+            .assertIsNotEnabled()
 
         compose.onNode(hasContentDescription("Instant Mode")).assertIsSelected()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
