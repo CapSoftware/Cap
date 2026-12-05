@@ -2525,31 +2525,52 @@ mod tests {
 
     #[test]
     fn camera_preview_reuses_aligned_and_misaligned_destinations() {
-        let frame = camera_test_frame(ffmpeg::format::Pixel::NV12, 64, 32);
-        let expected = reference_camera_pixels(&frame, 64, 32, false);
-        let mut scaler = None;
-        let mut storage = Vec::<u8>::with_capacity(expected.len() + 2 * CAMERA_SCALE_ALIGN);
-        let allocation = storage.as_ptr();
-        let aligned = allocation.align_offset(CAMERA_SCALE_ALIGN);
-        for offset in [aligned + 1, aligned] {
-            storage.resize(offset, 0x5a);
-            let direct =
-                try_scale_camera_bgra_direct(&frame, &mut scaler, (64, 32), &mut storage).unwrap();
-            assert_eq!(direct, offset == aligned);
-            if !direct {
-                assert_eq!(storage.len(), offset);
-                storage = scale_camera_bgra(&frame, &mut scaler, (64, 32), false, storage).unwrap();
+        use ffmpeg::format::Pixel;
+
+        let cases = [
+            ((64, 32), (64, 32)),
+            ((128, 64), (64, 32)),
+            ((64, 32), (32, 16)),
+        ];
+        for format in [Pixel::NV12, Pixel::YUYV422] {
+            for ((width, height), dims) in cases {
+                let frame = camera_test_frame(format, width, height);
+                let expected = reference_camera_pixels(&frame, dims.0, dims.1, false);
+                let mut scaler = None;
+                let mut storage = Vec::<u8>::with_capacity(expected.len() + 2 * CAMERA_SCALE_ALIGN);
+                let allocation = storage.as_ptr();
+                let aligned = allocation.align_offset(CAMERA_SCALE_ALIGN);
+                for offset in [aligned + 1, aligned] {
+                    storage.resize(offset, 0x5a);
+                    let direct =
+                        try_scale_camera_bgra_direct(&frame, &mut scaler, dims, &mut storage)
+                            .unwrap();
+                    assert_eq!(
+                        direct,
+                        offset == aligned,
+                        "{format:?} {width}x{height} -> {dims:?}"
+                    );
+                    if !direct {
+                        assert_eq!(storage.len(), offset);
+                        storage =
+                            scale_camera_bgra(&frame, &mut scaler, dims, false, storage).unwrap();
+                    }
+                    assert_eq!(storage.as_ptr(), allocation);
+                    assert!(storage[..offset].iter().all(|&byte| byte == 0x5a));
+                    assert_eq!(
+                        &storage[offset..],
+                        expected.as_slice(),
+                        "{format:?} {width}x{height} -> {dims:?}"
+                    );
+                    storage.clear();
+                }
+                let pixels = scale_camera_bgra(&frame, &mut scaler, dims, false, storage).unwrap();
+                let (image, _) = camera_render_image(dims.0, dims.1, pixels).unwrap();
+                let bytes = image.as_bytes(0).unwrap();
+                assert_eq!(bytes.as_ptr(), allocation);
+                assert_eq!(bytes, expected.as_slice());
             }
-            assert_eq!(storage.as_ptr(), allocation);
-            assert!(storage[..offset].iter().all(|&byte| byte == 0x5a));
-            assert_eq!(&storage[offset..], expected.as_slice());
-            storage.clear();
         }
-        let pixels = scale_camera_bgra(&frame, &mut scaler, (64, 32), false, storage).unwrap();
-        let (image, _) = camera_render_image(64, 32, pixels).unwrap();
-        let bytes = image.as_bytes(0).unwrap();
-        assert_eq!(bytes.as_ptr(), allocation);
-        assert_eq!(bytes, expected.as_slice());
     }
 
     #[test]
