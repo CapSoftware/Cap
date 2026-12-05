@@ -13,10 +13,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -32,29 +41,45 @@ class RecorderHomeOverlapTest {
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     @Test
-    fun recorderHomeControlsDoNotOverlapAt412Dp() {
-        assertRecorderHomeIsClear(width = 412, fontScale = 1f)
+    fun recorderHomeControlsDoNotOverlapAt412DpInDark() {
+        assertRecorderHomeIsClear(width = 412, fontScale = 1f, darkTheme = true)
     }
 
     @Test
-    fun recorderHomeControlsDoNotOverlapAt360Dp() {
-        assertRecorderHomeIsClear(width = 360, fontScale = 1f)
+    fun recorderHomeControlsDoNotOverlapAt412DpInLight() {
+        assertRecorderHomeIsClear(width = 412, fontScale = 1f, darkTheme = false)
     }
 
     @Test
-    fun recorderHomeControlsDoNotOverlapAtTheLargestFontScale() {
-        assertRecorderHomeIsClear(width = 412, fontScale = 2f)
+    fun recorderHomeControlsDoNotOverlapAt360DpInDark() {
+        assertRecorderHomeIsClear(width = 360, fontScale = 1f, darkTheme = true)
     }
 
-    private fun assertRecorderHomeIsClear(width: Int, fontScale: Float) {
+    @Test
+    fun recorderHomeControlsDoNotOverlapAt360DpInLight() {
+        assertRecorderHomeIsClear(width = 360, fontScale = 1f, darkTheme = false)
+    }
+
+    @Test
+    fun recorderHomeControlsDoNotOverlapAtTheLargestFontScaleInDark() {
+        assertRecorderHomeIsClear(width = 412, fontScale = 2f, darkTheme = true)
+    }
+
+    @Test
+    fun recorderHomeControlsDoNotOverlapAtTheLargestFontScaleInLight() {
+        assertRecorderHomeIsClear(width = 412, fontScale = 2f, darkTheme = false)
+    }
+
+    private fun assertRecorderHomeIsClear(width: Int, fontScale: Float, darkTheme: Boolean) {
         var phase by mutableStateOf(RecorderVisualPhase.Idle)
+        var readout by mutableStateOf("0:00")
         var notice by mutableStateOf<RecorderNotice?>(null)
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(density.density, fontScale = fontScale)
             ) {
-                CapTheme(darkTheme = true) {
+                CapTheme(darkTheme = darkTheme) {
                     Box(Modifier.requiredWidth(width.dp).requiredHeight(915.dp)) {
                         RecorderHome(
                             modes =
@@ -70,7 +95,7 @@ class RecorderHomeOverlapTest {
                             mode = "SCREENSHOT",
                             onMode = {},
                             phase = phase,
-                            readout = if (phase == RecorderVisualPhase.Countdown) "3" else "0:10",
+                            readout = if (phase == RecorderVisualPhase.Countdown) "3" else readout,
                             caption =
                                 if (phase == RecorderVisualPhase.Countdown) {
                                     "Tap the shutter to cancel."
@@ -113,7 +138,15 @@ class RecorderHomeOverlapTest {
             }
         }
         compose.waitForIdle()
+        assertNoCaptureModePickerIsPresent()
+        listOf("0:00", "12:34", "1:23:45").forEach { candidate ->
+            compose.runOnIdle { readout = candidate }
+            compose.waitForIdle()
+            assertTextIsFullyDrawn(candidate)
+            assertEveryTextNodeIsFullyDrawn()
+        }
         assertClearOfDial("recorder-timer-caption")
+        assertCameraBubbleKeepsItsDesignPosition()
 
         RecorderVisualPhase.entries.forEach { nextPhase ->
             compose.runOnIdle {
@@ -122,6 +155,7 @@ class RecorderHomeOverlapTest {
             }
             compose.waitForIdle()
             assertClearOfDial("recorder-timer-caption")
+            assertEveryTextNodeIsFullyDrawn()
         }
 
         compose.runOnIdle {
@@ -138,6 +172,74 @@ class RecorderHomeOverlapTest {
         compose.waitForIdle()
         compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
         assertClearOfDial("recorder-permission")
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    private fun assertCameraBubbleKeepsItsDesignPosition() {
+        val camera = boundsOrNull("recorder-camera") ?: return
+        val shutter = bounds("recorder-shutter")
+        val density =
+            InstrumentationRegistry.getInstrumentation()
+                .targetContext
+                .resources
+                .displayMetrics
+                .density
+        val centerY = shutter.top + 48f * density
+        val expectedTop = centerY - 358f * density
+        assertEquals(
+            "camera bubble leaves the crown in its design position",
+            expectedTop.toDouble(),
+            camera.top.toDouble(),
+            2.0,
+        )
+    }
+
+    private fun assertNoCaptureModePickerIsPresent() {
+        listOf("Camera", "Screen").forEach { label ->
+            assertTrue(
+                "$label should not be a separate top-level recorder picker",
+                compose
+                    .onAllNodes(hasText(label), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isEmpty(),
+            )
+        }
+    }
+
+    private fun assertTextIsFullyDrawn(text: String) {
+        val nodes = compose.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes()
+        assertTrue("expected $text to be present", nodes.isNotEmpty())
+        nodes.forEach(::assertTextNodeIsFullyDrawn)
+    }
+
+    private fun assertEveryTextNodeIsFullyDrawn() {
+        val nodes =
+            compose
+                .onAllNodes(
+                    SemanticsMatcher.keyIsDefined(SemanticsProperties.Text),
+                    useUnmergedTree = true,
+                )
+                .fetchSemanticsNodes()
+        assertTrue("expected recorder text", nodes.isNotEmpty())
+        nodes.forEach(::assertTextNodeIsFullyDrawn)
+    }
+
+    private fun assertTextNodeIsFullyDrawn(node: SemanticsNode) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+        val name = node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
+        assertTrue("$name did not expose its text layout", layouts.isNotEmpty())
+        for (layout in layouts) {
+            for (line in 0 until layout.lineCount) {
+                assertFalse(
+                    "$name line $line is clipped horizontally width=${layout.getLineRight(line) - layout.getLineLeft(line)} available=${layout.size.width}",
+                    layout.getLineRight(line) - layout.getLineLeft(line) > layout.size.width + 1.5f,
+                )
+                assertFalse("$name loses lines", layout.didOverflowHeight)
+            }
+            val truncated = (0 until layout.lineCount).any(layout::isLineEllipsized)
+            assertFalse("$name is truncated", truncated)
+        }
     }
 
     private fun assertClearOfDial(subjectTag: String) {
@@ -161,6 +263,16 @@ class RecorderHomeOverlapTest {
                 "$subjectTag $subject intersects $tag $obstacle",
                 subject.intersects(obstacle),
             )
+        }
+        val camera = boundsOrNull("recorder-camera")
+        if (camera != null) {
+            repeat(5) { index ->
+                val probe = boundsOrNull("recorder-crown-probe-$index") ?: return@repeat
+                assertFalse(
+                    "recorder-camera $camera intersects recorder-crown-probe-$index $probe",
+                    camera.intersects(probe),
+                )
+            }
         }
         val accessory = boundsOrNull("recorder-dial-accessory")
         if (accessory != null) {
