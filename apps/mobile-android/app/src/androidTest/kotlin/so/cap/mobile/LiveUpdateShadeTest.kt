@@ -26,6 +26,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.app.LiveKind
+import so.cap.mobile.app.LivePhase
+import so.cap.mobile.app.LiveState
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
@@ -118,6 +121,48 @@ class LiveUpdateShadeTest {
         device.openNotification()
         assertNotNull(device.wait(Until.findObject(By.text("Ready to share")), SHADE_OPENS))
         assertNotNull(device.findObject(By.text("Whiteboard")))
+    }
+
+    @Test
+    fun anActiveCopiedUploadShowsItsPercentBodyAndActionsInTheShade() {
+        val capId = "cap_uploading"
+        app.services.notifications.post(
+            capId,
+            app.services.notifications.upload(
+                "Checkout bug repro",
+                LiveKind.Recording,
+                LiveState(
+                    LivePhase.Uploading,
+                    0.64,
+                    capId = capId,
+                    shareUrl = "https://cap.so/s/$capId",
+                    linkCopied = true,
+                ),
+                stale = false,
+            ),
+        )
+
+        val posted =
+            app.getSystemService(NotificationManager::class.java).activeNotifications.single {
+                it.tag == capId
+            }
+        assertEquals("64%", posted.notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(
+            "Uploading Checkout bug repro. The link is already copied.",
+            posted.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+        )
+        assertEquals(
+            listOf("Share", "Cancel upload"),
+            posted.notification.actions?.map { it.title.toString() },
+        )
+
+        device.openNotification()
+        assertNotNull(device.wait(Until.findObject(By.text("64%")), SHADE_OPENS))
+        assertNotNull(
+            device.findObject(By.text("Uploading Checkout bug repro. The link is already copied."))
+        )
+        assertNotNull(device.findObject(By.text("Share")))
+        assertNotNull(device.findObject(By.text("Cancel upload")))
     }
 
     private companion object {
