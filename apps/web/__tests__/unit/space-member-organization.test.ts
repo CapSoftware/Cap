@@ -39,15 +39,23 @@ vi.mock("@/actions/organization/authorization", async (importOriginal) => ({
 
 import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
-import { addSpaceMembers } from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
+import {
+	addSpaceMembers,
+	setSpaceMembers,
+} from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
 
 const dialect = new MySqlDialect();
-const organizationMemberships = [
-	{ organizationId: "org-1", userId: "creator" },
-	{ organizationId: "org-1", userId: "teammate" },
-	{ organizationId: "org-2", userId: "outsider-user-1" },
-];
+let organizationMemberships: { organizationId: string; userId: string }[];
 let existingSpaceMembers: { userId: string; role: string }[];
+let organizationLockCalls: Array<{
+	executor: "db" | "tx";
+	table: string;
+	lock: string;
+}>;
+let spaceMemberWrites: Array<{
+	executor: "db" | "tx";
+	operation: "delete" | "insert";
+}>;
 const insertedMembers: { userId: string; role: string }[] = [];
 
 function memberForm(entries: Record<string, string | string[]>) {
@@ -69,6 +77,13 @@ function insertedUserRoles() {
 beforeEach(() => {
 	insertedMembers.length = 0;
 	existingSpaceMembers = [];
+	organizationLockCalls = [];
+	spaceMemberWrites = [];
+	organizationMemberships = [
+		{ organizationId: "org-1", userId: "creator" },
+		{ organizationId: "org-1", userId: "teammate" },
+		{ organizationId: "org-2", userId: "outsider-user-1" },
+	];
 	mocks.user.mockResolvedValue({
 		id: "creator",
 		activeOrganizationId: "org-1",
@@ -80,7 +95,7 @@ beforeEach(() => {
 		createdById: "creator",
 		canManage: true,
 	});
-	mocks.select.mockImplementation(() => {
+	const makeSelect = (executor: "db" | "tx") => () => {
 		let table = "";
 		let params: unknown[] = [];
 		const rows = () => {
@@ -121,24 +136,46 @@ beforeEach(() => {
 					return query;
 				},
 				limit: () => query,
-				for: () => query,
+				for: (lock: string) => {
+					organizationLockCalls.push({ executor, table, lock });
+					return query;
+				},
 			},
 		);
 		return query;
-	});
-	mocks.insert.mockImplementation((table: MySqlTable) => ({
+	};
+	const makeInsert = (executor: "db" | "tx") => (table: MySqlTable) => ({
 		values: async (values: unknown) => {
 			if (getTableName(table) !== "space_members") return;
+			spaceMemberWrites.push({ executor, operation: "insert" });
 			const list = Array.isArray(values) ? values : [values];
 			insertedMembers.push(...(list as { userId: string; role: string }[]));
 		},
-	}));
+	});
+	const makeDelete = (executor: "db" | "tx") => (table: MySqlTable) => ({
+		where: async () => {
+			if (getTableName(table) === "space_members") {
+				spaceMemberWrites.push({ executor, operation: "delete" });
+			}
+		},
+	});
+	mocks.select.mockImplementation(makeSelect("db"));
+	mocks.insert.mockImplementation(makeInsert("db"));
 	mocks.update.mockImplementation(() => ({
 		set: () => ({ where: async () => undefined }),
 	}));
-	mocks.delete.mockImplementation(() => ({ where: async () => undefined }));
+	mocks.delete.mockImplementation(makeDelete("db"));
+	const txMocks = {
+		select: vi.fn(makeSelect("tx")),
+		insert: vi.fn(makeInsert("tx")),
+		update: vi.fn(() => ({
+			set: () => ({ where: async () => undefined }),
+		})),
+		delete: vi.fn(makeDelete("tx")),
+	};
 	mocks.transaction.mockImplementation(
-		async (callback: (tx: typeof mocks) => Promise<unknown>) => callback(mocks),
+		async (callback: (tx: typeof txMocks) => Promise<unknown>) =>
+			callback(txMocks),
 	);
 	mocks.organizationAccess.mockResolvedValue({ role: "member" });
 });
@@ -244,6 +281,158 @@ describe("updating a space's members", () => {
 			{ userId: "org-owner", role: "member" },
 			{ userId: "teammate", role: "member" },
 		]);
+	});
+
+	it("does not re-add a space creator who was removed from the organization", async () => {
+		organizationMemberships = [
+			{ organizationId: "org-1", userId: "teammate" },
+			{ organizationId: "org-2", userId: "outsider-user-1" },
+		];
+		mocks.user.mockResolvedValue({
+			id: "org-owner",
+			activeOrganizationId: "org-1",
+		});
+
+		const result = await updateSpace(
+			memberForm({
+				id: "space-1",
+				name: "Sales",
+				passwordAction: "keep",
+				"members[]": ["teammate"],
+			}),
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+
+	it("skips empty space_members inserts when the creator was removed and no members are selected", async () => {
+		organizationMemberships = [{ organizationId: "org-1", userId: "teammate" }];
+		mocks.user.mockResolvedValue({
+			id: "org-owner",
+			activeOrganizationId: "org-1",
+		});
+		mocks.insert.mockClear();
+
+		const result = await updateSpace(
+			memberForm({
+				id: "space-1",
+				name: "Sales",
+				passwordAction: "keep",
+			}),
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(spaceMemberWrites).toEqual([
+			{ executor: "tx", operation: "delete" },
+		]);
+		expect(insertedUserRoles()).toEqual([]);
+	});
+
+	it("locks organization_members inside the transaction so a concurrent creator removal is observed", async () => {
+		mocks.user.mockResolvedValue({
+			id: "org-owner",
+			activeOrganizationId: "org-1",
+		});
+		const defaultTransaction = mocks.transaction.getMockImplementation();
+		mocks.transaction.mockImplementationOnce(
+			async (callback: (tx: unknown) => Promise<unknown>) => {
+				organizationMemberships = [
+					{ organizationId: "org-1", userId: "teammate" },
+				];
+				return defaultTransaction?.(callback);
+			},
+		);
+
+		const result = await updateSpace(
+			memberForm({
+				id: "space-1",
+				name: "Sales",
+				passwordAction: "keep",
+				"members[]": ["teammate"],
+			}),
+		);
+
+		expect(result).toEqual({ success: true });
+		expect(organizationLockCalls).toEqual([
+			{ executor: "tx", table: "organization_members", lock: "update" },
+		]);
+		expect(spaceMemberWrites).toEqual([
+			{ executor: "tx", operation: "delete" },
+			{ executor: "tx", operation: "insert" },
+		]);
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+});
+
+describe("setting space members from the space page", () => {
+	it("does not re-add a removed creator and locks organization_members in the transaction", async () => {
+		mocks.user.mockResolvedValue({
+			id: "org-owner",
+			activeOrganizationId: "org-1",
+		});
+		const defaultTransaction = mocks.transaction.getMockImplementation();
+		mocks.transaction.mockImplementationOnce(
+			async (callback: (tx: unknown) => Promise<unknown>) => {
+				organizationMemberships = [
+					{ organizationId: "org-1", userId: "teammate" },
+				];
+				return defaultTransaction?.(callback);
+			},
+		);
+
+		const result = await setSpaceMembers({
+			spaceId: Space.SpaceId.make("space-1"),
+			userIds: [User.UserId.make("teammate")],
+			role: "member",
+		});
+
+		expect(result).toEqual({ success: true, count: 1 });
+		expect(organizationLockCalls).toEqual([
+			{ executor: "tx", table: "organization_members", lock: "update" },
+		]);
+		expect(spaceMemberWrites).toEqual([
+			{ executor: "tx", operation: "delete" },
+			{ executor: "tx", operation: "insert" },
+		]);
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+
+	it("skips empty space_members inserts when the creator was removed and no members are selected", async () => {
+		organizationMemberships = [{ organizationId: "org-1", userId: "teammate" }];
+		mocks.user.mockResolvedValue({
+			id: "org-owner",
+			activeOrganizationId: "org-1",
+		});
+
+		const result = await setSpaceMembers({
+			spaceId: Space.SpaceId.make("space-1"),
+			userIds: [],
+			role: "member",
+		});
+
+		expect(result).toEqual({ success: true, count: 0 });
+		expect(spaceMemberWrites).toEqual([
+			{ executor: "tx", operation: "delete" },
+		]);
+		expect(insertedUserRoles()).toEqual([]);
+	});
+
+	it("still rejects submitted users outside the organization", async () => {
+		await expect(
+			setSpaceMembers({
+				spaceId: Space.SpaceId.make("space-1"),
+				userIds: [User.UserId.make("outsider-user-1")],
+				role: "member",
+			}),
+		).rejects.toThrow("All space members must belong to the organization");
+		expect(insertedMembers).toEqual([]);
 	});
 });
 
