@@ -16,7 +16,7 @@ const RATIO_KEY: &str = "aspectRatio";
 const HELP_KEY: &str = "helpShown";
 const HELP_OPENS: u64 = 3;
 
-pub const MIN_SIDE: f32 = 1.;
+pub const MIN_SIDE: f32 = crate::capture_overlay::MIN_CAPTURE_SIZE;
 const MAX_DIGITS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +62,10 @@ impl HudMode {
 
     pub fn divider_before(self) -> bool {
         matches!(self, Self::Text | Self::Record)
+    }
+
+    pub fn needs_area(self) -> bool {
+        matches!(self, Self::Area | Self::Scrolling)
     }
 
     pub fn uses_hook(self) -> bool {
@@ -139,8 +143,10 @@ pub fn ratio_value((width, height): (u32, u32)) -> f32 {
 pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> AreaRect {
     let value = ratio_value(ratio);
     let (center_x, center_y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
-    let mut height = rect.height.min(display.1).max(MIN_SIDE);
-    let mut width = height * value;
+    let (mut width, mut height) = at_least_min(
+        rect.height.min(display.1) * value,
+        rect.height.min(display.1),
+    );
     if width > display.0 {
         width = display.0;
         height = width / value;
@@ -249,6 +255,7 @@ pub fn resize(
             SizeField::Width => height = width / value,
             SizeField::Height => width = height * value,
         }
+        (width, height) = at_least_min(width, height);
         let scale = (display.0 / width).min(display.1 / height).min(1.);
         width *= scale;
         height *= scale;
@@ -262,6 +269,11 @@ pub fn resize(
         },
         display,
     )
+}
+
+fn at_least_min(width: f32, height: f32) -> (f32, f32) {
+    let grow = (MIN_SIDE / width.min(height).max(f32::EPSILON)).max(1.);
+    (width * grow, height * grow)
 }
 
 fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
@@ -342,6 +354,10 @@ pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
 pub const SIZE_LABEL_GAP: f32 = 8.;
 
 /// Wide enough for the label's text at 12 pt with 8 pt either side.
+pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
+    crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
+}
+
 pub fn size_label_width(label: &str) -> f32 {
     16. + 7. * label.chars().count() as f32
 }
@@ -1076,11 +1092,12 @@ mod tests {
 
     #[test]
     fn typed_sizes_clamp_to_the_display_and_one_point() {
-        assert_eq!(clamp_side(0., 1440.), 1.);
-        assert_eq!(clamp_side(-20., 1440.), 1.);
+        assert_eq!(clamp_side(0., 1440.), 5.);
+        assert_eq!(clamp_side(1., 1440.), 5.);
+        assert_eq!(clamp_side(-20., 1440.), 5.);
         assert_eq!(clamp_side(99999., 1440.), 1440.);
         assert_eq!(clamp_side(607.6, 1440.), 608.);
-        assert_eq!(clamp_side(f32::NAN, 1440.), 1.);
+        assert_eq!(clamp_side(f32::NAN, 1440.), 5.);
     }
 
     #[test]
@@ -1168,6 +1185,49 @@ mod tests {
         assert!(x + 688. <= 900. - EDGE_MARGIN);
         let tiny = rect(0., 0., 600., 700.);
         assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn a_locked_ratio_grows_both_sides_to_the_minimum() {
+        let typed = resize(
+            rect(0., 0., 400., 225.),
+            SizeField::Width,
+            6.,
+            Some((16, 9)),
+            DISPLAY,
+        );
+        assert_eq!((typed.width, typed.height), (9., 5.));
+        let shaped = apply_ratio(rect(100., 100., 5., 5.), (9, 16), DISPLAY);
+        assert_eq!((shaped.width, shaped.height), (5., 9.));
+    }
+
+    #[test]
+    fn a_collapsed_selection_is_never_kept() {
+        assert_eq!(usable_selection(rect(10., 10., 0., 300.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 600., 0.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 4.4, 300.)), None);
+        assert_eq!(
+            usable_selection(rect(10., 10., 5., 5.)),
+            Some(rect(10., 10., 5., 5.))
+        );
+        assert_eq!(
+            usable_selection(rect(0., 30., 600., 300.)),
+            Some(rect(0., 30., 600., 300.))
+        );
+    }
+
+    #[test]
+    fn a_zero_size_remembered_selection_restores_as_none() {
+        let mut section = Map::new();
+        write_remembered(
+            &mut section,
+            &RememberedArea {
+                screen_id: "1".into(),
+                screen_uuid: None,
+                bounds: rect(300., 300., 3., 300.),
+            },
+        );
+        assert_eq!(remembered_in(&section), None);
     }
 
     #[test]

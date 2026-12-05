@@ -292,6 +292,7 @@ mod mac {
                 options: u32,
             ) -> CGImageRef;
             fn CGDisplayBounds(display: u32) -> CGRect;
+            fn CGWindowLevelForKey(key: i32) -> i32;
             static kCGWindowNumber: CFStringRef;
             static kCGWindowLayer: CFStringRef;
         }
@@ -306,6 +307,7 @@ mod mac {
         }
         const ON_SCREEN_ONLY: u32 = 1 << 0;
         const BEST_RESOLUTION: u32 = 1 << 3;
+        const CURSOR_LEVEL_KEY: i32 = 19;
 
         let display = scap_targets::Display::from_id(display)?;
         let bounds = unsafe { CGDisplayBounds(display.raw_handle().inner().id) };
@@ -322,13 +324,18 @@ mod mac {
                 CFString::wrap_under_get_rule(kCGWindowLayer),
             )
         };
+        // The window server lists its cursor as a window while it draws it
+        // in software; a capture never shows it unless asked.
+        let cursor_level = i64::from(unsafe { CGWindowLevelForKey(CURSOR_LEVEL_KEY) });
         // Front to back, as listed; the image draws them in that order.
         let ids: Vec<*const c_void> = list
             .iter()
             .filter_map(|window| {
                 let field = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i64();
                 let number = field(&number_key)?;
-                keep(field(&layer_key)?, number).then_some(number as usize as *const c_void)
+                let layer = field(&layer_key)?;
+                (super::below_cursor(layer, cursor_level) && keep(layer, number))
+                    .then_some(number as usize as *const c_void)
             })
             .collect();
         if ids.is_empty() {
@@ -434,6 +441,11 @@ pub fn any_on_screen(numbers: &[u32]) -> bool {
 static EXCLUDED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// Names the windows the next grabs leave out; an empty list ends it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn below_cursor(layer: i64, cursor_level: i64) -> bool {
+    layer < cursor_level
+}
+
 pub fn exclude_from_grabs(windows: Vec<u32>) {
     if let Ok(mut excluded) = EXCLUDED.lock() {
         *excluded = windows;
@@ -464,6 +476,16 @@ pub fn native(window: &Window) -> Option<crate::platform::NativeWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuilt_display_leaves_the_cursor_out() {
+        let cursor = 2_147_483_630;
+        assert!(below_cursor(0, cursor));
+        assert!(below_cursor(25, cursor));
+        assert!(below_cursor(-2_147_483_623, cursor));
+        assert!(!below_cursor(cursor, cursor));
+        assert!(!below_cursor(cursor + 1, cursor));
+    }
 
     #[test]
     fn a_capture_fits_an_overlay_of_the_same_shape() {
