@@ -1638,6 +1638,9 @@ async fn kwin_workspace_screenshot() -> anyhow::Result<RgbImage> {
     let options: HashMap<&str, Value<'_>> = HashMap::from([
         ("include-cursor", Value::from(false)),
         ("native-resolution", Value::from(true)),
+        // KWin leaves the caller's windows out by default. Cap takes its own
+        // windows down before a capture, and pins stay in, as on the portal.
+        ("hide-caller-windows", Value::from(false)),
     ]);
     let reply = connection
         .call_method(
