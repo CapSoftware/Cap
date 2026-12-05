@@ -355,6 +355,61 @@ pub fn ready_for_panel(pin: &PinWindow) -> bool {
     }
 }
 
+/// The save panel about to run modally goes onto `pin`'s display, at the
+/// same place relative to that display's centre, when AppKit opens it on
+/// another one. It runs on the modal loop's first turn; a panel already on
+/// the pin's display is left where AppKit put it.
+pub fn put_next_panel_on_pin_display(pin: &PinWindow) {
+    use objc2_foundation::{NSRunLoop, NSTimer};
+    use std::ptr::NonNull;
+
+    let target: Option<NSRect> = unsafe {
+        let screen: *mut AnyObject = msg_send![&**pin, screen];
+        if screen.is_null() {
+            None
+        } else {
+            Some(msg_send![screen, visibleFrame])
+        }
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let panel: *mut AnyObject = msg_send![app, modalWindow];
+        // Only ever a save panel: should none open, the next modal window
+        // this timer meets is someone else's.
+        if panel.is_null() {
+            return;
+        }
+        let save_panel: bool = msg_send![panel, isKindOfClass: class!(NSSavePanel)];
+        if !save_panel {
+            return;
+        }
+        let screen: *mut AnyObject = msg_send![panel, screen];
+        if screen.is_null() {
+            return;
+        }
+        let current: NSRect = msg_send![screen, visibleFrame];
+        if current.origin.x == target.origin.x && current.origin.y == target.origin.y {
+            return;
+        }
+        let frame: NSRect = msg_send![panel, frame];
+        let from_centre = (
+            frame.origin.x - (current.origin.x + current.size.width / 2.),
+            frame.origin.y - (current.origin.y + current.size.height / 2.),
+        );
+        let origin = NSPoint::new(
+            target.origin.x + target.size.width / 2. + from_centre.0,
+            target.origin.y + target.size.height / 2. + from_centre.1,
+        );
+        let _: () = msg_send![panel, setFrameOrigin: origin];
+    });
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0., false, &block) };
+    let mode = NSString::from_str("NSModalPanelRunLoopMode");
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, &mode) };
+}
+
 /// After the panel: the keys go back to the app [`front_for_panel`] took
 /// them from.
 pub fn hand_back(previous: Option<i32>) {

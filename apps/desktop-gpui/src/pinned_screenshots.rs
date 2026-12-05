@@ -1852,6 +1852,7 @@ impl PinView {
                     }
                     cx.background_executor().timer(Duration::from_millis(10)).await;
                 }
+                mac::put_next_panel_on_pin_display(pin);
             }
             let chosen = choose_save_path(&suggested, &extension, cx).await;
             #[cfg(target_os = "macos")]
@@ -1908,6 +1909,7 @@ impl PinView {
                     }
                     cx.background_executor().timer(Duration::from_millis(10)).await;
                 }
+                mac::put_next_panel_on_pin_display(pin);
             }
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
