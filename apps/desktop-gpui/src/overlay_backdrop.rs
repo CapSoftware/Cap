@@ -8,7 +8,9 @@
 //! through [`crate::ui::glass::Backdrop`].
 //!
 //! Linux has no way to leave a window out of a capture short of unmapping
-//! it, so its panes keep the plain fallback fill.
+//! it, so its panes keep the plain fallback fill. X11 can still grab a
+//! display before a picker maps over it, which is all a frozen screen needs
+//! ([`still_supported`]).
 
 use std::{
     sync::{
@@ -47,6 +49,21 @@ static LAST_CAPTURE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn enabled() -> bool {
     SUPPORTED && !DISABLED.load(Ordering::Relaxed)
+}
+
+/// Whether a display can be grabbed before a picker opens over it
+/// ([`capture_display_bgra`]): everywhere the backdrop works, and on X11,
+/// where nothing has to be left out of a grab taken before the picker maps.
+/// The Wayland screenshot portal is not used for this.
+pub fn still_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        SUPPORTED
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -147,15 +164,10 @@ pub async fn capture_display_bgra(
     display: DisplayId,
     cx: &mut AsyncApp,
 ) -> Option<image::RgbaImage> {
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        capture_bgra(display, cx).await
+    if !still_supported() {
+        return None;
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = (display, cx);
-        None
-    }
+    capture_bgra(display, cx).await
 }
 
 /// The display's pixels in gpui's BGRA order. macOS hands them over in
@@ -175,7 +187,7 @@ async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::Rg
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
     let captured = gpui_tokio::Tokio::spawn(cx, async move {
         tokio::time::timeout(

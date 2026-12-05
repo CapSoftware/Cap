@@ -15,7 +15,7 @@ pub struct PinMenu {
 
 pub fn state(cx: &App) -> PinMenu {
     PinMenu {
-        supported: pinned_screenshots::SUPPORTED,
+        supported: pinned_screenshots::available(),
         has_pins: pinned_screenshots::has_pins(cx),
         hidden: pinned_screenshots::pins_hidden(cx),
         locked: pinned_screenshots::any_locked(cx),

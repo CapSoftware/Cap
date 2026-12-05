@@ -385,6 +385,18 @@ fn model(cx: &mut App) -> Entity<Stack> {
     model
 }
 
+/// A card's own menu opened or closed (Linux, where the menu is a window of
+/// its own): while it is open the card stays whatever auto-close says, as it
+/// does for a save panel, and its timer starts again once it closes. The
+/// stack is looked up each time, so a stack window replaced while the menu
+/// was open (a new capture) never leaves a hold behind.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn set_menu_open(id: u64, open: bool, cx: &mut App) {
+    if let Some(model) = existing_model(cx) {
+        model.update(cx, |stack, cx| stack.set_choosing(id, open, cx));
+    }
+}
+
 fn existing_model(cx: &App) -> Option<Entity<Stack>> {
     cx.try_global::<StackGlobal>().map(|global| global.0.clone())
 }
@@ -394,7 +406,7 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
 /// caller, which already owns those.
 pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
     let after = settings.after;
-    if after.pin && settings::PIN_AVAILABLE {
+    if after.pin && settings::pin_available() {
         crate::pinned_screenshots::pin_screenshot(png.to_path_buf(), cx);
     }
     if !after.show_card && !after.save && !after.upload {
@@ -1867,6 +1879,25 @@ fn sync_note(model: &Entity<Stack>, cx: &mut App) {
 
 /// Puts a small window at `bounds` (screen points) without reopening it.
 fn move_window<V: 'static>(handle: WindowHandle<V>, bounds: gpui::Bounds<gpui::Pixels>, cx: &mut App) {
+    // X11: these are override-redirect windows, moved through the X server.
+    #[cfg(target_os = "linux")]
+    if handle
+        .update(cx, |_, window, _| {
+            platform::x11_window_id(window).is_some()
+                && platform::set_x11_window_frame(
+                    window,
+                    (
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ),
+                )
+        })
+        .unwrap_or(false)
+    {
+        return;
+    }
     let native = handle
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
@@ -2131,6 +2162,13 @@ fn open_window(model: &Entity<Stack>, shape: Shape, cx: &mut App) {
             bounds.origin.y + bounds.size.height
         })
         .unwrap_or(work_area.origin.y + work_area.size.height);
+    // gpui's X11 display is the whole X screen: with more than one monitor,
+    // the stack sits above its own monitor's bottom edge.
+    #[cfg(target_os = "linux")]
+    let screen_bottom = display
+        .as_ref()
+        .and_then(|display| crate::app_windows::x11_monitor_area(display, cx))
+        .map_or(screen_bottom, |monitor| monitor.origin.y + monitor.size.height);
     let limit = layout::max_cards(work_area, screen_bottom, card_height, shape.lifted);
     model.update(cx, |stack, cx| {
         stack.limit = limit;
@@ -4290,6 +4328,53 @@ mod tooltip_text_tests {
             assert_eq!(copy, "Copy (Ctrl+C)");
         }
         assert_eq!(tooltip_text("Pin", &[]), "Pin");
+    }
+}
+
+#[cfg(test)]
+mod menu_hold_tests {
+    use super::*;
+    use gpui::AppContext as _;
+
+    /// A card's menu holds it; a new capture lands (a new card, and the stack
+    /// window is replaced) while the menu is open; closing the menu releases
+    /// the hold on the live stack, and auto-close runs again for every card.
+    #[gpui::test]
+    fn a_menu_hold_is_released_after_the_stack_is_replaced(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.png");
+        let second = dir.path().join("second.png");
+        image::RgbaImage::new(4, 4).save(&first).unwrap();
+        image::RgbaImage::new(4, 4).save(&second).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| {
+                stack.prefs.auto_close = true;
+                stack.add(first.clone(), true, cx);
+            });
+            stack
+        });
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+
+        cx.update(|cx| set_menu_open(id, true, cx));
+        stack.read_with(cx, |stack, _| assert!(stack.card(id).unwrap().choosing));
+
+        // The new capture: its card joins, and the stack's window is opened
+        // again for it, with a new view over the same stack.
+        cx.update(|cx| {
+            stack.update(cx, |stack, cx| stack.add(second.clone(), true, cx));
+            stack.update(cx, |stack, _| stack.window = None);
+        });
+
+        cx.update(|cx| set_menu_open(id, false, cx));
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards.len(), 2);
+            for card in &stack.cards {
+                assert!(!card.choosing, "no card is left held");
+                assert!(card.auto_close.is_some(), "auto-close runs for every card");
+            }
+        });
     }
 }
 

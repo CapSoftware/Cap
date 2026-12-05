@@ -592,6 +592,12 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
         }
     };
     cx.set_global(ToastWindow { handle, generation });
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |_, window, _| {
+            platform::set_x11_click_through(window, !interactive)
+        })
+        .ok();
     if let Ok(Some(native)) = handle.update(cx, |_, window, _| platform::native_window(window)) {
         platform::set_window_click_through(&native, !interactive);
         platform::set_window_capture_hidden(&native, !recordable());

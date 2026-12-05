@@ -191,6 +191,7 @@ export function rpmSpec({
 	url,
 	description,
 	requires,
+	recommends = [],
 	files,
 	staging,
 }) {
@@ -204,6 +205,7 @@ export function rpmSpec({
 		...(url ? [`URL: ${escapeMacros(url)}`] : []),
 		"AutoReqProv: no",
 		...requires.map((requirement) => `Requires: ${requirement}`),
+		...recommends.map((recommendation) => `Recommends: ${recommendation}`),
 		"",
 		"%description",
 		description ? escapeMacros(description) : summaryLine,
@@ -429,6 +431,11 @@ export async function finalizeGpuiRpm(
 			.split("\n")
 			.map((line) => line.trim()),
 	);
+	// Weak dependencies the bundle declares (Tesseract for Capture Text).
+	const recommends = (await queryRpm(rpm, ["--recommends"], tools, run))
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
 	const files = parseRpmFiles(
 		await queryRpm(
 			rpm,
@@ -478,6 +485,7 @@ export async function finalizeGpuiRpm(
 				url: tags.URL,
 				description: tags.DESCRIPTION,
 				requires,
+				recommends,
 				files,
 				staging,
 			}),

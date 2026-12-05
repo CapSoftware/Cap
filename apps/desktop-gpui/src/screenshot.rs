@@ -44,6 +44,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    tracing::debug!(?target, "screenshot target");
     // ⇧ held as it was taken: the output settings leave the background
     // preset off this one capture.
     if options.skip_preset {

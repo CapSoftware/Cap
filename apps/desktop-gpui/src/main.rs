@@ -77,6 +77,8 @@ mod linux_dialog;
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
+mod linux_menu;
+#[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
 mod linux_wallpaper;
@@ -158,6 +160,8 @@ mod upload;
 mod url_api;
 mod window_arrange;
 mod window_shot;
+#[cfg(target_os = "linux")]
+mod x11_query;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
