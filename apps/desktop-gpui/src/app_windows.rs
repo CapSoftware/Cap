@@ -8573,8 +8573,6 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
     close_picker_for_screenshot(cx) || overlay_was_visible
 }
 
-/// The recordings overlay and screenshot cards leave before a screenshot
-/// grab. Returns whether any was up.
 pub fn hide_cards_for_screenshot(cx: &mut App) -> bool {
     let overlay_was_visible =
         crate::recordings_overlay::hide_for(crate::recordings_overlay::Capture::Screenshot, cx);
@@ -8588,7 +8586,6 @@ pub fn hide_cards_for_screenshot(cx: &mut App) -> bool {
     }
 }
 
-/// Closes the picker a screenshot was taken from. Returns whether it was up.
 fn close_picker_for_screenshot(cx: &mut App) -> bool {
     if cx.global::<AppWindows>().overlays.is_empty() {
         return false;
@@ -8597,7 +8594,6 @@ fn close_picker_for_screenshot(cx: &mut App) -> bool {
     true
 }
 
-/// Everything closing the picker does for the capture it handed off.
 fn hand_off_picker(cx: &mut App) {
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
