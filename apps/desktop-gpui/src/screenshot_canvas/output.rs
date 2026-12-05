@@ -48,6 +48,20 @@ fn card_hook(cx: &App) -> Option<CardHook> {
 }
 
 /// Where Done writes the finished image inside the bundle.
+/// An edit as a number that changes whenever anything the output shows does.
+/// The canvas geometry (crop, rotation, flip, size) counts as well as the
+/// project.
+pub fn edit_key(
+    project: &cap_project::ProjectConfiguration,
+    canvas: Option<&super::model::CanvasEdit>,
+) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(project).ok()?.hash(&mut hasher);
+    serde_json::to_vec(&canvas).ok()?.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 pub fn edited_path(bundle: &Path) -> PathBuf {
     bundle.join("edited.png")
 }
@@ -70,9 +84,8 @@ pub fn edited_image(bundle: &Path) -> Option<PathBuf> {
     Some(edited_path(bundle)).filter(|path| path.is_file())
 }
 
-/// The image a card, history or pin should show for a capture: the last
-/// Done result, else the capture itself.
-#[allow(dead_code)]
+/// The image a card, history, pin or the editor's Get link shows for a
+/// capture: the last Done result, else the capture itself.
 pub fn display_image(bundle: &Path) -> Option<PathBuf> {
     edited_image(bundle).or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
 }
@@ -421,11 +434,70 @@ impl ScreenshotEditorWindow {
     /// editable project), the card is told, and the window closes in the
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(window, cx, |this, _, window, cx| this.close_editor(window, cx));
+        self.commit_edit(true, window, cx, |this, _, window, cx| {
+            this.close_editor(window, cx)
+        });
     }
 
+    /// A card about to hand the capture on (Get link, Copy, Save, a drag):
+    /// the edits on screen go into the capture as Done writes them, and the
+    /// editor stays open. `true` once they are on disk or when there is
+    /// nothing to write; `false` while a render or export holds the output.
+    pub(crate) fn save_edits_in_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (done, written) = tokio::sync::oneshot::channel();
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
+        let on_disk = edit.is_some() && edit == self.written_edit;
+        // Undone back to the capture after an earlier write: the capture
+        // is written again, as shown, rather than keeping the undone edit.
+        let nothing_written = edited_image(&self.bundle).is_none();
+        if on_disk || (!self.canvas_has_changes() && nothing_written) {
+            let _ = done.send(true);
+        } else if self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting
+            && !self.canvas.reloading
+        {
+            self.commit_edit(false, window, cx, move |_, _, _, _| {
+                let _ = done.send(true);
+            });
+        } else {
+            let _ = done.send(false);
+        }
+        written
+    }
+
+    /// `closing`: the window fades out as the save starts (Done, Pin).
     fn commit_edit(
         &mut self,
+        closing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.write_edit(closing, window, cx, then);
+    }
+
+    /// An image written from the editor shows exactly what the project file
+    /// holds: an annotation still being dragged out (a redaction whose
+    /// release never arrived) is committed and saved first.
+    pub(crate) fn commit_open_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_annotation_history_edit(window, cx);
+        self.pending_save().borrow_mut().flush();
+    }
+
+    /// Writes the edit into the bundle as Done does (the card is told) and
+    /// then runs `then` with its path. `hide` hides the window meanwhile, for
+    /// callers that close it.
+    pub(crate) fn write_edit(
+        &mut self,
+        hide: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
@@ -433,11 +505,15 @@ impl ScreenshotEditorWindow {
         if self.export_tx.is_none() || self.canvas.output.busy || self.exporting {
             return;
         }
-        if let Some(native) = super::window::fade_handle(window) {
+        if hide && let Some(native) = super::window::fade_handle(window) {
             native.set(0.);
         }
-        self.pending_save().borrow_mut().flush();
+        self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
@@ -447,6 +523,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
                     Ok(path) => {
+                        this.written_edit = edit;
                         if let (Some(hook), Some(original)) = (
                             card_hook(cx),
                             crate::screenshot_editor::bundle_image_path(&bundle),
@@ -457,7 +534,7 @@ impl ScreenshotEditorWindow {
                     }
                     Err(error) => {
                         tracing::error!("saving the edited screenshot failed: {error}");
-                        if let Some(native) = super::window::fade_handle(window) {
+                        if hide && let Some(native) = super::window::fade_handle(window) {
                             native.set(1.);
                         }
                         this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
@@ -694,6 +771,8 @@ impl ScreenshotEditorWindow {
         if self.exporting || self.export_tx.is_none() || self.canvas.output.close_after_copy {
             return;
         }
+        // The clipboard, the project file and `edited.png` carry the same edit.
+        self.commit_open_edits(window, cx);
         self.canvas.output.copy_succeeded = false;
         self.canvas.output.close_after_copy = true;
         self.canvas.output.fade_done = false;
@@ -747,7 +826,9 @@ impl ScreenshotEditorWindow {
         let output = &self.canvas.output;
         if output.close_after_copy && output.fade_done && output.copy_succeeded && !self.exporting {
             self.canvas.output.close_after_copy = false;
-            self.close_editor(window, cx);
+            // Like every other close: the edit goes into `edited.png`, which
+            // the card, Recent and Get link read.
+            self.close_saving_edits(window, cx);
         }
     }
 
@@ -760,7 +841,7 @@ impl ScreenshotEditorWindow {
         let Some(hook) = pin_hook(cx) else {
             return;
         };
-        self.commit_edit(window, cx, move |this, path, window, cx| {
+        self.commit_edit(true, window, cx, move |this, path, window, cx| {
             hook(path, cx);
             this.close_editor(window, cx);
         });
@@ -801,7 +882,7 @@ impl ScreenshotEditorWindow {
     #[cfg(target_os = "macos")]
     pub(crate) fn share_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
-        let anchor = self.canvas.anchor_bounds(super::CanvasAnchor::Share);
+        let anchor = self.canvas.anchor_bounds(super::CanvasAnchor::More);
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let written = cx
@@ -821,6 +902,10 @@ impl ScreenshotEditorWindow {
             .detach();
         });
     }
+
+    /// Share is only offered on macOS (the ⋯ menu leaves it out elsewhere).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn share_output(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
 
     pub(crate) fn prepare_drag_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,36 +988,43 @@ impl ScreenshotEditorWindow {
             self.toggle_background_panel(window, cx);
             return true;
         }
-        if !self.canvas_has_changes() {
-            self.close_editor(window, cx);
-            return true;
-        }
-        self.canvas.output.prompt_open = true;
-        let answer = window.prompt(
-            gpui::PromptLevel::Info,
-            tr::screenshot_canvas::close::title(),
-            Some(tr::screenshot_canvas::close::detail()),
-            &[
-                gpui::PromptButton::Ok(tr::common::save().into()),
-                gpui::PromptButton::Other(tr::common::close().into()),
-                gpui::PromptButton::Cancel(tr::common::cancel().into()),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.ok();
-            this.update_in(cx, |this, window, cx| {
-                this.canvas.output.prompt_open = false;
-                match choice {
-                    Some(0) => this.save_and_close(window, cx),
-                    Some(1) => this.close_editor(window, cx),
-                    _ => {}
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.close_saving_edits(window, cx);
         true
+    }
+
+    /// Esc and ⌘W never ask: edits save into the capture as Done saves
+    /// them (the original stays in the bundle), then the window closes. With
+    /// nothing changed, or while a render or export holds the output, it
+    /// just closes; the project config is written on close either way.
+    pub(crate) fn close_saving_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading && self.canvas_has_changes() {
+            // The renderer is switching to the latest crop or inset; the save
+            // waits for it (`renderer_restarted`), with the window hidden.
+            self.canvas.close_after_reload = true;
+            if let Some(native) = super::window::fade_handle(window) {
+                native.set(0.);
+            }
+            return;
+        }
+        if self.can_save_edits_now() {
+            self.save_and_close(window, cx);
+        } else {
+            self.close_editor(window, cx);
+        }
+    }
+
+    pub(crate) fn can_save_edits_now(&self) -> bool {
+        self.canvas_has_changes()
+            && self.export_tx.is_some()
+            && !self.canvas.output.busy
+            && !self.exporting
+            && !self.canvas.reloading
+    }
+
+    /// Whether closing goes through [`Self::close_saving_edits`] rather than
+    /// closing at once.
+    pub(crate) fn closing_saves_edits(&self) -> bool {
+        self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes())
     }
 }
 
@@ -994,6 +1086,93 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⇧⌘C right after drawing, the arrow's release not in yet: the copy
+    /// commits the arrow, and the close that follows writes it into
+    /// `edited.png`, which the card, Recent and Get link read.
+    #[gpui::test]
+    fn an_arrow_drawn_just_before_copy_close_is_in_edited_png(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+        use gpui::AppContext as _;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let original = RgbaImage::from_pixel(200, 100, image::Rgba([240, 240, 240, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let path = bundle.clone();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
+            Shell(editor, project)
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+
+        // A renderer stand-in. The copy's request is dropped, so nothing
+        // reaches the pasteboard; every later one gets the capture's pixels.
+        let (export_tx, mut export_rx) = tokio::sync::mpsc::channel::<ExportRequest>(4);
+        let pixels = original.clone().into_raw();
+        cx.executor()
+            .spawn(async move {
+                let mut first = true;
+                while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
+                    if std::mem::take(&mut first) {
+                        continue;
+                    }
+                    let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
+                        rgba: pixels.clone(),
+                        width: 200,
+                        height: 100,
+                        base_width: 200,
+                        base_height: 100,
+                    }));
+                }
+            })
+            .detach();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.project.background.padding = 0.;
+            editor.project.background.crop = None;
+            editor.project.aspect_ratio = None;
+            editor.image_size = Some((200, 100));
+            editor.frame_size = (200., 100.);
+            editor.pending_save().borrow_mut().path = Some(bundle.clone());
+            editor.export_tx = Some(export_tx);
+            editor.begin_test_stroke(Tool::Arrow, (20., 50.), (180., 50.), cx);
+            editor.copy_output(window, cx);
+            assert!(!editor.annotation_state.gesture_active(), "the copy committed the arrow");
+        });
+        cx.run_until_parked();
+        let saved = cap_project::ProjectConfiguration::load(&bundle).unwrap();
+        assert_eq!(saved.annotations.len(), 1, "the arrow is in the project file");
+
+        // The copy went through; the close that follows it.
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.output.copy_succeeded = true;
+            editor.canvas.output.close_after_copy = true;
+            editor.canvas.output.fade_done = true;
+            editor.finish_copy_close(window, cx);
+        });
+        cx.run_until_parked();
+
+        let written = image::open(edited_path(&bundle))
+            .expect("the copy-close wrote edited.png")
+            .to_rgba8();
+        assert_eq!(written.dimensions(), (200, 100));
+        assert_ne!(written.as_raw(), original.as_raw(), "edited.png carries the arrow");
+        crate::store::set_test_tauri_store_path(None);
+    }
 
     #[test]
     fn canvas_files_are_never_the_capture() {

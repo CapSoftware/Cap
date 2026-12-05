@@ -48,6 +48,11 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "tile-chevron.svg",
     "tooltip-arrow.svg",
     "row-copy.svg",
+    "tile-scrolling.svg",
+    "tile-text.svg",
+    "tile-timer.svg",
+    "tile-freeze.svg",
+    "tile-recent.svg",
     "app-window-mac.svg",
     "app-window.svg",
     "audio-lines.svg",
@@ -211,7 +216,6 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "zap.svg",
     "zoom-in.svg",
     "zoom-out.svg",
-    "share.svg",
     // The settings Recordings page. `link` is Cap's own
     // (`packages/ui-solid/icons/link.svg`, which is Lucide's glyph); `import`
     // and `edit` are the Lucide 24x24 originals `~icons/lucide/*` resolves to;

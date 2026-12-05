@@ -13,8 +13,10 @@ const STORE: &str = "gpui_all_in_one";
 const REMEMBER_KEY: &str = "rememberLastSelection";
 const SELECTION_KEY: &str = "lastSelection";
 const RATIO_KEY: &str = "aspectRatio";
+const HELP_KEY: &str = "helpShown";
+const HELP_OPENS: u64 = 3;
 
-pub const MIN_SIDE: f32 = 1.;
+pub const MIN_SIDE: f32 = crate::capture_overlay::MIN_CAPTURE_SIZE;
 const MAX_DIGITS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,10 @@ impl HudMode {
 
     pub fn divider_before(self) -> bool {
         matches!(self, Self::Text | Self::Record)
+    }
+
+    pub fn needs_area(self) -> bool {
+        matches!(self, Self::Area | Self::Scrolling)
     }
 
     pub fn uses_hook(self) -> bool {
@@ -137,8 +143,10 @@ pub fn ratio_value((width, height): (u32, u32)) -> f32 {
 pub fn apply_ratio(rect: AreaRect, ratio: (u32, u32), display: (f32, f32)) -> AreaRect {
     let value = ratio_value(ratio);
     let (center_x, center_y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
-    let mut height = rect.height.min(display.1).max(MIN_SIDE);
-    let mut width = height * value;
+    let (mut width, mut height) = at_least_min(
+        rect.height.min(display.1) * value,
+        rect.height.min(display.1),
+    );
     if width > display.0 {
         width = display.0;
         height = width / value;
@@ -247,6 +255,7 @@ pub fn resize(
             SizeField::Width => height = width / value,
             SizeField::Height => width = height * value,
         }
+        (width, height) = at_least_min(width, height);
         let scale = (display.0 / width).min(display.1 / height).min(1.);
         width *= scale;
         height *= scale;
@@ -260,6 +269,11 @@ pub fn resize(
         },
         display,
     )
+}
+
+fn at_least_min(width: f32, height: f32) -> (f32, f32) {
+    let grow = (MIN_SIDE / width.min(height).max(f32::EPSILON)).max(1.);
+    (width * grow, height * grow)
 }
 
 fn fit(rect: AreaRect, display: (f32, f32)) -> AreaRect {
@@ -316,33 +330,58 @@ pub fn handle_bars(rect: AreaRect) -> Vec<(f32, f32, f32, f32)> {
     bars
 }
 
-/// Measured: the pills' visible edge sits 36 pt below the selection (a HUD
-/// window 30 pt below, its pills inset 6 pt). Cap's glass rim draws 1 pt
-/// outside the pill, so the pill itself starts 1 pt lower.
-pub const SELECTION_GAP: f32 = 37.;
 pub const EDGE_MARGIN: f32 = 14.;
+/// Cap's area picker bar sits this far below the top of the display.
+pub const BAR_TOP: f32 = 48.;
 
-pub fn hud_position(
+/// The bar's top-left: top centre of the work area, the same whatever is
+/// selected. `modes` is the bar before a selection and `full` the bar once
+/// the rest joins it on the right; the modes keep their place unless the
+/// full bar would then run off the work area, when the full bar is centred
+/// from the start instead.
+pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
+    let left = work.x + EDGE_MARGIN;
+    let right = work.x + work.width - EDGE_MARGIN;
+    let centre = work.x + work.width / 2.;
+    let x = if centre - modes / 2. + full <= right {
+        centre - modes / 2.
+    } else {
+        (centre - full / 2.).max(left)
+    };
+    (x.round(), (work.y + EDGE_MARGIN).max(BAR_TOP))
+}
+
+pub const SIZE_LABEL_GAP: f32 = 8.;
+
+/// Wide enough for the label's text at 12 pt with 8 pt either side.
+pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
+    crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
+}
+
+pub fn size_label_width(label: &str) -> f32 {
+    16. + 7. * label.chars().count() as f32
+}
+
+/// Under the selection, else above it, else just inside its bottom edge;
+/// centred on it and kept on the display.
+pub fn size_label_origin(
     selection: AreaRect,
-    hud: (f32, f32),
-    work: AreaRect,
+    (width, height): (f32, f32),
     display: (f32, f32),
 ) -> (f32, f32) {
-    let left = work.x + EDGE_MARGIN;
-    let right = (work.x + work.width - hud.0 - EDGE_MARGIN).max(left);
-    let bottom = work.y + work.height;
-    let below = selection.y + selection.height + SELECTION_GAP;
-    let above = selection.y - SELECTION_GAP - hud.1;
-    if below + hud.1 <= bottom - EDGE_MARGIN || above >= work.y + EDGE_MARGIN {
-        let x = (selection.x + (selection.width - hud.0) / 2.).clamp(left, right);
-        let y = if below + hud.1 <= bottom - EDGE_MARGIN {
-            below
-        } else {
-            above
-        };
-        return (x, y);
-    }
-    ((display.0 - hud.0) / 2., (display.1 - hud.1) / 2.)
+    let gap = SIZE_LABEL_GAP;
+    let x = (selection.x + (selection.width - width) / 2.)
+        .clamp(gap, (display.0 - width - gap).max(gap));
+    let below = selection.y + selection.height + gap;
+    let above = selection.y - gap - height;
+    let y = if below + height <= display.1 - gap {
+        below
+    } else if above >= gap {
+        above
+    } else {
+        (selection.y + selection.height - gap - height).max(gap)
+    };
+    (x.round(), y.round())
 }
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
@@ -476,6 +515,15 @@ fn write_remember(section: &mut Map<String, Value>, enabled: bool) -> bool {
     true
 }
 
+fn count_help_open(section: &mut Map<String, Value>) -> bool {
+    let shown = section.get(HELP_KEY).and_then(Value::as_u64).unwrap_or(0);
+    if shown >= HELP_OPENS {
+        return false;
+    }
+    section.insert(HELP_KEY.into(), (shown + 1).into());
+    true
+}
+
 fn ratio_in(section: &Map<String, Value>) -> Option<(u32, u32)> {
     let [width, height] = section.get(RATIO_KEY)?.as_array()?.as_slice() else {
         return None;
@@ -572,6 +620,7 @@ struct Session {
     window_pending: Option<u64>,
     /// Until when that picker holds its tint back, and for which handoff.
     window_reveal_at: Option<(u64, Instant)>,
+    help: bool,
     _observer: Option<gpui::Subscription>,
 }
 
@@ -598,6 +647,17 @@ pub fn active(cx: &App) -> bool {
             Phase::Opening(at) => at.elapsed() <= OPENING_GRACE,
             Phase::Closed => false,
         })
+}
+
+pub fn help_shown(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| session.help)
+}
+
+/// The picker follows the window under the pointer while the bar is up, for
+/// the highlight and click-to-capture.
+pub fn wants_window_hover(mode: Option<TargetType>, cx: &App) -> bool {
+    mode == Some(TargetType::Area) && active(cx)
 }
 
 pub fn end(cx: &mut App) {
@@ -661,11 +721,17 @@ pub fn open_window_picker(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(WINDOW_PICKER_SETTLE).await;
         let armed = cx.update(|cx| {
+            // A picker another request opened during the pause wins.
+            let taken = TargetSelect::global(cx).read(cx).mode.is_some();
             let session = cx.global_mut::<Session>();
             if session.window_pending != Some(token) {
                 return false;
             }
             session.window_pending = None;
+            if taken {
+                session.window_reveal_at = None;
+                return false;
+            }
             crate::app_windows::arm_screenshot_picker(TargetType::Window, cx);
             true
         });
@@ -709,6 +775,7 @@ pub fn open(cx: &mut App) {
             phase: Phase::Closed,
             window_pending: None,
             window_reveal_at: None,
+            help: false,
             _observer: Some(observer),
         });
     }
@@ -721,6 +788,12 @@ pub fn open(cx: &mut App) {
     }
     cx.global_mut::<Session>().window_pending = None;
     cx.global_mut::<Session>().window_reveal_at = None;
+    let mut help = false;
+    crate::store::update_store_section(STORE, |section| {
+        help = count_help_open(section);
+        help
+    });
+    cx.global_mut::<Session>().help = help;
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
     tracing::info!("All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
@@ -785,7 +858,8 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         tracing::info!("All-In-One copy is not available on Wayland");
         return;
     }
-    let settle = crate::app_windows::prepare_for_screenshot_capture(cx);
+    let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path =
@@ -818,6 +892,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         }
         std::fs::remove_file(&path).ok();
         cx.update(|cx| {
+            crate::pinned_screenshots::release_chrome_after_capture(cx);
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();
             let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
             let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
@@ -1017,11 +1092,12 @@ mod tests {
 
     #[test]
     fn typed_sizes_clamp_to_the_display_and_one_point() {
-        assert_eq!(clamp_side(0., 1440.), 1.);
-        assert_eq!(clamp_side(-20., 1440.), 1.);
+        assert_eq!(clamp_side(0., 1440.), 5.);
+        assert_eq!(clamp_side(1., 1440.), 5.);
+        assert_eq!(clamp_side(-20., 1440.), 5.);
         assert_eq!(clamp_side(99999., 1440.), 1440.);
         assert_eq!(clamp_side(607.6, 1440.), 608.);
-        assert_eq!(clamp_side(f32::NAN, 1440.), 1.);
+        assert_eq!(clamp_side(f32::NAN, 1440.), 5.);
     }
 
     #[test]
@@ -1090,24 +1166,119 @@ mod tests {
     }
 
     #[test]
-    fn the_hud_goes_below_then_above_then_to_the_display_centre() {
+    fn the_bar_sits_top_centre_and_the_modes_keep_their_place() {
         let work = rect(0., 25., 1440., 800.);
-        let hud = (800., 64.);
-        let (x, y) = hud_position(rect(320., 100., 800., 300.), hud, work, DISPLAY);
-        assert_eq!((x, y), (320., 437.));
-        let (_, y) = hud_position(rect(320., 500., 800., 300.), hud, work, DISPLAY);
-        assert_eq!(y, 500. - 37. - 64.);
-        let full = rect(0., 0., 1440., 900.);
-        assert_eq!(hud_position(full, hud, work, DISPLAY), (320., 418.));
+        assert_eq!(bar_origin(work, 458., 688.), (491., 48.));
+        let wide = rect(0., 0., 5120., 1415.);
+        assert_eq!(bar_origin(wide, 458., 688.), (2331., 48.));
+        let tall_bar = rect(0., 60., 1440., 800.);
+        assert_eq!(bar_origin(tall_bar, 458., 688.).1, 74.);
+        let offset = rect(-1512., 0., 1512., 982.);
+        assert_eq!(bar_origin(offset, 458., 688.).0, -985.);
     }
 
     #[test]
-    fn the_hud_stays_inside_the_work_area_horizontally() {
-        let work = rect(0., 0., 1440., 900.);
-        let (x, _) = hud_position(rect(0., 100., 40., 40.), (800., 64.), work, DISPLAY);
-        assert_eq!(x, EDGE_MARGIN);
-        let (x, _) = hud_position(rect(1400., 100., 40., 40.), (800., 64.), work, DISPLAY);
-        assert_eq!(x, 1440. - 800. - EDGE_MARGIN);
+    fn a_bar_that_would_run_off_is_centred_whole_from_the_start() {
+        let narrow = rect(0., 0., 900., 700.);
+        let (x, _) = bar_origin(narrow, 458., 688.);
+        assert_eq!(x, 106.);
+        assert!(x + 688. <= 900. - EDGE_MARGIN);
+        let tiny = rect(0., 0., 600., 700.);
+        assert_eq!(bar_origin(tiny, 458., 688.).0, EDGE_MARGIN);
+    }
+
+    #[test]
+    fn a_locked_ratio_grows_both_sides_to_the_minimum() {
+        let typed = resize(
+            rect(0., 0., 400., 225.),
+            SizeField::Width,
+            6.,
+            Some((16, 9)),
+            DISPLAY,
+        );
+        assert_eq!((typed.width, typed.height), (9., 5.));
+        let shaped = apply_ratio(rect(100., 100., 5., 5.), (9, 16), DISPLAY);
+        assert_eq!((shaped.width, shaped.height), (5., 9.));
+    }
+
+    #[test]
+    fn a_collapsed_selection_is_never_kept() {
+        assert_eq!(usable_selection(rect(10., 10., 0., 300.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 600., 0.)), None);
+        assert_eq!(usable_selection(rect(10., 10., 4.4, 300.)), None);
+        assert_eq!(
+            usable_selection(rect(10., 10., 5., 5.)),
+            Some(rect(10., 10., 5., 5.))
+        );
+        assert_eq!(
+            usable_selection(rect(0., 30., 600., 300.)),
+            Some(rect(0., 30., 600., 300.))
+        );
+    }
+
+    #[test]
+    fn a_zero_size_remembered_selection_restores_as_none() {
+        let mut section = Map::new();
+        write_remembered(
+            &mut section,
+            &RememberedArea {
+                screen_id: "1".into(),
+                screen_uuid: None,
+                bounds: rect(300., 300., 3., 300.),
+            },
+        );
+        assert_eq!(remembered_in(&section), None);
+    }
+
+    #[test]
+    fn the_size_label_rides_the_bottom_edge_then_the_top_then_inside() {
+        let label = (79., 24.);
+        assert_eq!(
+            size_label_origin(rect(100., 100., 600., 300.), label, DISPLAY),
+            (361., 408.)
+        );
+        assert_eq!(
+            size_label_origin(rect(100., 600., 600., 290.), label, DISPLAY),
+            (361., 568.)
+        );
+        assert_eq!(
+            size_label_origin(rect(0., 0., 1440., 900.), label, DISPLAY),
+            (681., 868.)
+        );
+    }
+
+    #[test]
+    fn the_size_label_never_leaves_an_ultrawide() {
+        let g9 = (5120., 1440.);
+        let label = (size_label_width("20 × 20"), 24.);
+        for selection in [
+            rect(5100., 700., 20., 20.),
+            rect(0., 700., 10., 10.),
+            rect(5110., 1430., 10., 10.),
+            rect(0., 0., 5120., 1440.),
+            rect(2400., 0., 300., 1440.),
+        ] {
+            let (x, y) = size_label_origin(selection, label, g9);
+            assert!(
+                x >= SIZE_LABEL_GAP && x + label.0 <= g9.0 - SIZE_LABEL_GAP,
+                "{selection:?}"
+            );
+            assert!(
+                y >= SIZE_LABEL_GAP && y + label.1 <= g9.1 - SIZE_LABEL_GAP,
+                "{selection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_line_shows_on_the_first_three_opens() {
+        let mut section = Map::new();
+        assert!(count_help_open(&mut section));
+        assert!(count_help_open(&mut section));
+        assert!(count_help_open(&mut section));
+        assert!(!count_help_open(&mut section));
+        assert!(!count_help_open(&mut section));
+        assert_eq!(section.get(HELP_KEY).and_then(Value::as_u64), Some(3));
     }
 
     #[test]

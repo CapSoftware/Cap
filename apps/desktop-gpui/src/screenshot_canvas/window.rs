@@ -116,6 +116,7 @@ impl ScreenshotEditorWindow {
         let Some(native) = fade_handle(window) else {
             return;
         };
+        tracing::info!("screenshot editor revealed");
         // The main window hides and the editor shows in one run-loop turn, so
         // they change on screen together.
         crate::app_windows::hide_main_window_then(cx, move || native.set(1.));
@@ -214,15 +215,18 @@ pub fn opening_size(image_points: (f32, f32)) -> (f32, f32) {
     )
 }
 
-/// [`opening_size`] for a bundle, in points on the display under the pointer.
+/// [`opening_size`] for a bundle, in points: at the scale the capture was
+/// taken at, else the scale of the display under the pointer.
 pub fn opening_size_for(bundle: &std::path::Path) -> Option<gpui::Size<gpui::Pixels>> {
     let image = crate::screenshot_editor::bundle_image_path(bundle)?;
     let (width, height) = image::image_dimensions(image).ok()?;
-    let scale = scap_targets::Display::get_containing_cursor()
-        .and_then(|display| {
-            let physical = display.physical_size()?;
-            let logical = display.logical_size()?;
-            (logical.width() > 0.).then(|| physical.width() / logical.width())
+    let scale = bundle_scale(bundle)
+        .or_else(|| {
+            scap_targets::Display::get_containing_cursor().and_then(|display| {
+                let physical = display.physical_size()?;
+                let logical = display.logical_size()?;
+                (logical.width() > 0.).then(|| physical.width() / logical.width())
+            })
         })
         .unwrap_or(1.)
         .max(1.);
@@ -233,8 +237,44 @@ pub fn opening_size_for(bundle: &std::path::Path) -> Option<gpui::Size<gpui::Pix
     Some(gpui::size(gpui::px(w), gpui::px(h)))
 }
 
+/// The pixels-per-point a bundle's image was made at, from its capture
+/// details: a capture records its display's scale, a video frame 1, so a
+/// 1920 x 1080 frame opens at its full size on a 2x display.
+fn bundle_scale(bundle: &std::path::Path) -> Option<f64> {
+    let bytes = std::fs::read(bundle.join(crate::screenshot_output::CAPTURE_INFO_FILE)).ok()?;
+    serde_json::from_slice::<crate::screenshot_output::CaptureInfo>(&bytes)
+        .ok()?
+        .scale
+        .filter(|scale| scale.is_finite() && *scale >= 1.)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bundle_opens_at_the_scale_it_was_made_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        image::RgbaImage::new(1920, 1080).save(bundle.join("original.png")).unwrap();
+        let info = |scale: f64| {
+            std::fs::write(
+                bundle.join(crate::screenshot_output::CAPTURE_INFO_FILE),
+                format!(r#"{{"scale":{scale}}}"#),
+            )
+            .unwrap();
+        };
+        let size = || {
+            let size = super::opening_size_for(bundle).unwrap();
+            (f32::from(size.width), f32::from(size.height))
+        };
+        // A video frame: 1 px is 1 pt, whatever display it opens on.
+        info(1.);
+        assert_eq!(super::bundle_scale(bundle), Some(1.));
+        assert_eq!(size(), (1920., 1200.));
+        // A capture from a 2x display keeps its points.
+        info(2.);
+        assert_eq!(size(), (1060., 743.));
+    }
+
     #[test]
     fn the_panel_grows_down_but_stays_above_the_dock() {
         // Room below: the top stays and the window grows down to 875.

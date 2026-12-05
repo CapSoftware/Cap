@@ -61,6 +61,7 @@ mod encoder_recovery;
 mod feeds;
 mod focus_border;
 mod foreign_window;
+mod frame_image;
 #[cfg(debug_assertions)]
 mod glass_probe;
 mod hotkeys;
@@ -75,6 +76,10 @@ mod library_window;
 mod linux_dialog;
 #[cfg(target_os = "linux")]
 mod linux_display;
+#[cfg(target_os = "linux")]
+mod linux_input;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 #[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
@@ -156,9 +161,15 @@ mod updates;
 mod upload;
 mod url_api;
 #[cfg(target_os = "linux")]
+mod wayland_clipboard;
+#[cfg(target_os = "linux")]
 mod wayland_shortcuts;
 mod window_arrange;
 mod window_shot;
+#[cfg(target_os = "linux")]
+mod x11_drag;
+#[cfg(target_os = "linux")]
+mod x11_query;
 
 use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -383,6 +394,7 @@ fn capture_startup(cx: &mut gpui::App) {
     }
     // The store's global shortcuts, after the registry they dispatch into.
     hotkeys::init(cx);
+    crate::deeplink::screenshot_entries_ready();
     tracing::info!(
         elapsed_ms = started.elapsed().as_millis() as u64,
         "capture startup done"
@@ -546,7 +558,6 @@ fn main() {
         crate::meetings_ui::documents::bind_keys(cx);
         let general_settings = crate::store::GeneralSettings::load();
         crate::i18n::init(general_settings.ui_language.as_deref());
-        crate::url_api::seed_install_state();
         crate::streaming_mode::init(general_settings.streaming_mode);
         crate::theme::init(general_settings.theme, cx);
         platform::follow_system_reduce_motion(cx);
@@ -634,6 +645,11 @@ fn main() {
 
         cx.on_app_quit(|_| async {
             crash_capture::mark_clean_exit();
+        })
+        .detach();
+        cx.on_app_quit(|_| {
+            screenshot_tools::flush_saves();
+            async {}
         })
         .detach();
 

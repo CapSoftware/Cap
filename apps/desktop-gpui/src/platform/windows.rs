@@ -19,7 +19,10 @@ use super::{ForcedAppearance, MaterialKind, PanelBehavior};
 mod capture_exclusion;
 mod hidden_frame;
 mod session_end;
+mod url_prompt;
 mod url_scheme;
+
+pub use url_prompt::url_scheme_prompt;
 
 #[derive(Clone, Copy)]
 pub struct NativeWindow(isize);

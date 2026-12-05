@@ -89,14 +89,6 @@ impl Keep {
             Self::OneMonth => tr::settings::capture_history::keep_one_month(),
         }
     }
-
-    /// Settings names the off state "Disabled"; the band's menu says "Never".
-    pub fn settings_label(self) -> &'static str {
-        match self {
-            Self::Never => tr::settings::capture_history::keep_disabled(),
-            other => other.label(),
-        }
-    }
 }
 
 /// The help under Keep history, naming where the tray item lives.
@@ -108,7 +100,7 @@ pub fn settings_help() -> &'static str {
     }
 }
 
-/// Reset all warning dialogs: the remove confirm asks again.
+/// The settings reset for every "Don't ask again": the remove confirm asks again.
 pub fn reset_warning_dialogs() -> bool {
     set_skip_remove_confirm(false)
 }
@@ -171,12 +163,16 @@ impl HistoryItem {
         crate::streaming_mode::title(kind, &self.name).into_owned()
     }
 
-    /// The file a drag out of the band hands to another app, when the item
-    /// has one: the PNG, or an Instant recording's MP4. A Studio recording is
-    /// a project, not a file another app can open.
+    /// The file Copy and a drag out of the band hand to another app, when the
+    /// item has one: the screenshot as last edited (so blurred or pixelated
+    /// parts stay hidden), else its PNG, or an Instant recording's MP4. A
+    /// Studio recording is a project, not a file another app can open.
     pub fn file(&self) -> Option<PathBuf> {
         match self.kind {
-            Kind::Screenshot => Some(self.path.clone()),
+            Kind::Screenshot => Some(
+                crate::screenshot_canvas::output::edited_image(&self.bundle)
+                    .unwrap_or_else(|| self.path.clone()),
+            ),
             Kind::Instant => {
                 Some(self.bundle.join("content/output.mp4")).filter(|path| path.is_file())
             }
@@ -315,6 +311,22 @@ pub fn latest_restorable() -> Restorable {
     // The newest visible item is at most one past the removed ones.
     let items = scan(&prefs, now, prefs.hidden.len() + 1);
     latest(items, &prefs, now)
+}
+
+/// The newest `count` items the band would show, for the menu bar menu's
+/// Recent rows. Blocking: call it off the main thread.
+pub fn recent(count: usize) -> Vec<HistoryItem> {
+    let prefs = Prefs::load();
+    let now = now_millis();
+    let mut items = visible(scan(&prefs, now, prefs.hidden.len() + count), &prefs, now);
+    items.truncate(count);
+    items
+}
+
+/// Whether `item` is still in history as saved now: not removed, cleared or
+/// past Keep History. The menu's Recent rows check before restoring.
+pub fn still_listed(item: &HistoryItem) -> bool {
+    !visible(vec![item.clone()], &Prefs::load(), now_millis()).is_empty()
 }
 
 /// What Restore Last says when history is off.
@@ -559,6 +571,10 @@ struct PinHook(ItemHandler);
 
 impl Global for PinHook {}
 
+struct LinkHook(ItemHandler);
+
+impl Global for LinkHook {}
+
 /// The post-capture card registers here so Restore hands it the item. Until
 /// one does, a screenshot or Studio recording comes back on the floating card
 /// Cap shows after a recording, and an Instant recording opens its link.
@@ -571,6 +587,14 @@ pub fn set_restore_handler(handler: impl Fn(&HistoryItem, &mut App) + 'static, c
 #[allow(dead_code)]
 pub fn set_pin_handler(handler: impl Fn(&HistoryItem, &mut App) + 'static, cx: &mut App) {
     cx.set_global(PinHook(Rc::new(handler)));
+}
+
+/// The card registers here so L uploads and copies a link with its progress
+/// on the card. Until one does, the floating card Cap shows after a
+/// recording does the same.
+#[allow(dead_code)]
+pub fn set_link_handler(handler: impl Fn(&HistoryItem, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(LinkHook(Rc::new(handler)));
 }
 
 fn pin_handler(cx: &App) -> Option<ItemHandler> {
@@ -590,10 +614,77 @@ pub fn restore(item: &HistoryItem, cx: &mut App) {
     }
 }
 
+/// L: a link for a screenshot or a recording. A recording's saved link goes
+/// straight to the clipboard. A screenshot always goes to the card stack,
+/// which reuses a saved link only when it was made from the current edit,
+/// so a link made before a redaction is never handed out.
+fn get_link(item: &HistoryItem, cx: &mut App) {
+    tracing::info!(path = %item.bundle.display(), kind = ?item.kind, "capture history get link");
+    if item.kind != Kind::Screenshot {
+        let existing = cap_project::RecordingMeta::load_for_project(&item.bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+            .map(|sharing| sharing.link);
+        if let Some(link) = existing {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            crate::app_sounds::play_notification();
+            return;
+        }
+    }
+    if let Some(handler) = cx.try_global::<LinkHook>().map(|hook| hook.0.clone()) {
+        handler(item, cx);
+        return;
+    }
+    match item.kind {
+        Kind::Screenshot => {
+            let Some(file) = item.file() else {
+                return;
+            };
+            crate::recordings_overlay::share_screenshot_from(file, cx)
+        }
+        Kind::Studio => crate::recordings_overlay::share_recording_from(item.bundle.clone(), cx),
+        // An Instant recording uploads as it records; one without a link
+        // opens the way the menu bar's Previous item does.
+        Kind::Instant => crate::tray::open_previous_item(item.bundle.clone(), cx),
+    }
+}
+
+/// How long a recording runs: the Studio segments' display tracks, or an
+/// Instant recording's MP4. Blocking: reads media headers.
+fn recording_duration(item: &HistoryItem) -> Option<f64> {
+    let seconds = |path: &Path| {
+        let input = ffmpeg::format::input(path).ok()?;
+        let duration = input.duration();
+        (duration > 0).then(|| duration as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE))
+    };
+    match item.kind {
+        Kind::Screenshot => None,
+        Kind::Instant => seconds(&item.bundle.join("content/output.mp4")),
+        Kind::Studio => {
+            let meta = cap_project::RecordingMeta::load_for_project(&item.bundle).ok()?;
+            let displays: Vec<PathBuf> = match meta.studio_meta()? {
+                cap_project::StudioRecordingMeta::SingleSegment { segment } => {
+                    vec![meta.path(&segment.display.path)]
+                }
+                cap_project::StudioRecordingMeta::MultipleSegments { inner } => inner
+                    .segments
+                    .iter()
+                    .map(|segment| meta.path(&segment.display.path))
+                    .collect(),
+            };
+            let total: f64 = displays.iter().filter_map(|path| seconds(path)).sum();
+            (total > 0.).then_some(total)
+        }
+    }
+}
+
 fn copy(item: &HistoryItem, cx: &mut App) {
     match item.kind {
         Kind::Screenshot => {
-            let copied = platform::copy_image_to_clipboard(item.path.clone(), cx);
+            let Some(file) = item.file() else {
+                return;
+            };
+            let copied = platform::copy_image_to_clipboard(file, cx);
             cx.spawn(async move |_| {
                 if let Err(error) = copied.await {
                     tracing::error!("capture history: copying the screenshot failed: {error}");
@@ -631,6 +722,19 @@ fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
 
 pub fn is_open(cx: &App) -> bool {
     band_window(cx).is_some()
+}
+
+/// Esc that reached Cap as a global shortcut (the card preview holds Esc
+/// while it is open): Recent is on top, so it takes the key as if it had been
+/// pressed in the band. True when the band was open.
+pub fn escape(cx: &mut App) -> bool {
+    let Some(band) = band_window(cx) else {
+        return false;
+    };
+    band.update(cx, |view, _, cx| {
+        view.press_key("escape", false, false, cx);
+    })
+    .is_ok()
 }
 
 pub fn toggle(cx: &mut App) {
@@ -745,12 +849,98 @@ const BAND_HEIGHT: f64 = 240.;
 const PREVIEW_SHARE: f64 = 0.8;
 
 /// Inset from the left, top and right of the display, a fixed height.
+/// The widest the band gets, so on an ultrawide display a short list stays
+/// near the middle rather than spread across the whole width.
+const BAND_MAX_WIDTH: f64 = 1840.;
+
 pub fn band_frame(display: Frame) -> Frame {
+    let width = (display.width - BAND_INSET * 2.).clamp(320., BAND_MAX_WIDTH);
     Frame {
-        x: display.x + BAND_INSET,
+        x: display.x + ((display.width - width) / 2.).max(0.),
         y: display.y + BAND_INSET,
-        width: (display.width - BAND_INSET * 2.).max(320.),
+        width,
         height: BAND_HEIGHT,
+    }
+}
+
+/// What a drag out of the band is named: the name Save gives the capture.
+fn drag_name(pretty_name: &str) -> String {
+    crate::editor_export::export_file_name(
+        if pretty_name.trim().is_empty() {
+            "Screenshot"
+        } else {
+            pretty_name
+        },
+        "png",
+    )
+}
+
+/// Where named drag copies live; each is kept long enough for a drop.
+fn drag_dir() -> PathBuf {
+    std::env::temp_dir().join("cap-recent-drag")
+}
+
+const DRAG_COPY_KEEP: Duration = Duration::from_secs(60 * 60);
+
+/// Drops named drag copies older than [`DRAG_COPY_KEEP`]. Blocking.
+fn sweep_drag_copies() {
+    let Ok(entries) = std::fs::read_dir(drag_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > DRAG_COPY_KEEP);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Which copy a drag would hand out: the file and when it last changed, so a
+/// later edit gets a fresh copy.
+type DragKey = (PathBuf, Option<SystemTime>);
+
+fn drag_key(file: &Path) -> DragKey {
+    let modified = std::fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .ok();
+    (file.to_path_buf(), modified)
+}
+
+/// A screenshot's named copy, made ahead of a drag: a drag hands over a file
+/// under the capture's own name, like a card's, not the library's
+/// `original.png` or `edited.png`. Blocking: copies the image.
+fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
+    let file = item.file()?;
+    let bundle_key = item
+        .bundle
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = drag_dir().join(bundle_key);
+    let named = dir.join(drag_name(&item.name));
+    // Each writer copies to its own file and renames it into place, so the
+    // named path only ever holds a whole image, even when a drag and the
+    // background copy race.
+    static WRITER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let writer = WRITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
+    let copied = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::copy(&file, &part))
+        .and_then(|_| std::fs::rename(&part, &named));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    match copied {
+        Ok(_) => Some(named),
+        Err(error) => {
+            tracing::warn!(%error, "capture history: naming the dragged file failed");
+            None
+        }
     }
 }
 
@@ -938,6 +1128,9 @@ pub fn open(cx: &mut App) {
     // The screenshot cards step under the band while it is up.
     crate::screenshot_card::set_history_open(true, cx);
     tracing::info!("capture history opened");
+    cx.background_executor()
+        .spawn(async { sweep_drag_copies() })
+        .detach();
     cx.spawn(async move |cx| {
         handle
             .update(cx, |view, window, cx| {
@@ -1134,9 +1327,12 @@ const OUTLINE: f32 = 4.;
 const OUTLINE_GAP: f32 = 1.;
 /// Not concentric with the card: the reference rounds the ring more.
 const OUTLINE_RADIUS: f32 = 17.;
-/// Top of the Restore pill and of the caption line under each card.
-const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 15.;
-const CAPTION_HEIGHT: f32 = 25.;
+/// Top of the caption line under each card.
+const CAPTION_TOP: f32 = CARD_TOP + CARD_H + 9.;
+const CAPTION_HEIGHT: f32 = 18.;
+/// The row of keys along the bottom of the band.
+const KEY_ROW_TOP: f32 = 216.;
+const KEY_ROW_HEIGHT: f32 = 18.;
 const CAPTION_TEXT: u32 = 0xffffff70;
 const DOTS: u32 = 0xffffff8c;
 /// The soft shadow under each card that darkens the band just below it.
@@ -1165,6 +1361,7 @@ enum Action {
     Pin,
     Preview,
     Copy,
+    GetLink,
     Restore,
     Remove,
 }
@@ -1247,6 +1444,12 @@ pub struct HistoryView {
     material: bool,
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
+    /// Recording lengths by bundle, read in the background for cards near
+    /// view; `None` once read means the length is unknown.
+    durations: HashMap<PathBuf, Option<f64>>,
+    /// Named copies made for a drag out, ready before the drag starts.
+    drag_copies: HashMap<DragKey, PathBuf>,
+    drag_preparing: HashSet<DragKey>,
     preview: bool,
     popup: Option<Popup>,
     press: Option<Press>,
@@ -1303,6 +1506,9 @@ impl HistoryView {
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
+            durations: HashMap::new(),
+            drag_copies: HashMap::new(),
+            drag_preparing: HashSet::new(),
             preview: false,
             popup: None,
             press: None,
@@ -1336,6 +1542,7 @@ impl HistoryView {
                 view.now = now;
                 view.in_window = items;
                 view.apply_prefs(cx);
+                view.prepare_drag(cx);
             })
             .ok();
         })
@@ -1376,7 +1583,71 @@ impl HistoryView {
         if self.preview {
             self.show_preview(cx);
         }
+        self.prepare_drag(cx);
         cx.notify();
+    }
+
+    /// Makes the selected screenshot's named copy in the background, so a
+    /// drag out never waits on a copy.
+    fn prepare_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item() else {
+            return;
+        };
+        if item.kind != Kind::Screenshot {
+            return;
+        }
+        let Some(file) = item.file() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let key = cx
+                .background_executor()
+                .spawn(async move { drag_key(&file) })
+                .await;
+            let start = this
+                .update(cx, |view, _| {
+                    let ready = view
+                        .drag_copies
+                        .get(&key)
+                        .is_some_and(|copy| copy.is_file());
+                    !ready && view.drag_preparing.insert(key.clone())
+                })
+                .unwrap_or(false);
+            if !start {
+                return;
+            }
+            let copy = cx
+                .background_executor()
+                .spawn(async move { make_drag_copy(&item) })
+                .await;
+            this.update(cx, |view, _| {
+                view.drag_preparing.remove(&key);
+                if let Some(copy) = copy {
+                    view.drag_copies.insert(key, copy);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What a drag of `item` hands over: its named copy. Hover and press
+    /// make it in the background; a drag that beats them makes it here,
+    /// which on APFS is a clone, not a byte copy.
+    fn drag_file(&mut self, item: &HistoryItem) -> Option<PathBuf> {
+        let file = item.file()?;
+        if item.kind != Kind::Screenshot {
+            return Some(file);
+        }
+        let key = drag_key(&file);
+        if let Some(copy) = self.drag_copies.get(&key).filter(|copy| copy.is_file()) {
+            return Some(copy.clone());
+        }
+        let Some(copy) = make_drag_copy(item) else {
+            return Some(file);
+        };
+        self.drag_copies.insert(key, copy.clone());
+        Some(copy)
     }
 
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -1433,13 +1704,17 @@ impl HistoryView {
         match action {
             Action::Keep(keep) => {
                 self.prefs.keep = keep;
-                cx.background_executor()
-                    .spawn(async move {
-                        if !set_keep(keep) {
-                            tracing::error!("capture history: saving Keep History failed");
-                        }
-                    })
-                    .detach();
+                let save = cx.background_executor().spawn(async move {
+                    if !set_keep(keep) {
+                        tracing::error!("capture history: saving Keep History failed");
+                    }
+                });
+                // The menu's Recent rows follow, as after Remove and Clear History.
+                cx.spawn(async move |_, cx| {
+                    save.await;
+                    cx.update(crate::tray::refresh_previous);
+                })
+                .detach();
                 self.rescan(cx);
             }
             Action::ClearHistory => self.popup = Some(Popup::ConfirmClear),
@@ -1470,6 +1745,13 @@ impl HistoryView {
             Action::Copy => {
                 if let Some(item) = item {
                     cx.defer(move |cx| copy(&item, cx));
+                }
+            }
+            // Like Bring Back, the band stays open; the link work shows on
+            // the card stack.
+            Action::GetLink => {
+                if let Some(item) = item {
+                    cx.defer(move |cx| get_link(&item, cx));
                 }
             }
             // The band stays open; the item comes back on the card stack.
@@ -1514,13 +1796,16 @@ impl HistoryView {
     fn remove(&mut self, bundle: PathBuf, cx: &mut Context<Self>) {
         self.prefs.hidden = hide(&self.prefs.hidden, &bundle, &self.in_window);
         let in_window = self.in_window.clone();
-        cx.background_executor()
-            .spawn(async move {
-                if !save_hidden(&bundle, &in_window) {
-                    tracing::error!("capture history: saving a removed item failed");
-                }
-            })
-            .detach();
+        let save = cx.background_executor().spawn(async move {
+            if !save_hidden(&bundle, &in_window) {
+                tracing::error!("capture history: saving a removed item failed");
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            save.await;
+            cx.update(crate::tray::refresh_previous);
+        })
+        .detach();
         self.set_preview(false, cx);
         self.apply_prefs(cx);
     }
@@ -1531,13 +1816,16 @@ impl HistoryView {
         self.prefs.hidden.clear();
         self.popup = None;
         self.set_preview(false, cx);
-        cx.background_executor()
-            .spawn(async move {
-                if !save_cleared(now) {
-                    tracing::error!("capture history: saving Clear History failed");
-                }
-            })
-            .detach();
+        let save = cx.background_executor().spawn(async move {
+            if !save_cleared(now) {
+                tracing::error!("capture history: saving Clear History failed");
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            save.await;
+            cx.update(crate::tray::refresh_previous);
+        })
+        .detach();
         self.apply_prefs(cx);
     }
 
@@ -1591,7 +1879,8 @@ impl HistoryView {
             ("space", false) if len > 0 => self.run(Action::Preview, cx),
             ("enter", false) => self.run(Action::Restore, cx),
             ("backspace" | "delete", _) => self.run(Action::Remove, cx),
-            ("e", true) => self.run(Action::OpenEditor, cx),
+            ("e", _) => self.run(Action::OpenEditor, cx),
+            ("l", false) => self.run(Action::GetLink, cx),
             ("c", true) => self.run(Action::Copy, cx),
             ("tab", false) => {
                 let index = Filter::ALL
@@ -1636,6 +1925,32 @@ impl HistoryView {
             }
         }
 
+        let recordings: Vec<HistoryItem> = shown[start..end]
+            .iter()
+            .map(|index| &self.items[*index])
+            .filter(|item| {
+                item.kind != Kind::Screenshot && !self.durations.contains_key(&item.bundle)
+            })
+            .cloned()
+            .collect();
+        for item in recordings {
+            self.durations.insert(item.bundle.clone(), None);
+            cx.spawn(async move |this, cx| {
+                let bundle = item.bundle.clone();
+                let seconds = cx
+                    .background_executor()
+                    .spawn(async move { recording_duration(&item) })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if seconds.is_some() {
+                        view.durations.insert(bundle, seconds);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         for path in wanted {
             if self.thumbs.contains_key(&path) || !self.decoding.insert(path.clone()) {
                 continue;
@@ -1693,7 +2008,7 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| item.file()) else {
+        let Some(file) = self.item_at(slot).and_then(|item| self.drag_file(&item)) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -1859,6 +2174,7 @@ impl HistoryView {
                 if self.preview {
                     self.show_preview(cx);
                 }
+                self.prepare_drag(cx);
                 true
             }
             _ => false,
@@ -1899,7 +2215,7 @@ impl HistoryView {
                 let has_file = item.as_ref().is_some_and(|item| item.file().is_some());
                 let mut rows = vec![Row::Item {
                     label: tr::capture_history::open_editor(),
-                    shortcut: Some(shortcut("⌘E", "Ctrl+E")),
+                    shortcut: Some("E"),
                     checked: false,
                     enabled: true,
                     action: Action::OpenEditor,
@@ -1930,6 +2246,13 @@ impl HistoryView {
                         checked: false,
                         enabled: has_file,
                         action: Action::Copy,
+                    },
+                    Row::Item {
+                        label: tr::capture_history::get_link(),
+                        shortcut: Some("L"),
+                        checked: false,
+                        enabled: true,
+                        action: Action::GetLink,
                     },
                     Row::Item {
                         label: tr::capture_history::restore(),
@@ -2278,41 +2601,23 @@ impl HistoryView {
                 .into_any_element(),
         };
         let ring = OUTLINE + OUTLINE_GAP;
-        let caption = if selected {
-            div()
-                .id("history-restore")
-                .h(px(CAPTION_HEIGHT))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .rounded_full()
-                .bg(rgba(blue()))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(0xffffffff))
-                .cursor_pointer()
-                .hover(|button| button.bg(rgba(0x4a88f8ff)))
-                .child(
-                    svg()
-                        .path("icons/corner-down-left.svg")
-                        .size(px(13.))
-                        .text_color(rgba(0xffffffff)),
-                )
-                .child(tr::capture_history::restore())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| this.run(Action::Restore, cx)))
-                .into_any_element()
-        } else {
-            div()
-                .h(px(CAPTION_HEIGHT))
-                .flex()
-                .items_center()
-                .text_size(px(13.))
-                .text_color(rgba(palette.caption))
-                .child(ago(self.now, item.created_millis).label())
-                .into_any_element()
-        };
+        let caption = div()
+            .h(px(CAPTION_HEIGHT))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(rgba(if selected {
+                palette.text
+            } else {
+                palette.caption
+            }))
+            .child(ago(self.now, item.created_millis).label());
+        let duration = self
+            .durations
+            .get(&item.bundle)
+            .copied()
+            .flatten()
+            .map(crate::recordings_overlay::format_duration);
         div()
             .absolute()
             .left(px(x - ring))
@@ -2348,23 +2653,31 @@ impl HistoryView {
                             .child(body)
                             .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(item.kind != Kind::Screenshot, |card| {
+                                // A recording shows its length once read.
                                 card.child(
                                     div()
                                         .absolute()
                                         .left(px(8.))
                                         .bottom(px(8.))
-                                        .size(px(22.))
+                                        .h(px(22.))
+                                        .min_w(px(22.))
+                                        .px(px(if duration.is_some() { 7. } else { 0. }))
                                         .rounded_full()
                                         .bg(rgba(0x000000a6))
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .gap(px(4.))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgba(0xffffffff))
                                         .child(
                                             svg()
                                                 .path("icons/play.svg")
                                                 .size(px(10.))
                                                 .text_color(rgba(0xffffffff)),
-                                        ),
+                                        )
+                                        .children(duration.clone()),
                                 )
                             }),
                     )
@@ -2409,6 +2722,88 @@ impl HistoryView {
                     .justify_center()
                     .child(caption),
             )
+            .into_any_element()
+    }
+
+    /// What the keys do, once, along the bottom of the band. Each is also a
+    /// button for the selected capture.
+    fn render_keys(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette();
+        let (text, pill_fill, pill_text) = (palette.text, palette.pill_fill, palette.pill_text);
+        // A Studio recording is a project, not a file to put on the clipboard.
+        let has_file = self
+            .selected_item()
+            .is_some_and(|item| item.file().is_some());
+        let keys: [(&'static str, &'static str, &'static str, Action); 4] = [
+            (
+                "history-key-bring-back",
+                "↩",
+                tr::capture_history::restore(),
+                Action::Restore,
+            ),
+            (
+                "history-key-copy",
+                shortcut("⌘C", "Ctrl+C"),
+                tr::capture_history::copy(),
+                Action::Copy,
+            ),
+            (
+                "history-key-edit",
+                "E",
+                tr::capture_history::open_editor(),
+                Action::OpenEditor,
+            ),
+            (
+                "history-key-link",
+                "L",
+                tr::capture_history::get_link(),
+                Action::GetLink,
+            ),
+        ];
+        div()
+            .absolute()
+            .left(px(SIDE_PAD))
+            .top(px(KEY_ROW_TOP))
+            .w(px((width - SIDE_PAD * 2.).max(0.)))
+            .h(px(KEY_ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .overflow_hidden()
+            .text_size(px(11.))
+            .text_color(rgba(palette.caption))
+            .children(keys.into_iter().map(|(id, key, label, action)| {
+                let enabled = action != Action::Copy || has_file;
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .when(!enabled, |row| row.opacity(0.4))
+                    .when(enabled, |row| {
+                        row.cursor_pointer()
+                            .hover(move |row| row.text_color(rgba(text)))
+                    })
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .h(px(16.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .bg(rgba(pill_fill))
+                            .text_color(rgba(pill_text))
+                            .child(key),
+                    )
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if enabled {
+                            this.run(action, cx);
+                        }
+                    }))
+            }))
             .into_any_element()
     }
 
@@ -2555,7 +2950,9 @@ impl Render for HistoryView {
                         cx.notify();
                     })),
             )
-            .when(has_items, |band| band.children(cards))
+            .when(has_items, |band| {
+                band.children(cards).child(self.render_keys(width, cx))
+            })
             .when(!has_items, |band| band.child(self.render_empty()))
             .when_some(popup, |band, popup| match popup {
                 Popup::ConfirmClear => band.child(self.render_confirm(width, height, None, cx)),
@@ -3167,6 +3564,101 @@ mod tests {
     }
 
     #[test]
+    fn the_band_stays_centred_and_capped_on_an_ultrawide() {
+        let display = Frame {
+            x: 0.,
+            y: 0.,
+            width: 5120.,
+            height: 1440.,
+        };
+        assert_eq!(
+            band_frame(display),
+            Frame {
+                x: 1640.,
+                y: 40.,
+                width: 1840.,
+                height: 240.,
+            }
+        );
+        let full_hd = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+        };
+        assert_eq!(band_frame(full_hd).x, 40.);
+        assert_eq!(band_frame(full_hd).width, 1840.);
+    }
+
+    #[test]
+    fn a_dragged_screenshot_goes_out_under_its_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Mi TV (Area) 2026-12-04 11.28 PM.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Mi TV (Area) 2026-12-04 11.28 PM".into(),
+        };
+        let file = make_drag_copy(&shot).unwrap();
+        assert_eq!(
+            file.file_name().unwrap().to_string_lossy(),
+            drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
+        );
+        assert_ne!(file.file_name().unwrap(), "edited.png");
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn racing_drag_copies_only_ever_show_a_whole_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join(format!("race-{}.cap", std::process::id()));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        let image = vec![7u8; 4 << 20];
+        std::fs::write(&original, &image).unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Race".into(),
+        };
+        let named = make_drag_copy(&shot).unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let shot = shot.clone();
+                std::thread::spawn(move || make_drag_copy(&shot).unwrap())
+            })
+            .collect();
+        for _ in 0..50 {
+            assert_eq!(std::fs::metadata(&named).unwrap().len(), image.len() as u64);
+        }
+        for writer in writers {
+            assert_eq!(writer.join().unwrap(), named);
+        }
+        assert_eq!(std::fs::read(&named).unwrap(), image);
+        let left: Vec<_> = std::fs::read_dir(named.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, vec![named.file_name().unwrap().to_owned()]);
+        std::fs::remove_dir_all(named.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn the_preview_keeps_the_image_shape_and_centres_it() {
         let display = Frame {
             x: 0.,
@@ -3206,6 +3698,66 @@ mod tests {
             Keep::ThreeDays
         );
         assert_eq!(Prefs::from_section(&Map::new()), Prefs::default());
+    }
+
+    #[gpui::test]
+    fn get_link_never_hands_out_a_screenshot_link_by_itself(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        // Shared before a redaction: the saved link shows the original.
+        std::fs::write(
+            bundle.join("recording-meta.json"),
+            r#"{"platform":"MacOS","pretty_name":"Shot","sharing":{"id":"old","link":"https://cap.link/old"},"display":{"path":"original.png","fps":0,"start_time":0.0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            crate::screenshot_canvas::output::edited_path(&bundle),
+            b"edited",
+        )
+        .unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle: bundle.clone(),
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Shot".into(),
+        };
+        let handed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let handed = handed.clone();
+            set_link_handler(
+                move |item, _| handed.borrow_mut().push(item.bundle.clone()),
+                cx,
+            );
+            get_link(&shot, cx);
+        });
+        assert_eq!(*handed.borrow(), vec![bundle]);
+        assert!(cx.read_from_clipboard().is_none());
+    }
+
+    #[test]
+    fn copy_and_drag_use_the_edited_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        let shot = HistoryItem {
+            kind: Kind::Screenshot,
+            bundle: bundle.clone(),
+            path: original.clone(),
+            created_millis: NOW,
+            thumbnail: None,
+            name: "Shot".into(),
+        };
+        assert_eq!(shot.file(), Some(original));
+        let edited = crate::screenshot_canvas::output::edited_path(&bundle);
+        std::fs::write(&edited, b"edited").unwrap();
+        assert_eq!(shot.file(), Some(edited));
     }
 
     #[test]
@@ -3263,44 +3815,42 @@ mod tests {
             (tr::capture_history::all(), "All"),
             (tr::capture_history::screenshots(), "Screenshots"),
             (tr::capture_history::recordings(), "Recordings"),
-            (tr::capture_history::restore(), "Restore"),
-            (disabled_message(), "Capture History is disabled."),
-            (tr::capture_history::keep_history(), "Keep History"),
-            (tr::capture_history::clear_history(), "Clear History..."),
-            (tr::capture_history::clear_title(), "Clear capture history?"),
+            (tr::capture_history::restore(), "Bring Back"),
+            (
+                disabled_message(),
+                "Recent Captures is off. Turn it on in Settings.",
+            ),
+            (tr::capture_history::keep_history(), "Keep For"),
+            (tr::capture_history::clear_history(), "Clear Recent…"),
+            (tr::capture_history::clear_title(), "Clear recent captures?"),
             (
                 tr::capture_history::clear_body(),
                 "Your screenshots and recordings stay in your library.",
             ),
             (tr::capture_history::clear_all(), "Clear All"),
-            (
-                tr::capture_history::open_editor(),
-                "Open Annotation Tool...",
-            ),
-            (tr::capture_history::pin(), "Pin to the Screen"),
+            (tr::capture_history::open_editor(), "Edit"),
+            (tr::capture_history::pin(), "Pin"),
             (tr::capture_history::preview(), "Preview"),
             (tr::capture_history::space_key(), "Space"),
             (tr::capture_history::copy(), "Copy"),
-            (tr::capture_history::remove(), "Remove from History"),
+            (tr::capture_history::get_link(), "Get Link"),
+            (tr::capture_history::remove(), "Remove from Recent"),
             (
                 tr::capture_history::nothing_to_restore(),
-                "No files to restore...",
+                "Nothing yet. New captures show up here.",
             ),
             (
                 tr::capture_history::remove_body(),
                 "It stays in your library.",
             ),
             (tr::capture_history::remove_confirm(), "Remove"),
-            (
-                tr::capture_history::dont_ask(),
-                "Don't ask for confirmation",
-            ),
+            (tr::capture_history::dont_ask(), "Don't ask again"),
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
-            (tr::capture_history::tray_item(), "Capture History..."),
+            (tr::capture_history::tray_item(), "Recent Captures…"),
             (
                 tr::capture_history::shortcut_label(),
-                "Open capture history",
+                "Open recent captures",
             ),
             (
                 tr::capture_history::shortcut_effect(),
@@ -3310,32 +3860,30 @@ mod tests {
                 tr::capture_history::shortcut_sentence(),
                 "Open your recent screenshots and recordings.",
             ),
-            (tr::settings::capture_history::title(), "Capture history"),
-            (tr::settings::capture_history::keep_label(), "Keep history"),
+            (tr::settings::capture_history::title(), "Recent captures"),
+            (
+                tr::settings::capture_history::keep_label(),
+                "Keep captures for",
+            ),
             (
                 tr::settings::capture_history::keep_description(),
-                "You can restore old files with \"Capture History\" option from the menu bar.",
+                "Find them under Recent Captures in the menu bar.",
             ),
             (
                 tr::settings::capture_history::keep_description_tray(),
-                "You can restore old files with \"Capture History\" option from the tray icon.",
+                "Find them under Recent Captures in the tray menu.",
             ),
             (tr::settings::capture_history::other_title(), "Other"),
             (
                 tr::settings::capture_history::reset_warnings(),
-                "Reset all warning dialogs",
+                "Show every “Don't ask again” question again",
             ),
         ];
         for (translated, literal) in pairs {
             assert_eq!(translated, literal);
         }
-        assert_eq!(tr::capture_history::remove_title(), "Remove from history?");
+        assert_eq!(tr::capture_history::remove_title(), "Remove from Recent?");
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
-        assert_eq!(labels, ["Never", "1 day", "3 days", "1 week", "1 month"]);
-        let settings: Vec<_> = Keep::ALL.iter().map(|keep| keep.settings_label()).collect();
-        assert_eq!(
-            settings,
-            ["Disabled", "1 day", "3 days", "1 week", "1 month"]
-        );
+        assert_eq!(labels, ["Off", "1 day", "3 days", "1 week", "1 month"]);
     }
 }

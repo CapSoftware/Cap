@@ -56,6 +56,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
+    tracing::debug!(?target, "screenshot target");
     // ⇧ held as it was taken: the output settings leave the background
     // preset off this one capture.
     if options.skip_preset {
@@ -120,6 +121,38 @@ fn window_shot_plan(target: &ScreenCaptureTarget, desktop: bool) -> Option<Windo
 static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// A portal screenshot came back, so the desktop allows Cap's screenshots.
+#[cfg(target_os = "linux")]
+pub fn wayland_screenshots_allowed() {
+    WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Wayland: the picker opened without its still, and the desktop has not
+/// allowed Cap's screenshots yet. GNOME Shell asks only while Cap is focused,
+/// which the picker now is, so ask here: the capture then needs no question,
+/// and the next picker freezes.
+#[cfg(target_os = "linux")]
+pub fn ask_for_wayland_screenshots_with_picker(cx: &mut App) {
+    if !cap_recording::screenshot::uses_wayland_portal()
+        || WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let request = gpui_tokio::Tokio::spawn_result(cx, async {
+        // The picker takes the focus once the desktop has shown it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cap_recording::screenshot::request_wayland_screenshot_permission().await
+    });
+    cx.spawn(async move |_| match request.await {
+        Ok(()) => {
+            wayland_screenshots_allowed();
+            tracing::info!("the desktop allows Cap's screenshots");
+        }
+        Err(error) => tracing::info!("the desktop has not allowed Cap's screenshots: {error:#}"),
+    })
+    .detach();
+}
+
 fn capture(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
@@ -138,24 +171,64 @@ fn capture(
     if cap_recording::screenshot::uses_wayland_portal()
         && let Some(emptied) = app_windows::empty_overlays_for_screenshot(cx)
     {
+        let hold = copies_on_landing(after, &options);
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, cx));
+            cx.update(|cx| capture_without_overlays(target, after, options, window_shot, hold, cx));
         })
         .detach();
         return;
     }
-    capture_without_overlays(target, after, options, window_shot, cx);
+    capture_without_overlays(target, after, options, window_shot, false, cx);
 }
 
+/// Wayland: whether the screenshot is copied as soon as it lands, with no
+/// name asked for first. Only a focused app may set the clipboard there, and
+/// Cap is focused through its picker, so the emptied picker stays up until
+/// the copy is written.
+#[cfg(target_os = "linux")]
+fn copies_on_landing(
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    options: &CaptureOptions,
+) -> bool {
+    let mut actions = crate::screenshot_card::settings::Settings::load().after;
+    if let Some(after) = after {
+        actions = after.card_actions(actions);
+    }
+    (actions.copy || options.copy_to_clipboard)
+        && !crate::screenshot_output::OutputSettings::load().ask_for_name
+}
+
+/// `picker_held`: the picker stays up, emptied, and closes once the
+/// screenshot is copied (`app_windows::screenshot_finished`).
 fn capture_without_overlays(
     target: ScreenCaptureTarget,
     after: Option<crate::screenshot_entry::AfterCapture>,
     options: CaptureOptions,
     window_shot: Option<WindowShotPlan>,
+    picker_held: bool,
     cx: &mut App,
 ) {
-    let settle = app_windows::prepare_for_screenshot_capture(cx);
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx);
+    #[cfg(target_os = "linux")]
+    let (settle, held_picker) = if picker_held {
+        // It has drawn its empty frame already; the pause stays for what
+        // the compositor draws around the cards that leave now.
+        (true, app_windows::hold_picker_for_copy(cx))
+    } else {
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (settle, held_picker) = {
+        let _ = picker_held;
+        (
+            app_windows::prepare_for_screenshot_capture(cx) | chrome_was_up,
+            Vec::new(),
+        )
+    };
     // As the overlays leave, not after the capture: the shutter follows the
     // picker's exit by a frame or two, before the settle pause below. A
     // Wayland window is still to be picked in the desktop's own picker, so
@@ -183,7 +256,9 @@ fn capture_without_overlays(
     let frozen = options.frozen.clone();
     let finish = options.clone();
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
-    let settle = settle || icons_hiding.is_some();
+    // The settle is for a live grab only: pixels cut from the frozen frame
+    // were taken before anything here was on screen.
+    let settle = (settle && frozen.is_none()) || icons_hiding.is_some();
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if let Some(hidden) = icons_hiding
@@ -214,6 +289,7 @@ fn capture_without_overlays(
             after,
             options: finish,
             ends_icon_capture: true,
+            held_picker,
         },
         cx,
     );
@@ -235,6 +311,7 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
             after: None,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
+            held_picker: Vec::new(),
         },
         cx,
     );
@@ -246,6 +323,8 @@ struct Finish {
     options: CaptureOptions,
     /// Pairs the desktop-icons `begin_capture` this capture made.
     ends_icon_capture: bool,
+    /// Wayland: the emptied picker windows kept up until the copy is written.
+    held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
 }
 
 fn deliver(
@@ -286,6 +365,7 @@ fn deliver(
                 after,
                 options,
                 ends_icon_capture,
+                held_picker,
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
@@ -296,6 +376,7 @@ fn deliver(
                 rule_deletes,
                 after,
                 options,
+                held_picker,
                 cx,
             );
         });
@@ -379,7 +460,7 @@ async fn write_bundle(
     target: &ScreenCaptureTarget,
     image: image::DynamicImage,
     capture_info: crate::screenshot_output::CaptureInfo,
-    bare_window: Option<(image::RgbaImage, crate::window_shot::SidecarMeta)>,
+    bare_window: Option<crate::window_shot::Sidecar>,
 ) -> anyhow::Result<PathBuf> {
     let base = crate::library::screenshots_dir();
     std::fs::create_dir_all(&base)
@@ -398,11 +479,8 @@ async fn write_bundle(
         now.format("%I.%M %p"),
     );
     let filename = crate::recording::project_bundle_filename(&pretty_name);
-    let filename = cap_utils::ensure_unique_filename(&filename, &base)
-        .map_err(|e| anyhow!("unique filename: {e}"))?;
-    let bundle = base.join(filename);
-    std::fs::create_dir_all(&bundle)
-        .with_context(|| format!("creating screenshot bundle {}", bundle.display()))?;
+    let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
+        .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
 
     let meta = cap_project::RecordingMeta {
         platform: Some(cap_project::Platform::default()),
@@ -449,13 +527,32 @@ async fn write_bundle(
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
 
+    write_image_and_sidecar(&bundle, image, bare_window).await
+}
+
+/// Writes the screenshot and, for a window capture, the bare window beside
+/// it, side by side, and returns only once both are on disk: whatever opens
+/// the bundle next (the editor, the card) finds them whole. Side by side,
+/// the wait is the slower of the two writes, not both.
+async fn write_image_and_sidecar(
+    bundle: &std::path::Path,
+    image: image::DynamicImage,
+    bare_window: Option<crate::window_shot::Sidecar>,
+) -> anyhow::Result<PathBuf> {
+    let sidecar = bare_window.map(|sidecar| {
+        let bundle = bundle.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::window_shot::write_sidecar(&bundle, sidecar))
+    });
     let png = bundle.join("original.png");
     write_png(png.clone(), image).await?;
-    if let Some((window, placement)) = bare_window {
-        // After the result is on disk, so it never waits on this.
-        tokio::task::spawn_blocking(move || {
-            crate::window_shot::write_sidecar(&bundle, window, &placement)
-        });
+    if let Some(sidecar) = sidecar {
+        match sidecar.await {
+            Ok(Some(wallpaper)) => {
+                tokio::task::spawn_blocking(move || wallpaper.write());
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!("the bare window task died: {error}"),
+        }
     }
     Ok(png)
 }
@@ -493,4 +590,56 @@ async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<
     })
     .await
     .context("the PNG encode task died")?
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    /// A window capture's bundle is handed on only when the screenshot, the
+    /// bare window and its placement are all whole on disk, with no part
+    /// files left: the editor opening it next always finds the window.
+    #[tokio::test]
+    async fn a_window_capture_is_whole_before_anything_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = image::DynamicImage::ImageRgba8(image::RgbaImage::new(640, 400));
+        let window = image::RgbaImage::from_pixel(2400, 1600, image::Rgba([40, 90, 200, 255]));
+        let placement = crate::window_shot::SidecarMeta {
+            background: "wallpaper".into(),
+            padding_px: 64,
+            shadow: true,
+            system_shadow: false,
+            window_x: 64,
+            window_y: 64,
+            wallpaper_color: None,
+            wallpaper_image: None,
+        };
+        let sidecar = crate::window_shot::Sidecar {
+            window,
+            meta: placement.clone(),
+            wallpaper: None,
+        };
+        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar))
+            .await
+            .unwrap();
+
+        assert_eq!(image::image_dimensions(&png).unwrap(), (640, 400));
+        let bare = dir.path().join(crate::window_shot::SIDECAR_IMAGE);
+        let bare = image::open(&bare).unwrap();
+        assert_eq!((bare.width(), bare.height()), (2400, 1600));
+        let meta: crate::window_shot::SidecarMeta = serde_json::from_slice(
+            &std::fs::read(dir.path().join(crate::window_shot::SIDECAR_META)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta, placement);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".part") || name.ends_with(".pending")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 }

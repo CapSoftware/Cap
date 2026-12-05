@@ -9,7 +9,8 @@
 #   GNOME's dialog, pressed with Mutter's virtual keyboard, and pressed again
 #   after a relaunch without asking again.
 # PORTAL_FALLBACK=1 instead launches Cap with no app id, which the portal
-# refuses, and checks screenshots still work. GNOME needs GNOME_UNSAFE=1.
+# refuses, and checks screenshots still work. STEPS runs the picker features
+# in wayland-feature-steps.sh instead. GNOME needs GNOME_UNSAFE=1.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -33,6 +34,55 @@ import ast, json, sys
 text = sys.stdin.read().strip().replace("(true,", "(True,", 1).replace("(false,", "(False,", 1)
 ok, value = ast.literal_eval(text) if text else (False, "")
 print(json.loads(value) if ok and value else "")'
+}
+
+# GNOME: the window whose surface takes the pointer at x, y (the Shell's own
+# pick, which honours input regions), or "none".
+picked_at() {
+  shell_json "(a => { const hit = a; for (; a; a = a.get_parent()) if (a.get_meta_window) return (a.get_meta_window().get_title() ?? 'untitled') + ' / ' + a.get_meta_window().get_wm_class(); return hit ? 'shell ' + hit.constructor.name : 'none'; })(global.stage.get_actor_at_pos(1, $1, $2))"
+}
+
+# The clipboard and the focused window, read back from the desktop: GNOME
+# Shell's own clipboard; on Plasma, wl-paste through KWin's data control.
+clip_placeholder() {
+  if [[ $kde == yes ]]; then
+    printf placeholder | timeout 5 wl-copy 2>>"$out/actions.log"
+  else
+    shell_json "imports.gi.St.Clipboard.get_default().set_text(imports.gi.St.ClipboardType.CLIPBOARD, 'placeholder')" >/dev/null
+  fi
+}
+clip_types() {
+  if [[ $kde == yes ]]; then
+    timeout 5 wl-paste --list-types 2>/dev/null | tr '\n' ' '
+  else
+    shell_json "imports.gi.St.Clipboard.get_default().get_mimetypes(imports.gi.St.ClipboardType.CLIPBOARD)"
+  fi
+}
+clip_save_png() { # clip_save_png <path>
+  if [[ $kde == yes ]]; then
+    timeout 5 wl-paste --type image/png >"$1" 2>/dev/null
+  else
+    rm -f "$HOME/clip.png"
+    gdbus call --timeout 10 --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+      --method org.gnome.Shell.Eval "imports.gi.St.Clipboard.get_default().get_content(imports.gi.St.ClipboardType.CLIPBOARD, 'image/png', (_, bytes) => { if (bytes) imports.gi.Gio.File.new_for_path('$HOME/clip.png').replace_contents(bytes.toArray(), null, false, 0, null); })" \
+      >/dev/null 2>&1
+    sleep 1
+    cp "$HOME/clip.png" "$1" 2>/dev/null
+  fi
+}
+focused_title() {
+  if [[ $kde == yes ]]; then
+    kwin_json "workspace.activeWindow ? workspace.activeWindow.caption : ''"
+  else
+    shell_json "global.display.focus_window ? global.display.focus_window.get_title() : ''"
+  fi
+}
+activate_title() { # activate_title <title>
+  if [[ $kde == yes ]]; then
+    kwin_json "(w => { if (w) workspace.activeWindow = w; return !!w; })(workspace.windowList().find(w => w.caption === '$1'))" >/dev/null
+  else
+    shell_json "(w => { if (w) w.activate(global.get_current_time()); return !!w; })(global.display.list_all_windows().find(w => w.get_title() === '$1'))" >/dev/null
+  fi
 }
 
 # KWin: a script that prints JSON, read back from the compositor's log.
@@ -119,11 +169,23 @@ done
 note "desktop settled after $attempt screenshots"
 
 # Plasma's portal knows an app only by its desktop entry, which the GNOME
-# image gets from Cap's package and this one does not.
+# image gets from Cap's package and this one does not. Like the package's, it
+# asks KWin for its screenshot interface (KWIN_ACCESS=no leaves that out, as
+# an AppImage without an installed entry does). The frame watcher gets the
+# same through its own entry.
 if [[ $kde == yes ]]; then
   mkdir -p "$HOME/.local/share/applications"
-  printf '[Desktop Entry]\nType=Application\nName=Cap\nExec=%s\n' "${CAP_BIN:-/usr/bin/Cap}" \
+  kwin_line=""
+  [[ ${KWIN_ACCESS:-yes} == yes ]] && kwin_line='X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n'
+  printf "[Desktop Entry]\\nType=Application\\nName=Cap\\nExec=%s\\n$kwin_line" "${CAP_BIN:-/usr/bin/Cap}" \
     >"$HOME/.local/share/applications/Cap.desktop"
+  printf '[Desktop Entry]\nType=Application\nName=Harness frames\nNoDisplay=true\nExec=%s\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n' \
+    "$(command -v python3)" >"$HOME/.local/share/applications/harness-frames.desktop"
+  kbuildsycoca6 >>"$out/actions.log" 2>&1 || true
+  note "kde desktop entry: $(tr '\n' ' ' <"$HOME/.local/share/applications/Cap.desktop")"
+  # A KWin that no longer checks the entry serves Cap anyway; Cap's own
+  # switch keeps it on the portal for the fallback check.
+  [[ ${KWIN_ACCESS:-yes} == no ]] && export CAP_KWIN_SCREENSHOTS=off
 fi
 
 write_store() { # write_store [hotkeys json]
@@ -252,6 +314,14 @@ shoot() {
   result "${name}_size" "$(sed -n 's/^size=\([0-9x]*\).*/\1/p' <<<"$diff")"
 }
 
+# STEPS="freeze magnifier text" runs the picker features instead
+# (wayland-feature-steps.sh).
+if [[ -n ${STEPS:-} ]]; then
+  # shellcheck source=wayland-feature-steps.sh
+  . "$here/wayland-feature-steps.sh"
+  exit 0
+fi
+
 if [[ ${PORTAL_FALLBACK:-} == 1 ]]; then
   LAUNCH=terminal
   write_store '{"screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true}}'
@@ -317,8 +387,20 @@ if [[ $kde == no ]]; then
   coproc POINTER { python3 "$here/mutter-pointer.py" 2>>"$out/actions.log"; }
   read -r -t 10 ready <&"${POINTER[0]}" && note "$ready"
 fi
+# After-capture Copy on (no card), with another app's window in front: the
+# copy must land without leaving that window's keyboard focus with Cap.
+python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = {"showCard": False, "copy": True, "save": False,
+                                     "upload": False, "openEditor": False, "pin": False}
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+clip_placeholder
 launch window CAP_GPUI_AUTO_HOTKEY=wait,wait,wait,wait,screenshotWindow
 sleep 5
+activate_title "Harness target"
+note "window: focused before the shortcut: $(focused_title)"
 windows=$(cap_windows)
 reference "$out/shots/window-reference.png"
 before=$(count "screenshot captured")
@@ -326,6 +408,9 @@ note "window target: $target_rect"
 sleep 4
 dialog="Share Screen|xdg-desktop-portal-gnome"
 [[ $kde == yes ]] && dialog="xdg-desktop-portal-kde"
+# Every frame the desktop shows through the pick and the copy: anything that
+# flashes up is a change between two frames.
+timeout 40 python3 "$here/frame-watch.py" 20 "$out/window-frames" >"$out/frame-watch.log" 2>&1 &
 # The row is picked the way a person can: through the list's selection, with
 # the keyboard on the focused row, or with the pointer on the row; the first
 # that makes Cap report the picked window counts.
@@ -374,10 +459,39 @@ if wait_log "screenshot captured" 30 "$before"; then
   frame_line=$(grep -an "window frame received" "$log" | head -1 | cut -d: -f1)
   first_shutter=$(grep -an "screenshot sound plays cue=Shutter" "$log" | head -1 | cut -d: -f1)
   result window_shutter_after_frame "$([[ -n $frame_line && -n $first_shutter && $first_shutter -gt $frame_line ]] && echo yes || echo "no (frame ${frame_line:-none}, shutter ${first_shutter:-none})")"
+  # The copy: the image on the clipboard, pixel for pixel the capture, and
+  # the keyboard back with the window that had it.
+  wait_log "held windows close after the copy\|copying the screenshot to the clipboard failed" 10
+  sleep 1.5
+  result window_copy_types "$(clip_types | tr -d ' ')"
+  clip_save_png "$out/shots/window-clip.png"
+  result window_copy_pixels "$(python3 - "$out/shots/window-clip.png" "$out/shots/window.png" <<'PY'
+import sys
+from PIL import Image, ImageChops
+try:
+    a, b = Image.open(sys.argv[1]).convert("RGB"), Image.open(sys.argv[2]).convert("RGB")
+except Exception as error:
+    print(f"no-image ({type(error).__name__})")
+    raise SystemExit
+if a.size != b.size:
+    print(f"size {a.size} vs {b.size}")
+else:
+    print("exact" if ImageChops.difference(a, b).getbbox() is None else "differs")
+PY
+)"
+  result window_copy_focus_after "$(focused_title)"
+  result window_copy_data_control "$(count "clipboard written through the desktop's data control")"
+  note "window copy log: $(grep -a 'clipboard\|held windows' "$log" | tail -4 | cut -c1-200 | tr '\n' ' ')"
 else
   result window "no-capture"
   note "window: $(grep -a 'screenshot capture failed\|window picker\|window frame\|window picked' "$log" | tail -3)"
 fi
+python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store.pop("screenshot_after_capture", None)
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
 # A dialog left open would keep the keyboard from the shortcuts below.
 timeout 60 python3 "$here/atspi-press.py" "$dialog" "^Cancel$" 2 >>"$out/actions.log" 2>&1
 stop
@@ -439,6 +553,7 @@ result shortcut_after_relaunch "$(wait_log "screenshot captured" 30 "$before" &&
 stop
 
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
+[[ $kde == yes ]] && result screenshot_path "$(cat "$out"/*.log | grep -ao 'Wayland screenshots taken through [A-Za-z ]*' | tail -1 | sed 's/.*through //; s/ path$//')"
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
 result panics "$(cat "$out"/*.log | grep -ac 'panicked at')"
 cat "$out/result.txt"

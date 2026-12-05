@@ -13,17 +13,82 @@ pub fn init(cx: &mut App) {
     register_history(cx);
     register_all_in_one(cx);
     register_card_hooks(cx);
-    if crate::pinned_screenshots::SUPPORTED {
+    register_main_window(cx);
+    if crate::pinned_screenshots::available() {
         crate::pinned_screenshots::register_save_as(save_as_defaults, cx);
     }
 }
 
+/// The main window's screenshot mode: Scrolling, Text and Timer fill the
+/// second tile row, with the after-capture summary and its rows below.
+/// Only where all three run; otherwise screenshot mode keeps three tiles.
+fn register_main_window(cx: &mut App) {
+    use crate::main_window::{
+        AfterStep, FreezeHook, ScreenshotModeHooks, ScreenshotTileHook, register_screenshot_mode,
+    };
+    let tiles = [
+        ShotAction::Scrolling,
+        ShotAction::Text,
+        ShotAction::SelfTimer,
+    ];
+    if !tiles
+        .iter()
+        .all(|action| screenshot_entry::available(*action, cx))
+    {
+        return;
+    }
+    register_screenshot_mode(
+        ScreenshotModeHooks {
+            tiles: [
+                ScreenshotTileHook {
+                    run: |cx| screenshot_entry::run(ShotAction::Scrolling, cx),
+                    store_key: ShotAction::Scrolling.store_key(),
+                },
+                ScreenshotTileHook {
+                    run: |cx| screenshot_entry::run(ShotAction::Text, cx),
+                    store_key: ShotAction::Text.store_key(),
+                },
+                ScreenshotTileHook {
+                    run: |cx| screenshot_entry::run(ShotAction::SelfTimer, cx),
+                    store_key: ShotAction::SelfTimer.store_key(),
+                },
+            ],
+            after_capture: || {
+                use crate::screenshot_card::settings::{Action, Settings};
+                let after = Settings::load().after;
+                [
+                    (Action::ShowCard, AfterStep::ShowCard),
+                    (Action::Copy, AfterStep::Copy),
+                    (Action::Save, AfterStep::Save),
+                    (Action::Upload, AfterStep::Upload),
+                    (Action::OpenEditor, AfterStep::OpenEditor),
+                    (Action::Pin, AfterStep::Pin),
+                ]
+                .into_iter()
+                .filter(|(action, _)| action.available() && after.get(*action))
+                .map(|(_, step)| step)
+                .collect()
+            },
+            open_after_capture_settings: |cx| {
+                crate::app_windows::open_settings(crate::settings_window::Page::Screenshots, cx)
+            },
+            freeze: crate::capture_overlay::freeze_supported().then_some(FreezeHook {
+                // The user's choice: a desktop without a compositor freezes
+                // anyway, which the toggle does not claim.
+                get: || CaptureSettings::load().freeze,
+                set: crate::capture_overlay::set_freeze,
+            }),
+            open_recent: |cx| screenshot_entry::run(ShotAction::CaptureHistory, cx),
+        },
+        cx,
+    );
+}
+
 /// Reset All Warning Dialogs: every screenshot confirm with a "Don't ask"
-/// box asks again: History's remove and the cards' Close All.
+/// box asks again. Closing all cards no longer asks, so History's remove is
+/// the only one.
 pub fn reset_warning_dialogs() -> bool {
-    let history = crate::capture_history::reset_warning_dialogs();
-    let cards = crate::screenshot_card::settings::set_skip_close_all_confirm(false);
-    history && cards
+    crate::capture_history::reset_warning_dialogs()
 }
 
 /// Where Save As starts and the name it suggests for a capture's bundle:
@@ -70,6 +135,23 @@ fn register_card_hooks(cx: &mut App) {
         },
         cx,
     );
+    // Recent Captures' Get link (L): a screenshot goes to its card for the
+    // one-click upload with the ring; recordings keep their own share paths.
+    crate::capture_history::set_link_handler(
+        |item, cx| match item.kind {
+            crate::capture_history::Kind::Screenshot => {
+                crate::screenshot_card::get_link(item.path.clone(), cx)
+            }
+            crate::capture_history::Kind::Studio => {
+                crate::recordings_overlay::share_recording_from(item.bundle.clone(), cx)
+            }
+            crate::capture_history::Kind::Instant => {
+                crate::tray::open_previous_item(item.bundle.clone(), cx)
+            }
+        },
+        cx,
+    );
+    crate::screenshot_card::resume_link_updates(cx);
 }
 
 /// The editor's Done: an open card and any open pin of the capture show
@@ -80,11 +162,7 @@ pub fn editor_done(original: &std::path::Path, edited: &std::path::Path, cx: &mu
 }
 
 fn register_entry_points(cx: &mut App) {
-    screenshot_entry::register(
-        ShotAction::AllInOne,
-        Hook::new(crate::all_in_one::open),
-        cx,
-    );
+    screenshot_entry::register(ShotAction::AllInOne, Hook::new(crate::all_in_one::open), cx);
     screenshot_entry::register(
         ShotAction::PreviousArea,
         Hook {
@@ -93,7 +171,7 @@ fn register_entry_points(cx: &mut App) {
         },
         cx,
     );
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         screenshot_entry::register(
             ShotAction::SelfTimer,
             Hook::new(crate::capture_overlay::start_self_timer),
@@ -126,7 +204,7 @@ fn register_entry_points(cx: &mut App) {
             cx,
         );
     }
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         screenshot_entry::register(
             ShotAction::PinImage,
             Hook::new(crate::pinned_screenshots::choose_and_pin),
@@ -143,9 +221,18 @@ fn register_entry_points(cx: &mut App) {
     screenshot_entry::register(ShotAction::AnnotateLast, Hook::new(annotate_last), cx);
     // The card's Quick Access Overlay slots, unbound by default.
     for (action, overlay) in [
-        (ShotAction::ToggleOverlays, crate::screenshot_card::OverlayAction::Toggle),
-        (ShotAction::SaveAllOverlays, crate::screenshot_card::OverlayAction::SaveAll),
-        (ShotAction::CloseAllOverlays, crate::screenshot_card::OverlayAction::CloseAll),
+        (
+            ShotAction::ToggleOverlays,
+            crate::screenshot_card::OverlayAction::Toggle,
+        ),
+        (
+            ShotAction::SaveAllOverlays,
+            crate::screenshot_card::OverlayAction::SaveAll,
+        ),
+        (
+            ShotAction::CloseAllOverlays,
+            crate::screenshot_card::OverlayAction::CloseAll,
+        ),
     ] {
         screenshot_entry::register(action, Hook::new(overlay.run()), cx);
     }
@@ -176,7 +263,7 @@ fn register_history(cx: &mut App) {
         },
         cx,
     );
-    if crate::pinned_screenshots::SUPPORTED {
+    if crate::pinned_screenshots::available() {
         crate::capture_history::set_pin_handler(
             |item, cx| {
                 if item.kind == crate::capture_history::Kind::Screenshot {
@@ -190,7 +277,7 @@ fn register_history(cx: &mut App) {
 
 fn register_all_in_one(cx: &mut App) {
     use crate::all_in_one::{HudMode, register_hook};
-    if cfg!(any(target_os = "macos", windows)) {
+    if crate::capture_overlay::self_timer_supported() {
         register_hook(HudMode::Timer, start_timer, cx);
     }
     if crate::scrolling_capture::supported() {
@@ -306,7 +393,11 @@ fn held_control_shift() -> (bool, bool) {
         };
         (down(VK_CONTROL), down(VK_SHIFT))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::held().map_or((false, false), |held| (held.control, held.shift))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         (false, false)
     }
@@ -381,7 +472,11 @@ fn annotate_last(cx: &mut App) {
     cx.spawn(async move |cx| {
         let last = cx
             .background_executor()
-            .spawn(async { crate::library::list_screenshots_limited(1).into_iter().next() })
+            .spawn(async {
+                crate::library::list_screenshots_limited(1)
+                    .into_iter()
+                    .next()
+            })
             .await;
         match last {
             Some(item) => {
@@ -397,8 +492,6 @@ fn annotate_last(cx: &mut App) {
 mod tests {
     use super::*;
 
-    /// Save As on a card or a pin starts in the export folder with the
-    /// output settings' name and extension.
     #[test]
     fn save_as_starts_where_save_writes() {
         let bundle = tempfile::tempdir().unwrap();
@@ -412,7 +505,6 @@ mod tests {
         assert!(name.len() > settings.file_format.extension().len() + 1);
     }
 
-    /// Open From Clipboard takes an image and ignores text.
     #[test]
     fn open_from_clipboard_takes_only_an_image() {
         assert!(clipboard_image(None).is_none());
@@ -435,8 +527,6 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    /// The Annotate slots run through hooks, so the menu and the shortcuts
-    /// reach the editor.
     #[gpui::test]
     fn the_annotate_slots_are_wired(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -460,11 +550,10 @@ mod tests {
         assert!(options.copy_to_clipboard && options.skip_preset);
         assert!(CLICK_KEYS.lock().unwrap().is_none(), "used once");
 
-        *CLICK_KEYS.lock().unwrap() = Some((
-            std::time::Instant::now() - std::time::Duration::from_secs(5),
-            true,
-            true,
-        ));
+        let five_seconds_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .expect("the clock is at least five seconds past its origin");
+        *CLICK_KEYS.lock().unwrap() = Some((five_seconds_ago, true, true));
         let stale = held_capture_options();
         let (control, shift) = held_control_shift();
         assert_eq!(stale.copy_to_clipboard, control, "a stale note is ignored");

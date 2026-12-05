@@ -82,6 +82,8 @@ pub enum TrayItem {
     RequestPermissions,
     Quit,
     PreviousItem(PathBuf),
+    /// A Recent row: a capture history bundle.
+    Recent(PathBuf),
     ModeStudio,
     ModeInstant,
     ModeScreenshot,
@@ -437,15 +439,12 @@ fn source_may_have_alpha(path: &Path) -> bool {
 
 /// `load_all_previous_items` + the background thumbnail pass, in one call.
 ///
-/// Reuses the library scan the main window's Recents runs on, so the two lists
-/// can never disagree about what is in the library (and `CAP_GPUI_RECORDINGS_DIR`
-/// redirects both). Two nuances inherited from that scan rather than from
-/// `load_all_previous_items`: each kind is capped at `RECENT_MEDIA_LIMIT`
-/// before the merge, and a screenshot sorts by its PNG's timestamp rather than
-/// its directory's -- both only observable in a library with more than nine
-/// items of one kind created out of order.
+/// Reads recordings with the same library scan the main window's Recents runs
+/// on, so the two can never disagree about what is in the library (and
+/// `CAP_GPUI_RECORDINGS_DIR` redirects both). Screenshots are left out before
+/// the limit: they have Recent Captures in the Screenshot section.
 pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
-    library::recent_media()
+    library::recent_recordings()
         .into_iter()
         .take(MAX_PREVIOUS_ITEMS)
         .map(|item| PreviousItem {
@@ -733,7 +732,10 @@ fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
-    screenshots::insert(&mut entries, screenshots::entries(&screenshots::state(cx)));
+    screenshots::insert(
+        &mut entries,
+        screenshots::entries(&screenshots::state(cx), &screenshots::recent(cx)),
+    );
     let meeting = meetings::state(cx);
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
@@ -850,6 +852,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         }
         TrayItem::Quit => menus::quit(menus::QuitSource::Tray, cx),
         TrayItem::PreviousItem(path) => open_previous_item(path, cx),
+        TrayItem::Recent(bundle) => screenshots::open_recent(&bundle, cx),
         TrayItem::ModeStudio => set_mode(Mode::Studio, cx),
         TrayItem::ModeInstant => set_mode(Mode::Instant, cx),
         TrayItem::ModeScreenshot => set_mode(Mode::Screenshot, cx),
@@ -1446,12 +1449,13 @@ mod mac {
         // with no Previous items, and the library scan (plus six image decodes)
         // replaces it when it lands.
         cx.spawn(async move |cx| {
-            let previous = cx
+            let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { scan_previous(true) })
+                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 cx.global_mut::<Tray>().previous = previous;
+                super::screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })
@@ -1947,7 +1951,7 @@ mod mac {
                 // Previous's rows are photo thumbnails; every other iconed row
                 // is an SF Symbol, template-tinted by the menu. Windows draws
                 // `icon`'s raster instead.
-                let photo = matches!(item, Some(TrayItem::PreviousItem(_)));
+                let photo = matches!(item, Some(TrayItem::PreviousItem(_) | TrayItem::Recent(_)));
                 let image = if photo {
                     let image = icon
                         .as_deref()
@@ -2228,9 +2232,9 @@ mod mac {
         tray.previous_generation = tray.previous_generation.wrapping_add(1);
         let generation = tray.previous_generation;
         cx.spawn(async move |cx| {
-            let previous = cx
+            let (previous, recent) = cx
                 .background_executor()
-                .spawn(async { scan_previous(true) })
+                .spawn(async { (scan_previous(true), super::screenshots::scan_recent()) })
                 .await;
             cx.update(|cx| {
                 if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation
@@ -2238,6 +2242,7 @@ mod mac {
                     return;
                 }
                 cx.global_mut::<Tray>().previous = previous;
+                super::screenshots::set_recent(recent, cx);
                 rebuild(cx);
             });
         })
@@ -2621,12 +2626,12 @@ mod tests {
             "Record Area",
             "Take a Screenshot",
             "-",
-            "Previous",
-            "View all recordings",
-            "View all screenshots",
+            "Recent Recordings",
+            "View All Recordings",
+            "View All Screenshots",
             "-",
-            "Import Media...",
-            "Settings...",
+            "Import Media\u{2026}",
+            "Settings\u{2026}",
             "Streaming Mode",
             "Upload Logs",
             "-",
@@ -2700,9 +2705,9 @@ mod tests {
         else {
             panic!("Previous is a submenu");
         };
-        assert_eq!(title, "Previous");
+        assert_eq!(title, "Recent Recordings");
         assert!(!enabled);
-        assert_eq!(titles(&items), vec!["No recent items"]);
+        assert_eq!(titles(&items), vec!["No Recent Recordings"]);
         assert!(matches!(items[0], Entry::Item { enabled: false, .. }));
     }
 
@@ -2964,7 +2969,10 @@ mod tests {
             }),
         );
         let after = titles(&menu);
-        let previous = after.iter().position(|title| title == "Previous").unwrap();
+        let previous = after
+            .iter()
+            .position(|title| title == "Recent Recordings")
+            .unwrap();
         assert_eq!(
             &after[previous - 5..previous],
             &[

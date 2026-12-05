@@ -507,6 +507,11 @@ pub fn close_key_window(cx: &mut App) {
     if crate::pinned_screenshots::close_hovered(cx) {
         return;
     }
+    // Recent is on top while it is open, so it closes first.
+    if crate::capture_history::is_open(cx) {
+        cx.defer(crate::capture_history::close);
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;

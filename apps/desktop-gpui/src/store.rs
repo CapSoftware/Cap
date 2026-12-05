@@ -1629,14 +1629,9 @@ pub fn set_has_completed_startup(value: bool) -> bool {
 }
 
 fn set_onboarding_progress(key: &str, value: bool) -> bool {
-    let write = || {
-        update_store_section(GENERAL_SETTINGS, |section| {
-            section.insert(key.to_string(), Value::Bool(value));
-            crate::url_api::record_new_install_if_unseeded(section);
-            true
-        })
-    };
-    write() || (set_aside_unparseable_store(&tauri_store_path()) && write())
+    set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value))
+        || (set_aside_unparseable_store(&tauri_store_path())
+            && set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value)))
 }
 
 pub fn has_completed_onboarding() -> bool {
@@ -3596,8 +3591,7 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true,
-                        "urlSchemeApiSeeded": true
+                        "hasCompletedOnboarding": true
                     }
                 })
             );
@@ -3645,8 +3639,7 @@ mod tests {
                 serde_json::json!({
                     "general_settings": {
                         "hasCompletedStartup": true,
-                        "hasCompletedOnboarding": true,
-                        "urlSchemeApiSeeded": true
+                        "hasCompletedOnboarding": true
                     }
                 })
             );

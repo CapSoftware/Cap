@@ -38,6 +38,31 @@ pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
 }
 
 /// The image the canvas edit starts from: a flattened base, else the capture.
+/// The editor's keyboard hints, with the Mac's key glyphs on macOS and key
+/// names (Ctrl, Shift) elsewhere.
+pub(crate) struct EditorHints {
+    /// Crop mode: the key that turns snapping off while held.
+    pub(crate) snap: &'static str,
+    pub(crate) done: &'static str,
+    pub(crate) export: &'static str,
+}
+
+pub(crate) fn editor_hints(mac: bool) -> EditorHints {
+    if mac {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint_mac(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip_mac(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip_mac(),
+        }
+    } else {
+        EditorHints {
+            snap: crate::i18n::tr::screenshot_canvas::crop::snap_hint(),
+            done: crate::i18n::tr::screenshot_canvas::save::done_tooltip(),
+            export: crate::i18n::tr::screenshot_canvas::save::save_as_tooltip(),
+        }
+    }
+}
+
 pub fn source_image_path(bundle: &Path) -> Option<std::path::PathBuf> {
     CanvasEdit::load(bundle)
         .base
@@ -153,6 +178,7 @@ pub(crate) enum CanvasMenu {
     BackgroundRatio,
     MoveImage,
     SizeUnit,
+    More,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,7 +191,7 @@ pub(crate) enum CanvasAnchor {
     ImageSize,
     Presets,
     BackgroundRatio,
-    Share,
+    More,
     MoveImage,
     SizeUnit,
     /// The header's tool row, for layout checks.
@@ -182,7 +208,7 @@ impl CanvasAnchor {
         CanvasAnchor::ImageSize,
         CanvasAnchor::Presets,
         CanvasAnchor::BackgroundRatio,
-        CanvasAnchor::Share,
+        CanvasAnchor::More,
         CanvasAnchor::MoveImage,
         CanvasAnchor::SizeUnit,
         CanvasAnchor::Tools,
@@ -226,9 +252,14 @@ pub struct CanvasUi {
     pub(crate) pending_flatten: bool,
     /// Flatten once the renderer has the committed crop.
     pub(crate) flatten_after_restart: bool,
-    /// The share picker is AppKit's, which never says when it closes: the
-    /// Share tooltip waits for the pointer to leave the button instead.
-    pub(crate) share_tip_hidden: bool,
+    /// Close (saving the edits) once the renderer has the latest crop or
+    /// inset, so the saved image includes it.
+    pub(crate) close_after_reload: bool,
+    /// What the bottom bar's ⋯ menu offered when it opened.
+    pub(crate) more_actions: Vec<bottom_bar::MoreAction>,
+    /// The bottom-bar tooltip showing above the bar, and its hover delay.
+    pub(crate) bar_tip: Option<(bottom_bar::BarTip, gpui::AnyView)>,
+    pub(crate) bar_tip_task: Option<gpui::Task<()>>,
     /// Where a file being dragged over the window is, for the drop zones.
     pub(crate) file_drag: Option<gpui::Point<gpui::Pixels>>,
     pub(crate) reveal_scheduled: bool,
@@ -270,7 +301,10 @@ impl CanvasUi {
             panel_growing: false,
             pending_flatten: false,
             flatten_after_restart: false,
-            share_tip_hidden: false,
+            close_after_reload: false,
+            more_actions: Vec::new(),
+            bar_tip: None,
+            bar_tip_task: None,
             file_drag: None,
             reveal_scheduled: false,
         }
@@ -509,14 +543,12 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// Tooltips stay away while any header menu or popover is open, and
-    /// while the system share picker may be.
+    /// Tooltips stay away while any header menu or popover is open.
     pub(crate) fn canvas_tooltips_hidden(&self) -> bool {
         self.canvas.menu.is_some()
             || self.menu.is_some()
             || self.active_popover.is_some()
             || self.tool_popover_open()
-            || self.canvas.share_tip_hidden
             || self.canvas.output.prompt_open
             || self.canvas.crop.as_ref().is_some_and(|mode| mode.image_size_is_open())
     }
@@ -595,6 +627,7 @@ impl ScreenshotEditorWindow {
             self.canvas.panel_slide = Some(std::time::Instant::now());
             self.canvas.panel_closing = None;
             self.canvas.panel_close_task = None;
+            self.canvas.panel.tab = None;
             self.ensure_panel_wallpapers(cx);
         } else {
             self.canvas.panel_slide = None;
@@ -623,7 +656,7 @@ impl ScreenshotEditorWindow {
         let state = match self.canvas.anchor_bounds(anchor) {
             Some(bounds) => {
                 let mut state = ui::MenuState::anchored(bounds, &items);
-                if matches!(menu, CanvasMenu::Zoom | CanvasMenu::MoveImage) {
+                if matches!(menu, CanvasMenu::Zoom | CanvasMenu::MoveImage | CanvasMenu::More) {
                     let height = gpui::px(items.len() as f32 * 24. + 10.);
                     state.origin = gpui::point(bounds.origin.x, bounds.origin.y - height - gpui::px(4.));
                 } else {
@@ -650,6 +683,7 @@ impl ScreenshotEditorWindow {
             CanvasMenu::DefaultPreset => self.default_preset_menu_items(),
             CanvasMenu::BackgroundRatio => self.background_ratio_menu_items(),
             CanvasMenu::MoveImage => combine::move_menu_items(),
+            CanvasMenu::More => bottom_bar::more_menu_items(&self.canvas.more_actions),
         }
     }
 
@@ -673,6 +707,7 @@ impl ScreenshotEditorWindow {
             CanvasMenu::DefaultPreset => self.commit_default_preset(index, cx),
             CanvasMenu::BackgroundRatio => self.commit_background_ratio(index, window, cx),
             CanvasMenu::MoveImage => self.commit_move_menu(index, window, cx),
+            CanvasMenu::More => self.commit_more_menu(index, window, cx),
         }
         cx.notify();
     }

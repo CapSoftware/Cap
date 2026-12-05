@@ -15,6 +15,7 @@ if [[ ! -f "$profile/store" ]]; then
   "general_settings": {
     "hasCompletedOnboarding": true,
     "didAskAboutUrlSchemeApi": true,
+    "allowUrlSchemeApi": true,
     "enableNotifications": false,
     "enableTelemetry": false,
     "recordingCountdown": 0

@@ -1,6 +1,7 @@
-//! First-use tips: a small dark note above the stack, text only, each shown
-//! once. They appear and move with no animation, and "Got it!" dismisses
-//! them.
+//! The first-run tip: a small dark note above the stack, text only, shown
+//! once for the first screenshot. It appears and moves with no animation,
+//! and "Got it" dismisses it. After that, a hovered card shows its keys
+//! beside it instead (`tooltip::KeyRow`).
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 
@@ -17,34 +18,18 @@ use crate::{i18n::tr, platform};
 pub enum Tip {
     /// The first screenshot ever: what the card is for.
     FirstCapture,
-    /// Three cards up: swipe down to put them away.
-    SwipeDown,
-    RightClick,
-    Space,
-    DoubleClick,
-    /// After the preview: Pin keeps an image on screen.
-    Pin,
-    /// After a swipe close: History brings it back.
-    History,
 }
 
 impl Tip {
     pub fn key(self) -> &'static str {
         match self {
             Self::FirstCapture => super::settings::FIRST_CAPTURE_TIP,
-            Self::SwipeDown => "swipeDown",
-            Self::RightClick => "rightClick",
-            Self::Space => "space",
-            Self::DoubleClick => "doubleClick",
-            Self::Pin => "pin",
-            Self::History => "history",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             Self::FirstCapture => tr::screenshot_card::tips::first_title(),
-            _ => tr::screenshot_card::tips::quick_tip(),
         }
     }
 
@@ -52,31 +37,15 @@ impl Tip {
     pub fn body(self) -> &'static str {
         match self {
             Self::FirstCapture => tr::screenshot_card::tips::first_body(),
-            Self::SwipeDown => tr::screenshot_card::tips::swipe_down(),
-            Self::RightClick => tr::screenshot_card::tips::right_click(),
-            Self::Space => tr::screenshot_card::tips::space(),
-            Self::DoubleClick => tr::screenshot_card::tips::double_click(),
-            Self::Pin => tr::screenshot_card::tips::pin(),
-            Self::History => tr::screenshot_card::tips::history(),
         }
     }
 }
 
-/// The tip a new capture brings, given the tips already shown and how many
-/// cards are up: the first-screenshot note first, the swipe-down note once
-/// three cards are up, then one of the others per capture. The reference's
-/// order is known for the first two only; the rest teach one thing each.
-pub fn for_capture(shown: &[String], cards: usize) -> Option<Tip> {
+/// The tip a new capture brings, given the tips already shown: the
+/// first-screenshot note, once.
+pub fn for_capture(shown: &[String]) -> Option<Tip> {
     let new = |tip: Tip| !shown.iter().any(|key| key == tip.key());
-    if new(Tip::FirstCapture) {
-        return Some(Tip::FirstCapture);
-    }
-    if cards >= 3 && new(Tip::SwipeDown) {
-        return Some(Tip::SwipeDown);
-    }
-    [Tip::RightClick, Tip::Space, Tip::DoubleClick]
-        .into_iter()
-        .find(|tip| new(*tip))
+    new(Tip::FirstCapture).then_some(Tip::FirstCapture)
 }
 
 /// The note's window height before the note has drawn and reported its
@@ -238,14 +207,54 @@ pub fn bounds_above(
     }
 }
 
+fn note_kind(
+    bounds: Bounds<Pixels>,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
+) -> WindowKind {
+    #[cfg(target_os = "linux")]
+    if let Some((parent, placed)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        // From the stack window's corner; GNOME closes a popup that does not
+        // touch its parent, so the note keeps at least an edge on it.
+        let offset = point(
+            (bounds.origin.x - placed.origin.x)
+                .max(-bounds.size.width)
+                .min(placed.size.width),
+            (bounds.origin.y - placed.origin.y)
+                .max(-bounds.size.height)
+                .min(placed.size.height),
+        );
+        return WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+            parent,
+            anchor_rect: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1.), px(1.)),
+            },
+            anchor: gpui::popup::PopupAnchor::TopLeft,
+            gravity: gpui::popup::PopupGravity::BottomRight,
+            constraint_adjustment: gpui::popup::PopupConstraintAdjustment::SLIDE_X
+                | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
+            offset,
+            grab: false,
+        });
+    }
+    let _ = (bounds, stack);
+    WindowKind::PopUp
+}
+
 /// The narrowest a note beside the stack may be and still read well.
 const MIN_BESIDE_WIDTH: f32 = 140.;
 
+/// `stack`: the cards' window and where it was placed. On Wayland, which places
+/// no window where an app asks, the note is a popup of it.
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     tip: Tip,
     bounds: Bounds<Pixels>,
     display_id: Option<gpui::DisplayId>,
     excluded: bool,
+    stack: Option<(gpui::AnyWindowHandle, Bounds<Pixels>)>,
     on_done: impl Fn(&mut App) + 'static,
     on_height: impl Fn(f32, &mut App) + 'static,
     cx: &mut App,
@@ -258,7 +267,7 @@ pub fn open(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
                 titlebar: None,
-                kind: WindowKind::PopUp,
+                kind: note_kind(bounds, stack),
                 focus: false,
                 show: true,
                 is_resizable: false,
@@ -278,6 +287,12 @@ pub fn open(
         )
         .map_err(|error| tracing::warn!("screenshot card tip failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    if let Some((parent, _)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        super::popup_opened_on_stack(parent, handle.into(), cx);
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(
@@ -319,36 +334,12 @@ mod tests {
     }
 
     #[test]
-    fn the_first_screenshot_gets_its_own_note() {
-        assert_eq!(for_capture(&[], 1), Some(Tip::FirstCapture));
-    }
-
-    #[test]
-    fn three_cards_bring_the_swipe_down_note() {
-        let after_first = shown(&["firstCapture"]);
-        assert_eq!(for_capture(&after_first, 3), Some(Tip::SwipeDown));
-        assert_ne!(for_capture(&after_first, 2), Some(Tip::SwipeDown));
-    }
-
-    #[test]
-    fn each_tip_shows_once_then_never_again() {
-        let mut seen = Vec::new();
-        let mut order = Vec::new();
-        while let Some(tip) = for_capture(&seen, 3) {
-            assert!(!order.contains(&tip), "{tip:?} came back");
-            order.push(tip);
-            seen.push(tip.key().to_string());
-        }
-        assert_eq!(
-            order,
-            [
-                Tip::FirstCapture,
-                Tip::SwipeDown,
-                Tip::RightClick,
-                Tip::Space,
-                Tip::DoubleClick
-            ]
-        );
+    fn the_first_screenshot_gets_the_only_note() {
+        assert_eq!(for_capture(&[]), Some(Tip::FirstCapture));
+        assert_eq!(for_capture(&shown(&["firstCapture"])), None);
+        // Tips older builds showed never bring the note back, or another.
+        let older = shown(&["swipeDown", "rightClick", "space"]);
+        assert_eq!(for_capture(&older), Some(Tip::FirstCapture));
     }
 
     fn card(top: f32, width: f32, height: f32) -> Bounds<Pixels> {

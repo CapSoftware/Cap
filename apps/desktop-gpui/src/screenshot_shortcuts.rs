@@ -286,19 +286,19 @@ fn reserved_combos() -> [Hotkey; 14] {
     ]
 }
 
-/// System Settings › Keyboard. macOS has no public link to the Screenshots
-/// list inside Keyboard Shortcuts, so the steps start one level up.
+/// Opens System Settings › Keyboard with its Keyboard Shortcuts sheet up,
+/// where the Screenshots list is (checked on macOS 27).
 pub const KEYBOARD_SETTINGS_URL: &str =
-    "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
+    "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts";
 
-/// What Yes! or Done leads to once macOS has been checked.
+/// What Use Cap leads to once macOS has been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterCheck {
     /// The keys are free: Cap takes them and the window closes.
     TakeKeys,
-    /// Yes! while macOS still has them: show the steps.
+    /// macOS still has them: open the keyboard shortcuts pane and wait.
     ShowSteps,
-    /// Done while macOS still has them: "Shortcuts not disabled", stay.
+    /// Pressed again while waiting: "macOS shortcuts are still on", stay.
     Warn,
 }
 
@@ -470,11 +470,11 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     .detach();
 }
 
-/// "Use System Default Shortcuts...": the window asks first (`ask`), walks
-/// the macOS steps if they are needed, and Cap takes the keys only once
-/// macOS has let go of them. "No, thanks" and "I'll do it later" change
-/// nothing. Onboarding has already asked, so it skips the question. The task
-/// ends when the flow is over.
+/// "Use ⇧⌘3 and ⇧⌘4…": the card asks first (`ask`), and Cap takes the keys
+/// only once macOS has let go of them. "Not Now" and "Later" change nothing.
+/// Onboarding has already asked, so it takes free keys at once, or opens the
+/// card on the keyboard shortcuts pane and finishes when they are free. The
+/// task ends when the flow is over.
 pub fn run(ask: bool, cx: &mut App) -> Task<()> {
     use crate::screenshot_tool_window::{Page, open};
 
@@ -490,7 +490,9 @@ pub fn run(ask: bool, cx: &mut App) -> Task<()> {
                 take_keys(Some(done), cx);
                 None
             } else {
-                Some(open(Page::Steps, true, cx))
+                let window = open(Page::Steps, true, cx);
+                crate::screenshot_tool_window::wait_for_keys(cx);
+                Some(window)
             }
         });
         match window {
@@ -502,10 +504,12 @@ pub fn run(ask: bool, cx: &mut App) -> Task<()> {
     })
 }
 
-/// The settings notice's "Show Me How": the steps only, bindings untouched.
+/// The settings notice's "Show me how": the card on the keyboard shortcuts
+/// pane, bindings untouched.
 pub fn show_steps_from(cx: &mut App) {
     crate::screenshot_tool_window::open(crate::screenshot_tool_window::Page::Steps, false, cx)
         .detach();
+    crate::screenshot_tool_window::wait_for_keys(cx);
 }
 
 /// `CAP_GPUI_DEMO_SHORTCUTS=1` (debug builds): the menu with its shortcuts,

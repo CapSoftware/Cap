@@ -460,7 +460,7 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
 }
 
@@ -909,6 +909,9 @@ pub struct ScreenshotEditorWindow {
     /// `projectHistory` (`context.tsx:549-659`), reusing the video editor's.
     pub(crate) history: ProjectHistory,
     pub(crate) revision: u64,
+    /// The edit the capture's `edited.png` was last written from here, as
+    /// `screenshot_canvas::output::edit_key`.
+    pub(crate) written_edit: Option<u64>,
     pub(crate) render_gate: RenderInputGate,
     pub(crate) config_tx: Option<tokio::sync::watch::Sender<ConfigUpdate>>,
     pub(crate) export_tx: Option<tokio::sync::mpsc::Sender<ExportRequest>>,
@@ -980,7 +983,20 @@ impl ScreenshotEditorWindow {
 
     pub fn new(bundle: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let close_bundle = bundle.clone();
-        window.on_window_should_close(cx, move |_window, cx| {
+        let close_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            // Edits save as the window closes ([`Self::close_saving_edits`]).
+            let saves = close_view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).closing_saves_edits());
+            if saves && let Some(handle) = window.window_handle().downcast::<Self>() {
+                cx.defer(move |cx| {
+                    handle
+                        .update(cx, |view, window, cx| view.close_saving_edits(window, cx))
+                        .ok();
+                });
+                return false;
+            }
             let bundle = close_bundle.clone();
             cx.defer(move |cx| crate::app_windows::screenshot_editor_closed(&bundle, cx));
             true
@@ -993,6 +1009,7 @@ impl ScreenshotEditorWindow {
             project: ProjectConfiguration::default(),
             history: ProjectHistory::new(ProjectConfiguration::default()),
             revision: 0,
+            written_edit: None,
             render_gate: RenderInputGate::default(),
             config_tx: None,
             export_tx: None,
@@ -1159,7 +1176,25 @@ impl ScreenshotEditorWindow {
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
         }
+        if std::mem::take(&mut self.canvas.close_after_reload) {
+            self.close_saving_edits(window, cx);
+        }
         cx.notify();
+    }
+
+    /// A new editor that already has its image: its first frame is drawn
+    /// with it, so the window opens complete.
+    pub(crate) fn prime_first_frame(
+        &mut self,
+        image: Arc<RenderImage>,
+        size: (u32, u32),
+        config: ProjectConfiguration,
+    ) {
+        self.project = config;
+        self.image_size = Some(size);
+        self.frame_size = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.frame = Some(image);
+        self.ready = true;
     }
 
     pub fn frame_arrived(
@@ -1182,7 +1217,8 @@ impl ScreenshotEditorWindow {
         }
         // The content rect moves with the frame, so every mask is re-clipped
         // into it (`AnnotationLayer.tsx:88-141`) before the overlays resample.
-        if self.clamp_masks() {
+        // A new frame never deletes one: a saved redaction stays saved.
+        if self.clamp_masks_keeping() {
             self.publish();
             self.schedule_save(window, cx);
         }
@@ -2195,7 +2231,7 @@ impl ScreenshotEditorWindow {
     }
 
     /// `copy_screenshot_share_link`: the link onto the clipboard, the loading
-    /// toast flipped to "Share link copied to clipboard".
+    /// toast flipped to "Link copied to clipboard".
     fn finish_share_success(
         &mut self,
         toast: u64,
@@ -2217,247 +2253,54 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// `exportImage("share")` (`useScreenshotExport.ts:139-253`) end to end:
-    /// fingerprint the config; an unchanged one just re-copies the stored link
-    /// (`copy_current_screenshot_share_link`, no upload). Otherwise render +
-    /// composite, encode JPEG-0.9-or-PNG per transparency, create-or-get the
-    /// screenshot video record (reusing `sharing.id` so the link stays
-    /// stable), presigned-PUT the bytes, and persist
-    /// `SharingMeta { id, link, content_hash }` into the bundle's meta --
-    /// `upload_rendered_screenshot` + `save_screenshot_sharing` over there.
-    ///
-    /// Failure modes, deliberately Tauri's: a failed upload (or a failed meta
-    /// write after a successful upload) leaves the existing sharing meta
-    /// untouched and toasts the error; the next attempt re-runs create-or-get,
-    /// which also heals a sharing id deleted server-side by minting a fresh
-    /// record.
+    /// Get Link: the project goes into the bundle as Done writes it (the
+    /// window stays open), then the capture takes its turn in the same upload step
+    /// the card and pin use (`screenshot_card::share_link`). Uploads of one
+    /// capture never overlap, and a link is handed out or saved only while it
+    /// shows the edit the bundle holds.
     pub(crate) fn share_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting || self.export_tx.is_none() {
+            return;
+        }
+        // Always from the project as it stands: a reopened capture has no
+        // changes yet, but its saved edits (a redaction) may be newer than
+        // the `edited.png` on disk, or that file may be missing.
+        self.write_edit(false, window, cx, |this, _, window, cx| this.share_bundle(window, cx));
+    }
+
+    fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
         }
-        let Some(export_tx) = self.export_tx.clone() else {
+        let bundle = self.bundle.clone();
+        let Some(shown) = crate::screenshot_canvas::output::display_image(&bundle) else {
             return;
         };
         self.exporting = true;
-        self.export_status = ExportStatus::Encoding;
-        let toast = self.toast_loading(tr::screenshot_editor::share::preparing(), cx);
+        self.export_status = ExportStatus::Uploading;
+        let toast = self.toast_loading(tr::screenshot_editor::share::uploading(), cx);
         cx.notify();
-
-        let config = self.project.clone();
-        let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
-            // 1. The fingerprint, and the sharing meta it is compared against.
-            let hash_config = config.clone();
-            let content_hash = match cx
-                .background_executor()
-                .spawn(async move { crate::screenshot_export::content_hash(&hash_config) })
-                .await
-            {
-                Ok(hash) => hash,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            let meta_bundle = bundle.clone();
-            let meta = cx
-                .background_executor()
-                .spawn(async move {
-                    RecordingMeta::load_for_project(&meta_bundle)
-                        .map_err(tr::screenshot_editor::error::load_metadata)
-                })
-                .await;
-            let mut meta = match meta {
-                Ok(meta) => meta,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 2. An unchanged config short-circuits to the stored link --
-            //    `screenshot_share_link_for_hash`.
-            if let Some(sharing) = meta.sharing.as_ref()
-                && sharing.content_hash.as_deref() == Some(content_hash.as_str())
-            {
-                let link = sharing.link.clone();
-                this.update_in(cx, |this, window, cx| {
-                    this.finish_share_success(toast, link, window, cx)
-                })
-                .ok();
-                return;
+            let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
+            if let Ok(Some(_)) = &shared {
+                crate::automation::upload_completed(&bundle, bundle_image_path(&bundle), None);
             }
-
-            // 3. Render + composite.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Rendering,
-                    tr::screenshot_editor::share::rendering(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            let request = ExportRequest::Render {
-                config: config.clone(),
-                reply: reply_tx,
-            };
-            let rendered = if export_tx.send(request).await.is_ok() {
-                match reply_rx.await {
-                    Ok(result) => result,
-                    Err(_) => Err(tr::screenshot_editor::error::renderer_stopped().into()),
-                }
-            } else {
-                Err(tr::screenshot_editor::error::renderer_not_running().into())
-            };
-            let raw = match rendered {
-                Ok(raw) => raw,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let composite_config = config.clone();
-            let out = cx
-                .background_executor()
-                .spawn(async move { crate::screenshot_export::composite(&raw, &composite_config) })
-                .await;
-
-            // 4. Encode -- JPEG at 0.9 unless the output needs its alpha.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Encoding,
-                    tr::screenshot_editor::share::preparing(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let encode_config = config.clone();
-            let encoded = match cx
-                .background_executor()
-                .spawn(
-                    async move { crate::screenshot_export::encode_for_share(&out, &encode_config) },
-                )
-                .await
-            {
-                Ok(encoded) => encoded,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 5. Upload, on the tokio runtime the network stack lives on.
-            this.update_in(cx, |this, window, cx| {
-                this.share_progress(
-                    toast,
-                    ExportStatus::Uploading,
-                    tr::screenshot_editor::share::uploading(),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-            let existing_id = meta.sharing.as_ref().map(|sharing| sharing.id.clone());
-            let content_type = encoded.content_type();
-            let bytes = encoded.into_bytes();
-            let upload = gpui_tokio::Tokio::spawn(cx, async move {
-                crate::upload::upload_rendered_screenshot(bytes, content_type, existing_id, None)
-                    .await
-            });
-            let outcome = match upload.await {
-                Ok(outcome) => outcome,
-                Err(error) => Err(tr::screenshot_editor::error::upload_task(error)),
-            };
-
-            let uploaded = match outcome {
-                Ok(crate::upload::ScreenshotShareOutcome::Uploaded(item)) => item,
-                Ok(crate::upload::ScreenshotShareOutcome::NotAuthenticated) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(
-                            toast,
-                            tr::screenshot_editor::error::sign_in_to_share().into(),
-                            window,
-                            cx,
-                        );
-                        crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
-                            sign_in.start(crate::sign_in::SignInOrigin::ScreenshotEditor, cx)
-                        });
-                    })
-                    .ok();
-                    return;
-                }
-                Ok(crate::upload::ScreenshotShareOutcome::UpgradeRequired) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(
-                            toast,
-                            tr::screenshot_editor::error::upgrade_required().into(),
-                            window,
-                            cx,
-                        )
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        this.finish_share_error(toast, error, window, cx)
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            // 6. `save_screenshot_sharing`: the meta write is part of the
-            //    flow's success -- a failure here surfaces as the error, and
-            //    the sharing meta on disk stays what it was.
-            let link = uploaded.link.clone();
-            let completed = (
-                meta.project_path.clone(),
-                (uploaded.link.clone(), uploaded.id.clone()),
-            );
-            meta.sharing = Some(cap_project::SharingMeta {
-                id: uploaded.id,
-                link: uploaded.link,
-                content_hash: Some(content_hash),
-            });
-            let saved = cx
-                .background_executor()
-                .spawn(async move {
-                    meta.save_for_project()
-                        .map_err(tr::screenshot_editor::error::save_project)
-                })
-                .await;
-
-            if saved.is_ok() {
-                let (project, share) = completed;
-                let image = bundle_image_path(&project);
-                crate::automation::upload_completed(&project, image, Some(share));
-            }
-            this.update_in(cx, |this, window, cx| match saved {
-                Ok(()) => this.finish_share_success(toast, link, window, cx),
+            this.update_in(cx, |this, window, cx| match shared {
+                Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
+                Ok(None) => this.finish_share_superseded(toast, cx),
                 Err(error) => this.finish_share_error(toast, error, window, cx),
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A newer Get link for the same capture took over; it hands out the link.
+    fn finish_share_superseded(&mut self, toast: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|existing| existing.id != toast);
+        self.exporting = false;
+        self.export_status = ExportStatus::Idle;
+        cx.notify();
     }
 
     /// The header's Delete: confirm, remove the bundle, close this window --
@@ -2739,7 +2582,6 @@ impl ScreenshotEditorWindow {
             .items_center()
             .gap(px(4.))
             .child(self.render_tool_group(cx))
-            .children(self.render_tool_controls(cx))
     }
 
     /// `Header.tsx:109-216`.
@@ -2937,6 +2779,14 @@ impl ScreenshotEditorWindow {
             )
     }
 
+    fn chrome_top(&self) -> f32 {
+        if self.properties_row_visible() {
+            HEADER_HEIGHT + crate::screenshot_annotations::PROPERTIES_ROW_HEIGHT
+        } else {
+            HEADER_HEIGHT
+        }
+    }
+
     /// `AnnotationConfig.tsx:38-168` -- Phase 1 draws the bar and its Done
     /// button; the per-type controls come with the engine.
     fn render_annotation_config_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2951,7 +2801,7 @@ impl ScreenshotEditorWindow {
                 // also land on the annotation underneath it.
                 .occlude()
                 .absolute()
-                .top(px(HEADER_HEIGHT))
+                .top(px(self.chrome_top()))
                 .left(px(if self.layers_panel_open {
                     LAYERS_PANEL_WIDTH
                 } else {
@@ -4419,6 +4269,8 @@ impl Render for ScreenshotEditorWindow {
         } else {
             self.render_header(window, cx).into_any_element()
         })
+        // The crop toolbar replaces the header and its properties row.
+        .children((!crop_mode).then(|| self.render_properties_row(cx)).flatten())
             .child(
                 div()
                     .flex()
@@ -4713,17 +4565,30 @@ fn latest_frame<T>(frame: T, frames: &flume::Receiver<T>) -> T {
 
 /// Read the bundle, start the still renderer on tokio, pump frames back --
 /// `load_editor_project`'s shape, without the playback half.
+/// Starts reading and decoding the bundle's image straight away, so it runs
+/// while the editor window is still being built.
+pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedSource, String>> {
+    cx.background_executor().spawn(async move { load_source(&bundle) })
+}
+
+/// The decoded source to show as a new editor's first frame, when the
+/// still's render is that image itself.
+pub fn first_frame_source(source: &LoadedSource) -> Option<(Vec<u8>, (u32, u32))> {
+    renders_as_source(&source.config).then(|| (source.rgba.clone(), (source.width, source.height)))
+}
+
+/// [`first_frame_source`] as a displayable image (BGRA, as frames are).
+pub fn first_frame_image(rgba: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
+    source_image(rgba, size.0, size.1)
+}
+
 pub fn load_screenshot_project(
-    bundle: PathBuf,
+    source: Result<LoadedSource, String>,
     handle: WindowHandle<ScreenshotEditorWindow>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let load_bundle = bundle.clone();
-        let source = cx
-            .background_executor()
-            .spawn(async move { load_source(&load_bundle) })
-            .await;
+        tracing::info!("screenshot editor source ready");
         let source = match source {
             Ok(source) => source,
             Err(message) => {
@@ -4738,6 +4603,32 @@ pub fn load_screenshot_project(
     .detach();
 }
 
+/// Whether the still renders as the source image itself: no background,
+/// framing or annotations that would change a pixel or the frame's size.
+fn renders_as_source(config: &ProjectConfiguration) -> bool {
+    let background = &config.background;
+    config.aspect_ratio.is_none()
+        && config.annotations.is_empty()
+        && background.padding == 0.
+        && has_no_visible_background(&background.source)
+        && background.rounding == 0.
+        && background.inset == 0
+        && background.crop.is_none()
+        && background.shadow == 0.
+        && !background.border.as_ref().is_some_and(|border| border.enabled)
+        && !background.frame.as_ref().is_some_and(|frame| frame.is_active())
+        && !background.notch.as_ref().is_some_and(|notch| notch.enabled)
+}
+
+/// The decoded source as a displayable image (BGRA, as frames are).
+fn source_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
+}
+
 /// `restart` keeps the window's project and history (a canvas edit changed
 /// the pixels underneath); a newer start ends this one's frame pump.
 pub(crate) async fn run_renderer(
@@ -4746,9 +4637,9 @@ pub(crate) async fn run_renderer(
     restart: bool,
     cx: &mut gpui::AsyncApp,
 ) {
-    let Ok((generation, project)) = handle.update(cx, |view, _window, _cx| {
+    let Ok((generation, project, has_frame)) = handle.update(cx, |view, _window, _cx| {
         view.canvas.renderer_generation += 1;
-        (view.canvas.renderer_generation, view.project.clone())
+        (view.canvas.renderer_generation, view.project.clone(), view.frame.is_some())
     }) else {
         return;
     };
@@ -4786,6 +4677,8 @@ pub(crate) async fn run_renderer(
         return;
     }
 
+    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
+        .then(|| (source.rgba.clone(), source.width, source.height));
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(
             cx,
@@ -4793,6 +4686,29 @@ pub(crate) async fn run_renderer(
         )
         .detach();
     });
+
+    // The renderer's first frame takes a while (its pipelines are built per
+    // window). Where that frame is the source image itself, the decoded
+    // source shows first, so the editor appears with its final layout at
+    // once; the rendered frame then replaces it at the same size.
+    if let Some((rgba, width, height)) = placeholder {
+        let image = cx
+            .background_executor()
+            .spawn(async move { source_image(rgba, width, height) })
+            .await;
+        if let Some(image) = image {
+            handle
+                .update(cx, |view, window, cx| {
+                    if view.canvas.renderer_generation == generation && view.frame.is_none() {
+                        tracing::info!("screenshot editor showing the source while it renders");
+                        view.frame_arrived(image, (width, height), window, cx);
+                    } else {
+                        let _ = window.drop_image(image);
+                    }
+                })
+                .ok();
+        }
+    }
 
     if let Ok(Err(message)) = setup_rx.recv_async().await {
         handle
@@ -4837,6 +4753,45 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
+        // What a new capture saves (`screenshot.rs`): defaults, a clear
+        // background and no shadow.
+        let mut plain = ProjectConfiguration::default();
+        plain.background.source = BackgroundSource::Color {
+            value: [255, 255, 255],
+            alpha: 0,
+        };
+        plain.background.shadow = 0.;
+        assert!(renders_as_source(&plain));
+
+        let styled: [fn(&mut ProjectConfiguration); 5] = [
+            |config| config.background.padding = 10.,
+            |config| config.background.rounding = 8.,
+            |config| config.background.shadow = 28.,
+            |config| config.aspect_ratio = Some(cap_project::AspectRatio::Wide),
+            |config| {
+                config.background.source = BackgroundSource::Color {
+                    value: [10, 20, 30],
+                    alpha: 255,
+                }
+            },
+        ];
+        for change in styled {
+            let mut config = plain.clone();
+            change(&mut config);
+            assert!(!renders_as_source(&config));
+        }
+    }
+
+    #[test]
+    fn the_source_placeholder_is_bgra_at_the_source_size() {
+        let image = source_image(vec![10, 20, 30, 255, 40, 50, 60, 128], 2, 1).unwrap();
+        assert_eq!(image.size(0), gpui::size(gpui::DevicePixels::from(2), gpui::DevicePixels::from(1)));
+        assert_eq!(image.as_bytes(0).unwrap(), &[30, 20, 10, 255, 60, 50, 40, 128]);
+        assert!(source_image(vec![0; 4], 2, 1).is_none());
+    }
 
     #[test]
     fn background_preview_jpeg_scaling_starts_above_the_size_boundary() {
@@ -5432,6 +5387,92 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    /// A capture saved with a redaction reopens with it, exactly as saved,
+    /// and the image Done writes from the reopened project is the masked
+    /// render, never the original.
+    #[test]
+    fn a_reopened_capture_keeps_its_redaction_and_done_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let (width, height) = (64u32, 40u32);
+        let original = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 6) as u8, ((x ^ y) * 5) as u8, 255])
+        });
+        original.save(bundle.join("original.png")).unwrap();
+        RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.clone(),
+            pretty_name: "Shot".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::SingleSegment {
+                segment: cap_project::SingleSegment {
+                    display: cap_project::VideoMeta {
+                        path: "original.png".into(),
+                        fps: 0,
+                        start_time: Some(0.0),
+                        device_id: None,
+                    },
+                    camera: None,
+                    audio: None,
+                    cursor: None,
+                },
+            })),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        let mut saved = new_screenshot_config();
+        saved.background.padding = 0.;
+        saved.background.rounding = 0.;
+        saved.background.inset = 0;
+        let mut mask = arrow("redaction", 4.);
+        mask.annotation_type = cap_project::AnnotationType::Mask;
+        (mask.x, mask.y, mask.width, mask.height) = (8., 6., 40., 24.);
+        mask.mask_type = Some(cap_project::MaskType::Pixelate);
+        mask.mask_level = Some(16.);
+        saved.annotations.push(mask);
+        saved.write(&bundle).unwrap();
+
+        let reopened = load_source(&bundle).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reopened.config.annotations).unwrap(),
+            serde_json::to_value(&saved.annotations).unwrap(),
+            "the redaction comes back exactly as saved"
+        );
+
+        let raw = crate::screenshot_export::RawFrame {
+            rgba: reopened.rgba.clone(),
+            width,
+            height,
+            base_width: width,
+            base_height: height,
+        };
+        let done = crate::screenshot_export::composite(&raw, &reopened.config);
+        let mut clear = reopened.config.clone();
+        clear.annotations.clear();
+        let unmasked = crate::screenshot_export::composite(&raw, &clear);
+        assert_eq!((done.width, done.height), (width, height));
+        assert_eq!((unmasked.width, unmasked.height), (width, height));
+        let pixel = |image: &crate::screenshot_export::Composited, x: u32, y: u32| {
+            let at = (y * width + x) as usize * 4;
+            image.rgba[at..at + 4].to_vec()
+        };
+        let (mut inside, mut changed) = (0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let in_mask = (8..48).contains(&x) && (6..30).contains(&y);
+                if in_mask {
+                    inside += 1;
+                    changed += usize::from(pixel(&done, x, y) != pixel(&unmasked, x, y));
+                } else {
+                    assert_eq!(pixel(&done, x, y), pixel(&unmasked, x, y), "outside the mask at {x},{y}");
+                }
+            }
+        }
+        assert!(changed * 2 > inside, "Done writes the redaction: {changed} of {inside} pixels changed");
+    }
+
     mod open_focus {
         use super::*;
 

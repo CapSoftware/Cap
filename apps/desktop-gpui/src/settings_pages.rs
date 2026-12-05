@@ -981,12 +981,14 @@ const PIN_CARD_ORDER: [&str; 3] = [
     crate::pinned_screenshots::PIN_LAST_HOTKEY,
 ];
 
-/// Pins exist only where [`crate::pinned_screenshots::SUPPORTED`] holds.
-const PIN_SHORTCUTS: &[&str] = if crate::pinned_screenshots::SUPPORTED {
-    &crate::pinned_screenshots::HOTKEYS
-} else {
-    &[]
-};
+/// Pins exist only where [`crate::pinned_screenshots::available`] holds.
+fn pin_shortcuts() -> &'static [&'static str] {
+    if crate::pinned_screenshots::available() {
+        &crate::pinned_screenshots::HOTKEYS
+    } else {
+        &[]
+    }
+}
 
 const SHORTCUT_SAVED_NOTICE: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -997,7 +999,7 @@ fn page_shortcuts() -> impl Iterator<Item = &'static str> {
         .chain(WHILE_RECORDING_SHORTCUTS.iter())
         .chain(MEETING_SHORTCUTS.iter())
         .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-        .chain(PIN_SHORTCUTS.iter())
+        .chain(pin_shortcuts().iter())
         .copied()
         .chain(new_screenshot_shortcuts())
 }
@@ -1033,7 +1035,7 @@ fn shot_card_keys(card: &[crate::screenshot_entry::ShotAction]) -> Vec<&'static 
             PIN_CARD_ORDER
                 .iter()
                 .copied()
-                .filter(|key| PIN_SHORTCUTS.contains(key)),
+                .filter(|key| pin_shortcuts().contains(key)),
         );
     }
     keys
@@ -1700,21 +1702,25 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Open on the Shortcuts page with `action` already recording: the main
-    /// window's "Keyboard shortcuts" row lands here, so one click then the
-    /// keys is all it takes. The Screenshots group leads the page, so the
-    /// page opens at the top.
-    pub(crate) fn listen_for_shortcut(
+    /// The main window's "Keyboard shortcuts" row lands here: the page
+    /// scrolls to its Screenshots group, and nothing records until a slot is
+    /// clicked.
+    pub(crate) fn show_screenshot_shortcuts(
         &mut self,
-        action: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.page != Page::Shortcuts {
             self.set_page(Page::Shortcuts, window, cx);
         }
-        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.shortcuts_start_listening(action, window, cx);
+        self.shortcuts_cancel(cx);
+        // A search left from earlier would list matches in place of the group.
+        self.pages
+            .shortcut_search
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.pages.shortcut_query.clear();
+        self.screenshot_shortcuts_scroll_request = true;
+        cx.notify();
     }
 
     pub(crate) fn shortcut_listening(&self) -> bool {
@@ -2081,17 +2087,20 @@ impl SettingsWindow {
                 vec![card("shortcuts-general", general, cx)],
             )
             .into_any_element(),
-            self.section(
-                tr::settings::shortcuts::screenshots_title(),
-                Some(tr::settings::shortcuts::screenshots_description()),
-                None,
-                vec![
-                    card("shortcuts-screenshots", screenshots, cx),
-                    card("shortcuts-screenshot-combos", screenshot_combos, cx),
-                    card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
-                ],
-            )
-            .into_any_element(),
+            div()
+                .id("shortcuts-screenshots-section")
+                .anchor_scroll(Some(self.screenshot_shortcuts_anchor.clone()))
+                .child(self.section(
+                    tr::settings::shortcuts::screenshots_title(),
+                    Some(tr::settings::shortcuts::screenshots_description()),
+                    None,
+                    vec![
+                        card("shortcuts-screenshots", screenshots, cx),
+                        card("shortcuts-screenshot-combos", screenshot_combos, cx),
+                        card("shortcuts-screenshot-outcome", screenshot_outcome, cx),
+                    ],
+                ))
+                .into_any_element(),
             self.section(
                 tr::settings::shortcuts::recording_title(),
                 Some(tr::settings::shortcuts::recording_description()),
@@ -9018,12 +9027,12 @@ mod tests {
             .chain(WHILE_RECORDING_SHORTCUTS.iter())
             .chain(MEETING_SHORTCUTS.iter())
             .chain(TEXT_CAPTURE_SHORTCUTS.iter())
-            .chain(PIN_SHORTCUTS.iter())
+            .chain(pin_shortcuts().iter())
             .copied()
             .collect();
         assert_eq!(
             shown.len(),
-            20 + usize::from(crate::live_draw::SUPPORTED) + PIN_SHORTCUTS.len()
+            20 + usize::from(crate::live_draw::SUPPORTED) + pin_shortcuts().len()
         );
         let settings = store::GeneralSettings::default();
         for action in &shown {

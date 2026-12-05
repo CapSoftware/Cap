@@ -59,6 +59,22 @@ impl Clip {
     }
 }
 
+/// Words as a reader counts them for "Copied 42 words": runs between spaces
+/// that hold a letter or digit, with each Chinese or Japanese character a word
+/// of its own, since those scripts put no spaces between words.
+pub fn word_count(text: &str) -> usize {
+    fn unspaced(c: char) -> bool {
+        matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    }
+    text.split_whitespace()
+        .map(|run| {
+            let characters = run.chars().filter(|c| unspaced(*c)).count();
+            let spaced = run.chars().any(|c| c.is_alphanumeric() && !unspaced(c));
+            characters + usize::from(spaced)
+        })
+        .sum()
+}
+
 /// Text wins over codes: a QR code with a caption copies the caption. A code's
 /// payload is copied as decoded, never trimmed of punctuation.
 pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) -> Option<Clip> {

@@ -2135,6 +2135,7 @@ fn show_import_error(message: &str) {
             message: description.to_string(),
             accept: tr::common::ok().to_string(),
             cancel: None,
+            cancel_filled: false,
         })
         .is_some()
     {

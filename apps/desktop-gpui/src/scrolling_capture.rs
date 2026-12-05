@@ -31,12 +31,12 @@ use crate::{
 
 pub const HOTKEY: &str = "scrollingCapture";
 
-const STORE_SECTION: &str = "scrolling_capture";
-const GUIDE_SHOWN: &str = "guideShown";
-
 const LARGE_LINES: usize = 20_000;
 const MAX_BYTES: usize = 640 * 1024 * 1024;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// How long one Wayland frame request may take before it counts as lost.
+#[cfg(target_os = "linux")]
+const WAYLAND_GRAB_TIMEOUT: Duration = Duration::from_secs(3);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
 const UI_TICK: Duration = Duration::from_millis(50);
 const SLOW_DOWN_HOLD: Duration = Duration::from_millis(900);
@@ -47,17 +47,13 @@ const DONE_HOLD: Duration = Duration::from_millis(95);
 const FIRST_GRAB_WAIT: Duration = Duration::from_millis(500);
 const FAILED_GRABS_SHOWN: u32 = 30;
 
-const PILL_HEIGHT: f32 = 32.;
-const CANCEL_WIDTH: f32 = 91.;
-const DONE_WIDTH: f32 = 82.;
-const BUTTON_GAP: f32 = 20.;
-const BUTTONS_WIDTH: f32 = 260.;
-const CHIP_WIDTH: f32 = 108.;
-const CHIP_WINDOW: (f32, f32) = (180., 25.);
-const CHIP_INSET: f32 = 15.;
-const INDICATOR_SIZE: (f32, f32) = (24., 46.);
-const INDICATOR_INSET: f32 = 15.;
-/// "Please slow down..." sits on the region with the pointer near its
+const BAR_HEIGHT: f32 = 44.;
+const BAR_PADDING: f32 = 6.;
+const BAR_GAP: f32 = 2.;
+const BAR_BUTTON_HEIGHT: f32 = 28.;
+const BAR_TEXT: f32 = 13.;
+const COUNTER_ROW: f32 = 26.;
+/// "Slow down a little" sits on the region with the pointer near its
 /// lower-left, as measured in the reference.
 const SLOW_DOWN_SIZE: (f32, f32) = (212., 50.);
 const SLOW_DOWN_ANCHOR: (f64, f64) = (35., 38.);
@@ -73,7 +69,6 @@ const PREVIEW_GAP: f32 = 10.;
 const PREVIEW_MIN_HEIGHT: f32 = 120.;
 const STATUS_HEIGHT: f32 = 30.;
 const STATUS_GAP: f32 = 12.;
-const GUIDE_SIZE: (f32, f32) = (600., 450.);
 /// The screenshot editor renders through wgpu's default limits, whose
 /// largest texture side is 8192, so a longer capture opens in the system
 /// viewer instead of failing in the editor.
@@ -86,10 +81,6 @@ pub(crate) fn too_large_for_editor(bundle: &std::path::Path) -> Option<std::path
     (width.max(height) > EDITOR_MAX_SIDE).then_some(image)
 }
 
-/// Escape reaches a capture only through the global hotkey, which only
-/// macOS registers; elsewhere the Ready bar keeps a Cancel button.
-const ESCAPE_IS_GLOBAL: bool = cfg!(target_os = "macos");
-
 const IN_REGION_PANELS: bool = cfg!(target_os = "macos");
 
 static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
@@ -97,12 +88,24 @@ static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 /// Set while a started session's dim replaces the picker's.
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
 
+/// Linux needs panels the mouse goes through and a region the backdrop
+/// leaves open: X11 shapes, or on Wayland input regions, with the panels
+/// anchored to a backdrop that fills its display.
 pub fn supported() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
+    cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 }
 
+/// Auto-scroll posts wheel events: CGEvent on macOS, XTest on X11. Wayland
+/// lets no app post them without the RemoteDesktop portal.
 fn auto_scroll_supported() -> bool {
-    cfg!(target_os = "macos")
+    #[cfg(target_os = "linux")]
+    {
+        !cap_recording::screenshot::uses_wayland_portal()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 pub fn start(cx: &mut App) {
@@ -110,12 +113,8 @@ pub fn start(cx: &mut App) {
         tracing::info!("scrolling capture is not available on this platform");
         return;
     }
-    if cx.has_global::<SessionWindows>() || cx.has_global::<GuideWindow>() {
+    if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
-        return;
-    }
-    if !guide_shown() {
-        open_guide(GuideThen::ChooseArea, None, cx);
         return;
     }
     choose_area(cx);
@@ -153,9 +152,10 @@ pub(crate) fn picker_armed() -> bool {
     PICKER_ARMED.load(Ordering::Acquire) || HANDING_OFF.load(Ordering::Acquire)
 }
 
+/// A hand-off already under way belongs to the capture: it ends in
+/// [`end_handoff`], which shows the capture's panels.
 pub(crate) fn disarm_picker() {
     PICKER_ARMED.store(false, Ordering::Release);
-    HANDING_OFF.store(false, Ordering::Release);
 }
 
 pub(crate) fn claim(target: &ScreenCaptureTarget, cx: &mut App) -> bool {
@@ -188,6 +188,24 @@ fn close_other_picker(cx: &mut App) {
     }
 }
 
+/// The target's pixels per point: X11 capture bounds are physical pixels,
+/// at the scale the pickers read from the main window. 1 elsewhere.
+fn target_scale(cx: &mut App) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let main = cx.global::<app_windows::AppWindows>().main;
+        main.update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        1.
+    }
+}
+
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
     begin_in(target, Phase::Capturing, cx);
 }
@@ -196,9 +214,13 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     disarm_picker();
     let region = match &target {
         ScreenCaptureTarget::Area { screen, bounds } if supported() => {
-            Region::resolve(screen, bounds)
+            Region::resolve(screen, bounds, target_scale(cx))
         }
         _ => None,
+    };
+    let target = match &region {
+        Some(region) if region.scale != 1. => region.snapped(target),
+        _ => target,
     };
     if cx.has_global::<SessionWindows>() {
         tracing::info!("a scrolling capture is already running");
@@ -236,6 +258,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
                 false,
                 None,
                 crate::capture_overlay::CaptureOptions::default(),
+                Vec::new(),
                 cx,
             );
         }
@@ -360,9 +383,7 @@ const HANDLE_ARM: f32 = 16.;
 const HANDLE_THICKNESS: f32 = 3.;
 const HANDLE_OUTSET: f32 = 2.;
 const START_PILL: (f32, f32) = (131., 32.);
-const HELP_SIZE: f32 = 20.;
 const CONTROLS_GAP: f32 = 20.;
-const HELP_INSET: f32 = 15.;
 
 pub(crate) fn handle_knob(
     corner: bool,
@@ -458,30 +479,17 @@ pub(crate) fn picker_controls(
                 "scrolling-capture-start",
                 "icons/arrow-down.svg",
                 tr::scrolling_capture::start_capture(),
-                true,
             )
             .on_mouse_down(gpui::MouseButton::Left, keep_press)
             .on_click(on_start),
         )
-        .child(
-            help_button()
-                .absolute()
-                .right(px(HELP_INSET))
-                .on_mouse_down(gpui::MouseButton::Left, keep_press)
-                .on_click(|_, _, cx| {
-                    cx.defer(|cx| {
-                        app_windows::dismiss_target_overlays(cx);
-                        open_guide(GuideThen::ChooseArea, None, cx);
-                    });
-                }),
-        )
         .into_any_element()
 }
 
-/// The row Start Capture and help share: as wide as the area, never so
-/// narrow that help covers Start, and kept on the display.
+/// The row Start sits in: as wide as the area, never narrower than Start,
+/// and kept on the display.
 fn start_row(x: f32, width: f32, display_width: f32) -> (f32, f32) {
-    let least = START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE + 8.);
+    let least = START_PILL.0 + 16.;
     let row = width.max(least).min(display_width - 8.);
     let left = (x + (width - row) / 2.).clamp(4., (display_width - row - 4.).max(4.));
     (left, row)
@@ -499,51 +507,12 @@ fn controls_top(y: f32, area_height: f32, height: f32, display_height: f32) -> f
     }
 }
 
-fn help_button() -> gpui::Stateful<gpui::Div> {
-    div()
-        .id("scrolling-capture-help")
-        .size(px(HELP_SIZE))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(LIGHT_PILL)
-        .hover(|style| style.bg(LIGHT_PILL_HOVER))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(DARK_TEXT)
-        .font_family(crate::theme::UI_FONT)
-        .child("?")
-}
-
 pub(crate) fn escape(cx: &mut App) -> bool {
-    if cx.has_global::<GuideWindow>() {
-        close_guide(cx);
-        return true;
-    }
     if !cx.has_global::<SessionWindows>() {
         return false;
     }
     cancel(cx);
     true
-}
-
-fn guide_shown() -> bool {
-    crate::store::store_section(STORE_SECTION)
-        .get(GUIDE_SHOWN)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn set_guide_shown() {
-    let saved = crate::store::update_store_section(STORE_SECTION, |section| {
-        section.insert(GUIDE_SHOWN.into(), serde_json::Value::Bool(true));
-        true
-    });
-    if !saved {
-        tracing::warn!("could not remember that the scrolling capture guide was shown");
-    }
 }
 
 /// Rounded to whole points so every grab has the same pixel size.
@@ -552,6 +521,9 @@ struct Region {
     display: DisplayId,
     display_bounds: Rect,
     local: Rect,
+    /// The target's pixels per point: X11 targets are in physical pixels
+    /// (its capture scale), everywhere else 1.
+    scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -585,26 +557,55 @@ impl Rect {
 }
 
 impl Region {
-    fn resolve(display: &DisplayId, bounds: &scap_targets::bounds::LogicalBounds) -> Option<Self> {
+    /// `scale` is the target's pixels per point (see [`Region::scale`]);
+    /// the region itself is kept in points, where the panels are placed.
+    fn resolve(
+        display: &DisplayId,
+        bounds: &scap_targets::bounds::LogicalBounds,
+        scale: f64,
+    ) -> Option<Self> {
         let found = scap_targets::Display::from_id(display)?;
         let logical = found.raw_handle().logical_bounds()?;
+        let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         let display_bounds = Rect {
-            x: logical.position().x(),
-            y: logical.position().y(),
-            width: logical.size().width(),
-            height: logical.size().height(),
+            x: logical.position().x() / scale,
+            y: logical.position().y() / scale,
+            width: logical.size().width() / scale,
+            height: logical.size().height() / scale,
         };
         let local = Rect {
-            x: bounds.position().x().round(),
-            y: bounds.position().y().round(),
-            width: bounds.size().width().round(),
-            height: bounds.size().height().round(),
+            x: (bounds.position().x() / scale).round(),
+            y: (bounds.position().y() / scale).round(),
+            width: (bounds.size().width() / scale).round(),
+            height: (bounds.size().height() / scale).round(),
         };
         (local.width >= MIN_SIDE && local.height >= MIN_SIDE).then(|| Self {
             display: display.clone(),
             display_bounds,
             local,
+            scale,
         })
+    }
+
+    /// `target` on the region's whole points, so a scaled capture grabs
+    /// exactly what the backdrop leaves open and no edge of its dim.
+    fn snapped(&self, target: ScreenCaptureTarget) -> ScreenCaptureTarget {
+        match target {
+            ScreenCaptureTarget::Area { screen, .. } => ScreenCaptureTarget::Area {
+                screen,
+                bounds: scap_targets::bounds::LogicalBounds::new(
+                    scap_targets::bounds::LogicalPosition::new(
+                        self.local.x * self.scale,
+                        self.local.y * self.scale,
+                    ),
+                    scap_targets::bounds::LogicalSize::new(
+                        self.local.width * self.scale,
+                        self.local.height * self.scale,
+                    ),
+                ),
+            },
+            other => other,
+        }
     }
 
     fn global(&self) -> Rect {
@@ -620,37 +621,15 @@ fn controls_row(display: Rect, selection: Rect, min_width: f64) -> Rect {
     let y = controls_top(
         selection.y as f32,
         selection.height as f32,
-        PILL_HEIGHT,
+        BAR_HEIGHT,
         display.height as f32,
     ) as f64;
     Rect {
         x,
         y,
         width,
-        height: PILL_HEIGHT as f64,
+        height: BAR_HEIGHT as f64,
     }
-}
-
-fn chip_frame(selection: Rect) -> Option<Rect> {
-    let (width, height) = (CHIP_WINDOW.0 as f64, CHIP_WINDOW.1 as f64);
-    let inset = CHIP_INSET as f64;
-    (selection.height >= height + 2. * inset && selection.width >= width).then(|| Rect {
-        x: selection.x + (selection.width - width) / 2.,
-        y: selection.bottom() - inset - height,
-        width,
-        height,
-    })
-}
-
-fn indicator_frame(selection: Rect) -> Option<Rect> {
-    let (width, height) = (INDICATOR_SIZE.0 as f64, INDICATOR_SIZE.1 as f64);
-    let inset = INDICATOR_INSET as f64;
-    (selection.width >= width + 2. * inset && selection.height >= height).then(|| Rect {
-        x: selection.right() - inset - width,
-        y: selection.y + (selection.height - height) / 2.,
-        width,
-        height,
-    })
 }
 
 fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
@@ -712,6 +691,36 @@ enum Side {
     Right,
 }
 
+/// "Scroll back up a little" while the capture cannot find its place: shown
+/// after a few frames in a row are lost, so one blank frame from a browser
+/// drawing late never flashes it, and gone once a few in a row are placed
+/// again, whatever the speed.
+#[derive(Default)]
+struct LostPrompt {
+    lost: u32,
+    placed: u32,
+    shown: bool,
+}
+
+impl LostPrompt {
+    fn see(&mut self, step: Step) -> bool {
+        if step == Step::Lost {
+            self.lost = self.lost.saturating_add(1);
+            self.placed = 0;
+            if self.lost >= CALM_FRAMES {
+                self.shown = true;
+            }
+        } else {
+            self.placed = self.placed.saturating_add(1);
+            self.lost = 0;
+            if self.placed >= CALM_FRAMES {
+                self.shown = false;
+            }
+        }
+        self.shown
+    }
+}
+
 #[derive(Default)]
 struct Report {
     preview: Option<(u32, u32, Vec<u8>)>,
@@ -719,6 +728,7 @@ struct Report {
     lines: usize,
     moved: bool,
     lost_at: Option<Instant>,
+    lost: bool,
     full: bool,
     cursor_outside: bool,
     auto_ended: bool,
@@ -732,8 +742,9 @@ struct Shared {
     /// The backdrop's window number: frames are grabbed from beneath it so
     /// the panels inside the region stay out of the image.
     below_window: std::sync::atomic::AtomicU32,
-    /// Cap's panels inside the region: left out of the frames by number, as
-    /// AppKit can order them beneath the backdrop once Cap is active.
+    /// Cap's panels (the bar sits inside a region as tall as the display):
+    /// left out of the frames by number, as AppKit can order them beneath
+    /// the backdrop once Cap is active.
     panels: Mutex<Vec<u32>>,
     backdrop_shown: AtomicBool,
     /// Wakes the UI as soon as a preview is ready, between its ticks.
@@ -804,7 +815,6 @@ struct AutoScroll {
 
 const AUTO_SETTLE: Duration = Duration::from_millis(700);
 const AUTO_END_AFTER: u32 = 3;
-/// Auto-Scroll gives up when the capture cannot find its place for this long.
 const AUTO_LOST_LIMIT: Duration = Duration::from_secs(2);
 /// After a step that brought in blank rows, the next waits until nothing has
 /// moved or been redrawn for this long: pages draw content that scrolled in
@@ -916,6 +926,7 @@ fn run_capture(
 
     let mut failed_grabs = 0u32;
     let mut calm_frames = 0u32;
+    let mut lost_prompt = LostPrompt::default();
     let mut waited = false;
     timings.started = Some(Instant::now());
     while !shared.stop.load(Ordering::Acquire) {
@@ -954,7 +965,12 @@ fn run_capture(
                 .started
                 .map_or(0, |started| started.elapsed().as_millis());
             let why = stitcher.take_trace().unwrap_or_default();
-            let _ = writeln!(trace, "{at} {step:?} {why}");
+            let ms = stitched.as_secs_f32() * 1000.;
+            let grab = grabbed.as_secs_f32() * 1000.;
+            let _ = writeln!(
+                trace,
+                "{at} {step:?} {why} grab_ms={grab:.2} stitch_ms={ms:.2}"
+            );
         }
         timings.frames += 1;
         match step {
@@ -969,7 +985,9 @@ fn run_capture(
         let mut cursor_outside = false;
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
-            cursor_outside = cursor_position().is_some_and(|(x, y)| !global.contains(x, y));
+            cursor_outside = cursor_position()
+                .map(|(x, y)| (x / region.scale, y / region.scale))
+                .is_some_and(|(x, y)| !global.contains(x, y));
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
@@ -1002,7 +1020,7 @@ fn run_capture(
             }
             report.lines = stitcher.length();
             report.moved |= matches!(step, Step::Moved { .. });
-            // "Please slow down" holds while frames come too fast to follow,
+            // "Slow down a little" holds while frames come too fast to follow,
             // and goes once a few in a row can be followed again, even while
             // the capture still waits for the content to come back.
             if step == Step::Lost && stitcher.too_fast() {
@@ -1014,12 +1032,14 @@ fn run_capture(
                     report.lost_at = None;
                 }
             }
+            report.lost = lost_prompt.see(step);
             report.full = stitcher.is_full();
             report.cursor_outside = cursor_outside;
             report.auto_ended |= auto_ended;
             report.grab_failed = false;
             if step == Step::Lost {
-                report.pointer = cursor_position();
+                report.pointer =
+                    cursor_position().map(|(x, y)| (x / region.scale, y / region.scale));
             }
         }
 
@@ -1043,7 +1063,7 @@ fn run_capture(
 }
 
 struct Grabber {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     runtime: tokio::runtime::Handle,
 }
 
@@ -1051,7 +1071,7 @@ impl Grabber {
     fn new(cx: &App) -> Self {
         let _ = cx;
         Self {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             runtime: gpui_tokio::Tokio::handle(cx),
         }
     }
@@ -1071,8 +1091,9 @@ impl Grabber {
     }
 
     /// The shared screenshot path, one capture per frame: slower than
-    /// macOS's, so fast scrolling asks to slow down sooner.
-    #[cfg(target_os = "windows")]
+    /// macOS's, so fast scrolling asks to slow down sooner. On X11 the
+    /// backdrop leaves the region open, so the grab sees the app beneath.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn grab(
         &self,
         _region: &Region,
@@ -1080,6 +1101,32 @@ impl Grabber {
         _below: u32,
         _panels: &[u32],
     ) -> Option<Frame> {
+        // Wayland: each frame is a portal request, which must not hold the
+        // session up if the desktop never answers it.
+        #[cfg(target_os = "linux")]
+        if cap_recording::screenshot::uses_wayland_portal() {
+            let started = Instant::now();
+            let image = self
+                .runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        WAYLAND_GRAB_TIMEOUT,
+                        cap_recording::screenshot::capture_screenshot(target.clone()),
+                    )
+                    .await
+                })
+                .map_err(|_| anyhow::anyhow!("no answer in {:?}", WAYLAND_GRAB_TIMEOUT))
+                .and_then(|grabbed| grabbed)
+                .inspect_err(|error| tracing::info!("scrolling capture grab failed: {error:#}"))
+                .ok()?
+                .to_rgba8();
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "scrolling capture grabbed a frame"
+            );
+            let (width, height) = image.dimensions();
+            return Frame::new(width, height, image.into_raw());
+        }
         let image = self
             .runtime
             .block_on(cap_recording::screenshot::capture_screenshot(
@@ -1092,7 +1139,7 @@ impl Grabber {
         Frame::new(width, height, image.into_raw())
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn grab(
         &self,
         _region: &Region,
@@ -1109,7 +1156,11 @@ fn cursor_position() -> Option<(f64, f64)> {
     {
         mac::cursor_position()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::x11_query::pointer()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -1120,7 +1171,14 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
     {
         mac::post_scroll(at, points)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // XTest wheel clicks land where the pointer is, which the loop has
+        // checked is inside the region.
+        let _ = at;
+        x11::post_scroll(points)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (at, points);
         false
@@ -1148,9 +1206,72 @@ fn scroll_events_allowed() -> bool {
     {
         mac::post_events_allowed()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        x11::post_events_allowed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         false
+    }
+}
+
+/// Wheel events through XTest. One wheel click scrolls a few lines, which
+/// apps size differently; a post of `points` sends about one click per
+/// 60 points, at least one.
+#[cfg(target_os = "linux")]
+mod x11 {
+    use x11rb::connection::{Connection as _, RequestConnection as _};
+    use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    const POINTS_PER_CLICK: i32 = 60;
+    const MAX_CLICKS: i32 = 6;
+
+    /// Wheel clicks for a scroll of `points`, and the button: 5 scrolls the
+    /// content up (the wheel turned towards the user), 4 down.
+    pub(super) fn clicks_for(points: i32) -> (u8, i32) {
+        let button = if points >= 0 { 5 } else { 4 };
+        let clicks = (points.abs() + POINTS_PER_CLICK / 2) / POINTS_PER_CLICK;
+        (button, clicks.clamp(1, MAX_CLICKS))
+    }
+
+    pub(super) fn post_scroll(points: i32) -> bool {
+        let (button, clicks) = clicks_for(points);
+        let posted = || -> anyhow::Result<()> {
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection
+                .setup()
+                .roots
+                .get(screen)
+                .ok_or_else(|| anyhow::anyhow!("no X11 screen"))?
+                .root;
+            for _ in 0..clicks {
+                for kind in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+                    connection.xtest_fake_input(kind, button, 0, root, 0, 0, 0)?;
+                }
+            }
+            connection.flush()?;
+            connection.sync()?;
+            Ok(())
+        };
+        posted()
+            .inspect_err(|error| tracing::debug!(%error, "scrolling capture could not post a scroll"))
+            .is_ok()
+    }
+
+    /// The X server has the XTest extension: every common one does.
+    pub(super) fn post_events_allowed() -> bool {
+        x11rb::connect(None)
+            .ok()
+            .and_then(|(connection, _)| {
+                connection
+                    .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+                    .ok()
+                    .flatten()
+            })
+            .is_some()
     }
 }
 
@@ -1407,6 +1528,7 @@ enum Status {
     GrabFailed,
     Full,
     SlowDown,
+    ScrollBack,
     VeryLarge,
     MoveCursorHere,
     Quiet,
@@ -1418,6 +1540,7 @@ impl Status {
             Self::GrabFailed => tr::scrolling_capture::grab_failed(),
             Self::Full => tr::scrolling_capture::full(),
             Self::SlowDown => tr::scrolling_capture::slow_down(),
+            Self::ScrollBack => tr::scrolling_capture::scroll_back(),
             Self::VeryLarge => tr::scrolling_capture::very_large(),
             Self::MoveCursorHere => tr::scrolling_capture::move_cursor_here(),
             Self::Quiet => return None,
@@ -1430,6 +1553,7 @@ struct Snapshot {
     lines: usize,
     moved: bool,
     slow_down: bool,
+    lost: bool,
     full: bool,
     cursor_outside: bool,
     grab_failed: bool,
@@ -1444,6 +1568,8 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
         Status::Full
     } else if snapshot.slow_down {
         Status::SlowDown
+    } else if snapshot.lost {
+        Status::ScrollBack
     } else if snapshot.lines >= LARGE_LINES {
         Status::VeryLarge
     } else if auto && snapshot.cursor_outside {
@@ -1453,7 +1579,7 @@ fn status(phase: Phase, snapshot: Snapshot, auto: bool) -> Status {
     }
 }
 
-fn shows_auto_chip(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
+fn offers_auto_scroll(phase: Phase, auto: bool, auto_used: bool, moved: bool) -> bool {
     auto_scroll_supported() && phase != Phase::Ready && (auto || auto_used || !moved)
 }
 
@@ -1475,7 +1601,7 @@ pub struct ScrollSession {
     preview_box: Option<(Rect, Side)>,
     status_top: Option<f64>,
     pointer: Option<(f64, f64)>,
-    chip: Option<gpui::AnyWindowHandle>,
+    counter_below: bool,
     finish_on_return: Option<Task<()>>,
     _tick: Task<()>,
 }
@@ -1512,8 +1638,6 @@ impl ScrollSession {
                 let presses = platform::return_hotkey_events();
                 platform::register_return_hotkey();
                 self.finish_on_return = Some(on_first_press(presses, cx, done));
-                let session = cx.entity();
-                cx.defer(move |cx| open_capture_panels(session, cx));
             }
             Err(error) => {
                 tracing::error!("scrolling capture thread failed to start: {error}");
@@ -1538,12 +1662,18 @@ impl ScrollSession {
                 slow_down: report
                     .lost_at
                     .is_some_and(|lost| lost.elapsed() < SLOW_DOWN_HOLD),
+                lost: report.lost,
                 full: report.full,
                 cursor_outside: report.cursor_outside,
                 grab_failed: report.grab_failed,
             };
             if snapshot != self.snapshot {
+                let before = self.status();
                 self.snapshot = snapshot;
+                let after = self.status();
+                if after != before {
+                    tracing::info!(status = ?after, "scrolling capture prompt");
+                }
                 changed = true;
             }
             if report.pointer != self.pointer {
@@ -1568,13 +1698,6 @@ impl ScrollSession {
                 image::Frame::new(buffer)
             ])));
             changed = true;
-        }
-        if !shows_auto_chip(self.phase, self.auto, self.auto_used, self.snapshot.moved)
-            && let Some(chip) = self.chip.take()
-        {
-            cx.defer(move |cx| {
-                chip.update(cx, |_, window, _| window.remove_window()).ok();
-            });
         }
         if changed {
             cx.notify();
@@ -1619,12 +1742,7 @@ fn open(
 ) {
     let display = region.display_bounds;
     let selection = region.local;
-    let controls_width = if phase == Phase::Ready {
-        START_PILL.0 as f64 + 2. * (HELP_INSET + HELP_SIZE) as f64
-    } else {
-        BUTTONS_WIDTH as f64
-    };
-    let controls = controls_row(display, selection, controls_width);
+    let controls = controls_row(display, selection, bar_width(cx) as f64);
     let (region, target) = keep_controls_out(region, target, controls);
     let selection = region.local;
     let preview_box = preview_frame(display, selection);
@@ -1639,6 +1757,8 @@ fn open(
     let preview_pixels = preview_box.map_or((1, 1), |(frame, _)| {
         ((frame.width * scale) as u32, (frame.height * scale) as u32)
     });
+    let counter_below = preview_box
+        .is_some_and(|(frame, _)| frame.bottom() + COUNTER_ROW as f64 <= display.height - 4.);
 
     let (wake, woken) = flume::bounded(1);
     let shared = Arc::new(Shared {
@@ -1685,7 +1805,7 @@ fn open(
             preview_box,
             status_top,
             pointer: None,
-            chip: None,
+            counter_below,
             finish_on_return: None,
             _tick: tick,
         }
@@ -1693,11 +1813,56 @@ fn open(
 
     let mut windows = Vec::new();
     let mut clear_until_handoff = Vec::new();
+    let mut panels = Vec::new();
     let level = platform::target_overlay_level();
-    if let Some(handle) = open_panel(display, false, true, level, cx, {
+    let backdrop = {
         let session = session.clone();
-        move |_, cx| Backdrop::new(session, cx)
-    }) {
+        move |_: &mut Window, cx: &mut Context<Backdrop>| Backdrop::new(session, cx)
+    };
+    #[cfg(target_os = "linux")]
+    let wayland = cap_recording::screenshot::uses_wayland_portal();
+    #[cfg(target_os = "linux")]
+    let backdrop = if wayland {
+        open_wayland_panel(
+            Rect {
+                x: 0.,
+                y: 0.,
+                width: display.width,
+                height: display.height,
+            },
+            &region.display,
+            None,
+            true,
+            cx,
+            backdrop,
+        )
+    } else {
+        open_panel(display, false, true, level, cx, backdrop)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let backdrop = open_panel(display, false, true, level, cx, backdrop);
+    #[cfg(target_os = "linux")]
+    let mut parent = None;
+    if let Some(handle) = backdrop {
+        #[cfg(target_os = "linux")]
+        handle
+            .update(cx, |_, window, _| {
+                if wayland {
+                    // The pointer reaches the app through the region: the
+                    // backdrop takes input only on the dim around it.
+                    window.set_input_region(Some(&around(display, selection)));
+                } else {
+                    platform::set_x11_shape_hole(
+                        window,
+                        (selection.x, selection.y, selection.width, selection.height),
+                    );
+                }
+            })
+            .ok();
+        #[cfg(target_os = "linux")]
+        {
+            parent = Some(gpui::AnyWindowHandle::from(handle));
+        }
         clear_until_handoff.push(handle.into());
         if let Some(number) = handle
             .update(cx, |_, window, _| platform::window_number(window))
@@ -1709,21 +1874,45 @@ fn open(
         }
         windows.push(handle.into());
     }
-    if let Some((frame, _)) = preview_box
-        && let Some(handle) = open_panel(frame.offset(display), false, false, level, cx, {
+    if let Some((frame, _)) = preview_box {
+        let frame = preview_window(frame, counter_below);
+        let preview = {
             let session = session.clone();
-            move |_, cx| Preview::new(session, cx)
-        })
-    {
-        windows.push(handle.into());
+            move |_: &mut Window, cx: &mut Context<Preview>| Preview::new(session, cx)
+        };
+        #[cfg(target_os = "linux")]
+        let preview = if wayland {
+            open_wayland_panel(frame, &region.display, parent, false, cx, preview)
+        } else {
+            open_panel(frame.offset(display), false, false, level, cx, preview)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let preview = open_panel(frame.offset(display), false, false, level, cx, preview);
+        if let Some(handle) = preview {
+            windows.push(handle.into());
+            panels.extend(window_number(handle.into(), cx));
+        }
     }
-    match open_panel(controls.offset(display), true, true, level, cx, {
+    let bar = {
         let session = session.clone();
-        move |_, cx| Bar::new(session, cx)
-    }) {
+        move |_: &mut Window, cx: &mut Context<Bar>| Bar::new(session, cx)
+    };
+    #[cfg(target_os = "linux")]
+    let bar = if wayland {
+        open_wayland_panel(controls, &region.display, parent, true, cx, bar)
+    } else {
+        open_panel(controls.offset(display), true, true, level, cx, bar)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let bar = open_panel(controls.offset(display), true, true, level, cx, bar);
+    match bar {
         Some(handle) => {
             windows.push(handle.into());
             clear_until_handoff.push(handle.into());
+            panels.extend(window_number(handle.into(), cx));
+            if let Ok(mut shared_panels) = shared.panels.lock() {
+                *shared_panels = panels;
+            }
         }
         None => {
             tracing::error!("scrolling capture bar failed to open");
@@ -1742,6 +1931,8 @@ fn open(
         windows,
         clear_until_handoff,
     });
+    #[cfg(target_os = "linux")]
+    watch_x11_keys(&session, cx);
     tracing::info!(
         x = region.local.x,
         y = region.local.y,
@@ -1751,6 +1942,28 @@ fn open(
     );
     if phase == Phase::Capturing {
         session.update(cx, |session, cx| session.start_capture(cx));
+    }
+}
+
+fn window_number(handle: gpui::AnyWindowHandle, cx: &mut App) -> Option<u32> {
+    handle
+        .update(cx, |_, window, _| platform::window_number(window))
+        .ok()
+        .flatten()
+        .and_then(|number| u32::try_from(number).ok())
+}
+
+/// The preview's panel, with a row under it for the height counter where
+/// the display has room.
+fn preview_window(frame: Rect, counter_below: bool) -> Rect {
+    Rect {
+        height: frame.height
+            + if counter_below {
+                COUNTER_ROW as f64
+            } else {
+                0.
+            },
+        ..frame
     }
 }
 
@@ -1774,7 +1987,10 @@ fn keep_controls_out(
             screen,
             bounds: scap_targets::bounds::LogicalBounds::new(
                 bounds.position(),
-                scap_targets::bounds::LogicalSize::new(bounds.size().width(), height),
+                scap_targets::bounds::LogicalSize::new(
+                    bounds.size().width(),
+                    height * region.scale,
+                ),
             ),
         },
         other => other,
@@ -1786,71 +2002,6 @@ fn trimmed_height(selection: Rect, controls: Rect) -> Option<f64> {
     let inside = controls.y < selection.bottom() && controls.bottom() > selection.y;
     let height = (controls.y - CONTROLS_GAP as f64 / 2. - selection.y).floor();
     (inside && height >= 16.).then_some(height)
-}
-
-/// The chip and the scroll indicator sit inside the captured region, so
-/// they only open once frames are grabbed from beneath the backdrop.
-fn open_capture_panels(session: gpui::Entity<ScrollSession>, cx: &mut App) {
-    let current = cx
-        .try_global::<SessionWindows>()
-        .is_some_and(|windows| windows.session == session);
-    if !current {
-        return;
-    }
-    let (region, grabbed_beneath) = {
-        let session = session.read(cx);
-        (
-            session.region.clone(),
-            session.shared.below_window.load(Ordering::Acquire) != 0,
-        )
-    };
-    // Only a grab from beneath the backdrop keeps panels inside the region
-    // out of the frames; elsewhere capture exclusion can be refused (remote
-    // and virtual displays on Windows), so they stay off.
-    if !IN_REGION_PANELS || !grabbed_beneath {
-        return;
-    }
-    let display = region.display_bounds;
-    let level = platform::target_overlay_level();
-    let mut opened = Vec::new();
-    if let Some(frame) = indicator_frame(region.local)
-        && let Some(handle) = open_panel(frame.offset(display), false, true, level, cx, {
-            let session = session.clone();
-            move |_, cx| Indicator::new(session, cx)
-        })
-    {
-        opened.push(handle.into());
-    }
-    let chip = auto_scroll_supported()
-        .then(|| chip_frame(region.local))
-        .flatten()
-        .and_then(|frame| {
-            open_panel(frame.offset(display), true, true, level, cx, {
-                let session = session.clone();
-                move |_, cx| Chip::new(session, cx)
-            })
-        })
-        .map(gpui::AnyWindowHandle::from);
-    if let Some(chip) = chip {
-        opened.push(chip);
-        session.update(cx, |session, _| session.chip = Some(chip));
-    }
-    let numbers: Vec<u32> = opened
-        .iter()
-        .filter_map(|handle| {
-            handle
-                .update(cx, |_, window, _| platform::window_number(window))
-                .ok()
-                .flatten()
-                .and_then(|number| u32::try_from(number).ok())
-        })
-        .collect();
-    if let Ok(mut panels) = session.read(cx).shared.panels.lock() {
-        *panels = numbers;
-    }
-    let windows = cx.global_mut::<SessionWindows>();
-    windows.clear_until_handoff.extend(opened.iter().copied());
-    windows.windows.extend(opened);
 }
 
 /// `clear_while_handing_off` orders the panel in fully clear while the
@@ -1883,6 +2034,137 @@ fn open_panel<V: Render + 'static>(
         )
         .inspect_err(|error| tracing::warn!("scrolling capture panel failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (frame, clear_while_handing_off, level);
+        show_x11_panel(handle, takes_mouse, cx)
+    }
+    #[cfg(not(target_os = "linux"))]
+    place_native_panel(handle, frame, takes_mouse, clear_while_handing_off, level, cx)
+}
+
+/// The dim around `hole` in a backdrop that fills `display`, as the rects
+/// that take the pointer (display-local points).
+#[cfg(target_os = "linux")]
+fn around(display: Rect, hole: Rect) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    [
+        (0., 0., display.width, hole.y),
+        (0., hole.bottom(), display.width, display.height - hole.bottom()),
+        (0., hole.y, hole.x, hole.height),
+        (hole.right(), hole.y, display.width - hole.right(), hole.height),
+    ]
+    .into_iter()
+    .filter(|(_, _, width, height)| *width > 0. && *height > 0.)
+    .map(|(x, y, width, height)| gpui::Bounds {
+        origin: point(px(x as f32), px(y as f32)),
+        size: size(px(width as f32), px(height as f32)),
+    })
+    .collect()
+}
+
+/// Wayland places no window where an app asks: the backdrop (no `parent`)
+/// fills its display's output, and the other panels are popups anchored to
+/// it at `frame` (display-local points).
+#[cfg(target_os = "linux")]
+fn open_wayland_panel<V: Render + 'static>(
+    frame: Rect,
+    display: &DisplayId,
+    parent: Option<gpui::AnyWindowHandle>,
+    takes_mouse: bool,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+) -> Option<WindowHandle<V>> {
+    let size_of = size(px(frame.width as f32), px(frame.height as f32));
+    let (kind, bounds) = match parent {
+        Some(parent) => (
+            WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+                parent,
+                anchor_rect: gpui::Bounds {
+                    origin: point(px(frame.x as f32), px(frame.y as f32)),
+                    size: size(px(1.), px(1.)),
+                },
+                anchor: gpui::popup::PopupAnchor::TopLeft,
+                gravity: gpui::popup::PopupGravity::BottomRight,
+                constraint_adjustment: gpui::popup::PopupConstraintAdjustment::empty(),
+                offset: point(px(0.), px(0.)),
+                grab: false,
+            }),
+            WindowBounds::Windowed(gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size_of,
+            }),
+        ),
+        None => (
+            WindowKind::PopUp,
+            WindowBounds::Fullscreen(gpui::Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size_of,
+            }),
+        ),
+    };
+    let display_id = scap_targets::Display::from_id(display)
+        .and_then(|display| crate::app_windows::gpui_display_id(Some(&display), cx));
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                app_id: Some(crate::app_windows::app_id().into()),
+                titlebar: None,
+                kind,
+                focus: false,
+                show: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| build(window, cx)),
+        )
+        .inspect_err(|error| tracing::warn!("scrolling capture panel failed to open: {error:#}"))
+        .ok()?;
+    if !takes_mouse {
+        handle
+            .update(cx, |_, window, _| crate::linux_input::set_click_through(window, true))
+            .ok();
+    }
+    Some(handle)
+}
+
+/// gpui has placed the panel already (an override-redirect window); it
+/// shows once the mouse can go through it, where it must.
+#[cfg(target_os = "linux")]
+fn show_x11_panel<V: Render + 'static>(
+    handle: WindowHandle<V>,
+    takes_mouse: bool,
+    cx: &mut App,
+) -> Option<WindowHandle<V>> {
+    let shown = handle
+        .update(cx, |_, window, _| {
+            let ready = takes_mouse || platform::set_x11_click_through(window, true);
+            if ready {
+                window.activate_window();
+            } else {
+                window.remove_window();
+            }
+            ready
+        })
+        .unwrap_or(false);
+    if !shown {
+        tracing::warn!("scrolling capture panel could not let the mouse through");
+    }
+    shown.then_some(handle)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn place_native_panel<V: Render + 'static>(
+    handle: WindowHandle<V>,
+    frame: Rect,
+    takes_mouse: bool,
+    clear_while_handing_off: bool,
+    level: isize,
+    cx: &mut App,
+) -> Option<WindowHandle<V>> {
     let close = |cx: &mut App| {
         handle
             .update(cx, |_, window, _| window.remove_window())
@@ -1932,11 +2214,64 @@ fn open_panel<V: Render + 'static>(
 
 fn escape_still_needed(cx: &App) -> bool {
     cx.has_global::<SessionWindows>()
-        || cx.has_global::<GuideWindow>()
         || crate::target_overlay::TargetSelect::global(cx)
             .read(cx)
             .mode
             .is_some()
+}
+
+/// X11 has no global Escape or Return hotkey: while this session is up, a
+/// fresh press of either is read from the keyboard, whichever window has it.
+/// Escape cancels; Return finishes like Done once the capture runs. No
+/// session window handles these keys itself, so nothing sees them twice.
+#[cfg(target_os = "linux")]
+fn watch_x11_keys(session: &gpui::Entity<ScrollSession>, cx: &mut App) {
+    if cap_recording::screenshot::uses_wayland_portal() {
+        return;
+    }
+    let id = session.entity_id();
+    let session = session.downgrade();
+    cx.spawn(async move |cx| {
+        // A key already down as the session opens is not a press.
+        let mut was = (true, true);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let keys = (
+                crate::x11_query::escape_held(),
+                crate::x11_query::enter_held(),
+            );
+            let pressed = (keys.0 && !was.0, keys.1 && !was.1);
+            was = keys;
+            let ended = cx.update(|cx| {
+                let current = cx
+                    .try_global::<SessionWindows>()
+                    .map(|windows| windows.session.entity_id());
+                if current != Some(id) {
+                    return true;
+                }
+                if pressed.0 {
+                    tracing::info!("scrolling capture: Escape");
+                    escape(cx);
+                    return true;
+                }
+                let capturing = session
+                    .upgrade()
+                    .is_some_and(|session| session.read(cx).phase == Phase::Capturing);
+                if pressed.1 && capturing {
+                    tracing::info!("scrolling capture: Return");
+                    done(cx);
+                    return true;
+                }
+                false
+            });
+            if ended {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
@@ -1951,7 +2286,6 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
-    close_guide(cx);
     if !escape_still_needed(cx) {
         platform::unregister_escape_hotkey();
     }
@@ -2045,6 +2379,7 @@ fn done(cx: &mut App) {
                     false,
                     None,
                     crate::capture_overlay::CaptureOptions::default(),
+                    Vec::new(),
                     cx,
                 );
             }
@@ -2053,7 +2388,6 @@ fn done(cx: &mut App) {
     .detach();
 }
 
-/// Runs `finish` on the first press and then stops listening.
 fn on_first_press(
     presses: flume::Receiver<()>,
     cx: &mut App,
@@ -2096,24 +2430,6 @@ const DARK_PILL: gpui::Hsla = gpui::Hsla {
     l: 0.172,
     a: 0.86,
 };
-const SOFT_FILL: gpui::Hsla = gpui::Hsla {
-    h: 0.667,
-    s: 0.08,
-    l: 0.88,
-    a: 0.95,
-};
-const MARK: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.1,
-    a: 1.,
-};
-const DARK_PILL_HOVER: gpui::Hsla = gpui::Hsla {
-    h: 0.,
-    s: 0.,
-    l: 0.24,
-    a: 0.8,
-};
 const DARK_TEXT: gpui::Hsla = gpui::Hsla {
     h: 0.,
     s: 0.,
@@ -2143,28 +2459,6 @@ fn pill(text: &'static str, light: bool) -> gpui::Div {
         .child(text)
 }
 
-fn scroll_mark(size: f32, pointing_down: bool) -> gpui::Div {
-    let arrow = svg()
-        .path("icons/play.svg")
-        .size(px(size * 0.45))
-        .text_color(LIGHT_TEXT);
-    let arrow = if pointing_down {
-        arrow.with_transformation(gpui::Transformation::rotate(gpui::radians(
-            std::f32::consts::FRAC_PI_2,
-        )))
-    } else {
-        arrow
-    };
-    div()
-        .size(px(size))
-        .rounded_full()
-        .bg(MARK)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(arrow)
-}
-
 struct Backdrop {
     session: gpui::Entity<ScrollSession>,
 }
@@ -2180,7 +2474,22 @@ impl Render for Backdrop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The picker's dim hands over once this one's first frame on screen
         // has been presented.
-        if platform::window_is_visible(window) {
+        let shown_before = self
+            .session
+            .read(cx)
+            .shared
+            .backdrop_shown
+            .load(Ordering::Acquire);
+        #[cfg(target_os = "linux")]
+        let visible = shown_before
+            || platform::x11_window_viewable(window)
+            || window.wayland_surface().is_some();
+        #[cfg(not(target_os = "linux"))]
+        let visible = {
+            let _ = shown_before;
+            platform::window_is_visible(window)
+        };
+        if visible {
             let shared = &self.session.read(cx).shared;
             shared.backdrop_shown.store(true, Ordering::Release);
             if HANDING_OFF.load(Ordering::Acquire) {
@@ -2206,18 +2515,21 @@ impl Render for Backdrop {
             band(s.right(), s.y, display.width - s.right(), s.height),
         ];
         let status = session.status();
+        let at_pointer = matches!(status, Status::SlowDown | Status::ScrollBack);
         let slow_down_at = session
             .pointer
-            .filter(|_| status == Status::SlowDown && IN_REGION_PANELS)
-            .map(|(x, y)| (x - display.x, y - display.y));
-        if let Some((x, y)) = slow_down_at {
+            .filter(|_| at_pointer && IN_REGION_PANELS)
+            .zip(status.text())
+            .map(|((x, y), text)| (x - display.x, y - display.y, text));
+        if let Some((x, y, text)) = slow_down_at {
             return div().size_full().relative().children(bands).child(
                 div()
                     .absolute()
                     .left(px((x - SLOW_DOWN_ANCHOR.0) as f32))
                     .top(px((y - SLOW_DOWN_ANCHOR.1) as f32))
-                    .w(px(SLOW_DOWN_SIZE.0))
+                    .min_w(px(SLOW_DOWN_SIZE.0))
                     .h(px(SLOW_DOWN_SIZE.1))
+                    .px(px(22.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2228,7 +2540,7 @@ impl Render for Backdrop {
                     .text_color(LIGHT_TEXT)
                     .font_family(crate::theme::UI_FONT)
                     .locale_font()
-                    .child(tr::scrolling_capture::slow_down()),
+                    .child(text),
             );
         }
         let status_pill = status.text().zip(session.status_top).map(|(text, top)| {
@@ -2269,11 +2581,26 @@ impl Preview {
     }
 }
 
+/// Whether `window` is on screen: X11's map state on Linux, where the
+/// platform query has no answer.
+fn on_screen(window: &Window) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        platform::x11_window_viewable(window)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        platform::window_is_visible(window)
+    }
+}
+
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let image = session.preview.clone();
         let preview_box = session.preview_box;
+        let lines = session.snapshot.lines;
+        let below = session.counter_below;
         let side = preview_box.map_or(Side::Right, |(_, side)| side);
         if let Some(previous) = self.painted.take()
             && image
@@ -2284,9 +2611,11 @@ impl Render for Preview {
         }
         self.painted = image.clone();
         let mut first_frame = false;
-        if image.is_some() && self.shown_at.is_none() && platform::window_is_visible(window) {
+        // The fade starts once the window is on screen.
+        if image.is_some() && self.shown_at.is_none() && on_screen(window) {
             self.shown_at = Some(Instant::now());
             first_frame = true;
+            tracing::info!("scrolling capture preview shown");
             #[cfg(target_os = "macos")]
             if let Some(native) = platform::native_window(window) {
                 // AppKit re-enters gpui as the alpha changes.
@@ -2313,13 +2642,19 @@ impl Render for Preview {
         if moving {
             self.frames.keep_moving(cx);
         }
+        let (box_width, box_height) = preview_box
+            .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
+                (frame.width as f32, frame.height as f32)
+            });
+        let counter = (lines > 0 && image.is_some()).then(|| height_counter(lines).opacity(fade));
+        let (counter_inside, counter_below) = if below {
+            (None, counter)
+        } else {
+            (counter, None)
+        };
         let element = image.map(|image| {
             let size = image.size(0);
             let scale = window.scale_factor().max(1.);
-            let (box_width, box_height) = preview_box
-                .map_or((PREVIEW_WIDTH, PREVIEW_MIN_HEIGHT), |(frame, _)| {
-                    (frame.width as f32, frame.height as f32)
-                });
             let natural_w = size.width.0 as f32 / scale;
             let natural_h = size.height.0 as f32 / scale;
             let fit = (box_width / natural_w).min(box_height / natural_h);
@@ -2329,98 +2664,71 @@ impl Render for Preview {
                 .opacity(fade)
                 .shadow_md()
         });
-        div()
-            .size_full()
+        // Under the image, on the side it hugs the selection from.
+        let image_side = |row: gpui::Div| {
+            row.flex()
+                .when(side == Side::Left, |this| this.justify_end())
+                .when(side == Side::Right, |this| this.justify_start())
+        };
+        let images = div()
+            .w(px(box_width))
+            .h(px(box_height))
+            .relative()
             .flex()
             .flex_col()
             .justify_end()
             .when(side == Side::Left, |this| this.items_end())
             .when(side == Side::Right, |this| this.items_start())
             .children(element)
-    }
-}
-
-struct Indicator;
-
-impl Indicator {
-    fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self
-    }
-}
-
-impl Render for Indicator {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .rounded_full()
-            .bg(INDICATOR_FILL)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(scroll_mark(14., false))
-    }
-}
-
-const INDICATOR_FILL: gpui::Hsla = SOFT_FILL;
-
-struct Chip {
-    session: gpui::Entity<ScrollSession>,
-}
-
-impl Chip {
-    fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
-    }
-}
-
-impl Render for Chip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let auto = session.auto;
-        let shown = shows_auto_chip(
-            session.phase,
-            auto,
-            session.auto_used,
-            session.snapshot.moved,
-        );
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .font_family(crate::theme::UI_FONT)
-            .locale_font()
-            .when(shown, |this| {
-                this.child(
+            .children(counter_inside.map(|counter| {
+                image_side(
                     div()
-                        .id("scrolling-capture-auto")
-                        .h(px(CHIP_WINDOW.1))
-                        .min_w(px(CHIP_WIDTH))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.))
-                        .rounded_full()
-                        .bg(SOFT_FILL)
-                        .cursor_pointer()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(DARK_TEXT)
-                        .child(scroll_mark(13., true))
-                        .child(if auto {
-                            tr::scrolling_capture::auto_scroll_stop()
-                        } else {
-                            tr::scrolling_capture::auto_scroll()
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session
-                                .update(cx, |session, cx| session.toggle_auto(cx));
-                        })),
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(6.))
+                        .px(px(6.)),
                 )
-            })
+                .child(counter)
+            }));
+        div().size_full().flex().flex_col().child(images).children(
+            counter_below
+                .map(|counter| image_side(div().h(px(COUNTER_ROW)).pt(px(2.))).child(counter)),
+        )
     }
+}
+
+/// The stitched image's length so far, as the label under the preview.
+fn height_counter(lines: usize) -> gpui::Div {
+    div()
+        .h(px(18.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(gpui::rgba(0x141416e0))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(LIGHT_TEXT)
+        .font_family(crate::theme::UI_FONT)
+        .child(format!("{} px", group_digits(lines)))
+}
+
+fn group_digits(value: usize) -> String {
+    let separator = match crate::i18n::current() {
+        crate::i18n::Locale::De | crate::i18n::Locale::Es => '.',
+        crate::i18n::Locale::Fr => '\u{202f}',
+        _ => ',',
+    };
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(separator);
+        }
+        out.push(digit);
+    }
+    out
 }
 
 struct Bar {
@@ -2434,415 +2742,207 @@ impl Bar {
     }
 }
 
-/// The arrow and check glyphs fill less of their box than the cross, so
-/// they draw larger to match the reference's measured glyphs.
-fn icon_size(icon: &str) -> f32 {
-    if icon == "icons/x.svg" { 10. } else { 13. }
-}
-
+/// The picker's Start, before the capture's own bar exists.
 fn bar_button(
     id: &'static str,
     icon: &'static str,
     text: &'static str,
-    light: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, hover, fg) = if light {
-        (LIGHT_PILL, LIGHT_PILL_HOVER, DARK_TEXT)
-    } else {
-        (DARK_PILL, DARK_PILL_HOVER, LIGHT_TEXT)
-    };
-    let min_width = match id {
-        "scrolling-capture-start" => START_PILL.0,
-        "scrolling-capture-cancel" => CANCEL_WIDTH,
-        _ => DONE_WIDTH,
-    };
     div()
         .id(id)
-        .h(px(PILL_HEIGHT))
-        .min_w(px(min_width))
+        .h(px(START_PILL.1))
+        .min_w(px(START_PILL.0))
         .px(px(13.))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.))
         .rounded_full()
-        .bg(bg)
-        .hover(move |style| style.bg(hover))
+        .bg(LIGHT_PILL)
+        .hover(|style| style.bg(LIGHT_PILL_HOVER))
         .cursor_pointer()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
+        .text_color(DARK_TEXT)
         .font_family(crate::theme::UI_FONT)
         .locale_font()
-        .child(svg().path(icon).size(px(icon_size(icon))).text_color(fg))
+        .child(svg().path(icon).size(px(13.)).text_color(DARK_TEXT))
         .child(text)
+}
+
+const HUD_FILL: u32 = 0x28292bd4;
+const HUD_LINE: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.12,
+};
+const HUD_HINT: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.65,
+};
+const HUD_INK: gpui::Hsla = gpui::Hsla {
+    h: 0.,
+    s: 0.,
+    l: 1.,
+    a: 0.92,
+};
+/// Return finishes a capture through a global hotkey only macOS registers,
+/// so the key hint shows only there.
+const RETURN_FINISHES: bool = cfg!(target_os = "macos");
+
+fn text_width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
+    let system = cx.text_system();
+    let font = gpui::Font {
+        weight,
+        ..gpui::font(crate::theme::UI_FONT)
+    };
+    let id = system.resolve_font(&font);
+    text.chars()
+        .map(|ch| {
+            system
+                .advance(id, px(size), ch)
+                .map_or(size, |advance| f32::from(advance.width))
+        })
+        .sum()
+}
+
+/// Wide enough for the hint and every button the bar can show, in the
+/// current language, so it never reflows as Auto-Scroll comes and goes.
+fn bar_width(cx: &App) -> f32 {
+    let text = |label: &str, weight| text_width(label, BAR_TEXT, weight, cx);
+    let hint = text(tr::scrolling_capture::bar_hint(), FontWeight::NORMAL) + 16.;
+    let divider = 1. + 8.;
+    let cancel = text(tr::scrolling_capture::cancel(), FontWeight::MEDIUM) + 20.;
+    let auto = if auto_scroll_supported() {
+        text(tr::scrolling_capture::auto_scroll(), FontWeight::MEDIUM).max(text(
+            tr::scrolling_capture::auto_scroll_stop(),
+            FontWeight::MEDIUM,
+        )) + 20.
+            + BAR_GAP
+    } else {
+        0.
+    };
+    let primary = crate::ui::hud::primary_button_width(
+        text(tr::scrolling_capture::done(), FontWeight::SEMIBOLD).max(text(
+            tr::scrolling_capture::start_capture(),
+            FontWeight::SEMIBOLD,
+        )),
+        RETURN_FINISHES.then(|| text(crate::ui::hud::RETURN_KEY, FontWeight::NORMAL)),
+    );
+    let gaps = 3. * BAR_GAP;
+    hint + divider + cancel + auto + primary + gaps + 2. * BAR_PADDING + 2. + 8.
+}
+
+fn hud_button(id: &'static str, text: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(BAR_BUTTON_HEIGHT))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .when(on, |this| this.bg(gpui::hsla(0., 0., 1., 0.12)))
+        .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.08)))
+        .cursor_pointer()
+        .text_size(px(BAR_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(HUD_INK)
+        .child(text)
+}
+
+/// Quick Capture's main button, so Done reads the same in both HUDs.
+fn primary_button(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    crate::ui::hud::primary_button(id, text, true, RETURN_FINISHES)
 }
 
 impl Render for Bar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.session.read(cx);
         let phase = session.phase;
-        let cancel_button = || {
-            bar_button(
-                "scrolling-capture-cancel",
-                "icons/x.svg",
-                tr::scrolling_capture::cancel(),
-                false,
+        let auto = session.auto;
+        let offered = offers_auto_scroll(phase, auto, session.auto_used, session.snapshot.moved);
+        let primary = match phase {
+            Phase::Ready => primary_button(
+                "scrolling-capture-start",
+                tr::scrolling_capture::start_capture(),
             )
-            .on_click(|_, _, cx| cx.defer(cancel))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session
+                    .update(cx, |session, cx| session.start_capture(cx));
+            })),
+            Phase::Capturing | Phase::Finishing => {
+                primary_button("scrolling-capture-done", tr::scrolling_capture::done())
+                    .on_click(|_, _, cx| cx.defer(done))
+            }
         };
-        let row = div()
-            .size_full()
-            .relative()
+        let pill = div()
+            .h(px(BAR_HEIGHT))
+            .px(px(BAR_PADDING))
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(BUTTON_GAP));
-        match phase {
-            Phase::Ready => row
-                .when(!ESCAPE_IS_GLOBAL, |this| this.child(cancel_button()))
-                .child(
-                    bar_button(
-                        "scrolling-capture-start",
-                        "icons/arrow-down.svg",
-                        tr::scrolling_capture::start_capture(),
-                        true,
+            .gap(px(BAR_GAP))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(HUD_LINE)
+            .bg(gpui::rgba(HUD_FILL))
+            .shadow_md()
+            .child(
+                div()
+                    .px(px(8.))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(BAR_TEXT))
+                    .text_color(HUD_HINT)
+                    .child(tr::scrolling_capture::bar_hint()),
+            )
+            .child(div().mx(px(4.)).w(px(1.)).h(px(20.)).bg(HUD_LINE))
+            .child(
+                hud_button(
+                    "scrolling-capture-cancel",
+                    tr::scrolling_capture::cancel(),
+                    false,
+                )
+                .on_click(|_, _, cx| cx.defer(cancel)),
+            )
+            .when(offered, |this| {
+                this.child(
+                    hud_button(
+                        "scrolling-capture-auto",
+                        if auto {
+                            tr::scrolling_capture::auto_scroll_stop()
+                        } else {
+                            tr::scrolling_capture::auto_scroll()
+                        },
+                        auto,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session
-                            .update(cx, |session, cx| session.start_capture(cx));
+                            .update(cx, |session, cx| session.toggle_auto(cx));
                     })),
                 )
-                .child(
-                    help_button()
-                        .absolute()
-                        .right(px(HELP_INSET))
-                        .on_click(|_, _, cx| {
-                            cx.defer(|cx| open_guide(GuideThen::StartCapture, None, cx));
-                        }),
-                ),
-            Phase::Capturing | Phase::Finishing => row.child(cancel_button()).child(
-                bar_button(
-                    "scrolling-capture-done",
-                    "icons/check.svg",
-                    tr::scrolling_capture::done(),
-                    true,
-                )
-                .on_click(|_, _, cx| cx.defer(done)),
-            ),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum GuideThen {
-    ChooseArea,
-    StartCapture,
-}
-
-const GUIDE_PAGES: usize = 4;
-
-struct GuideWindow(WindowHandle<Guide>);
-
-impl Global for GuideWindow {}
-
-struct Guide {
-    page: usize,
-    then: GuideThen,
-}
-
-fn open_guide(then: GuideThen, display: Option<Rect>, cx: &mut App) {
-    if cx.has_global::<GuideWindow>() {
-        return;
-    }
-    let display = display
-        .or_else(|| {
-            cx.try_global::<SessionWindows>()
-                .map(|windows| windows.session.read(cx).region.display_bounds)
-        })
-        .or_else(|| {
-            let found = scap_targets::Display::get_containing_cursor()
-                .unwrap_or_else(scap_targets::Display::primary);
-            let logical = found.raw_handle().logical_bounds()?;
-            Some(Rect {
-                x: logical.position().x(),
-                y: logical.position().y(),
-                width: logical.size().width(),
-                height: logical.size().height(),
             })
-        });
-    let Some(display) = display else {
-        if then == GuideThen::ChooseArea {
-            choose_area(cx);
-        }
-        return;
-    };
-    let (width, height) = (GUIDE_SIZE.0 as f64, GUIDE_SIZE.1 as f64);
-    let origin = (
-        display.x + (display.width - width) / 2.,
-        display.y + (display.height - height) / 2.,
-    );
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
-                origin: point(px(origin.0 as f32), px(origin.1 as f32)),
-                size: size(px(width as f32), px(height as f32)),
-            })),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(tr::scrolling_capture::menu().into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(12.))),
-            }),
-            focus: true,
-            show: true,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        },
-        {
-            let then = then.clone();
-            move |window, cx| {
-                // The window's own close button skips `close_guide`, which
-                // would leave the guide marked open and block the next start.
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.defer(close_guide);
-                    true
-                });
-                cx.new(|cx| {
-                    cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-                        .detach();
-                    Guide { page: 0, then }
-                })
-            }
-        },
-    );
-    let handle = match handle {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::warn!("scrolling capture guide failed to open: {error:#}");
-            if then == GuideThen::ChooseArea {
-                choose_area(cx);
-            }
-            return;
-        }
-    };
-    if let Some(native) = handle
-        .update(cx, |_, window, _| platform::native_window(window))
-        .ok()
-        .flatten()
-    {
-        // Above the screenshot picker (at the shielding level on macOS,
-        // topmost on Windows). Raised from a fresh turn, as AppKit re-enters
-        // gpui while it orders a window.
-        let level = platform::screenshot_picker_level() + 1;
-        cx.spawn(async move |_| platform::raise_panel_native(&native, level))
-            .detach();
-    }
-    cx.activate(true);
-    cx.set_global(GuideWindow(handle));
-    platform::register_escape_hotkey();
-}
-
-fn close_guide(cx: &mut App) {
-    let Some(handle) = cx.try_global::<GuideWindow>().map(|guide| guide.0) else {
-        return;
-    };
-    cx.remove_global::<GuideWindow>();
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
-    set_guide_shown();
-    if !escape_still_needed(cx) {
-        platform::unregister_escape_hotkey();
-    }
-}
-
-fn finish_guide(then: GuideThen, cx: &mut App) {
-    close_guide(cx);
-    match then {
-        GuideThen::ChooseArea => choose_area(cx),
-        GuideThen::StartCapture => with_session(cx, |session, cx| session.start_capture(cx)),
-    }
-}
-
-impl Guide {
-    fn advance(&mut self, cx: &mut Context<Self>) {
-        if self.page + 1 < GUIDE_PAGES {
-            self.page += 1;
-            cx.notify();
-        } else {
-            let then = self.then.clone();
-            cx.defer(move |cx| finish_guide(then, cx));
-        }
-    }
-}
-
-fn guide_page(page: usize) -> (&'static str, Vec<&'static str>) {
-    match page {
-        0 => (
-            tr::scrolling_capture::guide_select_title(),
-            vec![tr::scrolling_capture::guide_select_body()],
-        ),
-        1 => (
-            tr::scrolling_capture::guide_direction_title(),
-            vec![tr::scrolling_capture::guide_direction_body()],
-        ),
-        2 => (
-            tr::scrolling_capture::scroll_slowly(),
-            vec![tr::scrolling_capture::guide_preview_body()],
-        ),
-        _ => (
-            tr::scrolling_capture::guide_trouble_title(),
-            vec![
-                tr::scrolling_capture::guide_trouble_body(),
-                tr::scrolling_capture::guide_trouble_animation(),
-                tr::scrolling_capture::guide_trouble_straight(),
-                tr::scrolling_capture::guide_trouble_fast(),
-            ],
-        ),
-    }
-}
-
-/// The guide follows the system appearance: dark (33,35,41) or white, with
-/// a slightly deeper band along the bottom.
-struct GuidePalette {
-    background: gpui::Hsla,
-    foot: gpui::Hsla,
-    title: gpui::Hsla,
-    body: gpui::Hsla,
-}
-
-impl GuidePalette {
-    fn for_appearance(appearance: gpui::WindowAppearance) -> Self {
-        let rgb = |value: u32| gpui::Hsla::from(gpui::rgb(value));
-        match appearance {
-            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Self {
-                background: rgb(0xffffff),
-                foot: rgb(0xe9e9e9),
-                title: rgb(0x000000),
-                body: rgb(0x7f7f7f),
-            },
-            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Self {
-                background: rgb(0x212329),
-                foot: rgb(0x1e2025),
-                title: rgb(0xffffff),
-                body: rgb(0x949494),
-            },
-        }
-    }
-}
-
-const GUIDE_BUTTON: gpui::Hsla = gpui::Hsla {
-    h: 0.616,
-    s: 0.91,
-    l: 0.62,
-    a: 1.,
-};
-
-impl Render for Guide {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = GuidePalette::for_appearance(window.appearance());
-        let (title, lines) = guide_page(self.page);
-        let last = self.page + 1 == GUIDE_PAGES;
-        let next = div()
-            .id("scrolling-capture-guide-next")
-            .h(px(33.))
-            .min_w(px(73.))
-            .px(px(20.))
+            .child(primary);
+        div()
+            .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .bg(GUIDE_BUTTON)
-            .hover(|style| style.opacity(0.9))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(LIGHT_TEXT)
-            .child(if last {
-                tr::scrolling_capture::start_capturing()
-            } else {
-                tr::scrolling_capture::next()
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.advance(cx)));
-        let body = if last {
-            let mut list = div().flex().flex_col().gap(px(4.)).mt(px(12.));
-            for line in lines.iter().skip(1) {
-                list = list.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .text_size(px(15.))
-                        .line_height(px(22.))
-                        .text_color(palette.title)
-                        .child(div().flex_none().child("•"))
-                        .child(div().flex_1().min_w_0().child(*line)),
-                );
-            }
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .line_height(px(20.))
-                        .text_color(palette.body)
-                        .child(lines[0]),
-                )
-                .child(list)
-        } else {
-            // A block, not a flex row, so the line wraps inside the guide.
-            div()
-                .w_full()
-                .text_center()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .text_color(palette.body)
-                .child(lines[0])
-        };
-        div()
-            .size_full()
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(palette.background, 0.8),
-                gpui::linear_color_stop(palette.foot, 1.),
-            ))
             .font_family(crate::theme::UI_FONT)
             .locale_font()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(if last { 90. } else { 60. }))
-            .pt(px(60.))
-            .pb(px(23.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .when(!last, |this| this.items_center())
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(palette.title)
-                            .child(title),
-                    )
-                    .child(body),
-            )
-            .child(div().flex_1())
-            .child(next)
+            .child(pill)
     }
 }
 
-/// `CAP_GPUI_AUTO_SCROLLING=x,y,width,height[,auto][,done=SECONDS]`: steps
-/// through the guide if it shows, takes that area of the primary display as
-/// if it were drawn (the picker drops synthetic drags), presses Start
-/// Capture, optionally Auto-Scroll, and Done after the given time.
+/// `CAP_GPUI_AUTO_SCROLLING=x,y,width,height[,auto][,done=SECONDS]`: takes
+/// that area of the primary display as if it were drawn (the picker drops
+/// synthetic drags), presses Start, optionally Auto-Scroll, and Done after
+/// the given time.
 pub fn drive_from_env(cx: &mut App) {
     let Ok(spec) = std::env::var("CAP_GPUI_AUTO_SCROLLING") else {
         return;
@@ -2855,14 +2955,6 @@ pub fn drive_from_env(cx: &mut App) {
         let wait = |ms: u64| cx.background_executor().timer(Duration::from_millis(ms));
         wait(3000).await;
         cx.update(start);
-        for _ in 0..GUIDE_PAGES {
-            wait(1200).await;
-            cx.update(|cx| {
-                if let Some(guide) = cx.try_global::<GuideWindow>().map(|g| g.0) {
-                    guide.update(cx, |guide, _, cx| guide.advance(cx)).ok();
-                }
-            });
-        }
         wait(1500).await;
         cx.update(|cx| {
             let crop = crate::target_overlay::AreaRect {
@@ -2930,6 +3022,69 @@ impl HarnessPlan {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scroll_posts_about_one_wheel_click_per_sixty_points() {
+        assert_eq!(x11::clicks_for(40), (5, 1));
+        assert_eq!(x11::clicks_for(90), (5, 2));
+        assert_eq!(x11::clicks_for(300), (5, 5));
+        assert_eq!(x11::clicks_for(10_000), (5, 6));
+        assert_eq!(x11::clicks_for(-120), (4, 2));
+        // At least one click, whatever the size.
+        assert_eq!(x11::clicks_for(0), (5, 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disc_shape_covers_the_ring_and_nothing_past_it() {
+        let rows = crate::platform::disc_rows((100, 80), 60);
+        assert_eq!(rows.len(), 120);
+        let area: i64 = rows.iter().map(|rect| i64::from(rect.width)).sum();
+        let disc = std::f64::consts::PI * 60. * 60.;
+        assert!((area as f64 - disc).abs() < disc * 0.01, "{area}");
+        for rect in &rows {
+            assert_eq!(rect.height, 1);
+            // Every pixel centre of a row lies inside the circle, give or take
+            // the half pixel rounding takes.
+            let dy = f64::from(rect.y) + 0.5 - 80.;
+            for x in [rect.x, rect.x + rect.width as i16 - 1] {
+                let dx = f64::from(x) + 0.5 - 100.;
+                assert!((dx * dx + dy * dy).sqrt() <= 60.5, "{rect:?}");
+            }
+        }
+        // The widest rows meet the bounding square's sides.
+        assert!(rows.iter().any(|rect| rect.x == 40 && rect.width == 120));
+        assert!(crate::platform::disc_rows((10, 10), 0).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_backdrop_shape_is_the_window_less_the_region() {
+        let area = |rects: &[x11rb::protocol::xproto::Rectangle]| -> i64 {
+            rects
+                .iter()
+                .map(|rect| i64::from(rect.width) * i64::from(rect.height))
+                .sum()
+        };
+        let rects = crate::platform::rects_around((1920, 1080), (600, 300, 400, 300));
+        assert_eq!(rects.len(), 4);
+        assert_eq!(area(&rects), 1920 * 1080 - 400 * 300);
+        // No rectangle covers any pixel of the hole.
+        for rect in &rects {
+            let (x0, y0) = (i32::from(rect.x), i32::from(rect.y));
+            let (x1, y1) = (x0 + i32::from(rect.width), y0 + i32::from(rect.height));
+            assert!(x1 <= 600 || x0 >= 1000 || y1 <= 300 || y0 >= 600, "{rect:?}");
+        }
+        // A hole at an edge leaves no empty bands; one past the window is clipped.
+        let rects = crate::platform::rects_around((1920, 1080), (0, 0, 1920, 500));
+        assert_eq!(rects.len(), 1);
+        assert_eq!(area(&rects), 1920 * 580);
+        let rects = crate::platform::rects_around((800, 600), (700, 500, 400, 400));
+        assert_eq!(area(&rects), 800 * 600 - 100 * 100);
+    }
+
+    const BAR: f64 = 520.;
+
     const DISPLAY: Rect = Rect {
         x: 0.,
         y: 0.,
@@ -2953,31 +3108,31 @@ mod tests {
     #[test]
     fn controls_sit_twenty_points_under_the_selection_then_above_then_inside() {
         let middle = rect(300., 100., 600., 500.);
-        let row = controls_row(DISPLAY, middle, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, middle, BAR);
         assert_eq!(row.y, middle.bottom() + CONTROLS_GAP as f64);
-        assert_eq!(row.height, PILL_HEIGHT as f64);
+        assert_eq!(row.height, BAR_HEIGHT as f64);
         assert_eq!(row.x + row.width / 2., middle.x + middle.width / 2.);
 
         let low = rect(300., 300., 600., 580.);
-        let row = controls_row(DISPLAY, low, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, low, BAR);
         assert_eq!(row.bottom(), low.y - CONTROLS_GAP as f64);
 
         let full = rect(0., 0., 1440., 900.);
-        let row = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, full, BAR);
         assert!(row.y > 0. && row.bottom() < 900.);
     }
 
     #[test]
     fn a_narrow_selection_still_gets_a_full_row_on_the_display() {
         let narrow = rect(1380., 100., 50., 300.);
-        let row = controls_row(DISPLAY, narrow, BUTTONS_WIDTH as f64);
-        assert_eq!(row.width, BUTTONS_WIDTH as f64);
+        let row = controls_row(DISPLAY, narrow, BAR);
+        assert_eq!(row.width, BAR);
         assert!(row.right() <= DISPLAY.width - 4.);
         assert!(controls_row(DISPLAY, rect(0., 100., 60., 300.), 260.).x >= 4.);
     }
 
     #[test]
-    fn the_start_pill_and_help_follow_the_reference_offsets() {
+    fn the_start_pill_follows_the_reference_offsets() {
         let top = controls_top(100., 400., START_PILL.1, 900.);
         assert_eq!(top, 520.);
         assert_eq!(
@@ -3006,30 +3161,13 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_and_indicator_sit_inside_the_selection_like_the_reference() {
-        let selection = rect(300., 100., 820., 400.);
-        let chip = chip_frame(selection).unwrap();
-        assert_eq!(chip.bottom(), selection.bottom() - CHIP_INSET as f64);
-        assert_eq!(chip.x + chip.width / 2., selection.x + selection.width / 2.);
-        let indicator = indicator_frame(selection).unwrap();
-        assert_eq!(
-            indicator.right(),
-            selection.right() - INDICATOR_INSET as f64
-        );
-        assert_eq!(indicator.y + indicator.height / 2., 300.);
-        assert_eq!((indicator.width, indicator.height), (24., 46.));
-        assert!(chip_frame(rect(0., 0., 100., 30.)).is_none());
-        assert!(indicator_frame(rect(0., 0., 40., 200.)).is_none());
-    }
-
-    #[test]
     fn panels_outside_the_selection_never_cover_it() {
         for selection in [
             rect(500., 100., 400., 600.),
             rect(40., 60., 400., 700.),
             rect(300., 300., 600., 560.),
         ] {
-            let row = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let row = controls_row(DISPLAY, selection, BAR);
             assert!(!overlaps(row, selection), "{selection:?} {row:?}");
             if let Some((preview, _)) = preview_frame(DISPLAY, selection) {
                 assert!(!overlaps(preview, selection), "{selection:?} {preview:?}");
@@ -3066,6 +3204,17 @@ mod tests {
             ..large
         };
         assert_eq!(status(capturing, fast, true), Status::SlowDown);
+        let lost = Snapshot {
+            slow_down: false,
+            lost: true,
+            ..fast
+        };
+        assert_eq!(status(capturing, lost, true), Status::ScrollBack);
+        let lost_and_fast = Snapshot {
+            slow_down: true,
+            ..lost
+        };
+        assert_eq!(status(capturing, lost_and_fast, true), Status::SlowDown);
         let full = Snapshot { full: true, ..fast };
         assert_eq!(status(capturing, full, true), Status::Full);
         let failed = Snapshot {
@@ -3078,7 +3227,7 @@ mod tests {
 
     #[test]
     fn auto_scroll_is_offered_until_a_manual_scroll() {
-        let shown = |phase, auto, used, moved| shows_auto_chip(phase, auto, used, moved);
+        let shown = |phase, auto, used, moved| offers_auto_scroll(phase, auto, used, moved);
         if !auto_scroll_supported() {
             assert!(!shown(Phase::Capturing, false, false, false));
             return;
@@ -3091,26 +3240,69 @@ mod tests {
     }
 
     #[test]
-    fn every_guide_page_has_a_title_and_text() {
-        for page in 0..GUIDE_PAGES {
-            let (title, lines) = guide_page(page);
-            assert!(!title.is_empty());
-            assert!(!lines.is_empty() && lines.iter().all(|line| !line.is_empty()));
-        }
-        // Troubleshooting: the lead-in and three conditions. Scrolling up
-        // is not one: Cap stitches it.
-        assert_eq!(guide_page(GUIDE_PAGES - 1).1.len(), 4);
-    }
-
-    #[test]
     fn a_full_height_region_ends_above_controls_inside_it() {
         let full = rect(0., 0., 1440., 900.);
-        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, full, BAR);
         let height = trimmed_height(full, controls).unwrap();
         assert!(full.y + height < controls.y);
         let roomy = rect(300., 100., 600., 500.);
-        let below = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        let below = controls_row(DISPLAY, roomy, BAR);
         assert_eq!(trimmed_height(roomy, below), None);
+    }
+
+    #[test]
+    fn a_trimmed_region_trims_its_target_in_the_target_pixels() {
+        // X11 at 2x: the region is in points, the target in physical pixels.
+        let full = rect(0., 0., 1440., 900.);
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: full,
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(0., 0.),
+                scap_targets::bounds::LogicalSize::new(2880., 1800.),
+            ),
+        };
+        let controls = controls_row(DISPLAY, full, BAR);
+        let (region, target) = keep_controls_out(region, target, controls);
+        let ScreenCaptureTarget::Area { bounds, .. } = target else {
+            panic!("an area stays an area");
+        };
+        if IN_REGION_PANELS {
+            assert_eq!(bounds.size().height(), 1800.);
+        } else {
+            assert!(region.local.height < 900.);
+            assert_eq!(bounds.size().height(), region.local.height * 2.);
+            assert_eq!(bounds.size().width(), 2880.);
+        }
+    }
+
+    #[test]
+    fn a_scaled_target_lands_on_the_regions_whole_points() {
+        // 2x, an area from odd pixels: the region rounds to whole points and
+        // the target follows it, so the backdrop's hole and the grab match.
+        let region = Region {
+            display: "0".parse().unwrap(),
+            display_bounds: DISPLAY,
+            local: rect(151., 100., 300., 201.),
+            scale: 2.,
+        };
+        let target = ScreenCaptureTarget::Area {
+            screen: "0".parse().unwrap(),
+            bounds: scap_targets::bounds::LogicalBounds::new(
+                scap_targets::bounds::LogicalPosition::new(301., 200.),
+                scap_targets::bounds::LogicalSize::new(600., 401.),
+            ),
+        };
+        let ScreenCaptureTarget::Area { bounds, .. } = region.snapped(target) else {
+            panic!("an area stays an area");
+        };
+        assert_eq!((bounds.position().x(), bounds.position().y()), (302., 200.));
+        assert_eq!((bounds.size().width(), bounds.size().height()), (600., 402.));
     }
 
     #[test]
@@ -3147,31 +3339,31 @@ mod tests {
     }
 
     #[test]
-    fn start_and_help_share_a_row_that_fits() {
+    fn the_start_row_fits_on_the_display() {
         let (left, row) = start_row(500., 900., 1440.);
         assert_eq!((left, row), (500., 900.));
         let (left, row) = start_row(500., 100., 1440.);
-        assert!(row >= START_PILL.0 + 2. * (HELP_INSET + HELP_SIZE));
+        assert!(row >= START_PILL.0);
         assert_eq!(left + row / 2., 550.);
         let (left, row) = start_row(1400., 40., 1440.);
-        assert!(left >= 4. && left + row <= 1436.);
+        assert!(left + row <= 1436.);
     }
 
     #[test]
     fn the_status_pill_never_lands_over_a_region_it_cannot_leave_out() {
         let full = rect(0., 0., 1440., 900.);
-        let controls = controls_row(DISPLAY, full, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, full, BAR);
         let top = status_top(DISPLAY, full, controls);
         assert_eq!(top.is_some(), IN_REGION_PANELS);
         let roomy = rect(300., 200., 600., 400.);
-        let controls = controls_row(DISPLAY, roomy, BUTTONS_WIDTH as f64);
+        let controls = controls_row(DISPLAY, roomy, BAR);
         assert_eq!(
             status_top(DISPLAY, roomy, controls),
             Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
         );
         // Tall regions low on the display put the controls above them.
         for selection in [rect(300., 60., 600., 840.), rect(300., 100., 600., 796.)] {
-            let controls = controls_row(DISPLAY, selection, BUTTONS_WIDTH as f64);
+            let controls = controls_row(DISPLAY, selection, BAR);
             let height = STATUS_HEIGHT as f64;
             match status_top(DISPLAY, selection, controls) {
                 // Over the region only where frames leave the pill out.
@@ -3224,11 +3416,9 @@ mod tests {
         assert!(!auto.may_post());
         auto.see(Step::Lost, false, false, at(900));
         assert!(!auto.may_post() && !auto.ended(at(900)));
-        // Found again: carries on.
         auto.see(moved, false, false, at(950));
         auto.see(Step::Still, false, false, at(980));
         assert!(auto.may_post() && !auto.ended(at(980)));
-        // Lost for good: gives up after the limit.
         auto.posted(at(1000));
         auto.see(Step::Lost, false, false, at(1010));
         assert!(!auto.ended(at(2900)));
@@ -3307,11 +3497,14 @@ mod tests {
         assert!(picker_armed());
         disarm_picker();
         assert!(!picker_armed());
-        // Handing over keeps the picker's look and ends with it.
+        // Handing over keeps the picker's look and ends with it, whatever
+        // picker is asked for meanwhile.
         HANDING_OFF.store(true, Ordering::Release);
         assert!(picker_armed());
         assert_eq!(picker_dim_progress(), None);
         disarm_picker();
+        assert!(picker_armed());
+        HANDING_OFF.store(false, Ordering::Release);
         assert!(!picker_armed());
         // Elsewhere the fade holds at nothing until the picker is on screen;
         // macOS fades the window itself.
@@ -3334,29 +3527,63 @@ mod tests {
 
     #[test]
     fn english_strings() {
-        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Capture");
-        assert_eq!(tr::scrolling_capture::start_capture(), "Start Capture");
-        assert_eq!(tr::scrolling_capture::slow_down(), "Please slow down...");
-        assert_eq!(
-            tr::scrolling_capture::very_large(),
-            "Screenshot is very large"
-        );
+        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Screenshot");
+        assert_eq!(tr::scrolling_capture::start_capture(), "Start");
+        assert_eq!(tr::scrolling_capture::slow_down(), "Slow down a little");
+        assert_eq!(tr::scrolling_capture::very_large(), "Getting very long");
         assert_eq!(
             tr::scrolling_capture::move_cursor_here(),
-            "Move cursor here to start scrolling"
-        );
-        assert_eq!(
-            tr::scrolling_capture::scroll_slowly(),
-            "Slowly scroll down the content"
+            "Move the pointer here, then scroll"
         );
         assert_eq!(tr::scrolling_capture::cancel(), "Cancel");
         assert_eq!(tr::scrolling_capture::done(), "Done");
         assert_eq!(tr::scrolling_capture::auto_scroll(), "Auto-Scroll");
         assert_eq!(
-            tr::scrolling_capture::guide_select_title(),
-            "How to select an area?"
+            tr::scrolling_capture::bar_hint(),
+            "Scroll slowly. Keep only the moving part inside."
         );
-        assert_eq!(tr::scrolling_capture::start_capturing(), "Start capturing");
+    }
+
+    /// A fling past the region: lost until the content is back within reach,
+    /// whatever the speed meanwhile; one blank frame never shows it.
+    #[test]
+    fn scroll_back_shows_while_lost_and_clears_once_found_again() {
+        let mut prompt = LostPrompt::default();
+        let moved = Step::Moved {
+            shift: 40,
+            added: 40,
+        };
+        assert!(!prompt.see(moved));
+        assert!(!prompt.see(Step::Lost));
+        assert!(!prompt.see(moved));
+        for _ in 0..CALM_FRAMES - 1 {
+            assert!(!prompt.see(Step::Lost));
+        }
+        assert!(prompt.see(Step::Lost));
+        for _ in 0..30 {
+            assert!(prompt.see(Step::Lost));
+        }
+        for _ in 0..CALM_FRAMES - 1 {
+            assert!(prompt.see(Step::Still));
+        }
+        assert!(!prompt.see(moved));
+    }
+
+    #[test]
+    fn the_height_counter_groups_digits() {
+        assert_eq!(group_digits(7), "7");
+        assert_eq!(group_digits(3240), "3,240");
+        assert_eq!(group_digits(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn the_preview_panel_makes_room_for_the_counter() {
+        let frame = rect(710., 100., 300., 600.);
+        assert_eq!(
+            preview_window(frame, true).height,
+            600. + COUNTER_ROW as f64
+        );
+        assert_eq!(preview_window(frame, false), frame);
     }
 
     #[test]

@@ -906,6 +906,9 @@ pub struct SettingsWindow {
     instant_quality_anchor: ScrollAnchor,
     studio_quality_anchor: ScrollAnchor,
     quality_scroll_request: Option<Mode>,
+    /// Shortcuts' Screenshots group, which Set up in the main window opens at.
+    pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
+    pub(crate) screenshot_shortcuts_scroll_request: bool,
     has_cap_pro: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
@@ -1087,6 +1090,8 @@ impl SettingsWindow {
             menu: None,
             instant_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             studio_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshot_shortcuts_scroll_request: false,
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
@@ -1157,9 +1162,11 @@ impl SettingsWindow {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.screenshot_shortcuts_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
+        self.screenshot_shortcuts_scroll_request = false;
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
         #[cfg(not(target_os = "linux"))]
@@ -1833,7 +1840,7 @@ impl SettingsWindow {
                 let current = crate::capture_history::keep();
                 crate::capture_history::Keep::ALL
                     .iter()
-                    .map(|keep| ui::MenuItem::new(keep.settings_label(), *keep == current))
+                    .map(|keep| ui::MenuItem::new(keep.label(), *keep == current))
                     .collect()
             }
             MenuKind::AddWindow => self
@@ -1893,10 +1900,11 @@ impl SettingsWindow {
                 }
             }
             MenuKind::CaptureHistoryKeep => {
-                if let Some(keep) = crate::capture_history::Keep::ALL.get(index)
-                    && !crate::capture_history::set_keep(*keep)
-                {
-                    tracing::error!("saving Keep history failed");
+                if let Some(keep) = crate::capture_history::Keep::ALL.get(index) {
+                    if !crate::capture_history::set_keep(*keep) {
+                        tracing::error!("saving Keep history failed");
+                    }
+                    crate::tray::refresh_previous(cx);
                 }
             }
             MenuKind::PostDeletion => {
@@ -2040,6 +2048,12 @@ impl Render for SettingsWindow {
                 Mode::Studio => self.studio_quality_anchor.scroll_to(window, cx),
                 Mode::Screenshot => {}
             }
+            window.request_animation_frame();
+        }
+        if self.page == Page::Shortcuts
+            && std::mem::take(&mut self.screenshot_shortcuts_scroll_request)
+        {
+            self.screenshot_shortcuts_anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
         if self.page == Page::Screenshots
@@ -2792,9 +2806,16 @@ impl SettingsWindow {
             ]
         };
 
-        let mut sections = self.render_capture_settings(cx);
-        sections.extend(self.render_screenshot_output(cx));
+        let mut sections = vec![self.render_after_capture(cx)];
+        sections.extend(self.render_screenshot_card(cx));
+        sections.push(self.render_sounds_section(cx).into_any_element());
+        sections.push(self.render_files_section(cx).into_any_element());
+        sections.extend(self.render_capture_settings(cx));
+        sections.push(self.render_all_in_one_settings(cx));
         sections.extend(self.render_capture_output(cx));
+        sections.extend(self.render_text_recognition(cx));
+        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
+        sections.push(self.render_capture_history(cx).into_any_element());
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
@@ -3572,20 +3593,9 @@ impl SettingsWindow {
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
         sections.push(self.render_app_section(cx).into_any_element());
-        sections.extend(self.render_general_capture(cx));
         sections.extend([
             self.render_recording(cx).into_any_element(),
-            self.render_after_capture(cx),
-        ]);
-        sections.extend(self.render_screenshot_card(cx));
-        // The reference's capture options follow Recording: Text Recognition,
-        // All-In-One, then Pinned Screenshots.
-        sections.extend(self.render_text_recognition(cx));
-        sections.push(self.render_all_in_one_settings(cx));
-        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
-        sections.extend([
             self.render_storage(cx).into_any_element(),
-            self.render_capture_history(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),
             self.render_updates(cx).into_any_element(),
@@ -5310,7 +5320,7 @@ impl SettingsWindow {
                         Some(crate::capture_history::settings_help()),
                         self.select(
                             "capture-history-keep",
-                            crate::capture_history::keep().settings_label(),
+                            crate::capture_history::keep().label(),
                             MenuKind::CaptureHistoryKeep,
                             cx,
                         )
@@ -5322,7 +5332,7 @@ impl SettingsWindow {
         )
     }
 
-    /// "Other": Reset all warning dialogs turns the confirms that were set
+    /// "Other": the reset button turns the confirms that were set
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(

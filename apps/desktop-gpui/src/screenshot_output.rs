@@ -55,6 +55,10 @@ pub struct CaptureInfo {
     /// The name typed in the ask-for-name prompt; it replaces the template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The pixels are sRGB already, such as a frame rendered from a video,
+    /// so the sRGB option has nothing to convert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub srgb: bool,
 }
 
 impl CaptureInfo {
@@ -104,6 +108,7 @@ pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
         window_title: window.as_ref().and_then(|window| window.name()),
         app_name: window.as_ref().and_then(|window| window.owner_name()),
         name: None,
+        srgb: false,
     }
 }
 
@@ -257,19 +262,42 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 }
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
-    let config = ProjectConfiguration::load(&bundle).ok();
-    if config.as_ref().is_none_or(is_unstyled) {
-        let path = crate::screenshot_editor::bundle_image_path(&bundle)
-            .ok_or_else(|| format!("No image in {}", bundle.display()))?;
+    // The last Done edit is the capture as the user left it: what it blurs or
+    // pixelates lives only in that image, so it is the source when it exists.
+    if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {
         return tokio::task::spawn_blocking(move || {
-            image::open(&path)
+            image::open(&edited)
                 .map(|image| image.to_rgba8())
                 .map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| error.to_string())?;
     }
+    let config = ProjectConfiguration::load(&bundle).ok();
+    if config.as_ref().is_none_or(is_unstyled) {
+        let path = crate::screenshot_editor::bundle_image_path(&bundle)
+            .ok_or_else(|| format!("No image in {}", bundle.display()))?;
+        let inset = config.as_ref().map_or(0, |config| config.background.inset);
+        return tokio::task::spawn_blocking(move || unstyled_pixels(&bundle, &path, inset))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     render_bundle(bundle).await
+}
+
+// Crop, rotation, resize and combined images live in `canvas-edit.json`, not
+// in the project config, so a bundle whose config is unstyled can still have
+// been edited.
+fn canvas_untouched(bundle: &Path) -> bool {
+    crate::screenshot_canvas::model::CanvasEdit::load(bundle).is_identity()
+}
+
+fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
+    let image = image::open(path).map_err(|error| error.to_string())?;
+    if canvas_untouched(bundle) {
+        return Ok(image.to_rgba8());
+    }
+    crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
 }
 
 async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
@@ -320,7 +348,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
-    if settings.convert_to_srgb {
+    if settings.convert_to_srgb && !info.srgb {
         image = encode::convert_to_srgb(image, info.display_id.as_deref());
     }
     if settings.add_border {
@@ -331,7 +359,7 @@ pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &Capture
 
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
     !settings.add_border
-        && !settings.convert_to_srgb
+        && !(settings.convert_to_srgb && !info.srgb)
         && !(settings.scale_retina_to_1x && info.scale() > 1.0)
 }
 
@@ -465,15 +493,35 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     })
 }
 
+/// The first free variant of `name` in `dir`: `name` itself, then " (1)",
+/// " (2)" and on with no upper bound, so captures quicker than the name's own
+/// clock (a minute, for library bundles) never run out of names.
+fn next_free_name(name: &str, dir: &Path) -> Result<String, String> {
+    cap_utils::ensure_unique_filename_with_attempts(name, dir, std::num::NonZeroI32::MAX)
+}
+
+/// Creates the directory `name` in `dir`, or under the next free variant of
+/// it, and returns its path. `create_dir` claims it, so two captures racing
+/// for one name each get their own.
+pub fn claim_new_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    loop {
+        let path = dir.join(next_free_name(name, dir)?);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create {}: {error}", path.display())),
+        }
+    }
+}
+
 /// Writes `bytes` under `name` in `dir`, or under the next free variant of
 /// it. The file is claimed with `create_new`, so two saves racing for the
 /// same name each get their own file instead of one replacing the other.
 pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write as _;
 
-    for _ in 0..50 {
-        let unique = cap_utils::ensure_unique_filename(name, dir)?;
-        let path = dir.join(unique);
+    loop {
+        let path = dir.join(next_free_name(name, dir)?);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -489,7 +537,6 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
             Err(error) => return Err(format!("Could not write {}: {error}", path.display())),
         }
     }
-    Err(format!("No free file name for {name} in {}", dir.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -499,17 +546,30 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
-    let plain = ProjectConfiguration::load(&bundle)
-        .ok()
-        .as_ref()
-        .is_none_or(is_unstyled);
+    let plain = crate::screenshot_canvas::output::edited_image(&bundle).is_none()
+        && ProjectConfiguration::load(&bundle)
+            .ok()
+            .as_ref()
+            .is_none_or(is_unstyled)
+        && canvas_untouched(&bundle);
+    let untouched = plain && leaves_pixels_alone(&settings, &info);
     // Unchanged from before these settings: the source image as it is.
-    if plain
+    if untouched
         && settings.clipboard_format == ClipboardFormat::Image
-        && leaves_pixels_alone(&settings, &info)
         && let Some(png) = crate::screenshot_editor::bundle_image_path(&bundle)
     {
         return crate::platform::copy_image_to_clipboard(png, cx);
+    }
+    // A capture's own 8-bit RGB PNG is byte for byte what encoding its pixels
+    // as a PNG file writes (the same encoder and compression rule), so it is
+    // the file and the image as they are. With nothing to decode or encode,
+    // the copy finishes here, before the card and the rest of the capture's
+    // follow-up work take the main thread.
+    if untouched
+        && settings.file_format == FileFormat::Png
+        && let Some(result) = copy_capture_png(&bundle, &settings, &info, cx)
+    {
+        return Task::ready(result);
     }
     let pixels = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
@@ -526,6 +586,39 @@ pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Ta
     cx.spawn(async move |cx| copy_pixels(image, settings, info, cx).await)
 }
 
+/// The copy of a capture whose own PNG is the file and the image: the file is
+/// a clone of it and the pasteboard gets its bytes. `None` when the bundle's
+/// image is not an 8-bit RGB PNG, for the decoding path to handle.
+fn copy_capture_png(
+    bundle: &Path,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    cx: &App,
+) -> Option<Result<(), String>> {
+    let path = crate::screenshot_editor::bundle_image_path(bundle)?;
+    let png = std::fs::read(&path).ok()?;
+    if !encode::is_rgb8_png(&png) {
+        return None;
+    }
+    let format = settings.clipboard_format;
+    let copy = clipboard::begin_copy();
+    let name = file_name(settings, info, settings.increment_next, &naming::random_characters());
+    let file = if format.includes_file() {
+        match clipboard::clone_clipboard_file(copy, &name, &path) {
+            Ok(file) => Some(file),
+            Err(error) => return Some(Err(error)),
+        }
+    } else {
+        None
+    };
+    Some(match file {
+        Some(file) if format.includes_image() => clipboard::write_file_and_image(&file, &png, cx),
+        Some(file) => crate::platform::copy_file_to_clipboard(&file, cx),
+        None => crate::platform::prepare_clipboard_image(png)
+            .and_then(|image| crate::platform::write_clipboard_image(image, cx)),
+    })
+}
+
 async fn copy_pixels(
     image: RgbaImage,
     settings: OutputSettings,
@@ -539,24 +632,38 @@ async fn copy_pixels(
         .background_executor()
         .spawn(async move {
             let image = finish_pixels(image, &settings, &info);
-            let png = if format.includes_image() {
-                Some(crate::screenshot_export::encode_rgba_png(
-                    image.as_raw(),
-                    image.width(),
-                    image.height(),
-                )?)
+            let file_bytes = if format.includes_file() {
+                Some(encode_file(&image, &settings)?)
             } else {
                 None
             };
-            let file = if format.includes_file() {
-                let bytes = encode_file(&image, &settings)?;
-                Some(clipboard::write_clipboard_file(copy, &name, &bytes)?)
-            } else {
-                None
+            // A PNG file of this image is also its image flavour, unless it
+            // carries the sRGB tag the flavour has never had.
+            let png = match &file_bytes {
+                _ if !format.includes_image() => None,
+                Some(bytes)
+                    if settings.file_format == FileFormat::Png && !settings.convert_to_srgb =>
+                {
+                    Some(bytes.clone())
+                }
+                _ => Some(encode::clipboard_png(&image)?),
+            };
+            let file = match file_bytes {
+                Some(bytes) => Some(clipboard::write_clipboard_file(copy, &name, &bytes)?),
+                None => None,
             };
             Ok::<_, String>((png, file))
         })
         .await?;
+    deliver_copy(copy, png, file, cx).await
+}
+
+async fn deliver_copy(
+    copy: u64,
+    png: Option<Vec<u8>>,
+    file: Option<PathBuf>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
     let image = match &png {
         Some(png) if file.is_none() => Some(
             cx.background_executor()
@@ -587,8 +694,203 @@ pub fn migrate_settings() {
 mod tests {
     use super::*;
 
+    /// Copy and Save read a capture through here: after Done, the edited
+    /// image is the source, so what it blurs or pixelates stays hidden.
+    #[tokio::test]
+    async fn an_edited_capture_copies_and_saves_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        let edited = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle).await.unwrap(), edited);
+    }
+
+    /// A capture turned on the canvas and then pixelated: the Done image,
+    /// which carries both, wins over re-applying the turn to the original.
+    #[tokio::test]
+    async fn a_rotated_redacted_capture_exports_its_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(&bundle)
+        .unwrap();
+        let edited = RgbaImage::from_pixel(20, 40, image::Rgba([90, 90, 90, 255]));
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        assert_eq!(bundle_pixels(bundle.clone()).await.unwrap(), edited);
+
+        std::fs::remove_file(crate::screenshot_canvas::output::edited_path(&bundle)).unwrap();
+        let turned = bundle_pixels(bundle).await.unwrap();
+        assert_eq!(turned.dimensions(), (20, 40));
+        assert_ne!(turned, edited);
+    }
+
+    #[test]
+    fn srgb_pixels_are_not_converted_again() {
+        let srgb = CaptureInfo {
+            srgb: true,
+            ..info()
+        };
+        let settings = OutputSettings {
+            convert_to_srgb: true,
+            ..OutputSettings::default()
+        };
+        assert!(leaves_pixels_alone(&settings, &srgb));
+        assert!(!leaves_pixels_alone(&settings, &info()));
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([200, 10, 10, 255]));
+        assert_eq!(finish_pixels(image.clone(), &settings, &srgb), image);
+
+        let older: CaptureInfo = serde_json::from_str(r#"{"scale":2.0}"#).unwrap();
+        assert!(!older.srgb);
+        assert!(!serde_json::to_string(&info()).unwrap().contains("srgb"));
+        assert!(serde_json::to_string(&srgb).unwrap().contains("\"srgb\":true"));
+    }
+
     /// Save As goes through the output settings: format and extension,
     /// the 1 px border, Retina scaling.
+    /// The copy fast path hands the capture's own PNG over as the file: it
+    /// has to be what encoding the decoded pixels as a PNG file writes.
+    #[test]
+    fn a_capture_png_is_byte_for_byte_its_png_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.png");
+        let mut rgb = image::RgbImage::new(640, 360);
+        for (x, y, pixel) in rgb.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x * 7 % 251) as u8, (y * 13 % 241) as u8, ((x ^ y) % 239) as u8]);
+        }
+        cap_gpui_kernels::codec::write_png_file(
+            std::fs::File::create(&path).unwrap(),
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+            image::codecs::png::CompressionType::Default,
+            image::codecs::png::FilterType::Adaptive,
+        )
+        .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert!(encode::is_rgb8_png(&original));
+        let decoded = image::load_from_memory(&original).unwrap().to_rgba8();
+        let file = encode_file(&decoded, &OutputSettings::default()).unwrap();
+        assert_eq!(file, original);
+    }
+
+    /// Fullscreen once every 0.7 s puts ~85 captures in one minute-named
+    /// bundle slot; every one of them gets a folder.
+    #[test]
+    fn rapid_captures_never_run_out_of_bundle_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "Display (Display) 2026-12-03 07.14 AM.cap";
+        let paths: Vec<PathBuf> = (0..120)
+            .map(|_| claim_new_dir(dir.path(), name).unwrap())
+            .collect();
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names[0], name);
+        assert_eq!(names[1], "Display (Display) 2026-12-03 07.14 AM (1).cap");
+        assert_eq!(names[50], "Display (Display) 2026-12-03 07.14 AM (50).cap");
+        assert_eq!(names[119], "Display (Display) 2026-12-03 07.14 AM (119).cap");
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), 120);
+        assert!(paths.iter().all(|path| path.is_dir()));
+    }
+
+    #[test]
+    fn racing_captures_each_claim_their_own_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    (0..25)
+                        .map(|_| claim_new_dir(&root, "Race.cap").unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: Vec<PathBuf> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), 200);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 200);
+    }
+
+    #[test]
+    fn saves_never_run_out_of_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_new_file(dir.path(), "Shot 07.14.png", b"a").unwrap();
+        assert_eq!(first.file_name().unwrap(), "Shot 07.14.png");
+        for _ in 1..120 {
+            write_new_file(dir.path(), "Shot 07.14.png", b"a").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 120);
+        assert!(dir.path().join("Shot 07.14 (119).png").is_file());
+    }
+
+    #[test]
+    fn an_unstyled_bundle_exports_its_canvas_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.png");
+        let mut source = RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]));
+        source.put_pixel(0, 0, image::Rgba([10, 200, 10, 255]));
+        source.save(&path).unwrap();
+
+        assert!(canvas_untouched(dir.path()));
+        let untouched = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(untouched, source);
+
+        crate::screenshot_canvas::model::CanvasEdit {
+            quarter_turns: 1,
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        assert!(!canvas_untouched(dir.path()));
+        let edited = unstyled_pixels(dir.path(), &path, 0).unwrap();
+        assert_eq!(edited.dimensions(), (20, 40));
+        assert_ne!(edited, untouched);
+    }
+
+    #[test]
+    fn the_clipboard_image_is_rgb_when_opaque_and_keeps_its_pixels() {
+        let mut opaque = RgbaImage::from_pixel(30, 20, image::Rgba([10, 200, 30, 255]));
+        opaque.put_pixel(3, 4, image::Rgba([250, 1, 2, 255]));
+        let png = encode::clipboard_png(&opaque).unwrap();
+        assert!(encode::is_rgb8_png(&png));
+        assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), opaque);
+
+        let mut clear = opaque.clone();
+        clear.put_pixel(0, 0, image::Rgba([1, 2, 3, 0]));
+        let png = encode::clipboard_png(&clear).unwrap();
+        assert!(!encode::is_rgb8_png(&png));
+        assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), clear);
+    }
+
+    #[test]
+    fn only_an_8_bit_rgb_png_header_counts() {
+        let rgba = cap_gpui_kernels::codec::encode_png_rgba(&[0; 4 * 4], 2, 2).unwrap();
+        assert!(!encode::is_rgb8_png(&rgba));
+        assert!(!encode::is_rgb8_png(b"\xff\xd8\xff\xe0 not a png"));
+        assert!(!encode::is_rgb8_png(&[]));
+    }
+
     #[test]
     fn a_chosen_path_gets_the_output_settings() {
         let dir = tempfile::tempdir().unwrap();
@@ -626,6 +928,7 @@ mod tests {
             window_title: Some("Inbox: Mail".into()),
             app_name: Some("Mail".into()),
             name: None,
+            srgb: false,
         }
     }
 

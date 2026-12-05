@@ -82,6 +82,7 @@ use crate::{
 mod blank_start;
 mod enhance;
 mod frame;
+mod frame_image_menu;
 mod loading;
 mod markers;
 mod scenes;
@@ -2706,6 +2707,7 @@ enum ToolbarMenu {
     PreviewSpeed,
     CaptionDownload,
     AddClips,
+    FrameImage,
 }
 
 struct OpenToolbarMenu {
@@ -5103,6 +5105,12 @@ impl EditorWindow {
         }
         let keystroke = &event.keystroke;
         let modifier = keystroke.modifiers.platform || keystroke.modifiers.control;
+
+        if let Some(action) = crate::frame_image::Action::for_keystroke(keystroke) {
+            cx.stop_propagation();
+            self.run_frame_image_action(action, window, cx);
+            return;
+        }
 
         // `if (e.code === "Backspace" || (e.code === "Delete" &&
         // hasNoModifiers))` (`TL/index.tsx:963`) -- note the asymmetry:
@@ -9168,6 +9176,7 @@ impl EditorWindow {
                 ui::MenuItem::new(tr::editor::clips::import_existing(), false),
                 ui::MenuItem::new(tr::editor::clips::import_mp4(), false),
             ],
+            ToolbarMenu::FrameImage => self.frame_image_menu_items(),
         }
     }
 
@@ -9321,6 +9330,7 @@ impl EditorWindow {
                 1 => self.pick_mp4(window, cx),
                 _ => {}
             },
+            ToolbarMenu::FrameImage => self.choose_frame_image_item(index, window, cx),
         }
         cx.notify();
         window.refresh();
@@ -9337,6 +9347,7 @@ impl EditorWindow {
                     ToolbarMenu::PreviewSpeed => px(96.),
                     ToolbarMenu::CaptionDownload => px(160.),
                     ToolbarMenu::AddClips => px(180.),
+                    ToolbarMenu::FrameImage => px(220.),
                 })
                 .on_select(cx.listener(move |this, index: &usize, window, cx| {
                     this.choose_toolbar_menu(kind, *index, window, cx);
@@ -13101,6 +13112,7 @@ impl EditorWindow {
             )
             .child(self.render_frame_button(narrow, cx))
             .child(self.render_shape_tool_button(narrow, cx))
+            .child(self.render_frame_image_button(narrow, cx))
     }
 
     /// The preview-resolution control: a segmented `Full | Half | Quarter`.
@@ -13208,6 +13220,12 @@ impl EditorWindow {
                     this.focus_root(window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_frame_image_menu_at(event.position, window, cx);
+                }),
+            )
             .child(body)
             // `CanvasElementsOverlay` + `SnapGuidesOverlay`
             // (`Player.tsx:636-643`), both mounted inside the letterbox

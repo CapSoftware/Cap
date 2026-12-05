@@ -5,14 +5,14 @@
 //! be moved by dragging, resized from a corner or with a pinch or ⌘-scroll
 //! (a zoom badge shows the size while it changes), faded with a two-finger
 //! scroll, nudged with the arrow keys and closed with Esc, a middle click or
-//! its close button. Lock makes a pin click-through until it is unlocked from
-//! the menu bar. "Drag me" drags the file out into another app; the pin
+//! the close button on its hover bar. Click-through lets clicks pass through a
+//! pin until it is turned off from that bar or the menu bar. "Drag me" drags the file out into another app; the pin
 //! closes after a drop unless ⌥ is held.
 //!
-//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin to the
-//! Screen..." and "Pin Last Screenshot", their shortcuts, and any capture flow
+//! Every way in goes through [`pin_screenshot`]: the menu bar's "Pin an
+//! Image..." and "Pin Last Screenshot", their shortcuts, and any capture flow
 //! that wants a pin. Pins need a window manager that lets a window float and
-//! move itself, so they run on macOS and Windows only ([`SUPPORTED`]).
+//! move itself: macOS, Windows and X11 ([`available`]), not Wayland.
 
 use std::{
     cell::Cell,
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{i18n::tr, platform, theme::LocaleFont as _};
 
+mod bar;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod settings;
@@ -42,10 +43,53 @@ mod tint;
 #[cfg(target_os = "windows")]
 mod win;
 
-/// Pins float, move and resize their own windows, which Wayland does not
-/// allow and the Linux build has not been proven on, so they are macOS and
-/// Windows only. Everywhere else the entry points are hidden.
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+/// Pins float, move and resize their own windows: built for macOS, Windows
+/// and Linux. On Wayland a pin floats as a layer-shell overlay where the
+/// compositor has one (KDE, wlroots); GNOME has none, so there it is a normal
+/// window the desktop moves and stacks.
+pub const SUPPORTED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+));
+
+pub fn available() -> bool {
+    SUPPORTED
+}
+
+/// How a pin's window lives on Wayland.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum WaylandPin {
+    /// X11, where the pin places its own window.
+    #[default]
+    No,
+    /// A layer-shell overlay, placed by its margins from its display's
+    /// top-left corner (in global points; a Wayland window cannot ask).
+    Layer { display: (f32, f32) },
+    /// A normal window: the desktop places it, and moves it for a drag.
+    Window,
+}
+
+/// The pin's window on Wayland: a layer-shell overlay on the display, at
+/// `bounds` (global points) measured from the display's top-left corner.
+#[cfg(target_os = "linux")]
+fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels>) -> WindowKind {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    WindowKind::LayerShell(LayerShellOptions {
+        namespace: "cap-pin".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: Some((
+            bounds.origin.y - display.origin.y,
+            px(0.),
+            px(0.),
+            bounds.origin.x - display.origin.x,
+        )),
+        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        ..Default::default()
+    })
+}
 
 /// Dragging an image out into another app is an AppKit drag session.
 const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
@@ -88,6 +132,9 @@ const LOCKED_HOVER_OPACITY: f32 = 0.2;
 /// How often a locked pin checks where the pointer is: it receives no mouse
 /// events of its own while clicks go through it.
 const LOCK_POLL: Duration = Duration::from_millis(8);
+/// How long the hover controls wait for the pointer crossing from the pin to
+/// its bar (or back) before fading.
+const LEAVE_GRACE: Duration = Duration::from_millis(150);
 const NUDGE: f32 = 1.;
 const NUDGE_FAST: f32 = 10.;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(2050);
@@ -361,16 +408,6 @@ pub fn centred_origin(origin: (f32, f32), start: (f32, f32), next: (f32, f32)) -
     )
 }
 
-/// Whether a point inside a pin (pin-local points) is on its close or lock
-/// button, the parts of a locked pin that still take clicks.
-pub fn on_control(local: (f32, f32), pin: (f32, f32)) -> bool {
-    let within = |x: f32, y: f32| {
-        local.0 >= x && local.0 <= x + BUTTON_HIT && local.1 >= y && local.1 <= y + BUTTON_HIT
-    };
-    within(BUTTON_HIT_INSET, BUTTON_HIT_INSET)
-        || within(pin.0 - BUTTON_HIT_INSET - BUTTON_HIT, BUTTON_HIT_INSET)
-}
-
 /// Which hover controls a pin of `size` points has room for. A pin can shrink
 /// to 20 pt on its shorter side, smaller than the controls; at that size the right-click menu
 /// and the keys still reach every action.
@@ -445,9 +482,17 @@ struct PinEntry {
 struct Pins {
     entries: Vec<PinEntry>,
     hidden: bool,
+    /// macOS: the task that hands AppKit's pointer enter/exit events to pins.
+    hover_events: bool,
     next_id: u64,
     last_screenshot: Option<PathBuf>,
     settings: Option<PinSettings>,
+    /// One per capture that has taken the pins' hover controls off screen
+    /// and not yet reported back; they return when none is left.
+    capture_holds: Vec<u64>,
+    next_capture_hold: u64,
+    /// The hold a picker's freeze grab took, ended once the picker is up.
+    picker_hold: Option<u64>,
 }
 
 impl Global for Pins {}
@@ -530,7 +575,7 @@ pub fn pin_screenshot(path: PathBuf, cx: &mut App) {
 /// Pin `path` with its top-left at `origin` (global points, for example the
 /// captured area's own position), or centred on the pointer's display.
 pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         tracing::info!("pinned screenshots are not available on this platform");
         return;
     }
@@ -559,7 +604,7 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
 }
 
 pub fn pin_last_screenshot(cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         return;
     }
     let remembered = pins(cx)
@@ -586,9 +631,9 @@ pub fn pin_last_screenshot(cx: &mut App) {
     .detach();
 }
 
-/// "Pin to the Screen...": choose an image file, then pin it.
+/// "Pin an Image...": choose an image file, then pin it.
 pub fn choose_and_pin(cx: &mut App) {
-    if !SUPPORTED {
+    if !available() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -619,6 +664,10 @@ pub fn toggle_visibility(cx: &mut App) {
     let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
     tracing::info!(hidden, pins = handles.len(), "pins visibility toggled");
     for handle in handles {
+        handle
+            .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
+            .ok();
+        // TODO(#4822): hide shadow_windows with its pin on Hide Pins
         set_window_visible(handle, !hidden, cx);
     }
     crate::tray::refresh_menu(cx);
@@ -669,6 +718,13 @@ pub fn close_all(cx: &mut App) {
     let handles: Vec<_> = pins(cx).entries.drain(..).map(|entry| entry.handle).collect();
     pins(cx).hidden = false;
     for handle in handles {
+        let bar = handle
+            .update(cx, |view, _, _| view.take_bar_popup())
+            .ok()
+            .flatten();
+        if let Some(bar) = bar {
+            bar.update(cx, |_, window, _| window.remove_window()).ok();
+        }
         handle.update(cx, |_, window, _| window.remove_window()).ok();
     }
     crate::tray::refresh_menu(cx);
@@ -689,6 +745,33 @@ pub fn unlock_all(cx: &mut App) {
 }
 
 fn set_window_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        handle
+            .update(cx, |view, window, cx| {
+                let changed = match view.wayland {
+                    WaylandPin::No => platform::set_x11_window_visible(window, visible),
+                    // The window stays mapped: the pin draws nothing and lets
+                    // every click through. A layer surface cannot be hidden
+                    // otherwise, and GNOME maps a normal window again behind
+                    // the others.
+                    WaylandPin::Layer { .. } | WaylandPin::Window => {
+                        view.set_wayland_hidden(!visible, window, cx);
+                        Ok(())
+                    }
+                };
+                if let Err(error) = changed {
+                    tracing::info!(%error, "pin could not be shown or hidden");
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    set_native_visible(handle, visible, cx);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_native_visible(handle: WindowHandle<PinView>, visible: bool, cx: &mut App) {
     let native = handle
         .update(cx, |_, window, _| platform::native_window(window))
         .ok()
@@ -746,7 +829,272 @@ fn forget(id: u64, cx: &mut App) {
     crate::tray::refresh_menu(cx);
 }
 
+/// macOS: one task hands AppKit's enter/exit events to the pin they belong
+/// to. It waits on a channel, so it costs nothing while the pointer is still.
+#[cfg(target_os = "macos")]
+fn start_hover_events(cx: &mut App) {
+    if std::mem::replace(&mut pins(cx).hover_events, true) {
+        return;
+    }
+    let events = mac::hover_events();
+    cx.spawn(async move |cx| {
+        while let Ok((number, entered)) = events.recv_async().await {
+            cx.update(|cx| {
+                let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+                let Some((handle, on_bar)) = handles.into_iter().find_map(|handle| {
+                    let view = handle.read(cx).ok()?;
+                    if view.window_number == number {
+                        Some((handle, false))
+                    } else if view.bar_window_number == number {
+                        Some((handle, true))
+                    } else {
+                        None
+                    }
+                }) else {
+                    return;
+                };
+                handle
+                    .update(cx, |view, window, cx| {
+                        if on_bar {
+                            view.bar_crossed(entered, window, cx)
+                        } else {
+                            view.pointer_crossed(entered, window, cx)
+                        }
+                    })
+                    .ok();
+            });
+        }
+    })
+    .detach();
+}
+
+/// The pin's hover bar as a popup of the pin (Wayland), `width` wide. GNOME
+/// closes a popup that does not touch its parent, so the bar's gap is inside
+/// the popup, which is that much taller, the row centred in it.
+#[cfg(target_os = "linux")]
+fn open_wayland_bar(
+    pin: WindowHandle<PinView>,
+    entity: &gpui::Entity<PinView>,
+    pin_width: f32,
+    width: f32,
+    cx: &mut App,
+) -> Option<WindowHandle<bar::PinBar>> {
+    let entity = entity.clone();
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(width), px(bar::BAR_HEIGHT + bar::BAR_GAP)),
+            })),
+            app_id: Some(crate::app_windows::app_id().into()),
+            titlebar: None,
+            kind: WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+                parent: pin.into(),
+                anchor_rect: Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(pin_width.max(1.)), px(1.)),
+                },
+                anchor: gpui::popup::PopupAnchor::Top,
+                gravity: gpui::popup::PopupGravity::Top,
+                constraint_adjustment: gpui::popup::PopupConstraintAdjustment::FLIP_Y
+                    | gpui::popup::PopupConstraintAdjustment::SLIDE_X
+                    | gpui::popup::PopupConstraintAdjustment::SLIDE_Y,
+                offset: point(px(0.), px(0.)),
+                grab: false,
+            }),
+            focus: false,
+            show: true,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        },
+        move |_, cx| cx.new(|cx| bar::PinBar::new(pin, &entity, cx)),
+    )
+    .inspect_err(|error| tracing::warn!("pin bar popup failed to open: {error:#}"))
+    .ok()
+}
+
+/// The pin's hover bar window: hidden until the pointer is over the pin.
+fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar::PinBar>> {
+    let entity = pin.update(cx, |_, _, cx| cx.entity()).ok()?;
+    let bounds = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(bar::BAR_START_WIDTH), px(bar::BAR_HEIGHT)),
+    };
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|cx| bar::PinBar::new(pin, &entity, cx)),
+        )
+        .inspect_err(|error| tracing::warn!("pin bar window failed to open: {error:#}"))
+        .ok()?;
+    let native = handle
+        .update(cx, |_, window, _| {
+            platform::apply_panel_behavior(
+                window,
+                platform::PanelBehavior {
+                    level: pin_level(),
+                    join_all_spaces: true,
+                    shadow: false,
+                },
+            );
+            platform::native_window(window)
+        })
+        .ok()
+        .flatten();
+    #[cfg(target_os = "macos")]
+    {
+        let tracked = handle
+            .update(cx, |_, window, _| {
+                (
+                    mac::HoverArea::attach(window),
+                    platform::ns_window(window).map(|native| mac::window_number(&native)),
+                )
+            })
+            .ok();
+        if let Some((area, number)) = tracked {
+            pin.update(cx, |view, _, _| {
+                view.bar_hover_area = area;
+                view.bar_window_number = number.unwrap_or(0);
+            })
+            .ok();
+        }
+    }
+    if let Some(native) = native.as_ref() {
+        // Pin chrome is never part of a capture; the pinned image is.
+        platform::set_window_capture_hidden(native, true);
+        platform::hide_native(native);
+    }
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |_, window, _| {
+            if platform::x11_window_id(window).is_some()
+                && let Err(error) = platform::set_x11_window_visible(window, false)
+            {
+                tracing::debug!(%error, "pin bar could not be hidden");
+            }
+        })
+        .ok();
+    crate::app_windows::remove_popup_window_chrome(native, cx);
+    Some(handle)
+}
+
+/// The longest the pins' hover controls stay off screen for a capture: the
+/// capture ends the hold itself ([`release_chrome_after_capture`]); this is
+/// only for one that never reports back.
+const CAPTURE_HOLD: Duration = Duration::from_secs(5);
+
+/// Before a capture grab. The zoom label, Drag me and the corner marks are
+/// drawn in the pin's own window, which captures keep (the image belongs in
+/// them), so they leave the screen for the grab. Returns whether any were
+/// up: the caller's cue to let a frame land before grabbing.
+pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
+    if !cx.has_global::<Pins>() {
+        return false;
+    }
+    let hold = {
+        let pins = pins(cx);
+        pins.next_capture_hold += 1;
+        pins.capture_holds.push(pins.next_capture_hold);
+        pins.next_capture_hold
+    };
+    // A capture that never reports back lets go of its own hold, no other.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(CAPTURE_HOLD).await;
+        let _ = cx.update(|cx| end_capture_hold(Some(hold), cx));
+    })
+    .detach();
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let mut showing = false;
+    for handle in handles {
+        showing |= handle
+            .update(cx, |view, window, cx| view.hold_chrome_for_capture(window, cx))
+            .unwrap_or(false);
+    }
+    showing
+}
+
+/// [`hide_chrome_for_capture`] for a picker's freeze grab. Its hold ends
+/// with [`release_picker_hold`] once the picker is up (the overlay keeps the
+/// controls off from there), not with the capture taken from the picker,
+/// which holds them on its own.
+pub fn hide_chrome_for_picker(cx: &mut App) -> bool {
+    let showing = hide_chrome_for_capture(cx);
+    if cx.has_global::<Pins>() {
+        let pins = pins(cx);
+        pins.picker_hold = pins.capture_holds.last().copied();
+    }
+    showing
+}
+
+/// The picker is up, or could not open: its freeze grab is done.
+pub fn release_picker_hold(cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    if let Some(hold) = pins(cx).picker_hold.take() {
+        end_capture_hold(Some(hold), cx);
+    }
+}
+
+/// A capture that [`hide_chrome_for_capture`] made room for has its pixels.
+/// Captures finish in the order they started, so the oldest hold goes; the
+/// hover controls come back once no capture holds them.
+pub fn release_chrome_after_capture(cx: &mut App) {
+    end_capture_hold(None, cx);
+}
+
+fn end_capture_hold(hold: Option<u64>, cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    let pins = pins(cx);
+    let ended = match hold {
+        Some(hold) => {
+            let before = pins.capture_holds.len();
+            pins.capture_holds.retain(|held| *held != hold);
+            pins.capture_holds.len() != before
+        }
+        None if pins.capture_holds.is_empty() => false,
+        None => {
+            pins.capture_holds.remove(0);
+            true
+        }
+    };
+    if !ended || !pins.capture_holds.is_empty() {
+        return;
+    }
+    let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
+    for handle in handles {
+        handle
+            .update(cx, |view, _, cx| {
+                view.sync_transitions(cx);
+                cx.notify();
+            })
+            .ok();
+    }
+}
+
+/// Whether a capture is holding the pins' hover controls off screen.
+fn capture_held(cx: &App) -> bool {
+    cx.try_global::<Pins>()
+        .is_some_and(|pins| !pins.capture_holds.is_empty())
+}
+
 fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    start_hover_events(cx);
     let display = scap_targets::Display::get_containing_cursor()
         .or_else(|| Some(scap_targets::Display::primary()));
     let Some(area) = crate::app_windows::display_work_area(display.as_ref(), cx) else {
@@ -783,12 +1131,65 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
         size: size(px(window_size.0), px(window_size.1)),
     };
     let display_id = crate::app_windows::gpui_display_id(display.as_ref(), cx);
+    // Wayland: a layer-shell overlay, or a normal window where there is none.
+    #[cfg(target_os = "linux")]
+    let mut wayland = WaylandPin::No;
+    #[cfg(target_os = "linux")]
+    if cap_recording::screenshot::uses_wayland_portal() {
+        // gpui has no global display positions on Wayland: the area is the
+        // display's own bounds from the compositor's layout.
+        let display_bounds = area;
+        {
+            let view_png = png.clone();
+            let layer = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    display_id,
+                    titlebar: None,
+                    kind: wayland_layer_kind(bounds, display_bounds),
+                    focus: true,
+                    show: true,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: gpui::WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        PinView::new(id, view_png, base, zoom, max_zoom, settings, bounds, window, cx)
+                    })
+                },
+            );
+            match layer {
+                Ok(handle) => {
+                    wayland = WaylandPin::Layer {
+                        display: (
+                            f32::from(display_bounds.origin.x),
+                            f32::from(display_bounds.origin.y),
+                        ),
+                    };
+                    return finish_open(id, handle, png, zoom, wayland, cx);
+                }
+                Err(error) => {
+                    tracing::info!("pins open as normal windows here (no layer shell): {error:#}");
+                    wayland = WaylandPin::Window;
+                }
+            }
+        }
+    }
     let view_png = png.clone();
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             titlebar: None,
+            #[cfg(target_os = "linux")]
+            kind: if wayland == WaylandPin::Window {
+                WindowKind::Normal
+            } else {
+                WindowKind::PopUp
+            },
+            #[cfg(not(target_os = "linux"))]
             kind: WindowKind::PopUp,
             // A new pin takes the keyboard (arrows, ⌘=, Esc) without
             // activating Cap: a non-activating panel can be key on its own.
@@ -812,6 +1213,27 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    finish_open(id, handle, png, zoom, wayland, cx);
+    #[cfg(not(target_os = "linux"))]
+    finish_open(id, handle, png, zoom, cx);
+}
+
+fn finish_open(
+    id: u64,
+    handle: WindowHandle<PinView>,
+    png: PathBuf,
+    zoom: f32,
+    #[cfg(target_os = "linux")] wayland: WaylandPin,
+    cx: &mut App,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        tracing::info!(id, ?wayland, "pin window");
+        handle
+            .update(cx, |view, _, _| view.wayland = wayland)
+            .ok();
+    }
     let hidden = {
         let pins = pins(cx);
         pins.entries.push(PinEntry {
@@ -822,6 +1244,14 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
         pins.hidden
     };
     tracing::info!(id, path = %png.display(), zoom, "screenshot pinned");
+    // Wayland places no window where an app asks: the bar opens as a popup of
+    // the pin each time it shows (`set_wayland_bar`).
+    #[cfg(target_os = "linux")]
+    let bar = (wayland == WaylandPin::No)
+        .then(|| open_bar(handle, cx))
+        .flatten();
+    #[cfg(not(target_os = "linux"))]
+    let bar = open_bar(handle, cx);
     let native = handle
         .update(cx, |view, window, cx| {
             platform::apply_panel_behavior(
@@ -836,7 +1266,13 @@ fn open_pin(png: PathBuf, pixels: (u32, u32), origin: Option<Point<Pixels>>, cx:
             #[cfg(target_os = "macos")]
             {
                 view.shadow_window = mac::ShadowWindow::attach(window);
+                view.hover_area = mac::HoverArea::attach(window);
+                view.window_number = platform::ns_window(window)
+                    .map(|native| mac::window_number(&native))
+                    .unwrap_or(0);
             }
+            view.bar = bar;
+            view.handle = Some(handle);
             let _ = cx;
             platform::native_window(window)
         })
@@ -977,7 +1413,7 @@ fn write_harness_log(log: Option<&Path>, cx: &mut App) {
     let mut text = String::new();
     for handle in handles {
         if let Ok(line) = handle.update(cx, |view, window, _| {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             format!(
                 "pin={} frame=({:.0},{:.0},{:.0}x{:.0}) zoom={} opacity={:.2} locked={} hidden={} settings={:?}\n",
                 view.id,
@@ -1081,8 +1517,7 @@ impl MenuAction {
     }
 }
 
-/// The key a menu row shows, with ⌘ (Ctrl on Windows) or bare. Only the
-/// native menus read rows, and Linux has none.
+/// The key a menu row shows, with ⌘ (Ctrl on Windows and Linux) or bare.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuKey {
@@ -1109,6 +1544,36 @@ pub struct MenuState {
     pub locked: bool,
     pub settings: PinSettings,
     pub shadow_option: bool,
+}
+
+/// The rows as the X11 pop-up menu draws them: shortcuts with Ctrl, as on
+/// Windows.
+#[cfg(target_os = "linux")]
+fn linux_menu_entries(rows: &[MenuRow]) -> Vec<crate::linux_menu::Entry> {
+    use crate::linux_menu::Entry;
+    rows.iter()
+        .map(|row| match row {
+            MenuRow::Item {
+                title,
+                checked,
+                key,
+                ..
+            } => Entry::Item {
+                label: title.clone().into(),
+                keys: key.map(|key| {
+                    let letter = key.key.to_uppercase();
+                    if key.command {
+                        format!("Ctrl+{letter}").into()
+                    } else {
+                        letter.into()
+                    }
+                }),
+                checked: *checked,
+            },
+            MenuRow::Header(title) => Entry::Header(title.clone().into()),
+            MenuRow::Separator => Entry::Separator,
+        })
+        .collect()
 }
 
 pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
@@ -1170,12 +1635,8 @@ pub fn menu_rows(state: MenuState) -> Vec<MenuRow> {
         MenuRow::Separator,
         item(
             MenuAction::Lock,
-            if state.locked {
-                tr::pinned_screenshots::tooltip_unlock().into()
-            } else {
-                tr::pinned_screenshots::menu::lock().into()
-            },
-            false,
+            tr::pinned_screenshots::menu::lock().into(),
+            state.locked,
             command("l"),
         ),
         MenuRow::Separator,
@@ -1252,6 +1713,11 @@ pub struct PinView {
     /// Where a press on the image started, until it travels far enough to
     /// move the window.
     pending_move: Option<(f32, f32)>,
+    /// X11: a move under way, as the pointer's offset from the pin's origin.
+    #[cfg(target_os = "linux")]
+    moving: Option<(f32, f32)>,
+    #[cfg(target_os = "linux")]
+    wayland: WaylandPin,
     focus: FocusHandle,
     theme: crate::theme::Theme,
     /// Locked and under the pointer: faded, with clicks going through.
@@ -1261,10 +1727,42 @@ pub struct PinView {
     dim_armed: bool,
     /// What the native window was last told about click-through.
     click_through: bool,
+    /// Wayland: the size a locked pin's button-only input region was made for.
+    #[cfg(target_os = "linux")]
+    wayland_lock_size: Option<(f32, f32)>,
+    /// The width the bar's popup opened at (Wayland).
+    #[cfg(target_os = "linux")]
+    wayland_bar_width: f32,
+    /// Hide Pins on Wayland: the pin draws nothing and takes no input.
+    #[cfg(target_os = "linux")]
+    wayland_hidden: bool,
     lock_poll: Option<Task<()>>,
     /// Follows the pointer while the pin is not the key window, where gpui
     /// reports no hover.
     hover_poll: Option<Task<()>>,
+    /// The pin's own window. Polls and the close run through it rather
+    /// than through whichever window an event arrived on.
+    handle: Option<WindowHandle<PinView>>,
+    /// The hover bar above the pin, in its own window.
+    bar: Option<WindowHandle<bar::PinBar>>,
+    bar_width: f32,
+    bar_visible: bool,
+    bar_hovered: bool,
+    /// The pointer is crossing the gap between the pin and its bar.
+    leave_grace: bool,
+    leave_task: Option<Task<()>>,
+    /// The hover controls' fade, as drawn in the last frame (the bar reads it).
+    chrome_now: f32,
+    #[cfg(target_os = "macos")]
+    bar_window_number: isize,
+    #[cfg(target_os = "macos")]
+    bar_hover_area: Option<mac::HoverArea>,
+    /// macOS: reports the pointer entering and leaving even when the pin is
+    /// not the key window, so an idle pin needs no timer.
+    #[cfg(target_os = "macos")]
+    hover_area: Option<mac::HoverArea>,
+    #[cfg(target_os = "macos")]
+    window_number: isize,
     hover_polling: bool,
     /// Hover controls, 0 hidden to 1 shown.
     chrome: crate::motion::Tween,
@@ -1297,7 +1795,18 @@ impl PinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(move |_, cx| forget(id, cx)).detach();
+        cx.on_release(move |this: &mut Self, cx| {
+            if let Some(bar) = this.bar.take() {
+                cx.defer(move |cx| {
+                    bar.update(cx, |_, window, _| window.remove_window()).ok();
+                });
+            }
+            forget(id, cx)
+        })
+        .detach();
+        // The bar follows the pin through drags, zooms and nudges.
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| this.place_bar(window, cx))
+            .detach();
         // Cap's capture overlay sits over pins; their controls stay hidden
         // while it is up, so they never end up in a capture.
         cx.observe_global::<crate::app_windows::AppWindows>(|this: &mut Self, cx| {
@@ -1336,6 +1845,10 @@ impl PinView {
             applied: Rc::new(Cell::new(0)),
             corner_drag: None,
             pending_move: None,
+            #[cfg(target_os = "linux")]
+            moving: None,
+            #[cfg(target_os = "linux")]
+            wayland: WaylandPin::No,
             focus: {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
@@ -1345,9 +1858,31 @@ impl PinView {
             locked_hover: false,
             dim_armed: false,
             click_through: false,
+            #[cfg(target_os = "linux")]
+            wayland_lock_size: None,
+            #[cfg(target_os = "linux")]
+            wayland_bar_width: 0.,
+            #[cfg(target_os = "linux")]
+            wayland_hidden: false,
             lock_poll: None,
             hover_poll: None,
             hover_polling: false,
+            handle: None,
+            bar: None,
+            bar_width: bar::BAR_START_WIDTH,
+            bar_visible: false,
+            bar_hovered: false,
+            leave_grace: false,
+            leave_task: None,
+            chrome_now: 0.,
+            #[cfg(target_os = "macos")]
+            bar_window_number: 0,
+            #[cfg(target_os = "macos")]
+            bar_hover_area: None,
+            #[cfg(target_os = "macos")]
+            hover_area: None,
+            #[cfg(target_os = "macos")]
+            window_number: 0,
             chrome: crate::motion::Tween::at(0.),
             locked_dim: crate::motion::Tween::at(1.),
             scale: appear_tween(curves::APPEAR_FROM_SCALE, curves::APPEAR_SCALE),
@@ -1391,8 +1926,13 @@ impl PinView {
     fn sync_transitions(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
         let shown = !self.closing
+            && !capture_held(cx)
+            && !pins_hidden(cx)
             && !capture_overlay_up(cx)
-            && ((!self.locked && self.hovered) || (self.locked && self.locked_hover));
+            && ((!self.locked && self.hovered)
+                || (self.locked && self.locked_hover)
+                || self.bar_hovered
+                || self.leave_grace);
         let chrome_curve = if shown {
             curves::CHROME_IN
         } else {
@@ -1432,9 +1972,29 @@ impl PinView {
     }
 
     fn sync_frame(&mut self, window: &Window) {
-        if self.applied.get() == self.generation.get() {
-            self.frame = window.bounds();
+        // A Wayland window does not know where it is: the pin keeps its own
+        // origin there.
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            self.frame.size = window.bounds().size;
+            return;
         }
+        if self.applied.get() == self.generation.get() {
+            self.frame = global_bounds(window);
+        }
+    }
+
+    /// Where `position` (in the pin's window) is in global points.
+    fn pointer_point(&self, position: Point<Pixels>, window: &Window) -> (f32, f32) {
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            let origin = self.origin();
+            return (
+                f32::from(position.x) + origin.0,
+                f32::from(position.y) + origin.1,
+            );
+        }
+        screen_point(position, window)
     }
 
     fn origin(&self) -> (f32, f32) {
@@ -1450,7 +2010,34 @@ impl PinView {
             origin: point(px(origin.0), px(origin.1)),
             size: size(px(width), px(height)),
         };
-        let Some(native) = platform::native_window(window) else {
+        // X11 moves the window here and now; elsewhere it moves on a fresh
+        // turn, below.
+        #[cfg(target_os = "linux")]
+        let native: Option<platform::NativeWindow> = {
+            match self.wayland {
+                WaylandPin::No => {
+                    platform::set_x11_window_frame(window, (origin.0, origin.1, width, height));
+                }
+                WaylandPin::Layer { display } => {
+                    let moved = window.set_layer_shell_margin(
+                        (origin.1 - display.1).round() as i32,
+                        0,
+                        0,
+                        (origin.0 - display.0).round() as i32,
+                    );
+                    if !moved {
+                        tracing::warn!("the pin's layer surface did not take its margins");
+                    }
+                    window.resize(size(px(width), px(height)));
+                }
+                WaylandPin::Window => window.resize(size(px(width), px(height))),
+            }
+            cx.notify();
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let native = platform::native_window(window);
+        let Some(native) = native else {
             return;
         };
         let generation = self.generation.get() + 1;
@@ -1573,7 +2160,11 @@ impl PinView {
         self.closing = true;
         self.lock_poll = None;
         let id = self.id;
+        let bar = self.take_bar_popup();
         if cx.reduce_motion() {
+            if let Some(bar) = bar {
+                bar.update(cx, |_, window, _| window.remove_window()).ok();
+            }
             window.remove_window();
             cx.defer(move |cx| forget(id, cx));
             return;
@@ -1586,9 +2177,16 @@ impl PinView {
         // the window goes once that last frame has been shown.
         let done = curves::CLOSE_SCALE.total().max(curves::CLOSE_ALPHA.total())
             + Duration::from_millis(60);
+        let own = self.handle;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
-            this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            if let Some(bar) = bar {
+                bar.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+            match own {
+                Some(own) => own.update(cx, |_, window, _| window.remove_window()).ok(),
+                None => this.update_in(cx, |_, window, _| window.remove_window()).ok(),
+            };
             cx.update(|_, cx| forget(id, cx)).ok();
         })
         .detach();
@@ -1648,10 +2246,26 @@ impl PinView {
             // step below it while it is up. AppKit calls back into gpui here,
             // so this runs outside any update.
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                mac::put_next_panel_on_pin_display(pin);
+            }
             let chosen = choose_save_path(&suggested, &extension, cx).await;
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let Some(destination) = chosen else {
                 return;
             };
@@ -1689,13 +2303,29 @@ impl PinView {
         let pin_windows = self.pin_windows(window, cx);
         cx.spawn_in(window, async move |_, cx| {
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+            let previous = {
+                mac::set_levels(&pin_windows, mac::UNDER_PANEL_LEVEL);
+                pin_windows.first().and_then(mac::front_for_panel)
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(pin) = pin_windows.first() {
+                for _ in 0..20 {
+                    if mac::ready_for_panel(pin) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                mac::put_next_panel_on_pin_display(pin);
+            }
             let chosen = match std::env::var_os("CAP_GPUI_AUTO_EXPORT") {
                 Some(path) => Ok(Some(PathBuf::from(path))),
                 None => crate::screenshot_card::choose_save_path_in(&dir, &name, &extension, cx).await,
             };
             #[cfg(target_os = "macos")]
-            mac::set_levels(&pin_windows, pin_level());
+            {
+                mac::set_levels(&pin_windows, pin_level());
+                mac::hand_back(previous);
+            }
             let destination = match chosen {
                 Ok(Some(destination)) => destination,
                 Ok(None) => return,
@@ -1745,14 +2375,20 @@ impl PinView {
         self.dim_armed = !pointer_on_pin;
         let id = self.id;
         if locked {
-            // The pointer is on the lock button that was just clicked, so the
-            // pin keeps taking clicks until the first poll says otherwise.
+            // The first poll turns click-through on and fades the pin while
+            // the pointer is over it.
+            let own = self.handle;
             self.lock_poll = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(LOCK_POLL).await;
-                    let polling = this
-                        .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
-                        .unwrap_or(false);
+                    let polling = match own {
+                        Some(own) => own
+                            .update(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                        None => this
+                            .update_in(cx, |this, window, cx| this.poll_locked_pointer(window, cx))
+                            .unwrap_or(false),
+                    };
                     if !polling {
                         break;
                     }
@@ -1761,9 +2397,9 @@ impl PinView {
         } else {
             self.lock_poll = None;
             self.apply_click_through(false, window, cx);
-            // gpui reports hover only when it changes, and an unlock from the
-            // lock button leaves the pointer on the pin: show the controls
-            // without waiting for it to leave and come back.
+            // gpui reports hover only when it changes, and turning
+            // Click-through off can leave the pointer on the pin: show the
+            // controls without waiting for it to leave and come back.
             self.hovered = pointer_on_pin;
             self.follow_pointer_while_inactive(window, cx);
         }
@@ -1773,22 +2409,395 @@ impl PinView {
         cx.notify();
     }
 
+    /// macOS: the pointer crossed this pin's edge (from its tracking area).
+    #[cfg(target_os = "macos")]
+    fn pointer_crossed(&mut self, entered: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.locked || self.closing {
+            return;
+        }
+        let hovered = entered && !pins(cx).hidden;
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            if !hovered {
+                self.pointer_left(window, cx);
+            }
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+    }
+
+    /// The pointer entered or left the hover bar.
+    fn bar_crossed(&mut self, entered: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.closing || entered == self.bar_hovered || (entered && pins_hidden(cx)) {
+            return;
+        }
+        self.bar_hovered = entered;
+        if !entered {
+            self.pointer_left(window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+    }
+
+    /// See [`hide_chrome_for_capture`]. The controls and a click-through
+    /// pin's lock badge go at once, not with their fade, and come back when
+    /// the capture is done (at the latest after [`CAPTURE_HOLD`]).
+    fn hold_chrome_for_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let showing = self.chrome_now > 0.001
+            || self.corner_drag.is_some()
+            || (self.locked && self.controls_fit.buttons);
+        if showing {
+            self.chrome.snap(0.);
+            self.chrome_now = 0.;
+            self.set_bar_visible(false, window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+        showing
+    }
+
+    /// Hide Pins / Show Pins. The bar is a window of its own, so it hides
+    /// with its pin here, and no hover state is kept that could bring it back
+    /// while the pins are hidden.
+    fn pins_hidden_changed(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if hidden {
+            self.hovered = false;
+            self.locked_hover = false;
+            self.bar_hovered = false;
+            self.leave_grace = false;
+            self.leave_task = None;
+            self.set_bar_visible(false, window, cx);
+        }
+        self.sync_transitions(cx);
+        cx.notify();
+    }
+
+    /// The pointer left the pin or its bar. If it is in the gap between the
+    /// two, the controls wait a moment for it to arrive instead of fading.
+    fn pointer_left(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.bar_visible {
+            return;
+        }
+        let Some(pointer) = global_pointer(window) else {
+            return;
+        };
+        let pin = global_bounds(window);
+        let (pin_x, pin_y, pin_width, pin_height) = (
+            f32::from(pin.origin.x),
+            f32::from(pin.origin.y),
+            f32::from(pin.size.width),
+            f32::from(pin.size.height),
+        );
+        let (bar_x, bar_y, bar_width, _) = self.bar_frame(window, cx);
+        let (low, high) = if bar_y + bar::BAR_HEIGHT <= pin_y {
+            (bar_y, pin_y)
+        } else if bar_y >= pin_y + pin_height {
+            (pin_y + pin_height, bar_y + bar::BAR_HEIGHT)
+        } else {
+            // Inside the pin's top edge: no gap to cross.
+            (bar_y, bar_y + bar::BAR_HEIGHT)
+        };
+        let across = pointer.0 >= bar_x.min(pin_x) - 4.
+            && pointer.0 <= (bar_x + bar_width).max(pin_x + pin_width) + 4.
+            && pointer.1 >= low - 4.
+            && pointer.1 <= high + 4.;
+        if !across {
+            return;
+        }
+        self.leave_grace = true;
+        self.leave_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE_GRACE).await;
+            this.update(cx, |this, cx| {
+                this.leave_grace = false;
+                this.sync_transitions(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn bar_state(&self) -> bar::BarState {
+        bar::BarState {
+            chrome: self.chrome_now,
+            opacity: self.opacity,
+            locked: self.locked,
+        }
+    }
+
+    /// The bar's frame for the pin's current one, in screen points.
+    fn bar_frame(&self, window: &Window, cx: &App) -> (f32, f32, f32, f32) {
+        let rect = |bounds: Bounds<Pixels>| {
+            (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        };
+        let pin = rect(global_bounds(window));
+        // Every display, in the same global space as the pin, so the bar
+        // goes to the one the pin is on now.
+        #[cfg(target_os = "macos")]
+        let displays: Vec<_> = {
+            let _ = cx;
+            let primary = primary_height();
+            let flip = |(x, y, width, height): (f64, f64, f64, f64)| {
+                (x as f32, (primary - (y + height)) as f32, width as f32, height as f32)
+            };
+            platform::screen_geometries()
+                .iter()
+                .map(|screen| (flip(screen.frame), flip(screen.visible)))
+                .collect()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| (rect(display.bounds()), rect(display.visible_bounds())))
+            .collect();
+        let area = bar::display_area(pin, &displays);
+        #[cfg(not(target_os = "macos"))]
+        let area = area.or_else(|| window.display(cx).map(|display| rect(display.visible_bounds())));
+        let area = area.unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
+        // gpui's X11 display is the whole X screen: the room above or below
+        // the pin is on the monitor it is on.
+        #[cfg(target_os = "linux")]
+        let area = crate::app_windows::x11_monitor_at((pin.0 + pin.2 / 2., pin.1 + pin.3 / 2.), cx)
+            .unwrap_or(area);
+        let (x, y) = bar::bar_origin(pin, self.bar_width, area);
+        (x, y, self.bar_width, bar::BAR_HEIGHT)
+    }
+
+    /// The bar's row laid out at `width`: size its window to fit.
+    fn bar_measured(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let width = width.ceil();
+        if (width - self.bar_width).abs() < 0.5 {
+            return;
+        }
+        self.bar_width = width;
+        self.place_bar(window, cx);
+    }
+
+    fn bar_native(&self, cx: &mut App) -> Option<platform::NativeWindow> {
+        self.bar?
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+    }
+
+    /// X11: the bar window is moved, shown and hidden through the X server,
+    /// here and now, as the pins are. False where it is not an X11 window.
+    #[cfg(target_os = "linux")]
+    fn set_x11_bar(
+        &self,
+        frame: (f32, f32, f32, f32),
+        visible: Option<bool>,
+        cx: &mut App,
+    ) -> bool {
+        let Some(bar) = self.bar else {
+            return false;
+        };
+        bar.update(cx, |_, window, _| {
+            if platform::x11_window_id(window).is_none() {
+                return false;
+            }
+            platform::set_x11_window_frame(window, frame);
+            if let Some(visible) = visible {
+                tracing::info!(visible, ?frame, "pin bar");
+                if let Err(error) = platform::set_x11_window_visible(window, visible) {
+                    tracing::debug!(%error, "pin bar could not be shown or hidden");
+                }
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    /// Wayland: the bar's popup, taken to go before the pin. A desktop drops
+    /// the app that destroys a window with a popup still open on it.
+    fn take_bar_popup(&mut self) -> Option<WindowHandle<bar::PinBar>> {
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            return self.bar.take();
+        }
+        None
+    }
+
+    /// Wayland: the bar is a popup of the pin, centred above it (below it, or
+    /// slid along, where the display has no room), so it is never a window of
+    /// its own in the taskbar and goes wherever the pin goes. It opens when the
+    /// bar shows and closes when it hides.
+    #[cfg(target_os = "linux")]
+    fn set_wayland_bar(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !visible {
+            if let Some(bar) = self.bar.take() {
+                cx.defer(move |cx| {
+                    bar.update(cx, |_, window, _| window.remove_window()).ok();
+                });
+            }
+            return;
+        }
+        if self.bar.is_some() {
+            return;
+        }
+        let Some(pin) = window.window_handle().downcast::<PinView>() else {
+            return;
+        };
+        let entity = cx.entity();
+        let pin_width = f32::from(window.bounds().size.width);
+        let width = self.bar_width;
+        self.wayland_bar_width = width;
+        // The pin's own window is mid-update here; a popup of it opens after.
+        cx.spawn(async move |this, cx| {
+            let Some(bar) = cx.update(|cx| open_wayland_bar(pin, &entity, pin_width, width, cx)) else {
+                return;
+            };
+            let kept = this
+                .update(cx, |view, _| {
+                    if view.bar_visible && view.bar.is_none() {
+                        view.bar = Some(bar);
+                        tracing::info!(width, "pin bar shown as a popup of the pin");
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !kept {
+                bar.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn place_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.bar_visible {
+            return;
+        }
+        // A popup moves with the pin on its own; a new width resizes it, and
+        // the desktop places it again.
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            if let Some(bar) = self.bar
+                && (self.wayland_bar_width - self.bar_width).abs() > 0.5
+            {
+                let width = self.bar_width;
+                self.wayland_bar_width = width;
+                cx.defer(move |cx| {
+                    bar.update(cx, |_, window, _| {
+                        window.resize(size(px(width), px(bar::BAR_HEIGHT + bar::BAR_GAP)))
+                    })
+                    .ok();
+                });
+            }
+            let _ = window;
+            return;
+        }
+        let (x, y, width, height) = self.bar_frame(window, cx);
+        #[cfg(target_os = "linux")]
+        if self.set_x11_bar((x, y, width, height), None, cx) {
+            return;
+        }
+        let Some(native) = self.bar_native(cx) else {
+            return;
+        };
+        // `setFrame:` re-enters gpui's window callbacks: no borrow held.
+        cx.spawn(async move |_, _| {
+            apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
+        })
+        .detach();
+    }
+
+    fn set_bar_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bar_visible == visible {
+            return;
+        }
+        self.bar_visible = visible;
+        if !visible {
+            self.bar_hovered = false;
+        }
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            self.set_wayland_bar(visible, window, cx);
+            return;
+        }
+        let (x, y, width, height) = self.bar_frame(window, cx);
+        #[cfg(target_os = "linux")]
+        if self.set_x11_bar((x, y, width, height), Some(visible), cx) {
+            return;
+        }
+        let Some(native) = self.bar_native(cx) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let family = (
+            platform::ns_window(window),
+            self.bar.and_then(|bar| {
+                bar.update(cx, |_, window, _| platform::ns_window(window))
+                    .ok()
+                    .flatten()
+            }),
+        );
+        // Ordering and `setFrame:` re-enter gpui's window callbacks.
+        cx.spawn(async move |_, _| {
+            if visible {
+                apply_native_frame(&native, f64::from(x), f64::from(y), f64::from(width), f64::from(height));
+                // A child window moves with the pin and stays above it.
+                #[cfg(target_os = "macos")]
+                if let (Some(pin), Some(bar)) = &family {
+                    mac::attach_child(pin, bar);
+                }
+                platform::show_native_quietly(&native);
+                #[cfg(target_os = "windows")]
+                platform::raise_panel_native(&native, pin_level());
+            } else {
+                #[cfg(target_os = "macos")]
+                if let (Some(pin), Some(bar)) = &family {
+                    mac::detach_child(pin, bar);
+                }
+                platform::hide_native(&native);
+            }
+        })
+        .detach();
+    }
+
     fn follow_pointer_while_inactive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // macOS has the tracking area: no polling while the pin sits idle.
+        if cfg!(target_os = "macos") && self.hover_area_attached() {
+            return;
+        }
         if self.hover_polling || self.locked || self.closing || window.is_window_active() {
             return;
         }
         self.hover_polling = true;
+        let own = self.handle;
         self.hover_poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOCK_POLL).await;
-                let polling = this
-                    .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
-                    .unwrap_or(false);
+                let polling = match own {
+                    Some(own) => own
+                        .update(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                    None => this
+                        .update_in(cx, |this, window, cx| this.poll_hover(window, cx))
+                        .unwrap_or(false),
+                };
                 if !polling {
                     break;
                 }
             }
         }));
+    }
+
+    fn hover_area_attached(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.hover_area.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn poll_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1799,28 +2808,107 @@ impl PinView {
         let inside = !pins(cx).hidden && pointer_inside(window);
         if inside != self.hovered {
             self.hovered = inside;
+            if !inside {
+                self.pointer_left(window, cx);
+            }
             self.sync_transitions(cx);
             cx.notify();
         }
         true
     }
 
-    /// A locked pin under the pointer fades and lets clicks through, except
-    /// on its close and lock buttons.
+    /// A locked pin under the pointer fades and lets every click through.
     fn poll_locked_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.locked {
             return false;
         }
+        #[cfg(target_os = "linux")]
+        if window.wayland_surface().is_some() {
+            self.poll_locked_wayland(window, cx);
+            return true;
+        }
         let Some(pointer) = global_pointer(window) else {
             return true;
         };
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
         );
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
+        let inside = !pins_hidden(cx)
+            && local.0 >= 0.
+            && local.1 >= 0.
+            && local.0 < size.0
+            && local.1 < size.1;
+        if inside != self.locked_hover {
+            self.locked_hover = inside;
+            if !inside {
+                self.dim_armed = true;
+                self.pointer_left(window, cx);
+            }
+            self.sync_transitions(cx);
+            cx.notify();
+        }
+        // The pin itself has no buttons: its bar, outside it, turns
+        // Click-through off again.
+        self.apply_click_through(true, window, cx);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_wayland_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.wayland_hidden = hidden;
+        if hidden {
+            crate::linux_input::set_click_through(window, true);
+        } else if self.locked {
+            // The next poll gives the buttons their input again.
+            self.wayland_lock_size = None;
+        } else {
+            self.click_through = false;
+            crate::linux_input::set_click_through(window, false);
+        }
+        cx.notify();
+    }
+
+    /// Wayland tells a window nothing of a pointer outside its input region:
+    /// the locked pin takes input on its two buttons only, where it shows them
+    /// while the pointer is on one; every other click goes through it.
+    #[cfg(target_os = "linux")]
+    fn poll_locked_wayland(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = window.bounds();
+        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if !self.wayland_hidden && self.wayland_lock_size != Some(size) {
+            self.wayland_lock_size = Some(size);
+            self.click_through = true;
+            let buttons = controls_fit(size).buttons.then(|| {
+                let square = gpui::size(px(BUTTON_HIT), px(BUTTON_HIT));
+                [
+                    gpui::Bounds {
+                        origin: gpui::point(px(BUTTON_HIT_INSET), px(BUTTON_HIT_INSET)),
+                        size: square,
+                    },
+                    gpui::Bounds {
+                        origin: gpui::point(
+                            px(size.0 - BUTTON_HIT_INSET - BUTTON_HIT),
+                            px(BUTTON_HIT_INSET),
+                        ),
+                        size: square,
+                    },
+                ]
+            });
+            match buttons {
+                Some(buttons) => window.set_input_region(Some(&buttons[..])),
+                None => {
+                    crate::linux_input::set_click_through(window, true);
+                }
+            }
+            // A pointer resting where the pin no longer takes input gets no
+            // leave until it moves: have the desktop look again under it.
+            let own = window.window_handle();
+            cx.defer(move |cx| crate::linux_input::look_again_under_pointer(own, cx));
+        }
+        let inside = window.is_window_hovered();
         if inside != self.locked_hover {
             self.locked_hover = inside;
             if !inside {
@@ -1829,16 +2917,30 @@ impl PinView {
             self.sync_transitions(cx);
             cx.notify();
         }
-        let through = !(inside && controls_fit(size).buttons && on_control(local, size));
-        self.apply_click_through(through, window, cx);
-        true
     }
 
     fn apply_click_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            // A hidden Wayland pin lets every click through until Show Pins,
+            // which gives it the input its lock state wants.
+            if self.wayland_hidden {
+                return;
+            }
+            if !through {
+                self.wayland_lock_size = None;
+            }
+        }
         if self.click_through == through {
             return;
         }
         self.click_through = through;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = cx;
+            crate::linux_input::set_click_through(window, through);
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(native) = platform::native_window(window) {
             // Restyling re-enters gpui's window callbacks: no borrow held.
             cx.spawn(async move |_, _| {
@@ -1917,6 +3019,8 @@ impl PinView {
         });
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
+        #[cfg(target_os = "linux")]
+        let at = crate::linux_menu::pointer(window.scale_factor());
         // The menu tracks the mouse modally, which runs gpui's own callbacks,
         // so it opens on a fresh runloop turn with no borrow held.
         cx.spawn_in(window, async move |this, cx| {
@@ -1924,7 +3028,17 @@ impl PinView {
             let chosen = mac::show_menu(&rows);
             #[cfg(target_os = "windows")]
             let chosen = hwnd.and_then(|hwnd| win::show_menu(hwnd, &rows));
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(target_os = "linux")]
+            let chosen = match at {
+                Some(at) => crate::linux_menu::choose(linux_menu_entries(&rows), at, cx)
+                    .await
+                    .and_then(|index| match rows.get(index) {
+                        Some(MenuRow::Item { id, .. }) => Some(*id),
+                        _ => None,
+                    }),
+                None => None,
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             let chosen: Option<u32> = {
                 let _ = rows;
                 None
@@ -1948,7 +3062,7 @@ impl PinView {
         window.focus(&self.focus, cx);
         self.current_max_zoom(window, cx);
         self.sync_frame(window);
-        let screen = screen_point(event.position, window);
+        let screen = self.pointer_point(event.position, window);
         self.corner_drag = Some(CornerDrag {
             corner,
             start_zoom: self.zoom,
@@ -1967,7 +3081,7 @@ impl PinView {
             self.end_corner_drag(cx);
             return;
         }
-        let screen = screen_point(event.position, window);
+        let screen = self.pointer_point(event.position, window);
         let delta = (screen.0 - drag.start_pointer.0, screen.1 - drag.start_pointer.1);
         let zoom = zoom_after_corner_drag(
             drag.start_zoom,
@@ -1992,6 +3106,10 @@ impl PinView {
     /// A held pointer moving: resize from a corner, or move the window once
     /// a press on the image has travelled past the threshold.
     fn pointer_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.follow_pointer(event, window, cx) {
+            return;
+        }
         if self.corner_drag.is_some() {
             self.corner_drag_move(event, window, cx);
             return;
@@ -2004,12 +3122,58 @@ impl PinView {
             cx.notify();
             return;
         }
-        let now = screen_point(event.position, window);
+        let now = self.pointer_point(event.position, window);
         if (now.0 - start.0).hypot(now.1 - start.1) > MOVE_THRESHOLD {
             self.pending_move = None;
+            // A normal Wayland window is moved by the desktop.
+            #[cfg(target_os = "linux")]
+            if self.wayland == WaylandPin::Window {
+                window.start_window_move();
+            } else {
+                let origin = self.origin();
+                self.moving = Some((start.0 - origin.0, start.1 - origin.1));
+            }
+            #[cfg(not(target_os = "linux"))]
             window.start_window_move();
             cx.notify();
         }
+    }
+
+    /// X11: the pin follows the pointer, held where it was grabbed. The
+    /// pointer comes from the X server: the window's own origin trails it
+    /// while the window moves.
+    #[cfg(target_os = "linux")]
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(grab) = self.moving else {
+            return false;
+        };
+        if !event.dragging() {
+            self.end_move(cx);
+            return false;
+        }
+        let now = global_pointer(window).unwrap_or_else(|| self.pointer_point(event.position, window));
+        self.set_frame((now.0 - grab.0, now.1 - grab.1), window, cx);
+        true
+    }
+
+    fn moving_itself(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.moving.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn end_move(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.moving.take().is_some() {
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
     }
 
     fn end_corner_drag(&mut self, cx: &mut Context<Self>) {
@@ -2036,58 +3200,6 @@ impl PinView {
             })
             .detach();
         }
-    }
-
-    /// A 24 pt round button in the pin's top corner.
-    fn render_button(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        icon_size: f32,
-        left: bool,
-        tooltip: Option<&'static str>,
-        cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        if !self.controls_fit.buttons {
-            return div().into_any_element();
-        }
-        let theme = self.theme;
-        div()
-            .id(id)
-            .absolute()
-            .top(px(BUTTON_HIT_INSET))
-            .when(left, |this| this.left(px(BUTTON_HIT_INSET)))
-            .when(!left, |this| this.right(px(BUTTON_HIT_INSET)))
-            .size(px(BUTTON_HIT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }))
-            .when_some(tooltip, |this, label| {
-                this.tooltip(move |_, cx| crate::ui::Tooltip::new(&theme, label).view(cx))
-                    .tooltip_show_delay(TOOLTIP_DELAY)
-            })
-            .child(
-                div()
-                    .size(px(BUTTON_SIZE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(tint::rgba(self.fills[if left { 0 } else { 1 }]))
-                    .child(
-                        svg()
-                            .path(icon)
-                            .size(px(icon_size))
-                            .text_color(gpui::rgb(0x151616)),
-                    ),
-            )
-            .into_any_element()
     }
 
     fn render_corner(&self, corner: Corner, cx: &mut Context<Self>) -> AnyElement {
@@ -2149,7 +3261,12 @@ fn global_pointer(window: &Window) -> Option<(f32, f32)> {
     {
         win::pointer(window.scale_factor())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let scale = window.scale_factor();
+        crate::x11_query::pointer().map(|(x, y)| (x as f32 / scale, y as f32 / scale))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = window;
         None
@@ -2163,7 +3280,7 @@ fn capture_overlay_up(cx: &App) -> bool {
 
 fn pointer_inside(window: &Window) -> bool {
     global_pointer(window).is_some_and(|pointer| {
-        let bounds = window.bounds();
+        let bounds = global_bounds(window);
         let local = (
             pointer.0 - f32::from(bounds.origin.x),
             pointer.1 - f32::from(bounds.origin.y),
@@ -2176,25 +3293,43 @@ fn pointer_inside(window: &Window) -> bool {
 }
 
 fn screen_point(position: Point<Pixels>, window: &Window) -> (f32, f32) {
-    let origin = window.bounds().origin;
+    let origin = global_bounds(window).origin;
     (
         f32::from(position.x + origin.x),
         f32::from(position.y + origin.y),
     )
 }
 
+/// The primary display's height in points: AppKit's frames start at its
+/// bottom-left, y up; the pin's at its top-left, y down.
+#[cfg(target_os = "macos")]
+fn primary_height() -> f64 {
+    scap_targets::Display::primary()
+        .logical_size()
+        .map(|size| size.height())
+        .unwrap_or(0.)
+}
+
+/// The pin window's frame in the global space its frame is set in (the
+/// primary display's top-left, y down). On macOS gpui's `window.bounds()`
+/// is relative to the display the window is on, which is not that space
+/// once a pin is dragged onto another display.
+fn global_bounds(window: &Window) -> Bounds<Pixels> {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = platform::native_window(window) {
+        let (x, y, width, height) = platform::window_frame(&native);
+        return Bounds {
+            origin: point(px(x as f32), px((primary_height() - (y + height)) as f32)),
+            size: size(px(width as f32), px(height as f32)),
+        };
+    }
+    window.bounds()
+}
+
 /// Place the window at a global top-left frame in points.
 fn apply_native_frame(native: &platform::NativeWindow, x: f64, y: f64, width: f64, height: f64) {
     #[cfg(target_os = "macos")]
-    {
-        // gpui's global space is the primary display's top-left, y down;
-        // AppKit's is its bottom-left, y up.
-        let primary_height = scap_targets::Display::primary()
-            .logical_size()
-            .map(|size| size.height())
-            .unwrap_or(0.);
-        platform::set_window_frame(native, x, primary_height - (y + height), width, height);
-    }
+    platform::set_window_frame(native, x, primary_height() - (y + height), width, height);
     #[cfg(target_os = "windows")]
     platform::set_window_logical_frame(native, x, y, width, height);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -2256,6 +3391,11 @@ impl Render for PinView {
                 self.settings.border,
             );
         }
+        self.chrome_now = chrome;
+        let bar_shown = chrome > 0.001 && !pins_hidden(cx);
+        if bar_shown != self.bar_visible {
+            self.set_bar_visible(bar_shown, window, cx);
+        }
         let fit = controls_fit((
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
@@ -2275,8 +3415,8 @@ impl Render for PinView {
         let locked = self.locked;
         let chrome_visible = chrome > 0.001;
         let show_controls = !locked && chrome_visible;
-        let show_locked_controls = locked && chrome_visible && fit.buttons;
-        let badge = if !fit.badge {
+        let held = capture_held(cx);
+        let badge = if !fit.badge || held {
             None
         } else if show_controls {
             Some((zoom_percent(self.zoom), chrome))
@@ -2296,7 +3436,7 @@ impl Render for PinView {
         // A locked pin closing under the pointer shrinks away from it, and
         // stops dimming once it no longer covers it.
         if self.closing && self.locked_dim.target() < 1. {
-            let bounds = window.bounds();
+            let bounds = global_bounds(window);
             let covered = global_pointer(window).is_some_and(|pointer| {
                 let x = pointer.0 - f32::from(bounds.origin.x) - stage.0;
                 let y = pointer.1 - f32::from(bounds.origin.y) - stage.1;
@@ -2337,6 +3477,8 @@ impl Render for PinView {
                 )
             });
 
+        #[cfg(target_os = "linux")]
+        let alpha = if self.wayland_hidden { 0. } else { alpha };
         div()
             .id("pinned-screenshot")
             .opacity(alpha)
@@ -2346,9 +3488,12 @@ impl Render for PinView {
             .size_full()
             .font_family(crate::theme::UI_FONT)
             .locale_font()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
+                    if !*hovered {
+                        this.pointer_left(window, cx);
+                    }
                     this.sync_transitions(cx);
                     cx.notify();
                 }
@@ -2366,7 +3511,7 @@ impl Render for PinView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     if this.corner_drag.is_none() && !this.locked {
-                        this.pending_move = Some(screen_point(event.position, window));
+                        this.pending_move = Some(this.pointer_point(event.position, window));
                         cx.notify();
                     }
                 }),
@@ -2390,7 +3535,7 @@ impl Render for PinView {
                     .w(px(stage.2))
                     .h(px(stage.3))
                     .child(image)
-            .when(dragging_corner || self.pending_move.is_some(), |this| {
+            .when(dragging_corner || self.pending_move.is_some() || self.moving_itself(), |this| {
                 let move_view = cx.entity().downgrade();
                 let up_view = cx.entity().downgrade();
                 this.child(gpui::canvas(
@@ -2413,6 +3558,7 @@ impl Render for PinView {
                             }
                             view.update(cx, |this, cx| {
                                 this.pending_move = None;
+                                this.end_move(cx);
                                 this.end_corner_drag(cx);
                             })
                             .ok();
@@ -2446,7 +3592,7 @@ impl Render for PinView {
                         .child(tr::pinned_screenshots::zoom_badge(zoom_percent(self.zoom))),
                 )
             })
-            .when(locked && chrome < 0.999 && fit.buttons, |this| {
+            .when(locked && chrome < 0.999 && fit.buttons && !held, |this| {
                 this.child(
                     div()
                         .absolute()
@@ -2467,46 +3613,9 @@ impl Render for PinView {
                         ),
                 )
             })
-            .when(show_locked_controls, |this| {
-                this.child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
-                    "pin-close",
-                    "icons/pin-x.svg",
-                    CLOSE_GLYPH,
-                    true,
-                    None,
-                    cx,
-                    |this, window, cx| this.close(window, cx),
-                ))
-                .child(self.render_button(
-                    "pin-unlock",
-                    "icons/pin-lock.svg",
-                    LOCK_GLYPH_SIZE,
-                    false,
-                    Some(tr::pinned_screenshots::tooltip_unlock()),
-                    cx,
-                    |this, window, cx| this.set_locked(false, window, cx),
-                )))
-            })
             .when(show_controls, |this| {
                 this.children(Corner::ALL.map(|corner| self.render_corner(corner, cx)))
-                    .child(div().absolute().inset_0().opacity(chrome).child(self.render_button(
-                        "pin-close",
-                        "icons/pin-x.svg",
-                        CLOSE_GLYPH,
-                        true,
-                        None,
-                        cx,
-                        |this, window, cx| this.close(window, cx),
-                    ))
-                    .child(self.render_button(
-                        "pin-lock",
-                        "icons/pin-lock-open.svg",
-                        LOCK_GLYPH_SIZE,
-                        false,
-                        Some(tr::pinned_screenshots::tooltip_lock()),
-                        cx,
-                        |this, window, cx| this.set_locked(true, window, cx),
-                    ))
+                    .child(div().absolute().inset_0().opacity(chrome)
                     .when(DRAG_OUT_SUPPORTED && fit.handle, |this| {
                         this.child(
                             div()

@@ -1,6 +1,6 @@
-//! Settings › Screenshots: the Output, Export, File name, Clipboard and Sounds
-//! sections above the screenshot library. The settings themselves live in
-//! [`crate::screenshot_output`].
+//! Settings › Screenshots: the Files and Sounds sections. The page puts them
+//! in its order (`settings_window::render_screenshots`); the settings
+//! themselves live in [`crate::screenshot_output`].
 
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
@@ -22,7 +22,6 @@ use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputMenu {
-    FileFormat,
     BackgroundPreset,
     Clipboard,
     ShutterSound,
@@ -48,6 +47,7 @@ pub(crate) struct OutputPageState {
     /// Reduce Motion was on as the sheet opened: it appears settled.
     sheet_still: bool,
     fade: Option<gpui::Task<()>>,
+    more_open: bool,
     _subscriptions: [gpui::Subscription; 1],
 }
 
@@ -130,6 +130,7 @@ impl OutputPageState {
             sheet_opened: std::time::Instant::now(),
             sheet_still: false,
             fade: None,
+            more_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -539,10 +540,6 @@ impl SettingsWindow {
     pub(super) fn output_menu_items(&self, menu: OutputMenu) -> Vec<ui::MenuItem> {
         let settings = &self.output.settings;
         match menu {
-            OutputMenu::FileFormat => FileFormat::ALL
-                .iter()
-                .map(|format| ui::MenuItem::new(format.label(), *format == settings.file_format))
-                .collect(),
             OutputMenu::Clipboard => ClipboardFormat::ALL
                 .iter()
                 .map(|format| {
@@ -581,11 +578,6 @@ impl SettingsWindow {
 
     pub(super) fn output_choose(&mut self, menu: OutputMenu, index: usize, cx: &mut Context<Self>) {
         match menu {
-            OutputMenu::FileFormat => {
-                if let Some(format) = FileFormat::ALL.get(index) {
-                    self.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
-                }
-            }
             OutputMenu::Clipboard => {
                 if let Some(format) = ClipboardFormat::ALL.get(index) {
                     self.write_output(keys::CLIPBOARD_FORMAT, Value::from(format.as_json()), cx);
@@ -608,19 +600,6 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn render_screenshot_output(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut sections = vec![
-            self.render_output_section(cx).into_any_element(),
-            self.render_export_section(cx).into_any_element(),
-            self.render_file_name_section(cx).into_any_element(),
-        ];
-        if ClipboardFormat::choosable() {
-            sections.push(self.render_clipboard_section(cx).into_any_element());
-        }
-        sections.push(self.render_sounds_section(cx).into_any_element());
-        sections
-    }
-
     fn output_toggle(
         &self,
         id: &'static str,
@@ -640,150 +619,34 @@ impl SettingsWindow {
         )
     }
 
-    fn render_output_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_files_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
-        let format_control = self
-            .select(
-                "output-format",
-                settings.file_format.label(),
-                MenuKind::ScreenshotOutput(OutputMenu::FileFormat),
-                cx,
-            )
-            .into_any_element();
-        let mut format_rows = vec![self.setting_row(
-            tr::screenshot_output::output::format(),
-            None,
-            format_control,
-        )];
-        if settings.file_format.has_quality() {
-            format_rows.push(self.render_quality_row(cx));
-        }
-
-        let mut pixel_rows = Vec::new();
-        if crate::screenshot_output::encode::srgb_conversion_available() {
-            pixel_rows.push(self.output_toggle(
-                "output-srgb",
-                tr::screenshot_output::output::srgb(),
+        let mut rows = vec![
+            self.save_to_row(cx),
+            self.file_name_row(cx),
+            self.output_toggle(
+                "output-ask-name",
+                tr::screenshot_output::file_name::ask(),
                 None,
-                keys::CONVERT_TO_SRGB,
-                settings.convert_to_srgb,
+                keys::ASK_FOR_NAME,
+                settings.ask_for_name,
                 cx,
-            ));
+            ),
+        ];
+        rows.extend(self.format_rows(cx));
+        rows.push(self.background_row(cx));
+
+        let mut children = vec![
+            self.rows(rows).into_any_element(),
+            self.more_options_toggle(cx),
+        ];
+        if self.output.more_open {
+            children.push(self.rows(self.more_option_rows(cx)).into_any_element());
         }
-        pixel_rows.push(self.output_toggle(
-            "output-scale",
-            tr::screenshot_output::output::scale(),
-            None,
-            keys::SCALE_RETINA_TO_1X,
-            settings.scale_retina_to_1x,
-            cx,
-        ));
-        pixel_rows.push(self.output_toggle(
-            "output-border",
-            tr::screenshot_output::output::border(),
-            None,
-            keys::ADD_BORDER,
-            settings.add_border,
-            cx,
-        ));
-
-        let preset_label: SharedString = settings
-            .background_preset
-            .as_deref()
-            .and_then(|id| presets::resolve(id, &presets::saved_presets()))
-            .map(|chosen| chosen.label().into())
-            .unwrap_or_else(|| tr::screenshot_output::output::none().into());
-        let preset_row = self.setting_row(
-            tr::screenshot_output::output::background(),
-            Some(tr::screenshot_output::output::background_description()),
-            self.select(
-                "output-background-preset",
-                preset_label,
-                MenuKind::ScreenshotOutput(OutputMenu::BackgroundPreset),
-                cx,
-            )
-            .into_any_element(),
-        );
-
-        self.section(
-            tr::screenshot_output::output::title(),
-            None,
-            None,
-            vec![
-                self.rows(format_rows).into_any_element(),
-                self.rows(pixel_rows).into_any_element(),
-                self.rows(vec![preset_row]).into_any_element(),
-            ],
-        )
+        self.section(tr::screenshot_output::output::title(), None, None, children)
     }
 
-    fn render_quality_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme;
-        let quality = self.output.settings.jpeg_quality;
-        let slider = ui::Slider::new(
-            "output-quality-slider",
-            quality_fraction(quality),
-            self.output.quality_track.clone(),
-        )
-        .flex()
-        .track(px(5.), theme.settings_fill())
-        .fill(Hsla::from(theme.blue_9))
-        .thumb(
-            px(16.),
-            if theme.is_dark() {
-                Hsla::from(theme.gray_12)
-            } else {
-                Hsla::from(theme.gray_1)
-            },
-            Some(theme.settings_border()),
-        )
-        .thumb_top(px(-6.))
-        .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
-            this.output.quality_dragging = true;
-            this.set_quality_from(event.position, cx);
-        }));
-
-        self.setting_row(
-            tr::screenshot_output::output::quality(),
-            None,
-            div()
-                .id("output-quality")
-                .tab_index(0)
-                .aria_label(tr::screenshot_output::output::quality())
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .w(px(220.))
-                .child(slider)
-                .child(
-                    div()
-                        .w(px(40.))
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .text_size(px(12.))
-                        .text_color(theme.settings_muted())
-                        .child(tr::screenshot_output::output::quality_value(quality)),
-                )
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    let step: i16 = if event.keystroke.modifiers.shift { 10 } else { 1 };
-                    let delta = match event.keystroke.key.as_str() {
-                        "left" | "down" => -step,
-                        "right" | "up" => step,
-                        _ => return,
-                    };
-                    let next = (i16::from(this.output.settings.jpeg_quality) + delta).clamp(
-                        i16::from(MIN_JPEG_QUALITY),
-                        i16::from(MAX_JPEG_QUALITY),
-                    ) as u8;
-                    this.write_output(keys::JPEG_QUALITY, Value::from(next), cx);
-                }))
-                .into_any_element(),
-        )
-    }
-
-    fn render_export_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn save_to_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let settings = &self.output.settings;
         let folder: SharedString = match &settings.export_path {
@@ -862,57 +725,255 @@ impl SettingsWindow {
             )
             .child(choose);
 
-        self.section(
-            tr::screenshot_output::export::title(),
-            None,
-            None,
-            vec![
-                self.rows(vec![self.setting_row(
-                    tr::screenshot_output::export::location(),
-                    Some(tr::screenshot_output::export::description()),
-                    location.into_any_element(),
-                )])
-                .into_any_element(),
-            ],
+        self.setting_row(
+            tr::screenshot_output::export::location(),
+            Some(tr::screenshot_output::export::description()),
+            location.into_any_element(),
         )
     }
 
-    fn render_file_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_name_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let settings = &self.output.settings;
-        let customize = self
-            .button(
-                "output-name-customize",
-                (ui::ButtonVariant::Gray, None),
-                tr::screenshot_output::file_name::customize(),
-                false,
-                cx,
-                |this, window, cx| this.open_name_sheet(window, cx),
-            )
+        let preview: SharedString = format!(
+            "{}.{}",
+            crate::screenshot_output::preview_stem(settings),
+            settings.file_format.extension()
+        )
+        .into();
+        let customize = self.button(
+            "output-name-customize",
+            (ui::ButtonVariant::Gray, None),
+            tr::screenshot_output::file_name::customize(),
+            false,
+            cx,
+            |this, window, cx| this.open_name_sheet(window, cx),
+        );
+        self.setting_row(
+            tr::screenshot_output::file_name::format(),
+            None,
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .min_w_0()
+                .child(
+                    div()
+                        .id("output-name-preview")
+                        .max_w(px(220.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(self.theme.settings_muted())
+                        .child(preview),
+                )
+                .child(customize)
+                .into_any_element(),
+        )
+    }
+
+    fn format_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let settings = &self.output.settings;
+        let options = FileFormat::ALL
+            .iter()
+            .map(|format| ui::SegmentOption::new(format.label(), *format == settings.file_format))
+            .collect();
+        let format_control = self
+            .segmented_raw("output-format", options, cx, |this, index, cx| {
+                if let Some(format) = FileFormat::ALL.get(index) {
+                    this.write_output(keys::FILE_FORMAT, Value::from(format.as_json()), cx);
+                }
+            })
+            .tab_stops()
             .into_any_element();
-        let rows = vec![
-            self.output_toggle(
-                "output-ask-name",
-                tr::screenshot_output::file_name::ask(),
+        let mut rows = vec![self.setting_row(
+            tr::screenshot_output::output::format(),
+            None,
+            format_control,
+        )];
+        if settings.file_format.has_quality() {
+            rows.push(self.render_quality_row(cx));
+        }
+        rows
+    }
+
+    fn background_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let preset_label: SharedString = self
+            .output
+            .settings
+            .background_preset
+            .as_deref()
+            .and_then(|id| presets::resolve(id, &presets::saved_presets()))
+            .map(|chosen| chosen.label().into())
+            .unwrap_or_else(|| tr::screenshot_output::output::none().into());
+        self.setting_row(
+            tr::screenshot_output::output::background(),
+            Some(tr::screenshot_output::output::background_description()),
+            self.select(
+                "output-background-preset",
+                preset_label,
+                MenuKind::ScreenshotOutput(OutputMenu::BackgroundPreset),
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn more_options_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let open = self.output.more_open;
+        div()
+            .id("output-more-options")
+            .tab_index(0)
+            .role(gpui::Role::Button)
+            .aria_expanded(open)
+            .aria_label(tr::screenshot_output::output::more_options())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme.settings_muted())
+            .child(
+                svg()
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
+                    .size(px(12.))
+                    .flex_shrink_0()
+                    .text_color(theme.settings_muted()),
+            )
+            .child(tr::screenshot_output::output::more_options())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_more_options(cx)))
+            .into_any_element()
+    }
+
+    fn toggle_more_options(&mut self, cx: &mut Context<Self>) {
+        self.output.more_open = !self.output.more_open;
+        cx.notify();
+    }
+
+    fn more_option_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let settings = &self.output.settings;
+        let mut rows = Vec::new();
+        if crate::screenshot_output::encode::srgb_conversion_available() {
+            rows.push(self.output_toggle(
+                "output-srgb",
+                tr::screenshot_output::output::srgb(),
                 None,
-                keys::ASK_FOR_NAME,
-                settings.ask_for_name,
+                keys::CONVERT_TO_SRGB,
+                settings.convert_to_srgb,
                 cx,
-            ),
-            self.setting_row(tr::screenshot_output::file_name::format(), None, customize),
-            self.output_toggle(
-                "output-retina-suffix",
-                tr::screenshot_output::file_name::retina_suffix(),
-                Some(tr::screenshot_output::file_name::retina_suffix_description()),
-                keys::RETINA_SUFFIX,
-                settings.retina_suffix,
-                cx,
-            ),
-        ];
-        self.section(
-            tr::screenshot_output::file_name::title(),
+            ));
+        }
+        rows.push(self.output_toggle(
+            "output-scale",
+            tr::screenshot_output::output::scale(),
             None,
+            keys::SCALE_RETINA_TO_1X,
+            settings.scale_retina_to_1x,
+            cx,
+        ));
+        rows.push(self.output_toggle(
+            "output-border",
+            tr::screenshot_output::output::border(),
             None,
-            vec![self.rows(rows).into_any_element()],
+            keys::ADD_BORDER,
+            settings.add_border,
+            cx,
+        ));
+        rows.push(self.output_toggle(
+            "output-retina-suffix",
+            tr::screenshot_output::file_name::retina_suffix(),
+            Some(tr::screenshot_output::file_name::retina_suffix_description()),
+            keys::RETINA_SUFFIX,
+            settings.retina_suffix,
+            cx,
+        ));
+        if ClipboardFormat::choosable() {
+            rows.push(
+                self.setting_row(
+                    tr::screenshot_output::clipboard::label(),
+                    Some(tr::screenshot_output::clipboard::description()),
+                    self.select(
+                        "output-clipboard",
+                        clipboard_label(settings.clipboard_format),
+                        MenuKind::ScreenshotOutput(OutputMenu::Clipboard),
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
+        rows
+    }
+
+    fn render_quality_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let quality = self.output.settings.jpeg_quality;
+        let slider = ui::Slider::new(
+            "output-quality-slider",
+            quality_fraction(quality),
+            self.output.quality_track.clone(),
+        )
+        .flex()
+        .track(px(5.), theme.settings_fill())
+        .fill(Hsla::from(theme.blue_9))
+        .thumb(
+            px(16.),
+            if theme.is_dark() {
+                Hsla::from(theme.gray_12)
+            } else {
+                Hsla::from(theme.gray_1)
+            },
+            Some(theme.settings_border()),
+        )
+        .thumb_top(px(-6.))
+        .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+            this.output.quality_dragging = true;
+            this.set_quality_from(event.position, cx);
+        }));
+
+        self.setting_row(
+            tr::screenshot_output::output::quality(),
+            None,
+            div()
+                .id("output-quality")
+                .tab_index(0)
+                .aria_label(tr::screenshot_output::output::quality())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .w(px(220.))
+                .child(slider)
+                .child(
+                    div()
+                        .w(px(40.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(tr::screenshot_output::output::quality_value(quality)),
+                )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    let step: i16 = if event.keystroke.modifiers.shift { 10 } else { 1 };
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" | "down" => -step,
+                        "right" | "up" => step,
+                        _ => return,
+                    };
+                    let next = (i16::from(this.output.settings.jpeg_quality) + delta).clamp(
+                        i16::from(MIN_JPEG_QUALITY),
+                        i16::from(MAX_JPEG_QUALITY),
+                    ) as u8;
+                    this.write_output(keys::JPEG_QUALITY, Value::from(next), cx);
+                }))
+                .into_any_element(),
         )
     }
 
@@ -1329,31 +1390,7 @@ impl SettingsWindow {
             .child(column(&TOKEN_COLUMNS.1, cx))
     }
 
-    fn render_clipboard_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let control = self
-            .select(
-                "output-clipboard",
-                clipboard_label(self.output.settings.clipboard_format),
-                MenuKind::ScreenshotOutput(OutputMenu::Clipboard),
-                cx,
-            )
-            .into_any_element();
-        self.section(
-            tr::screenshot_output::clipboard::title(),
-            None,
-            None,
-            vec![
-                self.rows(vec![self.setting_row(
-                    tr::screenshot_output::clipboard::label(),
-                    Some(tr::screenshot_output::clipboard::description()),
-                    control,
-                )])
-                .into_any_element(),
-            ],
-        )
-    }
-
-    fn render_sounds_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sounds_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.output.settings;
         let shutter = self
             .select(
