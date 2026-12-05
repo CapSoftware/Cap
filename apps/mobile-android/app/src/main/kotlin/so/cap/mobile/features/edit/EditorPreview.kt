@@ -190,7 +190,8 @@ class EditorPreview(
 
     override fun play() {
         player.play()
-        if (cameraShown) cameraPlayer?.play()
+        val position = cameraPosition(player.currentMediaItemIndex, player.currentPosition)
+        if (cameraShown && position >= 0) cameraPlayer?.play()
     }
 
     override fun pause() {
@@ -203,7 +204,7 @@ class EditorPreview(
         val index = player.currentMediaItemIndex
         val position = cameraPosition(index, player.currentPosition)
         cameraShown = showsCamera(index, position)
-        if (!cameraShown) {
+        if (!cameraShown || position < 0) {
             camera.pause()
             if (
                 position < 0 &&
@@ -245,8 +246,16 @@ internal data class CameraClip(
     val visibleMs: Long?,
 ) {
     fun showsAt(positionMs: Long): Boolean =
-        positionMs >= 0 && (visibleMs == null || positionMs < visibleMs)
+        positionMs >= -CAMERA_HOLD_MILLIS &&
+            (visibleMs == null || (visibleMs > 0 && positionMs < visibleMs))
 }
+
+/**
+ * How long before its footage starts the camera already shows its first frame. Cameras open a few
+ * hundredths of a second after the screen recording starts, and without this the bubble would be
+ * missing from the first frame of the editor.
+ */
+internal const val CAMERA_HOLD_MILLIS = 100L
 
 internal fun cameraClips(
     timeline: EditTimeline,
