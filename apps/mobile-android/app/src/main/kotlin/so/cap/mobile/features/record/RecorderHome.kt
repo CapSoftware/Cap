@@ -94,6 +94,7 @@ fun RecorderHome(
     microphoneOn: Boolean,
     cameraOn: Boolean,
     cameraVisible: Boolean,
+    cameraInteractive: Boolean = true,
     shutterEnabled: Boolean,
     screenshot: Boolean,
     saved: Boolean,
@@ -228,13 +229,21 @@ fun RecorderHome(
                         alpha = cameraScale
                     }
                     .clip(CircleShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.recorder_camera_preview_off),
-                        onClick = onCamera,
+                    .then(
+                        if (cameraInteractive) {
+                            Modifier.clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.recorder_camera_preview_off),
+                                onClick = onCamera,
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
                     .semantics {
-                        contentDescription = "Camera preview. Tap to turn the camera off"
+                        contentDescription =
+                            if (cameraInteractive) "Camera preview. Tap to turn the camera off"
+                            else "Camera preview"
                     },
                 contentAlignment = Alignment.Center,
             ) {

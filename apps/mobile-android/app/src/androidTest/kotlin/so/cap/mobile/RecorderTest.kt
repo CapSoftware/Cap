@@ -97,6 +97,10 @@ class RecorderTest {
         compose.onNode(hasText("Camera")).assertIsSelected()
         compose.onNode(hasText("Screen")).assertIsNotSelected()
         assertTrue(cameraFlipVisible())
+        compose.onNode(hasContentDescription("Camera preview")).assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
+            .assertDoesNotExist()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
     }
 

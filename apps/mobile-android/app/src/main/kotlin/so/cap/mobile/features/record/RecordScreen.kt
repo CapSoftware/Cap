@@ -485,9 +485,12 @@ private fun Controls(
         readout = readout,
         caption = caption,
         clock = clock,
-        microphoneOn = if (screenRecording != null) screenMicrophoneOn else model.screenMicrophone,
+        microphoneOn =
+            if (screenRecording != null) screenMicrophoneOn
+            else model.screenMicrophone && model.hasMicrophone,
         cameraOn = cameraOn,
-        cameraVisible = true,
+        cameraVisible = cameraMode,
+        cameraInteractive = false,
         shutterEnabled =
             counting ||
                 model.screen is ScreenRecordingState.Counting ||
