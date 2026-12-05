@@ -23,6 +23,15 @@ use super::{
 };
 
 const SEGMENT_QUEUE: usize = 128;
+/// The final pass stops waiting for words from the backup after this long
+/// with none handed over.
+const FILL_STALL: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(10)
+};
+/// An utterance's `via` when its words came from the backup microphone.
+pub const BACKUP_VIA: &str = "backup";
 /// Transcript lines held while the file can't be written (a full disk), so
 /// they reach it once it can.
 const UNWRITTEN_MAX: usize = 20_000;
@@ -45,6 +54,9 @@ pub mod reason {
     pub const TAIL: &str = "tail";
     /// Speech in the saved audio that no line covers, found after Stop.
     pub const SWEEP: &str = "sweep";
+    /// Microphone audio taken from the backup microphone: its words are in
+    /// the backup's file, not the microphone track.
+    pub const BACKUP: &str = "backup";
 }
 
 /// The after-Stop sweep's speech detector: 30 ms frames this far above the
@@ -142,6 +154,9 @@ pub struct Missed {
     pub source: Source,
     pub start_sample: u64,
     pub len: u64,
+    /// A stretch, not a segment: the speech in it is found again when it is
+    /// repaired (the backup's audio before its ring).
+    pub find_speech: bool,
 }
 
 pub enum EngineCommand {
@@ -149,6 +164,9 @@ pub enum EngineCommand {
     Append(Vec<LogLine>),
     /// Capture opened another file for a track (after a failed write).
     AudioPart(AudioPart),
+    /// A file of the backup microphone (source Mic): what gaps where the
+    /// microphone track was taken from the backup are repaired from.
+    BackupAudio(AudioPart),
     /// The meeting's echo stretches (start ms, call heard on the microphone),
     /// sent whenever they change and before `Finish`.
     EchoStretches(Vec<(u64, bool)>),
@@ -211,6 +229,9 @@ pub struct EngineConfig {
     pub voices: Option<VoicesConfig>,
     /// The meeting's saved tracks, read again to repair gaps.
     pub audio: Vec<AudioPart>,
+    /// The backup microphone's files (as the microphone's), what gaps of
+    /// [`reason::BACKUP`] are read from.
+    pub backup_audio: Vec<AudioPart>,
     /// Gaps already in the transcript (a resumed or recovered meeting).
     pub gaps: Vec<Gap>,
     pub runtime: tokio::runtime::Handle,
@@ -223,6 +244,11 @@ pub struct EngineHandle {
     /// Segments capture could not queue: they go in the ledger.
     pub missed: flume::Sender<Missed>,
     pub busy: Arc<AtomicBool>,
+    /// Where the microphone track was taken from the backup microphone.
+    pub backup_spans: super::capture::BackupSpans,
+    /// Words found again in the backup still on their way at Stop: the
+    /// final pass waits for them.
+    pub fill_pending: Arc<std::sync::atomic::AtomicUsize>,
     commands: Option<flume::Sender<EngineCommand>>,
     thread: Option<JoinHandle<()>>,
     done: flume::Receiver<()>,
@@ -261,15 +287,23 @@ impl EngineHandle {
         let (missed_tx, missed) = flume::unbounded();
         let (commands_tx, commands) = flume::unbounded();
         let busy = Arc::new(AtomicBool::new(false));
+        let backup_spans = super::capture::BackupSpans::default();
+        let fill_pending = Arc::<std::sync::atomic::AtomicUsize>::default();
         let (done_tx, done) = flume::bounded::<()>(1);
         let thread = std::thread::Builder::new()
             .name("cap-meeting-transcribe".into())
             .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
             .spawn({
                 let busy = busy.clone();
+                let backup_spans = backup_spans.clone();
+                let fill_pending = fill_pending.clone();
                 move || {
                     crate::transcription::lower_thread_priority();
-                    Worker::new(config, segments, partials, missed, commands, busy).run();
+                    let mut worker =
+                        Worker::new(config, segments, partials, missed, commands, busy);
+                    worker.backup_spans = backup_spans;
+                    worker.fill_pending = fill_pending;
+                    worker.run();
                     let _ = done_tx.send(());
                 }
             })
@@ -279,6 +313,8 @@ impl EngineHandle {
             partials: partials_tx,
             missed: missed_tx,
             busy,
+            backup_spans,
+            fill_pending,
             commands: Some(commands_tx),
             thread,
             done,
@@ -451,6 +487,15 @@ struct Worker {
     live_meeting: crate::transcription::LiveMeeting,
     #[cfg(test)]
     hooks: TestHooks,
+    backup_spans: super::capture::BackupSpans,
+    backup_audio: Vec<AudioPart>,
+    fill_pending: Arc<std::sync::atomic::AtomicUsize>,
+    /// The pending count last seen and since when, and whether the final
+    /// pass stopped waiting for it.
+    fill_seen: Option<(usize, Instant)>,
+    fill_gave_up: bool,
+    /// A gap being read is one of [`reason::BACKUP`]'s.
+    reading_backup: bool,
 }
 
 /// Answers a clip in place of the server (tests).
@@ -726,6 +771,7 @@ impl Worker {
         let mut config = config;
         let voices = config.voices.take().map(Voices::new);
         let gaps = std::mem::take(&mut config.gaps);
+        let backup_audio = std::mem::take(&mut config.backup_audio);
         let mut worker = Self {
             config,
             segments,
@@ -763,6 +809,12 @@ impl Worker {
             live_meeting: crate::transcription::LiveMeeting::start(),
             #[cfg(test)]
             hooks: TestHooks::default(),
+            backup_spans: Default::default(),
+            backup_audio,
+            fill_pending: Default::default(),
+            fill_seen: None,
+            fill_gave_up: false,
+            reading_backup: false,
         };
         worker.status.gaps = worker.gaps.len() as u32;
         worker.set_mode(mode, None);
@@ -792,7 +844,13 @@ impl Worker {
                 self.final_segment(job);
                 continue;
             }
-            if self.finishing && !self.drained && self.segments.is_empty() {
+            // The count first: a job is in the queue before its count drops,
+            // so a queue seen empty after a zero count really is.
+            if self.finishing
+                && !self.drained
+                && !self.fill_on_its_way()
+                && self.segments.is_empty()
+            {
                 self.drain();
             }
             if !self.finishing
@@ -880,6 +938,9 @@ impl Worker {
             self.flush_deadline(),
             (!self.unwritten.is_empty()).then(|| Instant::now() + Duration::from_secs(10)),
             self.repair_at.filter(|_| !self.finishing),
+            // Checked again soon while words found in the backup are on their way.
+            (self.finishing && !self.fill_gave_up && self.fill_pending.load(Ordering::Acquire) > 0)
+                .then(|| Instant::now() + Duration::from_millis(100)),
         ]
         .into_iter()
         .flatten()
@@ -910,6 +971,31 @@ impl Worker {
         }
     }
 
+    /// Words found again in the backup still being handed over at Stop:
+    /// waited for while they keep coming, never longer than [`FILL_STALL`]
+    /// with none arriving.
+    fn fill_on_its_way(&mut self) -> bool {
+        let pending = self.fill_pending.load(Ordering::Acquire);
+        if pending == 0 || self.fill_gave_up {
+            return false;
+        }
+        let now = Instant::now();
+        match self.fill_seen {
+            Some((seen, since)) if seen == pending => {
+                if now.duration_since(since) >= FILL_STALL {
+                    tracing::warn!(
+                        pending,
+                        "words from the backup stopped arriving at Stop: finishing without them"
+                    );
+                    self.fill_gave_up = true;
+                    return false;
+                }
+            }
+            _ => self.fill_seen = Some((pending, now)),
+        }
+        true
+    }
+
     fn flush_deadline(&self) -> Option<Instant> {
         if !matches!(self.mode, EngineMode::Cloud { .. }) {
             return None;
@@ -926,6 +1012,11 @@ impl Worker {
         match command {
             EngineCommand::SetMode(mode) => self.set_mode(mode, None),
             EngineCommand::Append(lines) => self.append(&lines),
+            EngineCommand::BackupAudio(part) => {
+                if !self.backup_audio.contains(&part) {
+                    self.backup_audio.push(part);
+                }
+            }
             EngineCommand::AudioPart(part) => {
                 if !self.config.audio.contains(&part) {
                     self.config.audio.push(part);
@@ -1031,7 +1122,36 @@ impl Worker {
     // The ledger
 
     fn on_missed(&mut self, missed: Missed) {
+        if missed.find_speech {
+            self.open_stretch_gap(missed.source, missed.start_sample, missed.len);
+            return;
+        }
         self.open_gap_for(missed.source, missed.start_sample, missed.len, reason::BUSY);
+    }
+
+    /// A stretch of the backup's file with no known segments: its repair
+    /// runs the speech finder over it rather than sending it whole.
+    fn open_stretch_gap(&mut self, source: Source, start: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
+        let gap = Gap {
+            id: Gap::id_for(source, start),
+            source,
+            start_sample: start,
+            end_sample: start + len,
+            segments: Vec::new(),
+            reason: reason::BACKUP.to_string(),
+        };
+        self.gaps.retain(|g| g.id != gap.id);
+        self.gaps.push(gap.clone());
+        tracing::info!(
+            id = gap.id,
+            ms = timeline::samples_to_ms(len),
+            "the backup's stretch kept for repair"
+        );
+        self.append(&[LogLine::Gap { gap }]);
+        self.publish_status();
     }
 
     fn open_gap_for(&mut self, source: Source, start_sample: u64, len: u64, why: &str) {
@@ -1041,6 +1161,23 @@ impl Worker {
     /// Writes down audio whose words did not land, joining the track's last
     /// gap when it is close and the same kind.
     fn open_gap(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
+        if source != Source::Mic {
+            self.open_gap_as(source, segments, why);
+            return;
+        }
+        // Words found again in the backup have their audio in its file only.
+        let (fill, own): (Vec<_>, Vec<_>) = segments
+            .into_iter()
+            .partition(|(start, _)| self.in_backup_fill(*start));
+        if !fill.is_empty() {
+            self.open_gap_as(source, fill, reason::BACKUP);
+        }
+        if !own.is_empty() {
+            self.open_gap_as(source, own, why);
+        }
+    }
+
+    fn open_gap_as(&mut self, source: Source, segments: Vec<(u64, u64)>, why: &str) {
         let Some(start) = segments.iter().map(|s| s.0).min() else {
             return;
         };
@@ -1510,7 +1647,27 @@ impl Worker {
         }
     }
 
-    fn emit_final(&mut self, utterance: Utterance) {
+    /// A line with words the backup microphone heard says so.
+    fn mark_backup(&self, line: &mut Utterance) {
+        if line.source != Source::Mic {
+            return;
+        }
+        let Ok(spans) = self.backup_spans.lock() else {
+            return;
+        };
+        let start = timeline::ms_to_samples(line.start_ms);
+        let end = timeline::ms_to_samples(line.end_ms.max(line.start_ms));
+        if spans
+            .via
+            .iter()
+            .any(|(from, to)| start < *to && end >= *from)
+        {
+            line.via = Some(BACKUP_VIA.into());
+        }
+    }
+
+    fn emit_final(&mut self, mut utterance: Utterance) {
+        self.mark_backup(&mut utterance);
         self.append(&[LogLine::Upsert {
             utterance: utterance.clone(),
         }]);
@@ -1820,8 +1977,7 @@ impl Worker {
     /// The saved file a moment of a track is in: the last one starting at
     /// or before it.
     fn part_at(&self, source: Source, at: u64) -> Option<AudioPart> {
-        self.config
-            .audio
+        self.parts()
             .iter()
             .filter(|p| p.source == source && p.offset_samples <= at)
             .max_by_key(|p| p.offset_samples)
@@ -1849,8 +2005,7 @@ impl Worker {
                 break;
             }
             let Some(next) = self
-                .config
-                .audio
+                .parts()
                 .iter()
                 .filter(|p| {
                     p.source == source
@@ -1898,17 +2053,50 @@ impl Worker {
     /// Where the first of the track's files starting in `(after, before)`
     /// begins.
     fn next_part_start(&self, source: Source, after: u64, before: u64) -> Option<u64> {
-        self.config
-            .audio
+        self.parts()
             .iter()
             .filter(|p| p.source == source && p.offset_samples > after && p.offset_samples < before)
             .map(|p| p.offset_samples)
             .min()
     }
 
+    /// The files a gap is read from: the backup's for one of its gaps.
+    fn parts(&self) -> &[AudioPart] {
+        if self.reading_backup {
+            &self.backup_audio
+        } else {
+            &self.config.audio
+        }
+    }
+
+    fn in_backup_fill(&self, at: u64) -> bool {
+        self.backup_spans
+            .lock()
+            .is_ok_and(|spans| spans.fill.iter().any(|(from, to)| at >= *from && at < *to))
+    }
+
+    fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
+        self.reading_backup = gap.reason == reason::BACKUP;
+        if self.reading_backup && self.backup_audio.is_empty() {
+            // The microphone track holds silence there: the gap waits for
+            // the backup's file rather than closing empty.
+            self.reading_backup = false;
+            return None;
+        }
+        if self.reading_backup {
+            tracing::debug!(
+                id = gap.id,
+                "a gap of the backup's stretch is read from the backup's file"
+            );
+        }
+        let jobs = self.gap_jobs_from_parts(gap);
+        self.reading_backup = false;
+        jobs
+    }
+
     /// A gap's audio as segments: the exact ones when known, else the
     /// speech found again in the span. None when the audio can't be read.
-    fn gap_jobs(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
+    fn gap_jobs_from_parts(&mut self, gap: &Gap) -> Option<Vec<SegmentJob>> {
         let mut jobs = Vec::new();
         if gap.segments.is_empty() {
             let mut segmenter = Segmenter::new(match gap.source {
@@ -2100,6 +2288,8 @@ impl Worker {
             .gaps
             .iter()
             .filter(|g| !self.repairs.contains_key(&g.id))
+            // One the backup's file can't serve yet would hold the rest back.
+            .filter(|g| g.reason != reason::BACKUP || !self.backup_audio.is_empty())
             .take(LIVE_REPAIRS.saturating_sub(self.repairs.len()))
             .cloned()
             .collect();
@@ -2521,6 +2711,7 @@ pub fn utterance(
         text: text.to_string(),
         is_final,
         words,
+        via: None,
     })
 }
 

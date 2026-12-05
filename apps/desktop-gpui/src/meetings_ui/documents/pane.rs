@@ -3129,24 +3129,65 @@ impl Pane {
     }
 }
 
+fn mic_entries(
+    current: &Microphone,
+    microphones: &[String],
+    next_note_only: bool,
+) -> Vec<Entry<PaneAction>> {
+    let mut entries = vec![
+        Entry::new(
+            tr::documents::panel::mic_auto(),
+            PaneAction::Microphone(None),
+        )
+        .checked(*current == Microphone::Auto),
+    ];
+    for name in microphones {
+        entries.push(
+            Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
+                .checked(*current == Microphone::Named(name.clone())),
+        );
+    }
+    if next_note_only {
+        entries.push(Entry::separator());
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+    }
+    entries
+}
+
+#[cfg(test)]
+mod mic_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_says_a_pick_waits_for_the_next_note_only_where_it_does() {
+        let mics = ["HD Pro Webcam C920".to_string()];
+        let current = Microphone::Named(mics[0].clone());
+        let recording = mic_entries(&current, &mics, true);
+        let last = recording.last().unwrap();
+        assert_eq!(
+            last.label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(last.action.is_none(), "a line, not a choice");
+        assert!(recording[1].checked);
+        let moves = mic_entries(&current, &mics, false);
+        assert_eq!(moves.len(), 2, "Automatic and the one input");
+        assert_eq!(
+            mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING).len(),
+            if cfg!(target_os = "macos") { 2 } else { 4 },
+            "this computer's picker while a note records"
+        );
+    }
+}
+
 impl Pane {
     fn open_mic_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().recording.microphone.clone())
             .unwrap_or_default();
-        let mut entries = vec![
-            Entry::new(
-                tr::documents::panel::mic_auto(),
-                PaneAction::Microphone(None),
-            )
-            .checked(current == Microphone::Auto),
-        ];
-        for name in &self.microphones {
-            entries.push(
-                Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
-                    .checked(current == Microphone::Named(name.clone())),
-            );
-        }
+        let next_note_only =
+            !crate::meetings::MIC_FOLLOWS_SETTING && self.bar.read(cx).recording(cx);
+        let entries = mic_entries(&current, &self.microphones, next_note_only);
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",
             position,

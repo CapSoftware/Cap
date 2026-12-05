@@ -190,6 +190,7 @@ fn transcript_lines(rng: &mut Rng, minutes: u64, speakers: usize) -> Vec<LogLine
                 text: text.join(" "),
                 is_final: true,
                 words: Vec::new(),
+                via: None,
             },
         });
         n += 1;
@@ -429,6 +430,7 @@ fn seed_corpus(
                     text: text.trim().to_string(),
                     is_final: true,
                     words: Vec::new(),
+                    via: None,
                 },
             };
             jsonl.push_str(&serde_json::to_string(&entry).map_err(std::io::Error::other)?);

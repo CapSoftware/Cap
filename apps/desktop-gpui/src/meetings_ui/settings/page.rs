@@ -754,6 +754,26 @@ impl SettingsWindow {
             Some(tr::settings::meetings::recording::microphone_description()),
             self.meetings_select("meetings-mic", mic_label, MeetingsMenu::Microphone, cx),
         ));
+        let backup_label: SharedString = match &s.backup_microphone {
+            None => tr::settings::meetings::recording::backup_off().into(),
+            Some(name) => name.clone().into(),
+        };
+        rows.push(self.setting_row(
+            tr::settings::meetings::recording::backup_microphone(),
+            Some(
+                if s.backup_microphone.is_some() && self.pages.meetings.backup_bluetooth {
+                    tr::settings::meetings::recording::backup_bluetooth()
+                } else {
+                    tr::settings::meetings::recording::backup_microphone_description()
+                },
+            ),
+            self.meetings_select(
+                "meetings-backup-mic",
+                backup_label,
+                MeetingsMenu::BackupMicrophone,
+                cx,
+            ),
+        ));
         rows.push(self.setting_row(
             tr::settings::meetings::recording::indicator(),
             Some(tr::settings::meetings::recording::indicator_description()),
