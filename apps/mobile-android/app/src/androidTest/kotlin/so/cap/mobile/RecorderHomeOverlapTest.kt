@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
@@ -95,6 +96,13 @@ class RecorderHomeOverlapTest {
                             accountName = "Richie",
                             accountImageUrl = null,
                             notice = notice,
+                            dialAccessory = {
+                                Box(
+                                    Modifier.width(240.dp)
+                                        .height(48.dp)
+                                        .testTag("recorder-dial-accessory")
+                                )
+                            },
                         ) {
                             Box(Modifier.width(40.dp).height(40.dp))
                         }
@@ -151,6 +159,16 @@ class RecorderHomeOverlapTest {
                 "$subjectTag $subject intersects $tag $obstacle",
                 subject.intersects(obstacle),
             )
+        }
+        val accessory = boundsOrNull("recorder-dial-accessory")
+        if (accessory != null) {
+            (obstacles + "recorder-dial-clearance").forEach { tag ->
+                val obstacle = boundsOrNull(tag) ?: return@forEach
+                assertFalse(
+                    "recorder-dial-accessory $accessory intersects $tag $obstacle",
+                    accessory.intersects(obstacle),
+                )
+            }
         }
     }
 
