@@ -1980,8 +1980,10 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
                 stack.release_keys(cx);
             });
             close_window(handle, cx);
+            // A closed card whose save is still running stays in the stack,
+            // unseen: the stack is gone once none is left to see.
             #[cfg(target_os = "linux")]
-            if model.read(cx).cards.is_empty() {
+            if model.read(cx).visible_cards().next().is_none() {
                 crate::app_windows::cards_gone(cx);
             }
         }
