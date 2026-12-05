@@ -816,6 +816,112 @@ fn start_hover_events(cx: &mut App) {
     .detach();
 }
 
+/// The X11 monitor holding `point` (gpui's global points), where the X screen
+/// has more than one.
+#[cfg(target_os = "linux")]
+fn x11_monitor_at(point: (f32, f32), cx: &App) -> Option<(f32, f32, f32, f32)> {
+    scap_targets::Display::list()
+        .iter()
+        .filter_map(|display| crate::app_windows::x11_monitor_area(display, cx))
+        .map(|area| {
+            (
+                f32::from(area.origin.x),
+                f32::from(area.origin.y),
+                f32::from(area.size.width),
+                f32::from(area.size.height),
+            )
+        })
+        .find(|(x, y, width, height)| {
+            point.0 >= *x && point.0 < x + width && point.1 >= *y && point.1 < y + height
+        })
+}
+
+/// X11 has no way to leave a window out of a screen grab, so a screenshot
+/// about to be taken takes the pins' hover bars down until it is done, or
+/// [`BAR_HOLD_LIMIT`] has passed. `generation` tells holds apart.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct BarsHeld {
+    held: bool,
+    generation: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Global for BarsHeld {}
+
+#[cfg(target_os = "linux")]
+const BAR_HOLD_LIMIT: Duration = Duration::from_secs(2);
+
+/// Before a screenshot grab: every pin's hover bar off the screen now.
+/// Whether one was up, so the grab waits for the screen to drop it.
+#[cfg(target_os = "linux")]
+pub fn hold_bars_for_capture(cx: &mut App) -> bool {
+    let generation = {
+        let held = cx.default_global::<BarsHeld>();
+        held.held = true;
+        held.generation += 1;
+        held.generation
+    };
+    let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+    let mut shown = false;
+    for handle in handles {
+        shown |= handle
+            .update(cx, |view, window, cx| {
+                let was = view.bar_visible;
+                view.set_bar_visible(false, window, cx);
+                was
+            })
+            .unwrap_or(false);
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(BAR_HOLD_LIMIT).await;
+        cx.update(|cx| {
+            if cx
+                .try_global::<BarsHeld>()
+                .is_some_and(|held| held.generation == generation)
+            {
+                release_bars_after_capture(cx);
+            }
+        });
+    })
+    .detach();
+    shown
+}
+
+/// The screenshot is taken (or was not): a hovered pin shows its bar again.
+pub fn release_bars_after_capture(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        if !cx.try_global::<BarsHeld>().is_some_and(|held| held.held) {
+            return;
+        }
+        cx.global_mut::<BarsHeld>().held = false;
+        let handles: Vec<_> = pins(cx).entries.iter().map(|entry| entry.handle).collect();
+        for handle in handles {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.sync_transitions(cx);
+                    cx.notify();
+                })
+                .ok();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+fn bars_held(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        cx.try_global::<BarsHeld>().is_some_and(|held| held.held)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
 /// The pin's hover bar window: hidden until the pointer is over the pin.
 fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar::PinBar>> {
     let entity = pin.update(cx, |_, _, cx| cx.entity()).ok()?;
@@ -875,6 +981,16 @@ fn open_bar(pin: WindowHandle<PinView>, cx: &mut App) -> Option<WindowHandle<bar
     if let Some(native) = native.as_ref() {
         platform::hide_native(native);
     }
+    #[cfg(target_os = "linux")]
+    handle
+        .update(cx, |_, window, _| {
+            if platform::x11_window_id(window).is_some()
+                && let Err(error) = platform::set_x11_window_visible(window, false)
+            {
+                tracing::debug!(%error, "pin bar could not be hidden");
+            }
+        })
+        .ok();
     crate::app_windows::remove_popup_window_chrome(native, cx);
     Some(handle)
 }
@@ -2109,6 +2225,10 @@ impl PinView {
                 )
             })
             .unwrap_or((pin.0 - 1e4, pin.1 - 1e4, 2e4 + pin.2, 2e4 + pin.3));
+        // gpui's X11 display is the whole X screen: the room above or below
+        // the pin is on the monitor it is on.
+        #[cfg(target_os = "linux")]
+        let area = x11_monitor_at((pin.0 + pin.2 / 2., pin.1 + pin.3 / 2.), cx).unwrap_or(area);
         let (x, y) = bar::bar_origin(pin, self.bar_width, area);
         (x, y, self.bar_width, bar::BAR_HEIGHT)
     }
@@ -2130,11 +2250,43 @@ impl PinView {
             .flatten()
     }
 
+    /// X11: the bar window is moved, shown and hidden through the X server,
+    /// here and now, as the pins are. False where it is not an X11 window.
+    #[cfg(target_os = "linux")]
+    fn set_x11_bar(
+        &self,
+        frame: (f32, f32, f32, f32),
+        visible: Option<bool>,
+        cx: &mut App,
+    ) -> bool {
+        let Some(bar) = self.bar else {
+            return false;
+        };
+        bar.update(cx, |_, window, _| {
+            if platform::x11_window_id(window).is_none() {
+                return false;
+            }
+            platform::set_x11_window_frame(window, frame);
+            if let Some(visible) = visible {
+                tracing::info!(visible, ?frame, "pin bar");
+                if let Err(error) = platform::set_x11_window_visible(window, visible) {
+                    tracing::debug!(%error, "pin bar could not be shown or hidden");
+                }
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
     fn place_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.bar_visible {
             return;
         }
         let (x, y, width, height) = self.bar_frame(window, cx);
+        #[cfg(target_os = "linux")]
+        if self.set_x11_bar((x, y, width, height), None, cx) {
+            return;
+        }
         let Some(native) = self.bar_native(cx) else {
             return;
         };
@@ -2154,6 +2306,10 @@ impl PinView {
             self.bar_hovered = false;
         }
         let (x, y, width, height) = self.bar_frame(window, cx);
+        #[cfg(target_os = "linux")]
+        if self.set_x11_bar((x, y, width, height), Some(visible), cx) {
+            return;
+        }
         let Some(native) = self.bar_native(cx) else {
             return;
         };
@@ -2709,7 +2865,7 @@ impl Render for PinView {
             );
         }
         self.chrome_now = chrome;
-        let bar_shown = chrome > 0.001 && !pins_hidden(cx);
+        let bar_shown = chrome > 0.001 && !pins_hidden(cx) && !bars_held(cx);
         if bar_shown != self.bar_visible {
             self.set_bar_visible(bar_shown, window, cx);
         }

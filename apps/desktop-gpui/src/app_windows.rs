@@ -2511,6 +2511,7 @@ fn clear_captures_for_picker(cx: &mut App) -> bool {
 pub fn restore_captures_after_capture(cx: &mut App) {
     crate::recordings_overlay::screenshot_captured(None, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    crate::pinned_screenshots::release_bars_after_capture(cx);
     take_picker_cleared_history(cx);
 }
 
@@ -2518,6 +2519,7 @@ pub fn restore_captures_after_capture(cx: &mut App) {
 fn restore_captures_after_cancel(cx: &mut App) {
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    crate::pinned_screenshots::release_bars_after_capture(cx);
     if take_picker_cleared_history(cx) {
         crate::capture_history::open(cx);
     }
@@ -8610,6 +8612,10 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
         crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
             || overlay_was_visible
     };
+    // A pin's hover bar would be in an X11 grab.
+    #[cfg(target_os = "linux")]
+    let overlay_was_visible =
+        crate::pinned_screenshots::hold_bars_for_capture(cx) || overlay_was_visible;
     if cx.global::<AppWindows>().overlays.is_empty() {
         return overlay_was_visible;
     }
@@ -8711,6 +8717,7 @@ pub fn screenshot_finished(
     );
     captures_taken_over(cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+    crate::pinned_screenshots::release_bars_after_capture(cx);
     take_picker_cleared_history(cx);
     if crate::screenshot_canvas::combine::claim_capture(captured.as_deref(), cx) {
         return;
