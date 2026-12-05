@@ -1788,6 +1788,25 @@ describe.runIf(Boolean(databaseUrl))(
 				expect(results.filter(Boolean)).toHaveLength(1);
 			});
 
+			it.each([
+				[false, true],
+				[true, false],
+			])(
+				"accepts a code issued before derived secrets changed from %j to %j",
+				async (before, after) => {
+					const user = await makeUser();
+					try {
+						fixture.env.CAP_DERIVED_SERVER_SECRETS = before ? "true" : undefined;
+						const issued = await issueStepUpCode(user.id);
+						if (issued.status !== "issued") throw new Error("No code.");
+						fixture.env.CAP_DERIVED_SERVER_SECRETS = after ? "true" : undefined;
+						expect(await verifyStepUpCode(user.id, issued.code)).toBe(true);
+					} finally {
+						fixture.env.CAP_DERIVED_SERVER_SECRETS = undefined;
+					}
+				},
+			);
+
 			it("compares at most five guesses, even when they race", async () => {
 				const user = await makeUser();
 				const issued = await issueStepUpCode(user.id);

@@ -12,6 +12,10 @@ vi.mock("@cap/env", () => ({ serverEnv: () => env }));
 vi.mock("server-only", () => ({}));
 
 import {
+	createSsoLoginIntent,
+	verifySsoLoginIntent,
+} from "@cap/database/auth/sso-state";
+import {
 	deriveServerSecret,
 	type ServerSecretPurpose,
 	serverSecrets,
@@ -161,4 +165,33 @@ describe("server secrets", () => {
 		expect(current).not.toBe(legacy);
 		await expect(keyHashCandidates(key)).resolves.toEqual([current, legacy]);
 	});
+
+	it.each([
+		[false, true],
+		[true, false],
+	])(
+		"verifies an SSO login intent issued before derived secrets changed from %j to %j",
+		(before, after) => {
+			const input = {
+				organizationId: "org1",
+				workosOrganizationId: "org_123",
+				connectionId: "conn_123",
+				actorId: null,
+				returnTo: "/dashboard",
+			};
+			useDerived(before);
+			const intent = createSsoLoginIntent(
+				input,
+				serverSecrets("sso-login-intent").sign,
+			);
+			useDerived(after);
+			expect(
+				verifySsoLoginIntent(intent, serverSecrets("sso-login-intent").verify)
+					?.connectionId,
+			).toBe("conn_123");
+			expect(
+				verifySsoLoginIntent(intent, deriveServerSecret(SECRET, "og-image")),
+			).toBeNull();
+		},
+	);
 });
