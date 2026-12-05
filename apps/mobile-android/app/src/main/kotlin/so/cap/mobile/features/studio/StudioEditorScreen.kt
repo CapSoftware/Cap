@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,15 +45,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import java.util.Locale
-import kotlin.math.min
+import kotlin.math.floor
 import so.cap.kit.CapFormat
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
@@ -65,23 +69,16 @@ import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
-import so.cap.mobile.features.edit.Filmstrip
 
-private const val ROOT_PREVIEW_SCALE = 1.686f
-private const val PANEL_PREVIEW_SCALE = 1f
-private const val PREVIEW_TOP_FRACTION = 96f / 915f
-private const val TIME_TOP_FRACTION = 690f / 915f
-private const val TIMELINE_ROOT_TOP_FRACTION = 746f / 915f
-private const val TIMELINE_PANEL_TOP_FRACTION = 452f / 915f
-private const val PANEL_TOP_FRACTION = 500f / 915f
-private const val TOOLS_TOP_FRACTION = 818f / 915f
 private val TOOL_TILE_HEIGHT = 56.dp
+private val ToolTileMinWidth = 80.dp
+private val ToolTilePadding = 6.dp
+private val ToolRowPadding = 14.dp
 private val EditorBackground = Color(0xFF111111)
 
 @Composable
 fun StudioEditorScreen(
     model: StudioEditorModel,
-    filmstrip: Filmstrip?,
     onClose: () -> Unit,
     onExport: () -> Unit,
     export: StudioExportModel,
@@ -110,10 +107,10 @@ fun StudioEditorScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .testTag("studio-editor")
         ) {
-            val designScale = min(maxWidth.value / 412f, maxHeight.value / 915f).coerceAtMost(1f)
+            val layout = EditorLayout.of(maxWidth, maxHeight)
             val previewScale by
                 animateFloatAsState(
-                    targetValue = if (panelOpen) PANEL_PREVIEW_SCALE else ROOT_PREVIEW_SCALE,
+                    targetValue = if (panelOpen) 1f else layout.rootScale,
                     animationSpec = CapMotion.panel(),
                     label = "studio preview panel scale",
                 )
@@ -135,51 +132,43 @@ fun StudioEditorScreen(
                 scale = previewScale,
                 opacity = previewOpacity,
                 cameraMovable = !export.outputOpen,
-                width = (194f * designScale).dp,
-                height = (344f * designScale).dp,
+                width = layout.preview.width,
+                height = layout.preview.height,
                 camera = camera,
                 screen = screen,
-                modifier =
-                    Modifier.align(Alignment.TopCenter)
-                        .padding(top = maxHeight * PREVIEW_TOP_FRACTION),
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = layout.previewTop),
             )
             if (!panelOpen) {
                 PlaybackRow(
                     model = model,
                     modifier =
                         Modifier.align(Alignment.TopStart)
-                            .offset(y = maxHeight * TIME_TOP_FRACTION)
+                            .offset(y = layout.timeTop)
                             .fillMaxWidth()
                             .padding(start = 24.dp, end = 12.dp),
                 )
             }
             val timelineTop by
                 animateDpAsState(
-                    targetValue =
-                        maxHeight *
-                            (if (panelOpen) TIMELINE_PANEL_TOP_FRACTION
-                            else TIMELINE_ROOT_TOP_FRACTION),
+                    targetValue = if (panelOpen) layout.panelTimelineTop else layout.timelineTop,
                     animationSpec = CapMotion.panel(),
                     label = "studio timeline top",
                 )
             val timelineHeight by
                 animateDpAsState(
-                    targetValue = if (panelOpen) 36.dp else 56.dp,
+                    targetValue =
+                        if (panelOpen) EditorLayout.PANEL_TIMELINE else EditorLayout.ROOT_TIMELINE,
                     animationSpec = CapMotion.panel(),
                     label = "studio timeline height",
                 )
             if (!exportOpen) {
                 StudioTimeline(
                     model = model,
-                    filmstrip = filmstrip,
-                    aspect = projectAspect(model),
                     big = !panelOpen,
                     modifier =
                         Modifier.align(Alignment.TopStart)
                             .padding(horizontal = 24.dp)
-                            .offset {
-                                androidx.compose.ui.unit.IntOffset(0, timelineTop.roundToPx())
-                            }
+                            .offset { IntOffset(0, timelineTop.roundToPx()) }
                             .fillMaxWidth()
                             .height(timelineHeight),
                 )
@@ -187,9 +176,9 @@ fun StudioEditorScreen(
             if (exportOpen) {
                 Box(
                     Modifier.align(Alignment.TopStart)
-                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .offset(y = layout.panelTop)
                         .fillMaxWidth()
-                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .height(layout.panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
                         .testTag("studio-export-panel")
@@ -199,9 +188,9 @@ fun StudioEditorScreen(
             } else if (panelOpen) {
                 Box(
                     Modifier.align(Alignment.TopStart)
-                        .offset(y = maxHeight * PANEL_TOP_FRACTION)
+                        .offset(y = layout.panelTop)
                         .fillMaxWidth()
-                        .height(maxHeight * (1f - PANEL_TOP_FRACTION))
+                        .height(layout.panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(start = 24.dp, end = 24.dp, bottom = 24.dp)
                         .testTag("studio-panel")
@@ -213,8 +202,9 @@ fun StudioEditorScreen(
                     model = model,
                     modifier =
                         Modifier.align(Alignment.TopStart)
-                            .offset(y = maxHeight * TOOLS_TOP_FRACTION)
+                            .offset(y = layout.toolsTop)
                             .fillMaxWidth()
+                            .height(TOOL_TILE_HEIGHT)
                             .padding(horizontal = 24.dp),
                 )
             } else {
@@ -222,7 +212,7 @@ fun StudioEditorScreen(
                     model = model,
                     modifier =
                         Modifier.align(Alignment.TopStart)
-                            .offset(y = maxHeight * TOOLS_TOP_FRACTION)
+                            .offset(y = layout.toolsTop)
                             .fillMaxWidth(),
                 )
             }
@@ -230,8 +220,69 @@ fun StudioEditorScreen(
     }
 }
 
-private fun projectAspect(model: StudioEditorModel): Float =
-    model.project.recording.screen.width.toFloat() / model.project.recording.screen.height
+/**
+ * Where the editor's parts sit inside the safe area. The preview is laid out at its panel size and
+ * scaled up by [rootScale] when no panel is open, so opening a panel shrinks it in place.
+ */
+internal class EditorLayout(
+    val preview: DpSize,
+    val rootScale: Float,
+    val timeTop: Dp,
+    val timelineTop: Dp,
+    val toolsTop: Dp,
+    val panelTimelineTop: Dp,
+    val panelTop: Dp,
+    val panelHeight: Dp,
+) {
+    val previewTop: Dp
+        get() = TOP_BAR + GAP
+
+    companion object {
+        val TOP_BAR = 44.dp
+        val ROOT_TIMELINE = 56.dp
+        val PANEL_TIMELINE = 36.dp
+        private val GAP = 14.dp
+        private val TIME_ROW = 45.dp
+        private val TIME_GAP = 11.dp
+        private val TOOLS_GAP = 16.dp
+        private val BOTTOM = 8.dp
+        private val PANEL_GAP = 12.dp
+        private val MIN_PANEL = 320.dp
+        private val SIDE = 24.dp
+        private val ROOT_PREVIEW = 580.dp
+        private val PANEL_PREVIEW = 344.dp
+        private const val ASPECT = 194f / 344f
+
+        fun of(width: Dp, height: Dp): EditorLayout {
+            val top = TOP_BAR + GAP
+            val rootBelow = GAP + TIME_ROW + TIME_GAP + ROOT_TIMELINE + TOOLS_GAP + TOOL_TILE_HEIGHT
+            val root =
+                minOf(ROOT_PREVIEW, height - top - rootBelow - BOTTOM, (width - SIDE * 2) / ASPECT)
+                    .coerceAtLeast(1.dp)
+            val panel =
+                minOf(
+                        PANEL_PREVIEW,
+                        root,
+                        height - top - PANEL_GAP * 2 - PANEL_TIMELINE - MIN_PANEL,
+                    )
+                    .coerceAtLeast(1.dp)
+            val timeTop = top + root + GAP
+            val timelineTop = timeTop + TIME_ROW + TIME_GAP
+            val panelTimelineTop = top + panel + PANEL_GAP
+            val panelTop = panelTimelineTop + PANEL_TIMELINE + PANEL_GAP
+            return EditorLayout(
+                preview = DpSize(panel * ASPECT, panel),
+                rootScale = root / panel,
+                timeTop = timeTop,
+                timelineTop = timelineTop,
+                toolsTop = timelineTop + ROOT_TIMELINE + TOOLS_GAP,
+                panelTimelineTop = panelTimelineTop,
+                panelTop = panelTop,
+                panelHeight = (height - panelTop).coerceAtLeast(0.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun StudioTopBar(
@@ -242,7 +293,11 @@ private fun StudioTopBar(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(EditorLayout.TOP_BAR)
+                .padding(start = 10.dp, end = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -314,8 +369,8 @@ private fun PreviewFrame(
     scale: Float,
     opacity: Float,
     cameraMovable: Boolean,
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
+    width: Dp,
+    height: Dp,
     camera: (@Composable (Modifier) -> Unit)?,
     screen: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
@@ -360,7 +415,7 @@ private fun PreviewFrame(
 @Composable
 private fun PlaybackRow(model: StudioEditorModel, modifier: Modifier = Modifier) {
     Row(
-        modifier = modifier.height(48.dp),
+        modifier = modifier.height(45.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -400,18 +455,34 @@ private fun PlaybackRow(model: StudioEditorModel, modifier: Modifier = Modifier)
 @Composable
 private fun RootToolRow(model: StudioEditorModel, modifier: Modifier = Modifier) {
     val scroll = rememberScrollState()
-    Box(modifier.height(TOOL_TILE_HEIGHT).testTag("studio-tool-row")) {
+    val tools = StudioEditorModel.Tool.entries
+    val labels = tools.map { toolLabel(it) }
+    val measurer = rememberTextMeasurer()
+    val labelStyle = ToolLabelStyle
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.height(TOOL_TILE_HEIGHT).testTag("studio-tool-row")) {
+        val widest =
+            with(density) {
+                labels.maxOf { measurer.measure(it, labelStyle, maxLines = 1).size.width }.toDp()
+            }
+        val tile =
+            toolTileWidth(
+                available = maxWidth - ToolRowPadding,
+                natural = maxOf(ToolTileMinWidth, widest + ToolTilePadding * 2),
+                count = tools.size,
+            )
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = ToolRowPadding),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StudioEditorModel.Tool.entries.forEach { tool ->
+            tools.forEachIndexed { index, tool ->
                 StudioToolTile(
-                    label = toolLabel(tool),
+                    label = labels[index],
                     icon = toolIcon(tool),
                     onClick = { model.choose(tool) },
-                    modifier = Modifier.testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
+                    modifier =
+                        Modifier.width(tile)
+                            .testTag("studio-tool-" + tool.name.lowercase(Locale.ROOT)),
                 )
             }
         }
@@ -419,6 +490,18 @@ private fun RootToolRow(model: StudioEditorModel, modifier: Modifier = Modifier)
         if (scroll.canScrollForward) ToolRowFade(Alignment.CenterEnd, towardsEnd = true)
     }
 }
+
+/**
+ * Tiles that all fit keep their natural width. Otherwise they widen just enough for the row to end
+ * halfway through a tile under the fade, so there is always a visible tile to scroll towards.
+ */
+internal fun toolTileWidth(available: Dp, natural: Dp, count: Int): Dp {
+    if (natural * count <= available) return natural
+    val whole = floor(available / natural - 0.5f).toInt().coerceAtLeast(1)
+    return available / (whole + 0.5f)
+}
+
+private val ToolLabelStyle = CapType.small.copy(fontWeight = FontWeight.Medium)
 
 @Composable
 private fun BoxScope.ToolRowFade(alignment: Alignment, towardsEnd: Boolean) {
@@ -446,11 +529,10 @@ private fun StudioToolTile(
 ) {
     Column(
         modifier
-            .widthIn(min = 64.dp)
             .height(TOOL_TILE_HEIGHT)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = ToolTilePadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -480,8 +562,9 @@ private fun StudioToolTile(
             label,
             modifier = Modifier.padding(top = 6.dp),
             color = CapTheme.colors.editorText,
-            style = CapType.small.copy(fontWeight = FontWeight.Medium),
+            style = ToolLabelStyle,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -489,7 +572,7 @@ private fun StudioToolTile(
 @Composable
 private fun ClipActions(model: StudioEditorModel, modifier: Modifier = Modifier) {
     Row(
-        modifier = modifier.height(48.dp),
+        modifier = modifier,
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
