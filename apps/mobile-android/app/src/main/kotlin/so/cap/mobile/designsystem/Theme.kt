@@ -8,6 +8,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +17,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
@@ -51,6 +53,7 @@ object CapEasing {
 
 object CapMotion {
     const val PRESSED_SCALE = 0.98f
+    const val PRESSED_ALPHA = 0.5f
     const val SHIMMER_DIM_ALPHA = 0.55f
     const val IMAGE_FADE_MILLIS = 200
     const val TICK_MILLIS = 160
@@ -119,14 +122,15 @@ fun Modifier.capCardBackground(): Modifier =
 
 @Composable
 fun CapTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    CompositionLocalProvider(
-        LocalCapColors provides if (darkTheme) DarkCapColors else LightCapColors
-    ) {
+    val colors = if (darkTheme) DarkCapColors else LightCapColors
+    CompositionLocalProvider(LocalCapColors provides colors) {
         MaterialTheme(
             colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
             typography = CapMaterialTypography,
             shapes = CapShapes,
-            content = content,
-        )
+        ) {
+            val indication = remember(colors.blue) { CapPressIndication(colors.blue) }
+            CompositionLocalProvider(LocalIndication provides indication, content = content)
+        }
     }
 }

@@ -102,7 +102,7 @@ fun BackgroundPanel(
     onAspectRatio: (AspectRatio) -> Unit = {},
 ) {
     var kind by rememberSaveable(background.source) { mutableStateOf(background.source.kind()) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PanelTextChoices(
             options = SourceKind.entries.map { it to stringResource(it.label) },
             selected = kind,
@@ -498,7 +498,59 @@ internal fun PanelTickSlider(
     val currentValue by rememberUpdatedState(value)
     val currentOnAdjust by rememberUpdatedState(onAdjust)
     val currentOnFinished by rememberUpdatedState(onFinished)
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val direction =
+                    when (event.key) {
+                        Key.DirectionLeft,
+                        Key.DirectionDown -> -1.0
+                        Key.DirectionRight,
+                        Key.DirectionUp -> 1.0
+                        else -> return@onKeyEvent false
+                    }
+                currentOnAdjust(
+                    (currentValue + direction * step).coerceIn(
+                        range.start.toDouble(),
+                        range.endInclusive.toDouble(),
+                    )
+                )
+                currentOnFinished()
+                true
+            }
+            .focusable()
+            .semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
+                stateDescription = format(value)
+                setProgress { target ->
+                    currentOnAdjust(
+                        target
+                            .toDouble()
+                            .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                    )
+                    currentOnFinished()
+                    true
+                }
+            }
+            .pointerInput(range) {
+                detectTapGestures {
+                    currentOnAdjust(tickValue(it.x, size.width, range))
+                    currentOnFinished()
+                }
+            }
+            .pointerInput(range) {
+                detectHorizontalDragGestures(
+                    onDragEnd = currentOnFinished,
+                    onDragCancel = currentOnFinished,
+                ) { change, _ ->
+                    change.consume()
+                    currentOnAdjust(tickValue(change.position.x, size.width, range))
+                }
+            }
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -511,61 +563,7 @@ internal fun PanelTickSlider(
                 style = CapType.sliderValue.monospacedDigit(),
             )
         }
-        Box(
-            Modifier.fillMaxWidth()
-                .height(44.dp)
-                .onKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    val direction =
-                        when (event.key) {
-                            Key.DirectionLeft,
-                            Key.DirectionDown -> -1.0
-                            Key.DirectionRight,
-                            Key.DirectionUp -> 1.0
-                            else -> return@onKeyEvent false
-                        }
-                    currentOnAdjust(
-                        (currentValue + direction * step).coerceIn(
-                            range.start.toDouble(),
-                            range.endInclusive.toDouble(),
-                        )
-                    )
-                    currentOnFinished()
-                    true
-                }
-                .focusable()
-                .semantics {
-                    contentDescription = label
-                    progressBarRangeInfo =
-                        ProgressBarRangeInfo(value.toFloat().coerceIn(range), range)
-                    stateDescription = format(value)
-                    setProgress { target ->
-                        currentOnAdjust(
-                            target
-                                .toDouble()
-                                .coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
-                        )
-                        currentOnFinished()
-                        true
-                    }
-                }
-                .pointerInput(range) {
-                    detectTapGestures {
-                        currentOnAdjust(tickValue(it.x, size.width, range))
-                        currentOnFinished()
-                    }
-                }
-                .pointerInput(range) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = currentOnFinished,
-                        onDragCancel = currentOnFinished,
-                    ) { change, _ ->
-                        change.consume()
-                        currentOnAdjust(tickValue(change.position.x, size.width, range))
-                    }
-                },
-            contentAlignment = Alignment.BottomStart,
-        ) {
+        Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.BottomStart) {
             PanelTickStrip(
                 fraction =
                     ((value - range.start.toDouble()) / (range.endInclusive - range.start))
