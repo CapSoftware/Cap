@@ -727,13 +727,15 @@ class RecordModelTest {
         val world = world()
         world.model.prepare(cameraGranted = true, microphoneGranted = false)
         world.model.choose(RecordMode.SCREEN)
-        world.model.toggleScreenMicrophone()
-        assertFalse(world.model.screenMicrophone)
+        assertTrue(world.model.screenMicrophone)
 
         world.model.pause()
         world.model.prepare(cameraGranted = true, microphoneGranted = true)
         assertTrue(world.model.screenMicrophone)
         world.model.toggleScreenMicrophone()
+        assertFalse(world.model.screenMicrophone)
+        world.model.pause()
+        world.model.prepare(cameraGranted = true, microphoneGranted = true)
         assertFalse(world.model.screenMicrophone)
     }
 
