@@ -88,7 +88,8 @@ class CameraClipsTest {
     fun anExportCameraSequenceFillsTheTimeAfterTheCameraEnds() {
         assertEquals(
             listOf(
-                CameraSequencePiece.Gap(400),
+                CameraSequencePiece.Gap(300),
+                CameraSequencePiece.Hold(100),
                 CameraSequencePiece.Media(0, 2000),
                 CameraSequencePiece.Gap(7600),
             ),
@@ -119,7 +120,7 @@ class CameraClipsTest {
     fun theCameraWaitsOnlyWhereItsClipStartsBeforeTheCameraDid() {
         val clips = listOf(EditRange(0.2, 1.0), EditRange(3.0, 5.0))
 
-        assertTrue(!cameraCovers(clips, 0.4, 0.1))
+        assertTrue(!cameraCovers(clips, 0.4, 0.05))
         assertTrue(cameraCovers(clips, 0.4, 0.2))
         assertTrue(cameraCovers(clips, 0.4, 0.9))
     }
@@ -132,6 +133,52 @@ class CameraClipsTest {
         assertFalse(cameraCovers(clips, 0.4, 2.5, 2.0))
         assertTrue(cameraCovers(clips, -0.3, 1.6, 2.0))
         assertFalse(cameraCovers(clips, -0.3, 1.7, 2.0))
+    }
+
+    @Test
+    fun anExportHoldsTheCameraFirstFrameUntilACameraThatOpenedLateStarts() {
+        val clips = listOf(EditRange(0.0, 10.0))
+
+        assertEquals(
+            listOf(
+                CameraSequencePiece.Hold(38),
+                CameraSequencePiece.Media(0, 2000),
+                CameraSequencePiece.Gap(7962),
+            ),
+            cameraSequencePieces(clips, 0.038, 2.0),
+        )
+        assertTrue(cameraCovers(clips, 0.038, 0.0, 2.0))
+        assertTrue(cameraCovers(clips, 0.038, 0.02, 2.0))
+    }
+
+    @Test
+    fun anExportHoldsTheFirstFrameOnlyForTheLastMomentBeforeTheCameraStarts() {
+        val clips = listOf(EditRange(0.0, 10.0))
+
+        assertFalse(cameraCovers(clips, 0.4, 0.25, 2.0))
+        assertTrue(cameraCovers(clips, 0.4, 0.35, 2.0))
+    }
+
+    @Test
+    fun anExportNeverHoldsTheFirstFrameOfAClipWithNoCameraFootage() {
+        val clips = listOf(EditRange(0.0, 0.3), EditRange(1.0, 10.0))
+
+        assertEquals(
+            CameraSequencePiece.Gap(300),
+            cameraSequencePieces(clips, 0.35, 2.0).first(),
+        )
+        assertFalse(cameraCovers(clips, 0.35, 0.29, 2.0))
+    }
+
+    @Test
+    fun anExportWithoutAStillLeavesTheLeadEmpty() {
+        val clips = listOf(EditRange(0.0, 10.0))
+
+        assertEquals(
+            CameraSequencePiece.Gap(38),
+            cameraSequencePieces(clips, 0.038, 2.0, holdMs = 0).first(),
+        )
+        assertFalse(cameraCovers(clips, 0.038, 0.0, 2.0, holdMs = 0))
     }
 
     @Test
