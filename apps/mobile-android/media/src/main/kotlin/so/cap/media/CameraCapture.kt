@@ -339,18 +339,24 @@ internal object CameraChoice {
         ranges: List<Pair<Int, Int>>,
         target: Int = FRAME_RATE,
     ): Pair<Int, Int>? {
-        ranges.filter { it.second == target }.maxByOrNull { it.first }?.let {
-            return it
-        }
+        ranges
+            .filter { it.second == target }
+            .maxByOrNull { it.first }
+            ?.let {
+                return it
+            }
         ranges
             .filter { it.first <= target && target <= it.second }
             .minByOrNull { it.second - it.first }
             ?.let {
                 return it
             }
-        ranges.filter { it.second < target }.maxByOrNull { it.second }?.let {
-            return it
-        }
+        ranges
+            .filter { it.second < target }
+            .maxByOrNull { it.second }
+            ?.let {
+                return it
+            }
         return ranges.minByOrNull { it.first }
     }
 }

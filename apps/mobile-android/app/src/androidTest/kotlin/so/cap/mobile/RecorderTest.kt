@@ -109,10 +109,12 @@ class RecorderTest {
         scenario.moveToState(Lifecycle.State.CREATED)
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                var found =
+                    app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 while (found == null) {
                     kotlinx.coroutines.yield()
-                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                    found =
+                        app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
                 found
             }
@@ -130,10 +132,12 @@ class RecorderTest {
 
         val started = runBlocking {
             withTimeoutOrNull(4_000) {
-                var found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                var found =
+                    app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 while (found == null) {
                     kotlinx.coroutines.yield()
-                    found = app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
+                    found =
+                        app.services.recordingUploads.jobs.firstOrNull { it.id !in existingJobs }
                 }
                 found
             }
