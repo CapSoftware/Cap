@@ -45,6 +45,21 @@ data class ShareTarget(
     }
 }
 
+enum class RecorderLaunchMode {
+    INSTANT,
+    STUDIO,
+    SCREENSHOT;
+
+    val pathName: String
+        get() = name.lowercase()
+
+    companion object {
+        fun parsePath(value: String): RecorderLaunchMode? = entries.firstOrNull {
+            it.pathName == value
+        }
+    }
+}
+
 sealed interface DeepLink {
     data class Share(val target: ShareTarget) : DeepLink
 
@@ -52,8 +67,34 @@ sealed interface DeepLink {
 
     data object StopScreenRecording : DeepLink
 
+    data class OpenRecorder(val mode: RecorderLaunchMode?, val start: Boolean) : DeepLink
+
     companion object {
         const val STOP_SCREEN_RECORDING_URL = "cap://record/stop"
+
+        fun recorderUrl(mode: RecorderLaunchMode?, start: Boolean = false): String {
+            val modePath = mode?.let { "/" + it.pathName }.orEmpty()
+            return "cap://record$modePath" + if (start) "/start" else ""
+        }
+
+        private fun parseRecord(parts: UrlParts): DeepLink? {
+            if (
+                parts.userInfo != null ||
+                    parts.port != null ||
+                    parts.query != null ||
+                    parts.fragment != null
+            ) {
+                return null
+            }
+            val segments = parts.pathSegments
+            if (segments == listOf("stop")) return DeepLink.StopScreenRecording
+            val start = segments.lastOrNull() == "start"
+            val modeSegments = if (start) segments.dropLast(1) else segments
+            if (modeSegments.size > 1) return null
+            val mode = modeSegments.singleOrNull()?.let(RecorderLaunchMode::parsePath)
+            if (modeSegments.size == 1 && mode == null) return null
+            return DeepLink.OpenRecorder(mode, start)
+        }
 
         fun parse(url: String): DeepLink? {
             val parts = UrlParts.parse(url) ?: return null
@@ -64,7 +105,7 @@ sealed interface DeepLink {
             }
             return when (parts.host?.lowercase()) {
                 "auth" -> AuthCallback(url)
-                "record" -> StopScreenRecording.takeIf { parts.pathSegments == listOf("stop") }
+                "record" -> parseRecord(parts)
                 "s" ->
                     parts.pathSegments.singleOrNull()?.let(CapId::parse)?.let {
                         Share(ShareTarget.from(it, parts.queryItems))
