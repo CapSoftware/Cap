@@ -96,6 +96,8 @@ fun RecorderHome(
     cameraOn: Boolean,
     cameraVisible: Boolean,
     cameraInteractive: Boolean = true,
+    readoutWarning: Boolean = false,
+    accessoryVisible: Boolean? = null,
     shutterEnabled: Boolean,
     screenshot: Boolean,
     saved: Boolean,
@@ -196,7 +198,7 @@ fun RecorderHome(
                         scaleY = countScale
                     },
                 style = CapType.hugeNumeric.copy(fontSize = recorderNumericSize(size)),
-                color = colors.text,
+                color = if (readoutWarning) colors.warning else colors.text,
                 maxLines = 1,
                 softWrap = false,
                 textAlign = TextAlign.Center,
@@ -291,8 +293,12 @@ fun RecorderHome(
             onClick = onMicrophone,
             modifier = Modifier.offset(x = centerX + 92.dp, y = accessoriesTop).alpha(dialAlpha),
         )
-        if (accessory != null && open) {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 92.dp).alpha(dialAlpha)) {
+        if (accessory != null && (accessoryVisible ?: open)) {
+            Box(
+                Modifier.align(Alignment.TopCenter)
+                    .padding(top = 92.dp)
+                    .alpha(if (open) dialAlpha else 1f)
+            ) {
                 accessory()
             }
         }
