@@ -2,9 +2,10 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
@@ -17,12 +18,13 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.features.permissions.RuntimeAppPermission
 
 @RunWith(AndroidJUnit4::class)
 class FirstRunTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val app = ApplicationProvider.getApplicationContext<DebugCapApplication>()
     private val fixture = "http://localhost:4310"
     private val session = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
     private lateinit var scenario: ActivityScenario<MainActivity>
@@ -30,14 +32,16 @@ class FirstRunTest {
     @Before
     fun forgetTheSession() {
         app.services.vault.clear()
-        app.services.firstRun.setCompleted(false)
+        app.services.firstRun.reset()
+        app.deniedRuntimePermissions = setOf(RuntimeAppPermission.Microphone)
     }
 
     @After
     fun closeTheApp() {
         if (::scenario.isInitialized) scenario.close()
         app.services.vault.clear()
-        app.services.firstRun.setCompleted(false)
+        app.services.firstRun.reset()
+        app.deniedRuntimePermissions = emptySet()
     }
 
     private fun launch() {
@@ -68,13 +72,13 @@ class FirstRunTest {
 
         compose.onNode(hasText("Continue")).performScrollTo().performClick()
 
-        compose.onNode(hasText("Caps")).assertIsDisplayed()
+        compose.onNode(hasText("Caps") and isSelectable()).assertIsDisplayed()
         assertTrue(app.services.firstRun.completed())
 
         scenario.recreate()
         compose.waitForIdle()
 
-        compose.onNode(hasText("Caps")).assertIsDisplayed()
+        compose.onNode(hasText("Caps") and isSelectable()).assertIsDisplayed()
         compose.onNode(hasText("Allow what you'll use.")).assertDoesNotExist()
     }
 
@@ -87,7 +91,7 @@ class FirstRunTest {
         compose.waitForIdle()
 
         compose.onNode(hasText("Microphone")).performScrollTo()
-        compose.onAllNodesWithText("Allow")[1].performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Allow Microphone")).performScrollTo().performClick()
 
         compose.onNode(hasText("Turn on the microphone?")).assertIsDisplayed()
         compose
