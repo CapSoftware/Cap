@@ -2026,9 +2026,11 @@ pub fn open_teleprompter(cx: &mut App) {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
                 .await;
+            // Read the setting on every try, so a slider change made while
+            // this waits for the frame is not undone.
             let framed = handle
-                .update(cx, |_, window, _| {
-                    teleprompter_window::set_x11_opacity(window, alpha)
+                .update(cx, |view, window, _| {
+                    teleprompter_window::set_x11_opacity(window, view.window_alpha())
                 })
                 .unwrap_or(true);
             if framed {
