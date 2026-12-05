@@ -18,6 +18,7 @@
     </plurals>
     <string name="screenshot_delay_short">%1$d s</string>
     <string name="screenshot_import">Import a screenshot</string>
+    <string name="screenshot_import_short">Import</string>
     <string name="screenshot_capture">Take screenshot</string>
     <string name="recorder_microphone">Microphone</string>
     <string name="recorder_pause">Pause recording</string>

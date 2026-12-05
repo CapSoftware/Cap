@@ -69,7 +69,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.DeepLink
@@ -918,14 +917,17 @@ private fun Controls(
         notice = notice,
         preparing = cameraMode && phase == RecordPhase.Preparing,
         cameraPreview = if (cameraMode) cameraPreview else null,
+        dialAccessory =
+            if (screenshotMode && open) {
+                {
+                    ScreenshotModePanel(
+                        delay = screenshotDelay,
+                        onDelay = onScreenshotDelay,
+                        onImport = onScreenshotImport,
+                    )
+                }
+            } else null,
     ) {
-        if (screenshotMode && open) {
-            ScreenshotModePanel(
-                delay = screenshotDelay,
-                onDelay = onScreenshotDelay,
-                onImport = onScreenshotImport,
-            )
-        }
         val cameraFlipVisible = cameraMode && (open || model.isRecording)
         if (instant && (open || cameraFlipVisible)) {
             Row(
