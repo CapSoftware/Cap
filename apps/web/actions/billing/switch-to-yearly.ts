@@ -87,6 +87,11 @@ async function switchableSubscription() {
 			"Your plan is set to end. Resume it in billing settings before switching to yearly.",
 		);
 	}
+	if (subscription.pause_collection) {
+		throw new Error(
+			"Your plan is paused. Resume it in billing settings before switching to yearly.",
+		);
+	}
 
 	const item = subscription.items.data[0];
 	if (!item || subscription.items.data.length !== 1) {

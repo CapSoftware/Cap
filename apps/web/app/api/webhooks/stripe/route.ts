@@ -13,6 +13,7 @@ import {
 	isProSubscription,
 	isSsoSubscription,
 	isStandaloneScimSubscription,
+	proEntitlementStatus,
 	stripe,
 } from "@cap/utils";
 import { Organisation, User } from "@cap/web-domain";
@@ -978,7 +979,7 @@ export const POST = async (req: Request) => {
 					.update(users)
 					.set({
 						stripeSubscriptionId: subscription.id,
-						stripeSubscriptionStatus: subscription.status,
+						stripeSubscriptionStatus: proEntitlementStatus(subscription),
 						stripeCustomerId: customer.id,
 						inviteQuota: inviteQuota,
 					})
@@ -1191,7 +1192,7 @@ export const POST = async (req: Request) => {
 				const userUpdate = nextSubscription
 					? {
 							stripeSubscriptionId: nextSubscription.id,
-							stripeSubscriptionStatus: nextSubscription.status,
+							stripeSubscriptionStatus: proEntitlementStatus(nextSubscription),
 							inviteQuota: seatCount(remainingProSubscriptions),
 						}
 					: {
