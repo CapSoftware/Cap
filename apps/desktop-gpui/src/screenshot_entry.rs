@@ -529,8 +529,9 @@ pub fn run(action: ShotAction, cx: &mut App) {
         ShotAction::Fullscreen => {
             let display = scap_targets::Display::get_containing_cursor()
                 .unwrap_or_else(scap_targets::Display::primary);
-            crate::screenshot::take_screenshot(
+            app_windows::take_display_screenshot(
                 ScreenCaptureTarget::Display { id: display.id() },
+                Default::default(),
                 cx,
             );
         }

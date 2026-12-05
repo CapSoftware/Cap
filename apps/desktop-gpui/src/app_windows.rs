@@ -2498,6 +2498,12 @@ fn take_picker_cleared_history(cx: &mut App) -> bool {
 /// window would otherwise float above the overlays at level 100. True when
 /// it was on screen.
 fn hide_main_for_picker(cx: &mut App) -> bool {
+    hide_main_for_picker_then(cx, || {})
+}
+
+/// [`hide_main_for_picker`], then `then` once the hide has reached the
+/// window server; `then` never runs when nothing was hidden.
+fn hide_main_for_picker_then(cx: &mut App, then: impl FnOnce() + 'static) -> bool {
     if RecordingSession::global(cx).read(cx).phase != Phase::Idle {
         return false;
     }
@@ -2515,8 +2521,59 @@ fn hide_main_for_picker(cx: &mut App) -> bool {
         visible,
     );
     windows.main_hidden_for_picker = true;
-    hide_main_window(cx);
+    hide_main_window_then(cx, then);
     visible && !already_hidden
+}
+
+/// Whether the main window is showing, asked of the window system on every
+/// platform: a closed one is left alone.
+fn main_on_screen(cx: &mut App) -> bool {
+    let main = cx.global::<AppWindows>().main;
+    main.update(cx, |_, window, _| {
+        #[cfg(target_os = "linux")]
+        return window
+            .retained_visibility()
+            .unwrap_or_else(|| x11_window_visible(window).unwrap_or(false));
+        #[cfg(not(target_os = "linux"))]
+        platform::window_is_visible(window)
+    })
+    .unwrap_or(false)
+}
+
+/// Set while the main window leaves the screen for a Display screenshot:
+/// the capture settles for it as it does for the picker overlays.
+#[derive(Default)]
+struct MainLeftForCapture(bool);
+impl Global for MainLeftForCapture {}
+
+/// Display from a shortcut or the menu: the main window leaves the screen
+/// first, as it does for every picker, and [`screenshot_finished`] puts it
+/// back.
+pub fn take_display_screenshot(
+    target: ScreenCaptureTarget,
+    options: crate::capture_overlay::CaptureOptions,
+    cx: &mut App,
+) {
+    if !cx.global::<AppWindows>().overlays.is_empty()
+        || cx.global::<AppWindows>().main_hidden_for_picker
+        || !main_on_screen(cx)
+    {
+        crate::screenshot::take_screenshot_with(target, options, cx);
+        return;
+    }
+    let (hidden, gone) = flume::bounded(1);
+    if !hide_main_for_picker_then(cx, move || {
+        let _ = hidden.send(());
+    }) {
+        crate::screenshot::take_screenshot_with(target, options, cx);
+        return;
+    }
+    cx.default_global::<MainLeftForCapture>().0 = true;
+    cx.spawn(async move |cx| {
+        let _ = gone.recv_async().await;
+        cx.update(|cx| crate::screenshot::take_screenshot_with(target, options, cx));
+    })
+    .detach();
 }
 
 /// The editor's record modal opening the same picker
@@ -8615,8 +8672,14 @@ pub fn prepare_for_screenshot_capture(cx: &mut App) -> bool {
         crate::screenshot_card::hide_for(crate::screenshot_card::Capture::Screenshot, cx)
             || overlay_was_visible
     };
+    let main_left = cx
+        .try_global::<MainLeftForCapture>()
+        .is_some_and(|left| left.0);
+    if main_left {
+        cx.global_mut::<MainLeftForCapture>().0 = false;
+    }
     if cx.global::<AppWindows>().overlays.is_empty() {
-        return overlay_was_visible;
+        return overlay_was_visible || main_left;
     }
     // The screenshot branch of `onRecordingStart` nulls the saved camera bounds
     // just like the recording branch does, so a parked bubble stays parked.
