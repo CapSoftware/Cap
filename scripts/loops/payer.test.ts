@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import mysql, { type Connection } from "mysql2/promise";
+import Stripe from "stripe";
 import { customerCopy } from "../../packages/database/loops/customer-copy";
 import {
 	payerExperiment,
@@ -435,21 +436,59 @@ describe("payer periods", () => {
 			).toBeNull();
 	});
 
-	test("a missing subscription caches an empty period, other errors retry", async () => {
-		await expect(
-			fetchPayerPeriod(
-				() => Promise.reject({ code: "resource_missing" }),
-				"sub_gone",
-				now,
-			),
-		).resolves.toEqual({ paidAt: null, renewsAt: null });
-		await expect(
-			fetchPayerPeriod(
-				() => Promise.reject(new Error("network")),
-				"sub_test",
-				now,
-			),
-		).rejects.toThrow("payer_period_unavailable");
+	test("the Stripe client's answers map to a period, an empty period or a retry", async () => {
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request) {
+				const id = new URL(request.url).pathname.split("/").pop();
+				if (id === "sub_live")
+					return Response.json({
+						id,
+						object: "subscription",
+						...subscription,
+					});
+				if (id === "sub_gone")
+					return Response.json(
+						{
+							error: {
+								type: "invalid_request_error",
+								code: "resource_missing",
+								message: "No such subscription",
+							},
+						},
+						{ status: 404 },
+					);
+				return Response.json(
+					{ error: { type: "api_error", message: "Unavailable" } },
+					{ status: 500 },
+				);
+			},
+		});
+		try {
+			const client = new Stripe("sk_test_local", {
+				apiVersion: "2023-10-16",
+				host: "127.0.0.1",
+				port: server.port,
+				protocol: "http",
+				maxNetworkRetries: 0,
+			});
+			const retrieve = (id: string) => client.subscriptions.retrieve(id);
+			await expect(
+				fetchPayerPeriod(retrieve, "sub_live", now),
+			).resolves.toEqual({
+				paidAt: new Date(paidAt),
+				renewsAt: new Date("2027-01-12T10:00:00Z"),
+			});
+			await expect(
+				fetchPayerPeriod(retrieve, "sub_gone", now),
+			).resolves.toEqual({ paidAt: null, renewsAt: null });
+			await expect(fetchPayerPeriod(retrieve, "sub_down", now)).rejects.toThrow(
+				"payer_period_unavailable",
+			);
+		} finally {
+			server.stop(true);
+		}
 	});
 
 	test("the cache goes stale on a new revision, a new subscription or a passed renewal", () => {
@@ -556,14 +595,21 @@ const video = (
 	id: string,
 	ownerId: string,
 	createdAt: string,
-	options: { viewed?: boolean; screenshot?: boolean; updatedAt?: string } = {},
+	options: {
+		viewed?: boolean;
+		screenshot?: boolean;
+		updatedAt?: string;
+		unfinished?: boolean;
+	} = {},
 ) => [
 	id,
 	ownerId,
 	options.screenshot ? "1" : "0",
-	"30",
-	'{"type":"desktopMP4","outputKey":"k"}',
-	"COMPLETE",
+	options.unfinished ? "0" : "30",
+	options.unfinished
+		? '{"type":"webMP4"}'
+		: '{"type":"desktopMP4","outputKey":"k"}',
+	options.unfinished ? null : "COMPLETE",
 	createdAt,
 	options.updatedAt ?? createdAt,
 	options.viewed ? "2026-12-13 12:00:00" : null,
@@ -617,9 +663,13 @@ const tables: Record<string, [string[], Row[]]> = {
 				updatedAt: "2026-12-14 09:00:00",
 			}),
 			video("mixed-case", "MIXED", "2026-12-14 08:00:00"),
+			video("still-uploading", "fresh", "2026-12-15 11:00:00"),
+			video("never-finished", "fresh", "2026-12-15 12:00:00", {
+				unfinished: true,
+			}),
 		],
 	],
-	video_uploads: [["video_id"], [["none"]]],
+	video_uploads: [["video_id"], [["still-uploading"]]],
 	video_processing_jobs: [["video_id", "state"], [["none", "verified"]]],
 	user: [["id", "email"], [["license-none", "nobody@example.com"]]],
 	commercialLicenses: [
@@ -682,7 +732,7 @@ describe.skipIf(!url)("payer usage reads", () => {
 		await database?.end();
 	});
 
-	test("counts recordings and outside views since payment from recent rows", async () => {
+	test("counts finished recordings and outside views since payment from recent rows", async () => {
 		const states = await readPayerStates(
 			fixtures,
 			tables.users[1].map((row) => ({
