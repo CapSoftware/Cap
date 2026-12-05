@@ -287,6 +287,12 @@ pub fn open(
         )
         .map_err(|error| tracing::warn!("screenshot card tip failed to open: {error:#}"))
         .ok()?;
+    #[cfg(target_os = "linux")]
+    if let Some((parent, _)) = stack
+        && cap_recording::screenshot::uses_wayland_portal()
+    {
+        super::popup_opened_on_stack(parent, handle.into(), cx);
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::apply_panel_behavior(

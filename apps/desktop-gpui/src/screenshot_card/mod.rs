@@ -1820,7 +1820,32 @@ fn wayland_layer_kind(
     })
 }
 
+/// Wayland popups opened on the cards' window (its tip note), as
+/// (window, popup). A desktop drops the app that destroys a window with a
+/// popup still open on it, so those go first.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct PopupsOnStack(Vec<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>);
+
+#[cfg(target_os = "linux")]
+impl Global for PopupsOnStack {}
+
+#[cfg(target_os = "linux")]
+fn popup_opened_on_stack(stack: gpui::AnyWindowHandle, popup: gpui::AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<PopupsOnStack>().0.push((stack, popup));
+}
+
 fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if cx.has_global::<PopupsOnStack>() {
+        let stack: gpui::AnyWindowHandle = handle.into();
+        let popups = &mut cx.global_mut::<PopupsOnStack>().0;
+        let (open, kept): (Vec<_>, Vec<_>) = popups.drain(..).partition(|(on, _)| *on == stack);
+        *popups = kept;
+        for (_, popup) in open {
+            popup.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+    }
     handle
         .update(cx, |_, window, _| window.remove_window())
         .ok();

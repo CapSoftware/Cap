@@ -718,6 +718,13 @@ pub fn close_all(cx: &mut App) {
     let handles: Vec<_> = pins(cx).entries.drain(..).map(|entry| entry.handle).collect();
     pins(cx).hidden = false;
     for handle in handles {
+        let bar = handle
+            .update(cx, |view, _, _| view.take_bar_popup())
+            .ok()
+            .flatten();
+        if let Some(bar) = bar {
+            bar.update(cx, |_, window, _| window.remove_window()).ok();
+        }
         handle.update(cx, |_, window, _| window.remove_window()).ok();
     }
     crate::tray::refresh_menu(cx);
@@ -2153,7 +2160,11 @@ impl PinView {
         self.closing = true;
         self.lock_poll = None;
         let id = self.id;
+        let bar = self.take_bar_popup();
         if cx.reduce_motion() {
+            if let Some(bar) = bar {
+                bar.update(cx, |_, window, _| window.remove_window()).ok();
+            }
             window.remove_window();
             cx.defer(move |cx| forget(id, cx));
             return;
@@ -2169,6 +2180,9 @@ impl PinView {
         let own = self.handle;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(done).await;
+            if let Some(bar) = bar {
+                bar.update(cx, |_, window, _| window.remove_window()).ok();
+            }
             match own {
                 Some(own) => own.update(cx, |_, window, _| window.remove_window()).ok(),
                 None => this.update_in(cx, |_, window, _| window.remove_window()).ok(),
@@ -2597,6 +2611,16 @@ impl PinView {
             true
         })
         .unwrap_or(false)
+    }
+
+    /// Wayland: the bar's popup, taken to go before the pin. A desktop drops
+    /// the app that destroys a window with a popup still open on it.
+    fn take_bar_popup(&mut self) -> Option<WindowHandle<bar::PinBar>> {
+        #[cfg(target_os = "linux")]
+        if self.wayland != WaylandPin::No {
+            return self.bar.take();
+        }
+        None
     }
 
     /// Wayland: the bar is a popup of the pin, centred above it (below it, or
