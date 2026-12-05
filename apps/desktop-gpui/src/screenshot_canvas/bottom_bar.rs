@@ -32,6 +32,14 @@ pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     items
 }
 
+/// A bottom-bar button whose tooltip shows above the bar. A pointer-anchored
+/// tooltip near the window's bottom edge is pushed up onto the buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarTip {
+    Copy,
+    Upload,
+}
+
 /// What the bottom bar's ⋯ holds: Share (macOS) and Pin, when Cap can pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoreAction {
@@ -68,6 +76,62 @@ pub fn actual_percent(zoom: f32, fit_scale: f32, scale_factor: f32) -> i32 {
 }
 
 impl ScreenshotEditorWindow {
+    /// `button` with its tooltip shown above the bar, right-aligned to it,
+    /// after the usual hover delay.
+    fn with_bar_tip(
+        &self,
+        tip: BarTip,
+        label: gpui::SharedString,
+        button: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = self
+            .canvas
+            .bar_tip
+            .as_ref()
+            .filter(|(shown, _)| *shown == tip && !self.canvas_tooltips_hidden())
+            .map(|(_, view)| view.clone());
+        div()
+            .id(match tip {
+                BarTip::Copy => "screenshot-canvas-copy-tip",
+                BarTip::Upload => "screenshot-canvas-upload-tip",
+            })
+            .relative()
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                this.hover_bar_tip(tip, *hovered, label.clone(), window, cx);
+            }))
+            .child(button)
+            .children(shown.map(|view| div().absolute().bottom_full().right_0().mb(px(8.)).child(view)))
+            .into_any_element()
+    }
+
+    fn hover_bar_tip(
+        &mut self,
+        tip: BarTip,
+        hovered: bool,
+        label: gpui::SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !hovered {
+            if self.canvas.bar_tip.as_ref().is_some_and(|(shown, _)| *shown == tip) {
+                self.canvas.bar_tip = None;
+                cx.notify();
+            }
+            self.canvas.bar_tip_task = None;
+            return;
+        }
+        let theme = self.theme;
+        self.canvas.bar_tip_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(ui::TOOLTIP_SHOW_DELAY).await;
+            this.update(cx, |this, cx| {
+                this.canvas.bar_tip = Some((tip, ui::Tooltip::new(&theme, label).view(cx)));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     pub(crate) fn commit_more_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.canvas.more_actions.get(index) {
             Some(MoreAction::Share) => self.share_output(window, cx),
@@ -270,45 +334,43 @@ impl ScreenshotEditorWindow {
                 }))),
             ));
         }
-        buttons.push(super::pill(
-            &theme,
-            ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
-                .left_icon("icons/copy.svg")
-                .icon_size(px(14.))
-                .label(tr::screenshot_canvas::bottom::copy())
-                .padding_x(px(10.))
-                .height(px(28.))
-                .disabled(busy)
-                .when(!hide_tips, |button| {
-                    button.tooltip(&theme, format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()))
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.copy_output(window, cx);
-                })),
+        buttons.push(self.with_bar_tip(
+            BarTip::Copy,
+            format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()).into(),
+            super::pill(
+                &theme,
+                ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
+                    .left_icon("icons/copy.svg")
+                    .icon_size(px(14.))
+                    .label(tr::screenshot_canvas::bottom::copy())
+                    .padding_x(px(10.))
+                    .height(px(28.))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.copy_output(window, cx);
+                    })),
+            ),
+            cx,
         ));
         let upload_label: gpui::SharedString = match self.export_status {
             ExportStatus::Idle => tr::screenshot_canvas::bottom::upload().into(),
             _ => upload_tooltip.clone(),
         };
-        buttons.push(
-            div()
-                .id("screenshot-canvas-upload-tip")
-                .when(!hide_tips, |tip| {
-                    tip.tooltip(move |_window, cx| ui::Tooltip::new(&theme, upload_tooltip.clone()).view(cx))
-                })
-                .child(
-                    ui::Button::plain(&theme, "screenshot-canvas-upload", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
-                        .label(upload_label)
-                        .height(px(28.))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.upload_output(window, cx);
-                        })),
-                )
+        buttons.push(self.with_bar_tip(
+            BarTip::Upload,
+            upload_tooltip,
+            ui::Button::plain(&theme, "screenshot-canvas-upload", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
+                .label(upload_label)
+                .height(px(28.))
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.upload_output(window, cx);
+                }))
                 .into_any_element(),
-        );
+            cx,
+        ));
         if !more_actions(cx).is_empty() {
             let cell = self.canvas.anchor(CanvasAnchor::More);
             buttons.push(super::anchored(
@@ -375,7 +437,7 @@ impl ScreenshotEditorWindow {
                 cell,
                 super::pill(&theme, ui::EditorButton::plain(&theme, "screenshot-canvas-save-as")
                     .label(tr::screenshot_canvas::save::save_as())
-                    .width(px(79.))
+                    .padding_x(px(12.))
                     .height(px(28.))
                     .disabled(busy)
                     .when(!hide_tips, |button| {
@@ -401,7 +463,6 @@ impl ScreenshotEditorWindow {
                 .child(
                     ui::Button::plain(&theme, "screenshot-canvas-done", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
                         .label(tr::screenshot_editor::annotation::done())
-                        .width(px(53.))
                         .height(px(28.))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, window, cx| {

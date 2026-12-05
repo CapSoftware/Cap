@@ -819,18 +819,20 @@ impl ScreenshotEditorWindow {
                 None => div().into_any_element(),
             }
         };
-        let separator = || div().w(px(1.)).h(px(18.)).mx(px(10.)).bg(theme.gray_5);
+        let separator = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(theme.gray_5);
 
         let ratio_cell = self.canvas.anchor(CanvasAnchor::CropRatio);
         let fill_cell = self.canvas.anchor(CanvasAnchor::CropFill);
         let size_cell = self.canvas.anchor(CanvasAnchor::ImageSize);
         let hide_tips = self.canvas_tooltips_hidden();
 
+        // Tight enough that the longest locale's labels fit beside Cancel and
+        // Crop at the 990 pt minimum width.
         let left = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.))
+            .gap(px(7.))
             .child(
                 ui::EditorButton::plain(&theme, "screenshot-canvas-crop-toggle")
                     .left_icon("icons/crop.svg")
@@ -944,8 +946,10 @@ impl ScreenshotEditorWindow {
         let right = div()
             .flex()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .gap(px(8.))
+            .ml(px(12.))
             .child(
                 ui::Button::plain(&theme, "screenshot-canvas-crop-cancel", ui::ButtonVariant::Gray, ui::ButtonSize::Sm)
                     .label(tr::common::cancel())
