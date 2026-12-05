@@ -40,7 +40,7 @@ import {
 import { recordingLimitStillApplies } from "@/lib/free-plan-duration";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
-import { runPromise } from "@/lib/server";
+import { apiToHandler, runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
 import { zValidator } from "@/utils/zod-validator";
 import { withAuth, withOptionalAuth } from "../../utils";
@@ -55,22 +55,19 @@ import {
 	toDesktopOrganization,
 } from "./organization-branding";
 
-import { receiveUploadProbe, UploadProbeError } from "./upload-health";
+import { makeUploadHealthLive } from "./upload-health-api";
 
 export const app = new Hono();
 
-app.post("/upload-health", withAuth, async (c) => {
-	c.header("Cache-Control", "no-store");
-	try {
-		const receivedBytes = await receiveUploadProbe(c.req.raw);
-		return c.json({ receivedBytes });
-	} catch (error) {
-		if (error instanceof UploadProbeError) {
-			return c.json({ error: error.message }, error.status);
-		}
-		return c.json({ error: "Upload probe failed" }, 400);
-	}
-});
+const uploadHealthHandler = apiToHandler(
+	makeUploadHealthLive((account, headers) =>
+		isRateLimited(RATE_LIMIT_IDS.DESKTOP_UPLOAD_HEALTH, {
+			key: account,
+			headers,
+		}),
+	),
+);
+app.post("/upload-health", (c) => uploadHealthHandler(c.req.raw));
 
 const MAX_DESKTOP_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
 
