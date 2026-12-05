@@ -317,6 +317,7 @@ class CapMenuTest {
     @Test
     fun deletingClosesThePageAndRemovesTheCapFromTheList() {
         launch(Intent(Intent.ACTION_MAIN))
+        compose.onNode(hasContentDescription("Open the library. Last Cap")).performClick()
         val session = checkNotNull(sessions.session)
         await {
             val key = session.currentLibraryKey ?: return@await false
