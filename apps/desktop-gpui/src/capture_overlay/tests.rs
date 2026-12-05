@@ -491,6 +491,36 @@ fn the_timer_ring_sits_in_the_middle_of_the_area_and_on_the_display() {
 }
 
 #[test]
+fn a_ring_beside_the_area_leaves_it_clear() {
+    let display = (1920., 1080.);
+    let half = RING_SIZE / 2.;
+    let reach = 16. + half;
+    let clear = |region: (f32, f32, f32, f32), (cx, cy): (f32, f32)| {
+        let (x, y, w, h) = region;
+        cx + half <= x || cx - half >= x + w || cy + half <= y || cy - half >= y + h
+    };
+    // Under the area when it fits there.
+    let region = (300., 200., 400., 300.);
+    let center = ring_center_beside(region, display);
+    assert_eq!(center, (500., 500. + reach));
+    assert!(clear(region, center));
+    // Above an area at the bottom, right of one as tall as the display,
+    // left of one that also reaches the right edge.
+    let region = (300., 700., 400., 380.);
+    assert_eq!(ring_center_beside(region, display), (500., 700. - reach));
+    let region = (300., 0., 400., 1080.);
+    assert_eq!(ring_center_beside(region, display), (700. + reach, 540.));
+    let region = (600., 0., 1320., 1080.);
+    assert_eq!(ring_center_beside(region, display), (600. - reach, 540.));
+    // The whole display: in the middle, as the composited ring.
+    let region = (0., 0., 1920., 1080.);
+    assert_eq!(ring_center_beside(region, display), ring_center(region, display));
+    // Whole on the display under an area at the left edge.
+    let center = ring_center_beside((0., 0., 20., 20.), display);
+    assert!(center.0 - half >= 0. && clear((0., 0., 20., 20.), center));
+}
+
+#[test]
 fn the_ring_empties_in_one_sweep_and_leaves_before_the_capture() {
     assert_eq!(countdown_left(5, Duration::ZERO), 1.);
     assert!((countdown_left(5, Duration::from_millis(2500)) - 0.5).abs() < 1e-4);

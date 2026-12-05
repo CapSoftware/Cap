@@ -2802,6 +2802,29 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_disc_shape_covers_the_ring_and_nothing_past_it() {
+        let rows = crate::platform::disc_rows((100, 80), 60);
+        assert_eq!(rows.len(), 120);
+        let area: i64 = rows.iter().map(|rect| i64::from(rect.width)).sum();
+        let disc = std::f64::consts::PI * 60. * 60.;
+        assert!((area as f64 - disc).abs() < disc * 0.01, "{area}");
+        for rect in &rows {
+            assert_eq!(rect.height, 1);
+            // Every pixel centre of a row lies inside the circle, give or take
+            // the half pixel rounding takes.
+            let dy = f64::from(rect.y) + 0.5 - 80.;
+            for x in [rect.x, rect.x + rect.width as i16 - 1] {
+                let dx = f64::from(x) + 0.5 - 100.;
+                assert!((dx * dx + dy * dy).sqrt() <= 60.5, "{rect:?}");
+            }
+        }
+        // The widest rows meet the bounding square's sides.
+        assert!(rows.iter().any(|rect| rect.x == 40 && rect.width == 120));
+        assert!(crate::platform::disc_rows((10, 10), 0).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn the_backdrop_shape_is_the_window_less_the_region() {
         let area = |rects: &[x11rb::protocol::xproto::Rectangle]| -> i64 {
             rects

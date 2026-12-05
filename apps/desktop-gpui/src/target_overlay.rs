@@ -1631,6 +1631,10 @@ pub struct OverlayWindow {
     /// showed is what a compositor animates away when it closes.
     #[cfg(target_os = "linux")]
     emptied_for_capture: bool,
+    /// The X11 shape a ring-only countdown last gave this window: the ring's
+    /// centre, or `None` for nothing on screen. `None` before the first.
+    #[cfg(target_os = "linux")]
+    countdown_shape: Option<Option<(f32, f32)>>,
     /// The mode menu the start pill's caret drops down -- `menuModes()`
     /// popped up at the event location (`target-select-overlay.tsx:2064-2090,
     /// 2206-2210`). `Some` while it is open.
@@ -1861,6 +1865,8 @@ impl OverlayWindow {
             recording_area: false,
             #[cfg(target_os = "linux")]
             emptied_for_capture: false,
+            #[cfg(target_os = "linux")]
+            countdown_shape: None,
             mode_menu: None,
             countdown_menu: None,
             aspect_menu: None,
@@ -1919,6 +1925,35 @@ impl OverlayWindow {
     pub fn empty_for_capture(&mut self, cx: &mut Context<Self>) {
         self.emptied_for_capture = true;
         cx.notify();
+    }
+
+    /// The countdown where nothing can be see-through: this window is shaped
+    /// to the ring beside the area, so the live screen stays in view around
+    /// it, and to nothing on the other displays and once the ring has left.
+    #[cfg(target_os = "linux")]
+    fn render_ring_only(
+        &mut self,
+        countdown: &crate::capture_overlay::Countdown,
+        window: &mut Window,
+    ) -> impl IntoElement + use<> {
+        let elapsed = countdown.started.elapsed();
+        let center = (countdown.display == self.display_id
+            && crate::capture_overlay::ring_shown(countdown.seconds, elapsed))
+        .then(|| crate::capture_overlay::ring_center_beside(countdown.region, self.display_size));
+        if self.countdown_shape != Some(center) {
+            let disc = center.map(|center| (center, crate::capture_overlay::RING_SIZE / 2.));
+            if !crate::platform::set_x11_disc_shape(window, disc) {
+                tracing::debug!("the countdown window could not be shaped to its ring");
+            }
+            self.countdown_shape = Some(center);
+        }
+        div()
+            .size_full()
+            .relative()
+            .font_family(crate::theme::UI_FONT)
+            .children(center.map(|center| {
+            crate::capture_overlay::countdown_ring_view(center, countdown.seconds, elapsed)
+        }))
     }
 
     pub fn commit_area_for_recording(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2371,6 +2406,10 @@ impl Render for OverlayWindow {
             if countdown.display == self.display_id {
                 window.request_animation_frame();
                 self.frames.keep_moving(cx);
+            }
+            #[cfg(target_os = "linux")]
+            if countdown.ring_only {
+                return self.render_ring_only(&countdown, window).into_any_element();
             }
             return div()
                 .id("overlay-countdown-root")

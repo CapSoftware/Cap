@@ -479,6 +479,10 @@ pub struct Countdown {
     pub region: (f32, f32, f32, f32),
     pub started: Instant,
     pub seconds: u32,
+    /// X11 without a compositing manager paints a window's transparent
+    /// parts black, so the countdown cannot dim the live screen there: its
+    /// overlays show only the ring, beside the area, and nothing else.
+    pub ring_only: bool,
     _tick: Arc<gpui::Task<()>>,
 }
 
@@ -878,10 +882,22 @@ pub fn start_countdown(
         region,
         started,
         seconds,
+        ring_only: !composited(),
         _tick: Arc::new(tick),
     });
     set_overlays_click_through(true, cx);
     crate::app_windows::refresh_target_overlays(cx);
+}
+
+/// Whether the countdown's transparent parts show what is under them.
+#[cfg(target_os = "linux")]
+fn composited() -> bool {
+    crate::x11_query::compositing()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn composited() -> bool {
+    true
 }
 
 /// Windows has no global Escape while the picker is up, and a click-through
@@ -2258,6 +2274,31 @@ pub fn ring_center(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f
     )
 }
 
+/// Between the area and a ring placed beside it.
+const RING_BESIDE_GAP: f32 = 16.;
+
+/// The ring's centre when it must leave the area clear: under the area,
+/// else above it, right of it, left of it, whichever fits whole on the
+/// display first. In the middle of the area when none does.
+pub fn ring_center_beside(region: (f32, f32, f32, f32), display: (f32, f32)) -> (f32, f32) {
+    let (x, y, width, height) = region;
+    let half = RING_SIZE / 2.;
+    let reach = RING_BESIDE_GAP + half;
+    let middle = ring_center(region, display);
+    let fits = |(cx, cy): &(f32, f32)| {
+        *cx - half >= 0. && *cy - half >= 0. && *cx + half <= display.0 && *cy + half <= display.1
+    };
+    [
+        (middle.0, y + height + reach),
+        (middle.0, y - reach),
+        (x + width + reach, middle.1),
+        (x - reach, middle.1),
+    ]
+    .into_iter()
+    .find(fits)
+    .unwrap_or(middle)
+}
+
 /// How much of the countdown is left, from 1 at the start to 0 at the end:
 /// the ring empties in one linear sweep.
 pub fn countdown_left(seconds: u32, elapsed: Duration) -> f32 {
@@ -2310,12 +2351,9 @@ pub fn countdown_view(
 ) -> impl IntoElement {
     let (x, y, width, height) = region;
     let dim = countdown_dim();
-    let fraction = countdown_left(seconds, elapsed);
-    let remaining = remaining_seconds(seconds, elapsed);
     let shown = ring_shown(seconds, elapsed);
     let center = ring_center(region, display);
-    let (left, top) = (center.0 - RING_SIZE / 2., center.1 - RING_SIZE / 2.);
-    let radius = RING_SIZE / 2. - RING_STROKE / 2. - 4.;
+    let top = center.1 - RING_SIZE / 2.;
     div()
         .absolute()
         .inset_0()
@@ -2356,44 +2394,7 @@ pub fn countdown_view(
                 .bg(dim),
         )
         .when(shown, |view| {
-            view.child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .size(px(RING_SIZE))
-                    .rounded_full()
-                    .bg(RING_FILL)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(46.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(gpui::white())
-                    .child(remaining.max(1).to_string()),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        stroke_points(
-                            &ring_arc(center, radius, 1.),
-                            gpui::hsla(0., 0., 1., 0.25),
-                            window,
-                        );
-                        if fraction > 0. {
-                            stroke_points(
-                                &ring_arc(center, radius, fraction),
-                                gpui::white(),
-                                window,
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
+            view.children(ring(center, seconds, elapsed)).child(
                 div()
                     .absolute()
                     .left_0()
@@ -2416,4 +2417,57 @@ pub fn countdown_view(
                     ),
             )
         })
+}
+
+/// The ring alone, about `center`: the timer where nothing around it can be
+/// see-through ([`Countdown::ring_only`]).
+pub fn countdown_ring_view(
+    center: (f32, f32),
+    seconds: u32,
+    elapsed: Duration,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .children(ring(center, seconds, elapsed))
+}
+
+/// The dark disc with the seconds left, and the arc that empties around it.
+fn ring(center: (f32, f32), seconds: u32, elapsed: Duration) -> [gpui::AnyElement; 2] {
+    let fraction = countdown_left(seconds, elapsed);
+    let remaining = remaining_seconds(seconds, elapsed);
+    let radius = RING_SIZE / 2. - RING_STROKE / 2. - 4.;
+    [
+        div()
+            .absolute()
+            .left(px(center.0 - RING_SIZE / 2.))
+            .top(px(center.1 - RING_SIZE / 2.))
+            .size(px(RING_SIZE))
+            .rounded_full()
+            .bg(RING_FILL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(46.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(gpui::white())
+            .child(remaining.max(1).to_string())
+            .into_any_element(),
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                stroke_points(
+                    &ring_arc(center, radius, 1.),
+                    gpui::hsla(0., 0., 1., 0.25),
+                    window,
+                );
+                if fraction > 0. {
+                    stroke_points(&ring_arc(center, radius, fraction), gpui::white(), window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    ]
 }

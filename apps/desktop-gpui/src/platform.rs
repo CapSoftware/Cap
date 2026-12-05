@@ -4019,6 +4019,53 @@ mod stub {
         .collect()
     }
 
+    /// Shape an X11 window to a disc (centre and radius in the window's
+    /// points), or to nothing: the rest of the window is not on screen, for
+    /// the eye and for a screen grab alike, compositor or not. Returns once
+    /// the X server has applied it. False on Wayland or when it refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_disc_shape(window: &Window, disc: Option<((f32, f32), f32)>) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let rects = disc.map_or_else(Vec::new, |(center, radius)| {
+            disc_rows(
+                (
+                    (center.0 * scale).round() as i32,
+                    (center.1 * scale).round() as i32,
+                ),
+                (radius * scale).ceil() as i32,
+            )
+        });
+        x11_bounding_shape(window_id, &rects)
+            .inspect_err(|error| tracing::debug!(%error, "x11 disc shape not set"))
+            .is_ok()
+    }
+
+    /// A disc of `radius` pixels about `center`, one rectangle a pixel row.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disc_rows(
+        center: (i32, i32),
+        radius: i32,
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let r = f64::from(radius);
+        (-radius..radius)
+            .filter_map(|row| {
+                let middle = f64::from(row) + 0.5;
+                let half = (r * r - middle * middle).max(0.).sqrt();
+                let left = (f64::from(center.0) - half).round() as i32;
+                let right = (f64::from(center.0) + half).round() as i32;
+                (right > left).then(|| x11rb::protocol::xproto::Rectangle {
+                    x: left as i16,
+                    y: (center.1 + row) as i16,
+                    width: (right - left) as u16,
+                    height: 1,
+                })
+            })
+            .collect()
+    }
+
     #[cfg(target_os = "linux")]
     fn x11_bounding_shape(
         window_id: u32,
