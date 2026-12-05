@@ -11,19 +11,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.ContentReportReason
 import so.cap.kit.LinkAccess
 import so.cap.kit.SafeUrl
+import so.cap.kit.SharingAudience
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SharingResult
 import so.cap.mobile.app.Toast
-
-data class SharingAudience(
-    val hasOrganizationRestriction: Boolean,
-    val canOpenToAnyone: Boolean,
-)
 
 class CapManagement(
     private val model: CapDetailModel,
@@ -50,6 +47,9 @@ class CapManagement(
     var sharingAudience by mutableStateOf<SharingAudience?>(null)
         private set
 
+    var sharingAudienceError by mutableStateOf<CapApiError?>(null)
+        private set
+
     private var sharingAudienceLoad: Job? = null
 
     fun loadSharingAudience(): Job? {
@@ -60,15 +60,12 @@ class CapManagement(
                 return it
             }
         val load = scope.launch {
+            sharingAudienceError = null
             try {
-                val settings = api.organizationSettings()
-                val restricted = !settings.allowedEmailDomain.isNullOrBlank()
-                sharingAudience =
-                    SharingAudience(
-                        hasOrganizationRestriction = restricted,
-                        canOpenToAnyone = restricted && settings.allowPublicLinkOverride,
-                    )
-            } catch (_: CapApiException) {}
+                sharingAudience = api.sharingAudience(model.id)
+            } catch (failure: CapApiException) {
+                sharingAudienceError = failure.error
+            }
         }
         sharingAudienceLoad = load
         return load
