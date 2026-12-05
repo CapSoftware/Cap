@@ -40,6 +40,7 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioTrack
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.StudioEncoderFactory
 import so.cap.mobile.features.studio.deviceOverlay
 import so.cap.mobile.services.StudioAssembly
 
@@ -139,11 +140,13 @@ class StudioBarTest {
             Transformer.Builder(app)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setEncoderFactory(
-                    DefaultEncoderFactory.Builder(app)
-                        .setRequestedVideoEncoderSettings(
-                            VideoEncoderSettings.Builder().setiFrameIntervalSeconds(2f).build()
-                        )
-                        .build()
+                    StudioEncoderFactory(
+                        DefaultEncoderFactory.Builder(app)
+                            .setRequestedVideoEncoderSettings(
+                                VideoEncoderSettings.Builder().setiFrameIntervalSeconds(2f).build()
+                            )
+                            .build()
+                    )
                 )
                 .addListener(
                     object : Transformer.Listener {
