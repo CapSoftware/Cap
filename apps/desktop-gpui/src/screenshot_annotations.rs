@@ -1771,10 +1771,10 @@ impl ScreenshotEditorWindow {
             return true;
         }
         if self.tool == Tool::Select {
-            return self.begin_select_gesture(point, event.click_count, window, cx);
+            return self.begin_select_gesture(point, event.click_count, false, window, cx);
         }
         if self.drawing_press_grabs(point, window) {
-            return self.begin_select_gesture(point, event.click_count, window, cx);
+            return self.begin_select_gesture(point, event.click_count, true, window, cx);
         }
         // Redact and Text spend the first press on empty canvas deselecting.
         if matches!(self.tool, Tool::Text | Tool::Mask) {
@@ -1807,14 +1807,35 @@ impl ScreenshotEditorWindow {
         crate::screenshot_tools::hit_order(&self.project.annotations)
             .into_iter()
             .any(|index| {
-                let annotation = &self.project.annotations[index];
-                if annotation.annotation_type == AnnotationType::Text {
-                    self.tool == Tool::Text
-                        && self.hit_annotation_measured(annotation, point, handle_size, window)
-                } else {
-                    crate::screenshot_tools::edge_hit(annotation, point, handle_size)
-                }
+                self.press_takes(
+                    &self.project.annotations[index],
+                    point,
+                    handle_size,
+                    true,
+                    window,
+                )
             })
+    }
+
+    // The drag that follows a drawing tool's grab must pick its object with the same test, or a
+    // spotlight over an arrow would take the arrow's drag.
+    fn press_takes(
+        &self,
+        annotation: &Annotation,
+        point: (f64, f64),
+        handle_size: f64,
+        drawing: bool,
+        window: &Window,
+    ) -> bool {
+        if !drawing {
+            return self.hit_annotation_measured(annotation, point, handle_size, window);
+        }
+        if annotation.annotation_type == AnnotationType::Text {
+            self.tool == Tool::Text
+                && self.hit_annotation_measured(annotation, point, handle_size, window)
+        } else {
+            crate::screenshot_tools::edge_hit(annotation, point, handle_size)
+        }
     }
 
     fn press_on_selection(&self, point: (f64, f64), window: &Window) -> bool {
@@ -1830,6 +1851,7 @@ impl ScreenshotEditorWindow {
         &mut self,
         point: (f64, f64),
         click_count: usize,
+        drawing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1858,7 +1880,7 @@ impl ScreenshotEditorWindow {
                 cx.notify();
                 return true;
             }
-            if !self.hit_annotation_measured(annotation, point, handle_size, window) {
+            if !self.press_takes(annotation, point, handle_size, drawing, window) {
                 continue;
             }
 
