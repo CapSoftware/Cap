@@ -1,0 +1,274 @@
+# Probe only, never merged: an unsigned, non-publishing build of desktop-release.yml's
+# release configuration for the commit under test (this commit's parent).
+name: PQ release probe
+'on':
+  push:
+    branches:
+    - pq-probe/**
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+        - target: x86_64-apple-darwin
+          runner: macos-latest-xlarge
+          arch: x86_64
+        - target: aarch64-apple-darwin
+          runner: macos-latest-xlarge
+          arch: aarch64
+        - target: x86_64-pc-windows-msvc
+          runner: windows-2022
+          arch: x86_64
+        - target: x86_64-unknown-linux-gnu
+          runner: ubuntu-22.04
+          arch: x86_64
+    env:
+      TURBO_TOKEN: ''
+      TURBO_TEAM: ''
+      CN_CHANNEL_FLAG: ''
+      CAP_BUNDLE: apps/desktop-gpui/target/${{ matrix.settings.target }}/release/bundle
+    runs-on: ${{ matrix.settings.runner }}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+    - name: Probe updater key (throwaway)
+      shell: bash
+      run: 'set -euo pipefail
+
+        npx --yes @tauri-apps/cli@2.9.6 signer generate --ci -p probe -w "$RUNNER_TEMP/probe.key" > /dev/null
+
+        echo "PROBE_TAURI_KEY=$(cat "$RUNNER_TEMP/probe.key")" >> "$GITHUB_ENV"
+
+        '
+    - name: Test GPUI patch checkout
+      if: ${{ hashFiles('scripts/prepare-gpui-dependency.test.mjs') != '' }}
+      run: node --test scripts/prepare-gpui-dependency.test.mjs
+    - name: Test desktop packaging scripts
+      run: node --test scripts/build-macos-packages.test.mjs scripts/bundle-gpui.test.mjs scripts/finalize-macos-packages.test.mjs
+    - name: Install Linux desktop dependencies
+      if: ${{ runner.os == 'Linux' }}
+      uses: ./.github/actions/install-desktop-deps
+    - name: Rust setup
+      uses: dtolnay/rust-toolchain@1.88.0
+      with:
+        targets: ${{ matrix.settings.target }}
+    - name: Verify Rust toolchain
+      shell: bash
+      run: 'rustc -Vv
+
+        cargo -V
+
+        rustup show active-toolchain
+
+        '
+    - uses: ./.github/actions/setup-rust-cache
+      with:
+        target: ${{ matrix.settings.target }}
+        prefix-key: ${{ runner.os == 'Linux' && format('v1-rust-release-{0}', matrix.settings.runner) || 'v1-rust-release' }}
+        save-cache: false
+        cache-on-failure: true
+        workspaces: '. -> target
+
+          apps/desktop-gpui -> target
+
+          '
+    - uses: ./.github/actions/setup-js
+    - name: Create .env file in root
+      shell: bash
+      run: "{\n  echo \"appVersion=0.0.0-probe\"\n  echo \"VITE_ENVIRONMENT=production\"\n  echo \"NEXT_PUBLIC_WEB_URL=https://cap.so\"\n  echo 'NEXTAUTH_URL=https://cap.so'\n  echo 'VITE_OPENPANEL_CLIENT_ID='''\n  echo 'VITE_OPENPANEL_API_URL='''\n  echo 'VITE_SERVER_URL=https://cap.so'\n  echo 'RUST_TARGET_TRIPLE=${{ matrix.settings.target }}'\n} >> .env\n"
+    - name: Run cap-setup
+      shell: bash
+      run: bun run cap-setup
+      env:
+        RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+        APPLE_SIGNING_IDENTITY: ''
+        APPLE_KEYCHAIN: ''
+    - name: Stage PipeWire headers (Linux)
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: 'set -euo pipefail
+
+        dir="$(bash scripts/stage-pipewire-headers.sh "$RUNNER_TEMP/pipewire-headers")"
+
+        echo "PKG_CONFIG_PATH=$dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+
+        '
+    - name: Build desktop binaries
+      shell: bash
+      env:
+        CARGO_PROFILE_RELEASE_DEBUG: '0'
+        CARGO_PROFILE_RELEASE_STRIP: symbols
+      run: ./scripts/build-desktop-binaries.sh ${{ matrix.settings.target }}
+    - name: Increase swap space (Linux)
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: 'sudo swapoff /mnt/swapfile 2>/dev/null || true
+
+        sudo rm -f /mnt/swapfile
+
+        sudo fallocate -l 16G /mnt/swapfile
+
+        sudo chmod 600 /mnt/swapfile
+
+        sudo mkswap /mnt/swapfile
+
+        sudo swapon /mnt/swapfile
+
+        swapon --show
+
+        free -h
+
+        '
+    - name: Increase pagefile size (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708
+      with:
+        minimum-size: 16GB
+        maximum-size: 24GB
+        disk-root: 'D:'
+    - name: Build fallback libva (Linux)
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: "set -euo pipefail\nout=\"$RUNNER_TEMP/fallback-libva\"\nmkdir -p \"$out\"\ndocker run --rm \\\n  --volume \"${{ github.workspace }}/scripts:/scripts:ro\" \\\n  --volume \"$out:/out\" \\\n  ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 \\\n  bash -c 'set -euo pipefail\n    export DEBIAN_FRONTEND=noninteractive\n    apt-get -o Acquire::Retries=4 update -qq\n    apt-get -o Acquire::Retries=4 install -y -qq --no-install-recommends \\\n      build-essential ca-certificates curl dpkg-dev debhelper meson ninja-build pkg-config \\\n      libdrm-dev libgl-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-dri3-dev \\\n      libxcb1-dev libxext-dev libxfixes-dev > /dev/null\n    dir=\"$(bash /scripts/build-fallback-libva.sh /tmp/libva | tail -n1)\"\n    cp -a \"$dir\"/libva.so.2* \"$dir\"/libva-drm.so.2* /out/'\ntest -e \"$out/libva.so.2\"\ntest -e \"$out/libva-drm.so.2\"\necho \"CAP_APPIMAGE_LIBVA_DIR=$out\" >> \"$GITHUB_ENV\"\n"
+    - name: Build Cap
+      shell: bash
+      run: "case \"$RUNNER_OS\" in\n  Linux)\n    node scripts/build-linux-packages.mjs \"$TARGET\" --verbose\n    ;;\n  macOS)\n    node scripts/bundle-gpui.mjs \"$TARGET\" --bundles app,dmg\n    ;;\n  Windows)\n    node scripts/bundle-gpui.mjs \"$TARGET\" --no-bundle\n    ;;\nesac\n"
+      env:
+        TARGET: ${{ matrix.settings.target }}
+        CI: false
+        LD_LIBRARY_PATH: ${{ runner.os == 'Linux' && format('{0}/apps/desktop-gpui/target/{1}/release:{0}/target/native-deps/lib', github.workspace, matrix.settings.target) || '' }}
+        APPLE_CERTIFICATE: ''
+        APPLE_CERTIFICATE_PASSWORD: ''
+        APPLE_SIGNING_IDENTITY: ''
+        APPLE_API_ISSUER: ''
+        APPLE_API_KEY: ''
+        APPLE_API_KEY_PATH: ''
+        APPLE_KEYCHAIN: ''
+        TAURI_SIGNING_PRIVATE_KEY: ${{ env.PROBE_TAURI_KEY }}
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: probe
+        RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+    - name: Build pinned pigz
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: 'set -euo pipefail
+
+        dir="$RUNNER_TEMP/pigz"
+
+        mkdir -p "$dir"
+
+        curl -fsSL --retry 3 -o "$dir/pigz.tar.gz" "https://zlib.net/pigz/pigz-$PIGZ_VERSION.tar.gz"
+
+        echo "$PIGZ_SHA256  $dir/pigz.tar.gz" | shasum -a 256 -c -
+
+        tar -xzf "$dir/pigz.tar.gz" -C "$dir"
+
+        make -C "$dir/pigz-$PIGZ_VERSION" CC=cc
+
+        "$dir/pigz-$PIGZ_VERSION/pigz" --version
+
+        echo "$dir/pigz-$PIGZ_VERSION" >> "$GITHUB_PATH"
+
+        '
+      env:
+        PIGZ_VERSION: '2.8'
+        PIGZ_SHA256: eb872b4f0e1f0ebe59c9f7bd8c506c4204893ba6a8492de31df416f0d5170fd0
+    - name: Shrink macOS packages
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: node scripts/finalize-macos-packages.mjs "$CAP_BUNDLE"
+      env:
+        APPLE_SIGNING_IDENTITY: '-'
+        APPLE_KEYCHAIN: ''
+        TAURI_SIGNING_PRIVATE_KEY: ${{ env.PROBE_TAURI_KEY }}
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: probe
+    - name: Bundle Windows installer
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      run: node scripts/bundle-gpui.mjs "$TARGET" --skip-build --bundles nsis
+      env:
+        TARGET: ${{ matrix.settings.target }}
+        TAURI_SIGNING_PRIVATE_KEY: ${{ env.PROBE_TAURI_KEY }}
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: probe
+    - name: Verify Linux deb contents
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: "set -euo pipefail\n\nDEB=\"$(find \"$CAP_BUNDLE/deb\" -name '*.deb' | head -n1)\"\nif [[ -z \"$DEB\" ]]; then echo \"::error::No .deb produced\"; exit 1; fi\nif [[ ! -s \"$DEB.sig\" ]]; then echo \"::error::No .deb updater signature produced next to $DEB\"; exit 1; fi\nif [[ \"$(dpkg-deb -f \"$DEB\" Package)\" != \"cap\" ]]; then\n  echo \"::error::The Cap deb must keep the 'cap' package name so existing installs upgrade into it.\"\n  exit 1\nfi\necho \"Inspecting $DEB\"\nWORK=\"$(mktemp -d)\"\ndpkg-deb -x \"$DEB\" \"$WORK\"\n\nEXECUTABLES=()\nfor binary in Cap cap-muxer cap-cli; do\n  executable=\"$WORK/usr/bin/$binary\"\n  if [[ ! -x \"$executable\" ]]; then\n    echo \"::error::Bundled executable missing or not executable: /usr/bin/$binary\"\n    exit 1\n  fi\n  EXECUTABLES+=(\"$executable\")\ndone\nfor binary in cap-gpui cap-exporter; do\n  if [[ -e \"$WORK/usr/bin/$binary\" ]]; then\n    echo \"::error::The Cap deb still ships /usr/bin/$binary\"\n    exit 1\n  fi\ndone\n\
+        \nCAP_RPATH=\"$(objdump -p \"$WORK/usr/bin/Cap\" | awk '/RPATH|RUNPATH/{print $2}')\"\nif [[ \"$CAP_RPATH\" != *\"\\$ORIGIN/../lib/cap\"* ]]; then\n  echo \"::error::The bundled Cap executable cannot resolve shared libraries from /usr/lib/cap\"\n  exit 1\nfi\n\n# (1) every FFmpeg soname the binaries NEED is bundled\nNEEDED=\"$(for executable in \"${EXECUTABLES[@]}\"; do objdump -p \"$executable\"; done | awk '/NEEDED/{print $2}' | grep -E '^lib(av|sw|postproc)' | sort -u || true)\"\necho \"Binaries NEED FFmpeg sonames:\"; echo \"${NEEDED:-(none)}\"\necho \"Bundled FFmpeg libs:\"; ls -1 \"$WORK/usr/lib/cap\" 2>/dev/null || true\nMISSING=0\nfor so in $NEEDED; do\n  if [[ ! -f \"$WORK/usr/lib/cap/$so\" ]]; then\n    echo \"::error::A binary NEEDs $so but it is not bundled under /usr/lib/cap/\"\n    MISSING=1\n  fi\ndone\nif [[ \"$MISSING\" -ne 0 ]]; then\n  echo \"::error::FFmpeg soname mismatch between binaries and bundled libs.\"\n  exit 1\nfi\necho \"FFmpeg soname bundle OK\"\n\n\
+        # (2) runtime libs that are NOT bundled must be declared in the .deb\n# Depends, or the dynamic loader aborts at launch.\nDEPENDS=\"$(dpkg-deb -f \"$DEB\" Depends || true)\"\necho \"Declared Depends: ${DEPENDS:-(none)}\"\nif ! echo \"$DEPENDS\" | grep -Eq '(^|,[[:space:]]*)pulseaudio-utils([[:space:](,]|$)'; then\n  echo \"::error::Linux system audio requires pulseaudio-utils (pactl) in .deb Depends.\"\n  exit 1\nfi\nif echo \"$DEPENDS\" | grep -Eq 'webkit2gtk|libgtk-3|appindicator'; then\n  echo \"::error::The Cap deb must not depend on the Tauri webview stack.\"\n  exit 1\nfi\nNEEDED_ALL=\"$(for executable in \"${EXECUTABLES[@]}\"; do objdump -p \"$executable\"; done | awk '/NEEDED/{print $2}' | sort -u)\"\n# soname -> a Depends token that satisfies it. The alsa token is a\n# substring so it matches both libasound2 and libasound2t64.\ndeclare -A SONAME_DEP=(\n  [libpipewire-0.3.so.0]=\"libpipewire-0.3-0\"\n  [libasound.so.2]=\"libasound2\"\n  [libxkbcommon.so.0]=\"libxkbcommon0\"\
+        \n  [libxkbcommon-x11.so.0]=\"libxkbcommon-x11-0\"\n  [libX11.so.6]=\"libx11-6\"\n  [libssl.so.3]=\"libssl3\"\n)\nDEP_MISSING=0\nfor so in \"${!SONAME_DEP[@]}\"; do\n  if echo \"$NEEDED_ALL\" | grep -qx \"$so\"; then\n    tok=\"${SONAME_DEP[$so]}\"\n    if ! echo \"$DEPENDS\" | grep -q \"$tok\"; then\n      echo \"::error::A binary NEEDs $so but '$tok' is not declared in .deb Depends (add it to apps/desktop-gpui/tauri.conf.json bundle.linux.deb.depends).\"\n      DEP_MISSING=1\n    else\n      echo \"Runtime dep OK: $so -> $tok\"\n    fi\n  fi\ndone\nif [[ \"$DEP_MISSING\" -ne 0 ]]; then\n  echo \"::error::Undeclared runtime dependency in .deb Depends.\"\n  exit 1\nfi\necho \"Runtime dependency declarations OK\"\n"
+    - name: Verify Linux RPM and AppImage contents
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      env:
+        CAP_RELEASE_VERSION: 0.0.0-probe
+      run: "set -euo pipefail\nBUNDLE=\"$GITHUB_WORKSPACE/$CAP_BUNDLE\"\nRPM=\"$BUNDLE/rpm/Cap-$CAP_RELEASE_VERSION-1.x86_64.rpm\"\nAPPIMAGE=\"$BUNDLE/appimage/Cap_${CAP_RELEASE_VERSION}_amd64.AppImage\"\ntest -s \"$APPIMAGE.sig\"\nWORK=\"$(mktemp -d)\"\ntrap 'rm -rf \"$WORK\"' EXIT\nmkdir \"$WORK/rpm\" \"$WORK/appimage\"\n(cd \"$WORK/appimage\" && \"$APPIMAGE\" --appimage-extract > /dev/null)\nAPPROOT=\"$WORK/appimage/squashfs-root\"\nverify_root() {\n  local root=\"$1\"\n  shift\n  for binary in \"$@\"; do\n    test -x \"$root/usr/bin/$binary\"\n    while read -r soname; do\n      test -f \"$root/usr/lib/cap/$soname\"\n    done < <(objdump -p \"$root/usr/bin/$binary\" | awk '/NEEDED/{print $2}' | grep -E '^lib(av|sw|postproc)' || true)\n  done\n  test ! -e \"$root/usr/bin/cap-gpui\"\n}\nverify_root \"$APPROOT\" Cap cap-muxer cap-cli\n# Every ELF in the AppImage and the rpm, bundled libraries included,\n# must load on the glibc the deb declares, or Cap cannot start there.\nGLIBC_FLOOR=\"\
+        $(dpkg-deb -f \"$BUNDLE\"/deb/*.deb Depends | grep -oP 'libc6 \\(>= \\K[0-9.]+')\"\ntest -n \"$GLIBC_FLOOR\"\nverify_glibc_floor() {\n  local root=\"$1\" file needed over=0\n  while IFS= read -r -d '' file; do\n    [[ \"$(head -c4 \"$file\" | od -An -tx1 | tr -d ' ')\" == 7f454c46 ]] || continue\n    needed=\"$(readelf --wide --version-info \"$file\" | sed -n '/Version needs section/,$p' | { grep -oP 'Name: GLIBC_\\K[0-9.]+' || true; } | sort -V | tail -n1)\"\n    if [[ -n \"$needed\" && \"$(printf '%s\\n%s\\n' \"$needed\" \"$GLIBC_FLOOR\" | sort -V | tail -n1)\" != \"$GLIBC_FLOOR\" ]]; then\n      echo \"::error::${file#\"$root\"/} needs GLIBC_$needed, above the declared libc6 (>= $GLIBC_FLOOR)\"\n      over=1\n    fi\n  done < <(find \"$root\" -type f -print0)\n  return \"$over\"\n}\nverify_glibc_floor \"$APPROOT\"\nif [[ -n \"$(find \"$APPROOT\" \\( -name 'libwebkit2gtk-*' -o -name 'libgtk-3.so*' -o -name 'WebKitWebProcess' \\) -print -quit)\" || -e \"$APPROOT/apprun-hooks\" ]];\
+        \ then\n  echo \"::error::The Cap AppImage still bundles the Tauri webview runtime\"\n  exit 1\nfi\nif [[ \"$CAP_RELEASE_VERSION\" != *-* ]]; then\n  test -s \"$RPM\"\n  test \"$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' \"$RPM\")\" = \"$CAP_RELEASE_VERSION-1\"\n  rpm -Kv \"$RPM\"\n  if rpm -qpR \"$RPM\" | grep -Eq 'webkit2gtk|libgtk-3|gtk3'; then\n    echo \"::error::The Cap RPM must not require the Tauri webview stack.\"\n    exit 1\n  fi\n  bsdtar -xf \"$RPM\" -C \"$WORK/rpm\"\n  test \"$(cat \"$WORK/rpm/usr/lib/cap/package-format\")\" = rpm\n  test -s \"$WORK/rpm/usr/lib/cap/alsa-lib/libasound_module_pcm_pulse.so\"\n  grep -qx \"<confdir:alsa.conf>\" \"$WORK/rpm/usr/lib/cap/alsa-pulse.conf\"\n  if rpm -qpR \"$RPM\" | grep -q 'alsa-plugins'; then\n    echo \"::error::The Cap RPM must carry its ALSA pulse plugin instead of requiring one that conflicts with pipewire-alsa.\"\n    exit 1\n  fi\n  verify_root \"$WORK/rpm\" Cap cap-muxer cap-cli\n  verify_glibc_floor \"$WORK/rpm\"\
+        \nfi\ntest \"$(cat \"$APPROOT/usr/lib/cap/package-format\")\" = appimage\ntest -x \"$APPROOT/usr/bin/pactl\"\ntest -s \"$APPROOT/usr/lib/alsa-lib/libasound_module_pcm_pulse.so\"\ntest -s \"$APPROOT/usr/lib/cap/alsa-pulse.conf\"\ngrep -qx \"<confdir:alsa.conf>\" \"$APPROOT/usr/lib/cap/alsa-pulse-appimage.conf\"\nif [[ -n \"$(find \"$APPROOT\" -name 'libwayland-client.so*' -print -quit)\" ]]; then\n  echo \"::error::The Cap AppImage bundles a Wayland client that can conflict with host Mesa drivers\"\n  exit 1\nfi\nif [[ -n \"$(find \"$APPROOT/usr/lib\" -maxdepth 1 -name 'libpipewire-0.3.so*' -print -quit)\" ]]; then\n  echo \"::error::The Cap AppImage bundles PipeWire that can conflict with host ALSA plugins\"\n  exit 1\nfi\nif [[ -n \"$(find \"$APPROOT/usr/lib\" -maxdepth 1 -name 'libva*.so*' -print -quit)\" ]]; then\n  echo \"::error::The Cap AppImage puts its libva where Cap loads it ahead of the host's, which breaks host PipeWire plugins\"\n  exit 1\nfi\ntest -e \"$APPROOT/usr/lib/cap/libva/libva.so.2\"\
+        \ntest -e \"$APPROOT/usr/lib/cap/libva/libva-drm.so.2\"\ngrep -qx 'exec \"$cap_appdir/usr/bin/Cap\" \"$@\"' \"$APPROOT/AppRun\"\nif grep -q 'AppRun.cap-original' \"$APPROOT/AppRun\"; then\n  echo \"::error::The Cap AppImage still starts through the generic AppImage launcher\"\n  exit 1\nfi\n"
+    - name: Build Arch Linux package
+      id: build_arch
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: "set -euo pipefail\nmkdir -p \"$CAP_BUNDLE/arch\"\ndocker run --rm --network none \\\n  --env CAP_PACKAGE_UID=\"$(id -u)\" \\\n  --volume \"${{ github.workspace }}:/source:ro\" \\\n  --volume \"${{ github.workspace }}/$CAP_BUNDLE/arch:/output\" \\\n  archlinux:base-devel@sha256:68bfc3b0d277b08a99101dc9b94aaa03e5ae70cf1b4fb965c03b2b87b915760d \\\n  bash -c 'useradd --uid \"$CAP_PACKAGE_UID\" --create-home cap-package && runuser -u cap-package -- bash /source/scripts/build-linux-arch-package.sh \"$1\" /output' \\\n  bash \"/source/$CAP_BUNDLE/deb/Cap_0.0.0-probe_amd64.deb\"\nPACKAGES=(\"$CAP_BUNDLE/arch/\"*.pkg.tar.zst)\ntest \"${#PACKAGES[@]}\" -eq 1\ntest -s \"${PACKAGES[0]}\"\ntest \"$(bsdtar -xOf \"${PACKAGES[0]}\" usr/lib/cap/package-format)\" = arch\n"
+    - name: Verify Windows installer contents
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      run: "$installers = @(Get-ChildItem -Path \"$env:CAP_BUNDLE/nsis\" -Filter *.exe)\nif ($installers.Count -ne 1) {\n  throw \"Expected one Windows NSIS installer, found $($installers.Count).\"\n}\n$sevenZip = Get-Command 7z -ErrorAction Stop\n$requiredFiles = @(\n  \"Cap.exe\", \"cap-muxer.exe\", \"cap-cli.exe\",\n  \"avcodec-61.dll\", \"avdevice-61.dll\", \"avfilter-10.dll\", \"avformat-61.dll\",\n  \"avutil-59.dll\", \"postproc-58.dll\", \"swresample-5.dll\", \"swscale-8.dll\",\n  \"dxcompiler.dll\", \"dxil.dll\", \"onnxruntime.dll\", \"onnxruntime_providers_shared.dll\",\n  \"msvcp140.dll\", \"msvcp140_1.dll\", \"vcruntime140.dll\", \"vcruntime140_1.dll\"\n)\n$forbiddenFiles = @(\"cap-gpui.exe\", \"cap-exporter.exe\")\nforeach ($installer in $installers) {\n  $contents = & $sevenZip.Source l -slt $installer.FullName\n  if ($LASTEXITCODE -ne 0) {\n    throw \"Could not inspect Windows installer '$($installer.Name)'.\"\n  }\n  foreach ($file in $requiredFiles) {\n    if ($contents\
+        \ -notcontains \"Path = $file\") {\n      throw \"Windows installer '$($installer.Name)' is missing bundled '$file'.\"\n    }\n  }\n  foreach ($file in $forbiddenFiles) {\n    if ($contents -contains \"Path = $file\") {\n      throw \"Windows installer '$($installer.Name)' unexpectedly bundles '$file'.\"\n    }\n  }\n}\n"
+    - name: Locate release assets
+      id: assets
+      shell: bash
+      run: "set -euo pipefail\nshopt -s nullglob\none() {\n  if [[ $# -ne 1 || ! -s \"$1\" ]]; then\n    echo \"::error::Expected exactly one non-empty release asset, found $# ($*).\" >&2\n    exit 1\n  fi\n  printf '%s' \"$1\"\n}\n{\n  case \"$RUNNER_OS\" in\n    macOS)\n      echo \"cap_dmg=$(one \"$CAP_BUNDLE\"/dmg/*.dmg)\"\n      echo \"cap_update=$(one \"$CAP_BUNDLE\"/macos/*.app.tar.gz)\"\n      ;;\n    Windows)\n      echo \"cap_installer=$(one \"$CAP_BUNDLE\"/nsis/*.exe)\"\n      ;;\n    Linux)\n      echo \"cap_deb=$(one \"$CAP_BUNDLE\"/deb/*.deb)\"\n      echo \"cap_appimage=$(one \"$CAP_BUNDLE\"/appimage/*.AppImage)\"\n      echo \"cap_arch=$(one \"$CAP_BUNDLE\"/arch/*.pkg.tar.zst)\"\n      if [[ \"$VERSION\" != *-* ]]; then\n        echo \"cap_rpm=$(one \"$CAP_BUNDLE\"/rpm/*.rpm)\"\n      fi\n      ;;\n  esac\n} >> \"$GITHUB_OUTPUT\"\n"
+      env:
+        VERSION: 0.0.0-probe
+    - name: Probe measurements
+      if: ${{ always() }}
+      shell: bash
+      run: "set -uo pipefail\n{\n  echo \"target=${{ matrix.settings.target }} sha=$GITHUB_SHA\"\n  find \"$CAP_BUNDLE\" -maxdepth 2 -type f \\( -name '*.dmg' -o -name '*.tar.gz' -o -name '*.exe' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.zst' \\) -exec ls -l {} \\;\n  for b in apps/desktop-gpui/target/${{ matrix.settings.target }}/release/cap-gpui apps/desktop-gpui/target/${{ matrix.settings.target }}/release/cap-gpui.exe target/${{ matrix.settings.target }}/release/cap target/${{ matrix.settings.target }}/release/cap.exe; do [[ -f $b ]] && ls -l $b; done\n  if [[ \"$RUNNER_OS\" == Linux ]]; then\n    bin=apps/desktop-gpui/target/${{ matrix.settings.target }}/release/cap-gpui\n    echo \"max GLIBC: $(objdump -T $bin | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)\"\n    ldd --version | head -1\n  fi\n} | tee \"$RUNNER_TEMP/probe.txt\"\ncat \"$RUNNER_TEMP/probe.txt\" >> \"$GITHUB_STEP_SUMMARY\"\n"
+    - name: Keep probe packages
+      if: ${{ always() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: pq-probe-${{ matrix.settings.target }}-${{ github.sha }}
+        path: '${{ env.CAP_BUNDLE }}/**/*.dmg
+
+          ${{ env.CAP_BUNDLE }}/**/*.app.tar.gz
+
+          ${{ env.CAP_BUNDLE }}/**/*.exe
+
+          ${{ env.CAP_BUNDLE }}/**/*.deb
+
+          ${{ env.CAP_BUNDLE }}/**/*.AppImage
+
+          ${{ runner.temp }}/probe.txt
+
+          '
+        retention-days: 5
+        if-no-files-found: warn
+        compression-level: 0
+    timeout-minutes: 180
+  windows-arm64-check:
+    name: Windows arm64 compile check
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@1.95.0
+      with:
+        targets: aarch64-pc-windows-msvc
+    - name: Check cap-http and the CLI's HTTP code for arm64
+      shell: bash
+      run: 'cargo check --locked -p cap-http --target aarch64-pc-windows-msvc
+
+        cargo build --locked --release -p cap-http --target aarch64-pc-windows-msvc
+
+        '
