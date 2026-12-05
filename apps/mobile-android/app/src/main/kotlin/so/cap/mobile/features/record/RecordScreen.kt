@@ -677,7 +677,6 @@ private fun Controls(
         cameraOn = if (captureMode == CaptureMode.STUDIO) studioCamera else cameraOn,
         cameraVisible = cameraMode || captureMode == CaptureMode.STUDIO,
         cameraInteractive = captureMode == CaptureMode.STUDIO && studioRecording == null,
-
         shutterEnabled =
             counting ||
                 model.screen is ScreenRecordingState.Counting ||
