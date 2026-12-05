@@ -215,7 +215,6 @@ export const RATE_LIMIT_IDS = {
 	DESKTOP_FEEDBACK: "rl_desktop_feedback",
 	/** Desktop app keys issued per account, counted apart from the keys that sign-out deletes. Suggested: 20 / 1h per key (user). */
 	DESKTOP_KEY_MINT: "rl_desktop_key_mint",
-	/** Edited screenshots the desktop app reports as replaced. Suggested: 120 / 1h per key (user). */
 	DESKTOP_SCREENSHOT_REPLACED: "rl_desktop_screenshot_replaced",
 	/** Mobile share password attempts (brute-force guard). Suggested: 20 / 10m per key (user). */
 	MOBILE_VIDEO_PASSWORD: "rl_mobile_video_password",
