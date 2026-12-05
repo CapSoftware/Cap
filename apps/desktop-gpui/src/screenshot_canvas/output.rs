@@ -1187,7 +1187,7 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
 mod tests {
     use super::*;
 
-    struct SaveShell(gpui::Entity<ScreenshotEditorWindow>, tempfile::TempDir);
+    struct SaveShell(gpui::Entity<ScreenshotEditorWindow>);
 
     impl gpui::Render for SaveShell {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -1203,6 +1203,9 @@ mod tests {
         renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         release: flume::Sender<()>,
         _store: tempfile::TempDir,
+        /// The bundle's directory: held here, not by the window, so a test
+        /// that closes the window can still read what was written into it.
+        _project: tempfile::TempDir,
     }
 
     impl SaveFixture {
@@ -1246,7 +1249,7 @@ mod tests {
         let path = bundle.clone();
         let (shell, cx) = cx.add_window_view(move |window, cx| {
             let editor = cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx));
-            SaveShell(editor, project)
+            SaveShell(editor)
         });
         let editor = shell.read_with(cx, |shell, _| shell.0.clone());
 
@@ -1298,6 +1301,7 @@ mod tests {
             renders,
             release,
             _store: store,
+            _project: project,
         };
         (fixture, cx)
     }

@@ -2302,7 +2302,11 @@ impl ScreenshotEditorWindow {
         #[cfg(test)]
         if TEST_UPLOADS.with(|uploads| uploads.borrow().is_some()) {
             let bytes = std::fs::read(&shown).unwrap_or_default();
-            TEST_UPLOADS.with(|uploads| uploads.borrow_mut().as_mut().map(|all| all.push(bytes)));
+            TEST_UPLOADS.with(|uploads| {
+                if let Some(all) = uploads.borrow_mut().as_mut() {
+                    all.push(bytes);
+                }
+            });
             self.finish_share_superseded(toast, window, cx);
             return;
         }
