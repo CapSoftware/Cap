@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -388,6 +389,45 @@ private fun AccessoryContent(bottom: Dp, content: @Composable () -> Unit) {
         val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
         val y = bottom.roundToPx() - placeable.height
         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
+    }
+}
+
+@Composable
+fun RecorderCameraFlipButton(
+    visible: Boolean,
+    facingBack: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!visible) return
+    val turn by
+        animateFloatAsState(
+            targetValue = if (facingBack) 180f else 0f,
+            animationSpec = spring(stiffness = 300f),
+            label = "recorder-camera-flip-turn",
+        )
+    val label =
+        stringResource(
+            if (facingBack) R.string.recorder_flip_to_front else R.string.recorder_flip_to_back
+        )
+    Box(
+        modifier
+            .size(48.dp)
+            .testTag("recorder-camera-flip")
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.16f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .alpha(if (enabled) 1f else 0.5f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_cameraswitch),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
+            tint = CapTheme.colors.text,
+        )
     }
 }
 
