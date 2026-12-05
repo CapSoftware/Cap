@@ -309,10 +309,23 @@ fn display_key(display: Option<&scap_targets::Display>) -> Option<u64> {
 
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
-/// While the stack window is open, moves it to the display the pointer is
-/// on whenever "Follow the pointer to other displays" asks for it.
+/// Whether a stack showing on display `on` moves to `pointer`, the display
+/// the pointer is on: only to a known display it is not already on.
+fn moves_to(on: Option<u64>, pointer: Option<u64>) -> bool {
+    pointer.is_some() && pointer != on
+}
+
+/// While the stack window is open and "Follow the pointer to other
+/// displays" is on, moves it to the display the pointer is on. Nothing runs
+/// otherwise: the check stops when the last card closes or the setting goes
+/// off, and starts again when a window opens or the setting comes back on.
 fn follow_pointer(model: &Entity<Stack>, cx: &mut App) {
-    if model.update(cx, |stack, _| std::mem::replace(&mut stack.following, true)) {
+    let start = model.update(cx, |stack, _| {
+        let start = !stack.following && stack.keeps_following();
+        stack.following |= start;
+        start
+    });
+    if !start {
         return;
     }
     let model = model.downgrade();
@@ -323,7 +336,7 @@ fn follow_pointer(model: &Entity<Stack>, cx: &mut App) {
                 let Some(model) = model.upgrade() else {
                     return false;
                 };
-                if model.read(cx).window.is_none() {
+                if !model.read(cx).keeps_following() {
                     model.update(cx, |stack, _| stack.following = false);
                     return false;
                 }
@@ -1559,6 +1572,7 @@ pub fn settings_changed(cx: &mut App) {
             stack.reschedule_auto_close(cx);
             cx.notify();
         });
+        follow_pointer(&model, cx);
     }
 }
 
@@ -2324,25 +2338,27 @@ impl Stack {
     /// Takes the stack to the display the pointer is on, if the setting asks
     /// for it and no card is in use. True when it changed displays.
     fn move_to_pointer(&mut self) -> bool {
-        if !self.prefs.follow_active_screen
-            || self.hovered.is_some()
+        let in_use = self.hovered.is_some()
             || self.dragging.is_some()
             || self.fold_anim.is_some()
             || self.preview.is_some()
-            || self.hidden()
-        {
+            || self.hidden();
+        if !self.prefs.follow_active_screen || in_use {
             return false;
         }
         let Some(placed) = self.placed else {
             return false;
         };
         let active = active_display();
-        let key = display_key(active.as_ref());
-        if key.is_none() || key == placed.on {
+        if !moves_to(placed.on, display_key(active.as_ref())) {
             return false;
         }
         self.display = active;
         true
+    }
+
+    fn keeps_following(&self) -> bool {
+        self.window.is_some() && self.prefs.follow_active_screen
     }
 
     fn set_hidden(&mut self, capture: Capture, hidden: bool, cx: &mut Context<Self>) {
@@ -3688,7 +3704,8 @@ impl Stack {
             return true;
         };
         typing.card_key();
-        if key != Key::QuickLook || !typing.typed(true) {
+        let space = key == Key::QuickLook;
+        if typing::card_takes(space, space && typing.typed(true)) {
             return true;
         }
         self.keys.release_space(cx);
@@ -4033,6 +4050,54 @@ fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
             let _ = std::fs::remove_dir_all(dir);
         })
         .detach();
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn a_stack_moves_only_to_another_known_display() {
+        assert!(moves_to(Some(1), Some(2)));
+        assert!(
+            moves_to(None, Some(2)),
+            "placed before its display was known"
+        );
+        assert!(!moves_to(Some(1), Some(1)), "already there");
+        assert!(!moves_to(Some(1), None), "pointer on no display Cap knows");
+    }
+
+    #[test]
+    fn a_stack_stays_while_the_setting_is_off_or_a_card_is_in_use() {
+        let mut stack = Stack::default();
+        stack.prefs.follow_active_screen = false;
+        assert!(!stack.move_to_pointer());
+
+        stack.prefs.follow_active_screen = true;
+        stack.hovered = Some(0);
+        assert!(!stack.move_to_pointer(), "hovered");
+        stack.hovered = None;
+        stack.dragging = Some(0);
+        assert!(!stack.move_to_pointer(), "dragged");
+        stack.dragging = None;
+        stack.fold_anim = Some((Instant::now(), true));
+        assert!(!stack.move_to_pointer(), "folding");
+        stack.fold_anim = None;
+        stack.hidden_for_screenshot = true;
+        assert!(!stack.move_to_pointer(), "hidden for a capture");
+        stack.hidden_for_screenshot = false;
+        // Not placed on any display yet: nothing to move.
+        assert!(!stack.move_to_pointer());
+    }
+
+    #[test]
+    fn the_check_runs_only_while_a_window_is_up_and_the_setting_is_on() {
+        let mut stack = Stack::default();
+        stack.prefs.follow_active_screen = true;
+        assert!(!stack.keeps_following(), "no window: the last card closed");
+        stack.prefs.follow_active_screen = false;
+        assert!(!stack.keeps_following());
+    }
 }
 
 #[cfg(test)]
