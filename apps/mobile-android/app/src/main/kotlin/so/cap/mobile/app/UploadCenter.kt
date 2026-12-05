@@ -322,6 +322,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     isImage = upload.isImage,
                     sourceFile = upload.file.path,
                     temporaryBody = null,
+                    linkCopied = copyShareLink,
                 )
             services.pendingUploads.add(record)
             notifications.post(
@@ -329,7 +330,12 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 notifications.upload(
                     job.fileName,
                     kind,
-                    LiveState(LivePhase.Preparing),
+                    LiveState(
+                        LivePhase.Preparing,
+                        capId = created.id,
+                        shareUrl = created.shareUrl,
+                        linkCopied = copyShareLink,
+                    ),
                     stale = false,
                 ),
             )
