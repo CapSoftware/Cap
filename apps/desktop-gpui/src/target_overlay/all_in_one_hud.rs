@@ -433,7 +433,7 @@ impl OverlayWindow {
 
     fn hud_jump(&mut self, to: AreaRect, cx: &mut Context<Self>) {
         self.reshape = None;
-        self.crop = Some(to.clamped(self.display_size));
+        self.crop = all_in_one::usable_selection(to.clamped(self.display_size));
         self.area_snapped = None;
         cx.notify();
     }

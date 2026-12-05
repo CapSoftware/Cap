@@ -16,7 +16,7 @@ const RATIO_KEY: &str = "aspectRatio";
 const HELP_KEY: &str = "helpShown";
 const HELP_OPENS: u64 = 3;
 
-pub const MIN_SIDE: f32 = 1.;
+pub const MIN_SIDE: f32 = crate::capture_overlay::MIN_CAPTURE_SIZE;
 const MAX_DIGITS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,8 +346,6 @@ pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
 pub const SIZE_LABEL_GAP: f32 = 8.;
 
 /// Wide enough for the label's text at 12 pt with 8 pt either side.
-/// A selection Quick Capture keeps: one big enough to take. A collapsed one
-/// falls back to no selection.
 pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
     crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
 }
@@ -1084,11 +1082,12 @@ mod tests {
 
     #[test]
     fn typed_sizes_clamp_to_the_display_and_one_point() {
-        assert_eq!(clamp_side(0., 1440.), 1.);
-        assert_eq!(clamp_side(-20., 1440.), 1.);
+        assert_eq!(clamp_side(0., 1440.), 5.);
+        assert_eq!(clamp_side(1., 1440.), 5.);
+        assert_eq!(clamp_side(-20., 1440.), 5.);
         assert_eq!(clamp_side(99999., 1440.), 1440.);
         assert_eq!(clamp_side(607.6, 1440.), 608.);
-        assert_eq!(clamp_side(f32::NAN, 1440.), 1.);
+        assert_eq!(clamp_side(f32::NAN, 1440.), 5.);
     }
 
     #[test]
@@ -1204,9 +1203,7 @@ mod tests {
                 bounds: rect(300., 300., 3., 300.),
             },
         );
-        let restored = remembered_in(&section).map(|saved| saved.bounds);
-        assert_eq!(restored, Some(rect(300., 300., 3., 300.)));
-        assert_eq!(restored.and_then(usable_selection), None);
+        assert_eq!(remembered_in(&section), None);
     }
 
     #[test]

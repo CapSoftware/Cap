@@ -441,8 +441,6 @@ pub fn any_on_screen(numbers: &[u32]) -> bool {
 static EXCLUDED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// Names the windows the next grabs leave out; an empty list ends it.
-/// Whether a window at `layer` belongs in a display rebuilt from the window
-/// list: everything under the cursor's level.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn below_cursor(layer: i64, cursor_level: i64) -> bool {
     layer < cursor_level
