@@ -4,7 +4,13 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { organizations, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import { isProSubscription, STRIPE_PLAN_IDS, stripe } from "@cap/utils";
+import {
+	CAP_PAUSE_STARTS_AT_METADATA,
+	isProSubscription,
+	proEntitlementStatus,
+	STRIPE_PLAN_IDS,
+	stripe,
+} from "@cap/utils";
 import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
@@ -19,7 +25,27 @@ export type SubscriptionDetails = {
 	currency: string;
 	cancelAtPeriodEnd: boolean;
 	canSwitchToYearly: boolean;
+	pause: {
+		started: boolean;
+		startsAt: number;
+		resumesAt: number | null;
+	} | null;
 };
+
+function pauseDetails(subscription: Stripe.Subscription) {
+	if (!subscription.pause_collection) return null;
+	const startsAt = Number(
+		subscription.metadata?.[CAP_PAUSE_STARTS_AT_METADATA],
+	);
+	return {
+		started: proEntitlementStatus(subscription) === "paused",
+		startsAt:
+			Number.isFinite(startsAt) && startsAt > 0
+				? startsAt
+				: subscription.current_period_start,
+		resumesAt: subscription.pause_collection.resumes_at ?? null,
+	};
+}
 
 // Tiered prices have no unit_amount; the per-seat cost depends on the tier
 // the quantity lands in (volume) or the blend across tiers (graduated).
@@ -115,9 +141,11 @@ export async function getSubscriptionDetails(
 		currentPeriodEnd: subscription.current_period_end,
 		currency: subscription.currency,
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
+		pause: pauseDetails(subscription),
 		canSwitchToYearly:
 			subscription.status === "active" &&
 			!subscription.cancel_at_period_end &&
+			!subscription.pause_collection &&
 			subscription.items.data.length === 1 &&
 			price.id ===
 				STRIPE_PLAN_IDS[

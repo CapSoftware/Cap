@@ -14,7 +14,13 @@ import {
 import { BillingSummaryCard } from "../components/BillingSummaryCard";
 import { SeatManagementCard } from "../components/SeatManagementCard";
 
-export function BillingContent({ addOns }: { addOns: ReactNode }) {
+export function BillingContent({
+	addOns,
+	cancelFlow = false,
+}: {
+	addOns: ReactNode;
+	cancelFlow?: boolean;
+}) {
 	const { activeOrganization, user } = useDashboardContext();
 	const currentMember = activeOrganization?.members.find(
 		(member) => member.userId === user.id,
@@ -42,7 +48,7 @@ export function BillingContent({ addOns }: { addOns: ReactNode }) {
 		<div className="flex flex-col gap-10">
 			<SettingsSection title="Plan">
 				<SettingsCard>
-					<BillingSummaryCard />
+					<BillingSummaryCard cancelFlow={cancelFlow} />
 					{activeOrganization?.hasActiveProSeatProvider && (
 						<SeatManagementCard />
 					)}
