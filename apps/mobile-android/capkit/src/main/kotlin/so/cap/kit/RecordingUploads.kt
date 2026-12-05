@@ -134,6 +134,16 @@ class RecordingUploads(
         if (job(jobId)?.phase == RecordingJob.Phase.FAILED) discard(jobId)
     }
 
+    fun retry(jobId: String) {
+        synchronized(lock) {
+            val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.FAILED } ?: return
+            failures[jobId] = 0
+            saved[jobId] = job.copy(phase = RecordingJob.Phase.UPLOADING, failure = null)
+        }
+        persistNow(jobId)
+        scope.launch { pump(jobId) }
+    }
+
     val jobs: List<RecordingJob>
         get() = synchronized(lock) { saved.values.sortedBy { it.createdAt } }
 
