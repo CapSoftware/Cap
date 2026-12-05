@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import kotlin.math.roundToInt
+import so.cap.kit.PendingUpload
 import so.cap.mobile.R
 
 class UploadNotifications(private val context: Context) {
@@ -24,21 +25,28 @@ class UploadNotifications(private val context: Context) {
         )
     }
 
-    fun uploading(title: String, isImage: Boolean, fraction: Double): Notification {
+    fun uploading(record: PendingUpload, fraction: Double): Notification {
         val percent = (fraction * 100).roundToInt()
-        return builder(title)
-            .setContentText(
-                context.getString(
-                    if (isImage) {
-                        R.string.notification_uploading_photo
-                    } else {
-                        R.string.notification_uploading
-                    },
-                    percent,
-                )
-            )
+        return builder("$percent%")
+            .setContentText(uploadNotificationCopy(record.title, record.linkCopied))
             .setProgress(100, percent, false)
             .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                        null,
+                        context.getString(R.string.cap_action_share),
+                        UploadActions.share(context, record.capId, record.shareUrl),
+                    )
+                    .build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                        null,
+                        context.getString(R.string.action_cancel_upload),
+                        UploadActions.cancelUpload(context, record.capId),
+                    )
+                    .build()
+            )
             .build()
     }
 
@@ -133,3 +141,6 @@ class UploadNotifications(private val context: Context) {
         const val ID = 1
     }
 }
+
+fun uploadNotificationCopy(title: String, linkCopied: Boolean): String =
+    if (linkCopied) "Uploading $title. The link is already copied." else "Uploading $title."

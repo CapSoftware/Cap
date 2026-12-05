@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="action_cancel">Cancel</string>
+    <string name="action_cancel_upload">Cancel upload</string>
     <string name="add_import_loom">Import from Loom</string>
     <string name="add_label">Add</string>
     <string name="add_new_folder">New folder</string>
