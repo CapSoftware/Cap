@@ -985,8 +985,13 @@ export const POST = async (req: Request) => {
 						inviteQuota: inviteQuota,
 					})
 					.where(eq(users.id, dbUser.id));
+				// Events can arrive after a newer change, so the pause is read
+				// from Stripe rather than copied from this event.
 				if (subscription.pause_collection) {
-					await recordPauseFromStripe(dbUser.id, subscription);
+					const current = await stripe().subscriptions.retrieve(
+						subscription.id,
+					);
+					await recordPauseFromStripe(dbUser.id, current);
 				}
 				await enqueueLoopsSync(db(), dbUser.id);
 
