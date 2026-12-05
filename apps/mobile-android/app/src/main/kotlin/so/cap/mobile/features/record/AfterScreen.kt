@@ -1,7 +1,10 @@
 package so.cap.mobile.features.record
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -65,6 +69,7 @@ fun AfterScreen(
     onRecordAnother: () -> Unit,
 ) {
     val item = coordinator.afterItem()
+    BackHandler(onBack = onClose)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize()) {
             Rings()
@@ -189,31 +194,27 @@ private fun Content(
                     tint = if (item.capId != null) colors.text else colors.textSecondary,
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = colors.text,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier =
-                    Modifier.size(96.dp).testTag("afterRecordAnother").semantics {
-                        contentDescription = recordAnother
-                    },
-                onClick = onRecordAnother,
+                    Modifier.size(96.dp)
+                        .clip(CircleShape)
+                        .background(colors.text)
+                        .testTag("afterRecordAnother")
+                        .semantics { contentDescription = recordAnother }
+                        .clickable(onClick = onRecordAnother),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.record,
-                        modifier = Modifier.size(30.dp),
-                    ) {}
-                }
+                Box(Modifier.size(30.dp).clip(CircleShape).background(colors.record))
             }
             IconButton(
                 onClick = { renaming = true },
+                enabled = item.capId != null,
                 modifier = Modifier.size(52.dp).testTag("afterRename"),
             ) {
                 Icon(
                     painterResource(R.drawable.ic_edit),
                     contentDescription = stringResource(R.string.after_rename),
-                    tint = colors.text,
+                    tint = if (item.capId != null) colors.text else colors.textSecondary,
                 )
             }
         }
