@@ -148,9 +148,6 @@ class RecordModel(
         get() = if (session.isPro) null else FREE_LIMIT
 
     fun updateMicrophonePermission(granted: Boolean) {
-        val microphoneWasGranted = hasMicrophone
-        if (!granted) screenMicrophone = false
-        else if (!microphoneWasGranted) screenMicrophone = defaults.microphoneOn
         hasMicrophone = granted
     }
 

@@ -512,7 +512,9 @@ private fun Controls(
                     model.updateMicrophonePermission(
                         RuntimeAppPermission.Microphone.granted(context)
                     )
-                    if (outcome == PermissionOutcome.Granted) model.toggleScreenMicrophone()
+                    if (outcome == PermissionOutcome.Granted && !model.screenMicrophone) {
+                        model.toggleScreenMicrophone()
+                    }
                 }
             }
         },
