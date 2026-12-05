@@ -99,6 +99,14 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var organizationSettingsBody: String? = null
 
+    @Volatile var sharingAudienceBody: String? = null
+
+    @Volatile var sharingAudienceStatus: Int? = null
+
+    @Volatile var planBody: String? = null
+
+    @Volatile var planStatus: Int? = null
+
     @Volatile
     var capTitles: List<String> = emptyList()
         private set
@@ -272,6 +280,28 @@ class FixtureRelay(private val fixture: String) : Closeable {
         organizationSettingsBody?.let { settings ->
             if (method == "GET" && target == "/api/mobile/organization/settings") {
                 return Reply(200, "application/json", settings.toByteArray())
+            }
+        }
+        if (
+            method == "GET" &&
+                target.matches(Regex("/api/mobile/caps/[A-Za-z0-9_-]+/sharing/audience"))
+        ) {
+            val status = sharingAudienceStatus ?: 200
+            val response =
+                if (status == 200) {
+                    sharingAudienceBody
+                        ?: """{"hasOrganizationRestriction":true,"canOpenToAnyone":true}"""
+                } else {
+                    "{}"
+                }
+            return Reply(status, "application/json", response.toByteArray())
+        }
+        if (method == "GET" && target == "/api/desktop/plan") {
+            val status = planStatus
+            val replacement = planBody
+            if (status != null || replacement != null) {
+                val response = if (status == null || status == 200) replacement.orEmpty() else "{}"
+                return Reply(status ?: 200, "application/json", response.toByteArray())
             }
         }
         val forwarded =

@@ -255,13 +255,23 @@ private fun CapShareSheet(
                             },
                         )
                     }
-                    CapRadioRow(
-                        stringResource(R.string.cap_audience_private),
-                        selected = !cap.isPublic,
-                        onClick = { management.setPublic(false) },
-                        bottomHairline = false,
+                } else if (management.sharingAudienceError != null) {
+                    Text(
+                        stringResource(R.string.cap_audience_load_failed),
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = CapType.small,
                     )
+                    SheetRow(stringResource(R.string.cap_retry)) {
+                        management.loadSharingAudience()
+                    }
                 }
+                CapRadioRow(
+                    stringResource(R.string.cap_audience_private),
+                    selected = !cap.isPublic,
+                    onClick = { management.setPublic(false) },
+                    bottomHairline = false,
+                )
                 CapHairlineRow(minHeight = 60.dp, topHairline = false, bottomHairline = true) {
                     Text(
                         stringResource(R.string.cap_password_sheet_title),
