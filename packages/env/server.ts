@@ -138,6 +138,9 @@ function createServerEnv() {
 			CAP_WORKSPACE_DISCOVERY_EMAILS: boolString(false).describe(
 				"Email workspace admins when someone asks to join through discovery",
 			),
+			CAP_STRONGER_PASSWORD_HASHES: boolString(false).describe(
+				"Hash newly set share passwords with PBKDF2-SHA256 at 600,000 iterations",
+			),
 			CAP_SEAT_REQUESTS: boolString(false).describe(
 				"Let members without a Pro seat ask their workspace admins for one, and email admins about it",
 			),
