@@ -104,7 +104,20 @@ fn auto_scroll_supported() -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cfg!(target_os = "macos")
+        cfg!(any(target_os = "macos", target_os = "windows"))
+    }
+}
+
+/// macOS grabs frames from beneath the panels; Windows relies on capture
+/// exclusion, which remote and streamed desktops and builds before 19041 lack.
+fn panels_excluded_from_frames() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        platform::capture_exclusion_available()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        IN_REGION_PANELS
     }
 }
 
@@ -234,6 +247,8 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             let first = first_frame(&region, cx);
             // The backdrop ends it from its first frame on screen.
             HANDING_OFF.store(true, Ordering::Release);
+            #[cfg(target_os = "windows")]
+            hide_pickers_from_frames(cx);
             open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
@@ -318,6 +333,29 @@ fn end_handoff(cx: &mut App) {
     // Closing the picker released Escape, which the session needs.
     if cx.has_global::<SessionWindows>() {
         platform::register_escape_hotkey();
+    }
+}
+
+/// Windows grabs frames from the screen as shown, and a slow renderer can
+/// still be opening the capture's panels when the first frames are taken, so
+/// the picker leaves the frames as soon as it hands over: its hover fill
+/// would otherwise be stitched in.
+#[cfg(target_os = "windows")]
+fn hide_pickers_from_frames(cx: &mut App) {
+    let pickers: Vec<gpui::AnyWindowHandle> = cx
+        .global::<app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .map(|(_, handle)| (*handle).into())
+        .collect();
+    for handle in pickers {
+        if let Some(native) = handle
+            .update(cx, |_, window, _| platform::native_window(window))
+            .ok()
+            .flatten()
+        {
+            platform::set_window_capture_hidden(&native, true);
+        }
     }
 }
 
@@ -666,7 +704,7 @@ fn preview_frame(display: Rect, selection: Rect) -> Option<(Rect, Side)> {
 
 /// `None` when the only place left is over the region and frames are not
 /// grabbed from beneath the pill, which would put it in the image.
-fn status_top(display: Rect, selection: Rect, controls: Rect) -> Option<f64> {
+fn status_top(display: Rect, selection: Rect, controls: Rect, in_region: bool) -> Option<f64> {
     let gap = STATUS_GAP as f64;
     let height = STATUS_HEIGHT as f64;
     let clear_of = |top: f64, other: Rect| top + height <= other.y || top >= other.bottom();
@@ -682,7 +720,7 @@ fn status_top(display: Rect, selection: Rect, controls: Rect) -> Option<f64> {
             && clear_of(top, selection)
             && clear_of(top, controls)
     })
-    .or_else(|| IN_REGION_PANELS.then_some(4.))
+    .or_else(|| in_region.then_some(4.))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -985,9 +1023,7 @@ fn run_capture(
         let mut cursor_outside = false;
         let mut auto_ended = false;
         if shared.auto.load(Ordering::Acquire) {
-            cursor_outside = cursor_position()
-                .map(|(x, y)| (x / region.scale, y / region.scale))
-                .is_some_and(|(x, y)| !global.contains(x, y));
+            cursor_outside = pointer_outside(&region);
             let now = Instant::now();
             auto.see(step, stitcher.repainted(), stitcher.drew_blank(), now);
             if auto.ended(now) || stitcher.is_full() {
@@ -1166,10 +1202,31 @@ fn cursor_position() -> Option<(f64, f64)> {
     }
 }
 
+/// On Windows the wheel turns under the pointer, so Auto-Scroll also waits
+/// while the pointer is over Cap's own bar.
+fn pointer_outside(region: &Region) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        !win::pointer_inside(&region.display, region.local) || win::pointer_over_cap()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let global = region.global();
+        cursor_position()
+            .map(|(x, y)| (x / region.scale, y / region.scale))
+            .is_some_and(|(x, y)| !global.contains(x, y))
+    }
+}
+
 fn post_scroll(at: (f64, f64), points: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
         mac::post_scroll(at, points)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = at;
+        win::post_scroll(points)
     }
     #[cfg(target_os = "linux")]
     {
@@ -1178,7 +1235,7 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
         let _ = at;
         x11::post_scroll(points)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (at, points);
         false
@@ -1206,15 +1263,22 @@ fn scroll_events_allowed() -> bool {
     {
         mac::post_events_allowed()
     }
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
     #[cfg(target_os = "linux")]
     {
         x11::post_events_allowed()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         false
     }
 }
+
+#[cfg(target_os = "windows")]
+mod win;
 
 /// Wheel events through XTest. One wheel click scrolls a few lines, which
 /// apps size differently; a post of `points` sends about one click per
@@ -1601,6 +1665,7 @@ pub struct ScrollSession {
     preview_box: Option<(Rect, Side)>,
     status_top: Option<f64>,
     pointer: Option<(f64, f64)>,
+    panels_in_region: bool,
     counter_below: bool,
     finish_on_return: Option<Task<()>>,
     _tick: Task<()>,
@@ -1743,10 +1808,13 @@ fn open(
     let display = region.display_bounds;
     let selection = region.local;
     let controls = controls_row(display, selection, bar_width(cx) as f64);
-    let (region, target) = keep_controls_out(region, target, controls);
+    let panels_excluded = panels_excluded_from_frames();
+    #[cfg(target_os = "windows")]
+    let (chosen_region, chosen_target) = (region.clone(), target.clone());
+    let (region, target) = keep_controls_out(region, target, controls, panels_excluded);
     let selection = region.local;
     let preview_box = preview_frame(display, selection);
-    let status_top = status_top(display, selection, controls);
+    let status_top = status_top(display, selection, controls, panels_excluded);
     let scale = scap_targets::Display::from_id(&region.display)
         .and_then(|display| {
             Some(display.physical_size()?.width() / display.logical_size()?.width())
@@ -1805,6 +1873,7 @@ fn open(
             preview_box,
             status_top,
             pointer: None,
+            panels_in_region: panels_excluded,
             counter_below,
             finish_on_return: None,
             _tick: tick,
@@ -1907,6 +1976,31 @@ fn open(
     let bar = open_panel(controls.offset(display), true, true, level, cx, bar);
     match bar {
         Some(handle) => {
+            // Windows can still refuse exclusion for this one window: then
+            // the region ends above the bar, as it did before.
+            #[cfg(target_os = "windows")]
+            if panels_excluded
+                && !handle
+                    .update(cx, |_, window, _| {
+                        platform::native_window(window)
+                            .is_some_and(|native| platform::window_capture_hidden(&native))
+                    })
+                    .unwrap_or(false)
+            {
+                let (trimmed, trimmed_target) =
+                    keep_controls_out(chosen_region.clone(), chosen_target.clone(), controls, false);
+                tracing::warn!(
+                    height = trimmed.local.height,
+                    "scrolling capture bar is not excluded from capture; the region ends above it"
+                );
+                let trimmed_status = self::status_top(display, trimmed.local, controls, false);
+                session.update(cx, |session, _| {
+                    session.region = trimmed;
+                    session.target = trimmed_target;
+                    session.status_top = trimmed_status;
+                    session.panels_in_region = false;
+                });
+            }
             windows.push(handle.into());
             clear_until_handoff.push(handle.into());
             panels.extend(window_number(handle.into(), cx));
@@ -1933,11 +2027,16 @@ fn open(
     });
     #[cfg(target_os = "linux")]
     watch_x11_keys(&session, cx);
+    let (region, panels_in_region) = {
+        let session = session.read(cx);
+        (session.region.clone(), session.panels_in_region)
+    };
     tracing::info!(
         x = region.local.x,
         y = region.local.y,
         width = region.local.width,
         height = region.local.height,
+        panels_in_region,
         "scrolling capture region chosen"
     );
     if phase == Phase::Capturing {
@@ -1974,8 +2073,9 @@ fn keep_controls_out(
     mut region: Region,
     target: ScreenCaptureTarget,
     controls: Rect,
+    panels_excluded: bool,
 ) -> (Region, ScreenCaptureTarget) {
-    if IN_REGION_PANELS {
+    if panels_excluded {
         return (region, target);
     }
     let Some(height) = trimmed_height(region.local, controls) else {
@@ -3240,6 +3340,24 @@ mod tests {
     }
 
     #[test]
+    fn a_full_height_region_keeps_its_height_only_where_panels_stay_out_of_frames() {
+        let full = rect(0., 0., 1440., 900.);
+        let controls = controls_row(DISPLAY, full, BAR);
+        let id = || "1".parse::<DisplayId>().expect("a display id");
+        let target = || ScreenCaptureTarget::Display { id: id() };
+        let region = || Region {
+            display: id(),
+            display_bounds: DISPLAY,
+            local: full,
+            scale: 1.,
+        };
+        let (kept, _) = keep_controls_out(region(), target(), controls, true);
+        assert_eq!(kept.local.height, full.height);
+        let (trimmed, _) = keep_controls_out(region(), target(), controls, false);
+        assert!(trimmed.local.bottom() < controls.y);
+    }
+
+    #[test]
     fn a_full_height_region_ends_above_controls_inside_it() {
         let full = rect(0., 0., 1440., 900.);
         let controls = controls_row(DISPLAY, full, BAR);
@@ -3268,7 +3386,7 @@ mod tests {
             ),
         };
         let controls = controls_row(DISPLAY, full, BAR);
-        let (region, target) = keep_controls_out(region, target, controls);
+        let (region, target) = keep_controls_out(region, target, controls, IN_REGION_PANELS);
         let ScreenCaptureTarget::Area { bounds, .. } = target else {
             panic!("an area stays an area");
         };
@@ -3353,19 +3471,19 @@ mod tests {
     fn the_status_pill_never_lands_over_a_region_it_cannot_leave_out() {
         let full = rect(0., 0., 1440., 900.);
         let controls = controls_row(DISPLAY, full, BAR);
-        let top = status_top(DISPLAY, full, controls);
+        let top = status_top(DISPLAY, full, controls, IN_REGION_PANELS);
         assert_eq!(top.is_some(), IN_REGION_PANELS);
         let roomy = rect(300., 200., 600., 400.);
         let controls = controls_row(DISPLAY, roomy, BAR);
         assert_eq!(
-            status_top(DISPLAY, roomy, controls),
+            status_top(DISPLAY, roomy, controls, IN_REGION_PANELS),
             Some(200. - (STATUS_GAP + STATUS_HEIGHT) as f64)
         );
         // Tall regions low on the display put the controls above them.
         for selection in [rect(300., 60., 600., 840.), rect(300., 100., 600., 796.)] {
             let controls = controls_row(DISPLAY, selection, BAR);
             let height = STATUS_HEIGHT as f64;
-            match status_top(DISPLAY, selection, controls) {
+            match status_top(DISPLAY, selection, controls, IN_REGION_PANELS) {
                 // Over the region only where frames leave the pill out.
                 Some(top) if IN_REGION_PANELS && top == 4. => {}
                 Some(top) => {

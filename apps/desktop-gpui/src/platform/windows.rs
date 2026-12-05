@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{ForcedAppearance, MaterialKind, PanelBehavior};
 
 mod capture_exclusion;
+pub mod file_drag;
 mod hidden_frame;
 mod session_end;
 mod url_prompt;
@@ -69,6 +70,10 @@ fn native_handle(window: &Window) -> Option<isize> {
         return None;
     };
     Some(handle.hwnd.get())
+}
+
+pub fn window_hwnd(window: &Window) -> Option<isize> {
+    native_handle(window)
 }
 
 pub fn native_window(window: &Window) -> Option<NativeWindow> {
@@ -166,6 +171,14 @@ pub fn teleprompter_level() -> isize {
 
 pub fn set_window_alpha(_native: &NativeWindow, _alpha: f64) -> f64 {
     1.
+}
+
+/// Whether windows can be left out of screen captures here: Windows 10 2004
+/// (build 19041) and later, on a desktop that is not remote or streamed
+/// (where [`set_window_capture_hidden`] keeps windows visible on purpose).
+pub fn capture_exclusion_available() -> bool {
+    capture_exclusion::exclusion_build_supported()
+        && capture_exclusion::streamed_display_reason().is_none()
 }
 
 /// Whether the window is already left out of screen captures.
@@ -865,8 +878,9 @@ mod tests {
     }
 }
 
-pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
-    false
+pub fn begin_file_drag(window: &Window, path: &std::path::Path) -> bool {
+    native_handle(window)
+        .is_some_and(|hwnd| file_drag::begin(hwnd, path, None, false, |_| {}))
 }
 
 pub fn system_settings_frame() -> Option<(f64, f64, f64, f64)> {

@@ -163,6 +163,28 @@ pub fn begin_file_drag(
     mac::begin_file_drag(window, card, file, image, size)
 }
 
+#[cfg(windows)]
+pub fn begin_file_drag(
+    window: &gpui::Window,
+    card: u64,
+    file: &Path,
+    image: &Path,
+    size: (f64, f64),
+) -> bool {
+    use crate::platform::file_drag;
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    let picture = file_drag::Picture { path: image, size };
+    file_drag::begin(hwnd, file, Some(picture), false, move |ended| {
+        let _ = drag_channel().0.send(DragEnded {
+            card,
+            dropped: ended.dropped,
+            keep: ended.alt,
+        });
+    })
+}
+
 /// X11 does not carry the card's image along with the pointer.
 #[cfg(target_os = "linux")]
 pub fn begin_file_drag(
@@ -181,7 +203,7 @@ pub fn begin_file_drag(
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn begin_file_drag(
     _window: &gpui::Window,
     _card: u64,
@@ -229,7 +251,7 @@ pub fn drag_supported() -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cfg!(target_os = "macos")
+        cfg!(any(target_os = "macos", windows))
     }
 }
 

@@ -57,7 +57,7 @@ pub fn assign(bindings: &mut Map<String, Value>, action: ShotAction, hotkey: &Ho
     }
 }
 
-fn save(bindings: &Map<String, Value>, cx: &mut App) {
+pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) {
     if !store::set_hotkeys_raw(bindings) {
         tracing::warn!("saving the hotkeys store failed");
     }

@@ -41,7 +41,14 @@ pub mod settings;
 mod tests;
 mod tint;
 #[cfg(target_os = "windows")]
+mod shadow_windows;
+#[cfg(target_os = "windows")]
 mod win;
+
+#[cfg(target_os = "macos")]
+use mac::ShadowWindow;
+#[cfg(target_os = "windows")]
+use shadow_windows::ShadowWindow;
 
 /// Pins float, move and resize their own windows: built for macOS, Windows
 /// and Linux. On Wayland a pin floats as a layer-shell overlay where the
@@ -91,12 +98,13 @@ fn wayland_layer_kind(bounds: Bounds<gpui::Pixels>, display: Bounds<gpui::Pixels
     })
 }
 
-/// Dragging an image out into another app is an AppKit drag session.
-const DRAG_OUT_SUPPORTED: bool = cfg!(target_os = "macos");
+/// Dragging an image out into another app: an AppKit drag session on macOS,
+/// an OLE drag on Windows.
+const DRAG_OUT_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
-/// Only AppKit draws a shadow for a borderless window; the option is hidden
-/// elsewhere.
-pub const SHADOW_SUPPORTED: bool = cfg!(target_os = "macos");
+/// The shadow is a click-through window under the pin, on macOS and Windows;
+/// the option is hidden elsewhere.
+pub const SHADOW_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub const PIN_LAST_HOTKEY: &str = "pinLastScreenshot";
 pub const TOGGLE_PINS_HOTKEY: &str = "togglePinsVisibility";
@@ -667,7 +675,14 @@ pub fn toggle_visibility(cx: &mut App) {
         handle
             .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
             .ok();
-        // TODO(#4822): hide shadow_windows with its pin on Hide Pins
+        #[cfg(target_os = "windows")]
+        handle
+            .update(cx, |view, _, _| {
+                if let Some(shadow) = &view.shadow_window {
+                    shadow.set_visible(!hidden);
+                }
+            })
+            .ok();
         set_window_visible(handle, !hidden, cx);
     }
     crate::tray::refresh_menu(cx);
@@ -1263,9 +1278,12 @@ fn finish_open(
                     shadow: view.settings.shadow && !cfg!(target_os = "macos"),
                 },
             );
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                view.shadow_window = ShadowWindow::attach(window);
+            }
             #[cfg(target_os = "macos")]
             {
-                view.shadow_window = mac::ShadowWindow::attach(window);
                 view.hover_area = mac::HoverArea::attach(window);
                 view.window_number = platform::ns_window(window)
                     .map(|native| mac::window_number(&native))
@@ -1772,8 +1790,8 @@ pub struct PinView {
     alpha: crate::motion::Tween,
     closing: bool,
     driver: crate::motion::Driver,
-    #[cfg(target_os = "macos")]
-    shadow_window: Option<mac::ShadowWindow>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    shadow_window: Option<ShadowWindow>,
     /// What the last frame had room for.
     controls_fit: ControlsFit,
     /// The image, averaged, for the controls' tint; `None` until it is read.
@@ -1889,7 +1907,7 @@ impl PinView {
             alpha: appear_tween(0., curves::APPEAR_ALPHA),
             closing: false,
             driver: crate::motion::Driver::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             shadow_window: None,
             controls_fit: controls_fit((
                 f32::from(frame.size.width),
@@ -3200,6 +3218,31 @@ impl PinView {
             })
             .detach();
         }
+        // The drag starts once the pointer leaves the system drag rectangle,
+        // so a click on the handle does not drop the file onto the pin.
+        #[cfg(windows)]
+        {
+            let Some(hwnd) = crate::platform::window_hwnd(_window) else {
+                return;
+            };
+            let (ended_tx, ended) = flume::bounded(1);
+            let started = crate::platform::file_drag::begin(hwnd, &self.png, None, true, move |end| {
+                let _ = ended_tx.send(end);
+            });
+            if !started {
+                return;
+            }
+            cx.spawn_in(_window, async move |this, cx| {
+                let Ok(end) = ended.recv_async().await else {
+                    return;
+                };
+                tracing::info!(dropped = end.dropped, keep = end.alt, "pin dragged out");
+                if end.dropped && !end.alt {
+                    this.update_in(cx, |this, window, cx| this.close(window, cx)).ok();
+                }
+            })
+            .detach();
+        }
     }
 
     fn render_corner(&self, corner: Corner, cx: &mut Context<Self>) -> AnyElement {
@@ -3376,7 +3419,7 @@ impl Render for PinView {
         let dim = crate::motion::frame_value(&mut self.locked_dim, cx);
         let scale = crate::motion::frame_value(&mut self.scale, cx);
         let alpha = crate::motion::frame_value(&mut self.alpha, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(shadow) = &mut self.shadow_window {
             let radius = if self.settings.rounded_corners {
                 f64::from(CORNER_RADIUS)
