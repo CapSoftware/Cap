@@ -1139,7 +1139,7 @@ fn card_for(png: PathBuf, cx: &mut App) -> Option<(Entity<Stack>, u64)> {
 /// default.
 #[derive(Clone, Copy, Default)]
 pub struct Hooks {
-    /// Capture Text's recognition on an image file. Adds "Extract text" to
+    /// Copy Text from Screen's recognition on an image file. Adds "Copy Text" to
     /// the card's menu.
     pub extract_text: Option<fn(PathBuf, &mut App)>,
     /// Where Save As starts and the file name it suggests, for a capture's

@@ -628,8 +628,9 @@ impl OnboardingWindow {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
+        // Enter moves on from every step, Welcome included.
         if self.welcome {
-            if key.key == "space" || key.key == " " {
+            if key.key == "enter" {
                 cx.stop_propagation();
                 self.continue_from_welcome(window, cx);
             }
@@ -1264,7 +1265,7 @@ impl OnboardingWindow {
                         .line_height(px(14.)),
                     )
                     .child(
-                        copy(tr::onboarding::welcome::space_key(), 10., ink.opacity(0.7))
+                        copy(tr::onboarding::welcome::enter_key(), 10., ink.opacity(0.7))
                             .font_weight(FontWeight::MEDIUM)
                             .line_height(px(14.))
                             .px(px(4.))
@@ -1300,7 +1301,21 @@ impl OnboardingWindow {
                     .mb(px(18.))
                     .w(px(380.))
                     .h(px(96.))
-                    .child(welcome_script(written, title_opacity)),
+                    .when(crate::i18n::current() == crate::i18n::Locale::En, |el| {
+                        el.child(welcome_script(written, title_opacity))
+                    })
+                    // The handwritten word is English; every other language
+                    // gets its own word, fading in as the script would write.
+                    .when(crate::i18n::current() != crate::i18n::Locale::En, |el| {
+                        el.flex().items_center().justify_center().child(
+                            copy(tr::onboarding::welcome::title(), 64., gpui::white())
+                                .font_family("Source Serif 4")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .italic()
+                                .line_height(px(80.))
+                                .opacity((title_opacity * written.clamp(0., 1.)).clamp(0., 1.)),
+                        )
+                    }),
             )
             .child(
                 copy(tr::onboarding::welcome::tagline(), 22., ink.opacity(0.75))

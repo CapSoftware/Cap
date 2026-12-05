@@ -2226,7 +2226,7 @@ impl ScreenshotEditorWindow {
     }
 
     /// `copy_screenshot_share_link`: the link onto the clipboard, the loading
-    /// toast flipped to "Share link copied to clipboard".
+    /// toast flipped to "Link copied to clipboard".
     fn finish_share_success(
         &mut self,
         toast: u64,

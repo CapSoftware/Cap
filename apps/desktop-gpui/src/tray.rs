@@ -446,9 +446,12 @@ fn source_may_have_alpha(path: &Path) -> bool {
 /// before the merge, and a screenshot sorts by its PNG's timestamp rather than
 /// its directory's -- both only observable in a library with more than nine
 /// items of one kind created out of order.
+///
+/// Recordings only: screenshots have Recent Captures in the Screenshot section.
 pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
     library::recent_media()
         .into_iter()
+        .filter(|item| item.kind != MediaKind::Screenshot)
         .take(MAX_PREVIOUS_ITEMS)
         .map(|item| PreviousItem {
             kind: item.kind,
@@ -2629,12 +2632,12 @@ mod tests {
             "Record Area",
             "Take a Screenshot",
             "-",
-            "Previous",
-            "View all recordings",
-            "View all screenshots",
+            "Recent Recordings",
+            "View All Recordings",
+            "View All Screenshots",
             "-",
-            "Import Media...",
-            "Settings...",
+            "Import Media\u{2026}",
+            "Settings\u{2026}",
             "Streaming Mode",
             "Upload Logs",
             "-",
@@ -2708,9 +2711,9 @@ mod tests {
         else {
             panic!("Previous is a submenu");
         };
-        assert_eq!(title, "Previous");
+        assert_eq!(title, "Recent Recordings");
         assert!(!enabled);
-        assert_eq!(titles(&items), vec!["No recent items"]);
+        assert_eq!(titles(&items), vec!["No Recent Recordings"]);
         assert!(matches!(items[0], Entry::Item { enabled: false, .. }));
     }
 
@@ -2972,7 +2975,10 @@ mod tests {
             }),
         );
         let after = titles(&menu);
-        let previous = after.iter().position(|title| title == "Previous").unwrap();
+        let previous = after
+            .iter()
+            .position(|title| title == "Recent Recordings")
+            .unwrap();
         assert_eq!(
             &after[previous - 5..previous],
             &[
