@@ -320,11 +320,11 @@ fn wait_for_code(
     }
 }
 
-fn http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+fn http_client() -> Result<cap_http::Client, reqwest::Error> {
+    cap_http::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none)
         .user_agent(concat!("Cap/", env!("CARGO_PKG_VERSION")))
         .build()
 }
@@ -336,7 +336,7 @@ enum SendError {
 }
 
 async fn send(
-    http: &reqwest::Client,
+    http: &cap_http::Client,
     spec: &HttpRequestSpec,
     bearer: Option<&str>,
 ) -> Result<(u16, String), SendError> {
@@ -521,7 +521,7 @@ fn refusal(status: u16, body: &str) -> FetchError {
 }
 
 async fn access_token(
-    http: &reqwest::Client,
+    http: &cap_http::Client,
     dir: &Path,
     id: &str,
     client: &OAuthClient,
@@ -596,7 +596,7 @@ fn keep_refreshed(dir: &Path, id: &str, refresh: &str, tokens: &oauth::Tokens) -
 }
 
 async fn get_json(
-    http: &reqwest::Client,
+    http: &cap_http::Client,
     spec: &HttpRequestSpec,
     token: &str,
     id: &str,
@@ -770,7 +770,7 @@ impl Gathered {
 }
 
 async fn calendar_events(
-    http: &reqwest::Client,
+    http: &cap_http::Client,
     token: &str,
     id: &str,
     provider: Provider,

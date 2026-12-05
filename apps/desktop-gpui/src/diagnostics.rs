@@ -939,7 +939,7 @@ pub async fn upload_report(
         form = form.text("diagnostics", diagnostics);
     }
 
-    let mut request = reqwest::Client::new()
+    let mut request = cap_http::Client::new()
         .post(format!("{server_url}/api/desktop/logs"))
         .multipart(form);
     if let Some(token) = token {
