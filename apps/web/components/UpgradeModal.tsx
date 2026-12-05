@@ -180,18 +180,25 @@ const UpgradeModalImpl = ({
 	const offer =
 		dashboardOffer !== undefined ? dashboardOffer : (fetchedOffer.data ?? null);
 	const [upgradeOnOwn, setUpgradeOnOwn] = useState(false);
-	const [requestedNow, setRequestedNow] = useState(false);
+	const [requestedOrganizationId, setRequestedOrganizationId] = useState<
+		string | null
+	>(null);
 	const seatOffer = offer && !upgradeOnOwn ? offer : null;
-	const seatRequested = Boolean(offer?.requested) || requestedNow;
+	const seatRequested =
+		Boolean(offer?.requested) ||
+		(!!offer && requestedOrganizationId === offer.organizationId);
 
 	const seatRequestMutation = useMutation({
 		mutationFn: async () => {
 			if (!offer) throw new Error("No workspace");
-			return requestProSeat(offer.organizationId);
+			return {
+				organizationId: offer.organizationId,
+				result: await requestProSeat(offer.organizationId),
+			};
 		},
-		onSuccess: (result) => {
+		onSuccess: ({ organizationId: requestedId, result }) => {
 			if (result.ok) {
-				setRequestedNow(true);
+				setRequestedOrganizationId(requestedId);
 				if (dashboardOffer !== undefined) refresh();
 				else void fetchedOffer.refetch();
 				return;
