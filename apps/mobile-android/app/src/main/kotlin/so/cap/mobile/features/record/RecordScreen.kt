@@ -1,7 +1,5 @@
 package so.cap.mobile.features.record
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,7 +49,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -192,6 +189,11 @@ fun RecordScreen(
         CameraRecorder(context.applicationContext, model, coordinator.recordings)
     }
     LaunchedEffect(model) { model.commands.collect(recorder::execute) }
+    var cameraGranted by remember { mutableStateOf(RuntimeAppPermission.Camera.granted(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        cameraGranted = RuntimeAppPermission.Camera.granted(context)
+    }
+    var studioStarting by remember { mutableStateOf(false) }
     val studioConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
             if (
@@ -199,6 +201,7 @@ fun RecordScreen(
                     captureMode == CaptureMode.STUDIO &&
                     studio == StudioRecordingState.Idle
             ) {
+                studioStarting = true
                 StudioRecordingService.start(
                     context,
                     granted,
@@ -210,6 +213,9 @@ fun RecordScreen(
                 )
             }
         }
+    LaunchedEffect(studio) {
+        if (studio != StudioRecordingState.Idle) studioStarting = false
+    }
     var lastProject by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(captureMode, studio) {
         if (captureMode != CaptureMode.STUDIO) return@LaunchedEffect
@@ -402,12 +408,14 @@ fun RecordScreen(
     }
     val toggleStudioCamera = camera@{
         if (studio is StudioRecordingState.Recording) return@camera
-        if (studioCamera) {
+        cameraGranted = RuntimeAppPermission.Camera.granted(context)
+        if (studioCamera && cameraGranted) {
             studioCamera = false
-        } else if (RuntimeAppPermission.Camera.granted(context)) {
+        } else if (cameraGranted) {
             studioCamera = true
         } else {
             permissions.ask(RuntimeAppPermission.Camera) { outcome ->
+                cameraGranted = RuntimeAppPermission.Camera.granted(context)
                 if (outcome == PermissionOutcome.Granted) studioCamera = true
             }
         }
@@ -547,7 +555,7 @@ fun RecordScreen(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
-                studioCamera,
+                studioCamera && cameraGranted,
                 studioMicrophone,
                 lastProject,
                 toggleStudioCamera,
@@ -567,6 +575,12 @@ fun RecordScreen(
                 permissions,
                 refreshPermissions,
                 cameraPreview = { modifier -> Viewfinder(recorder, modifier) },
+                studioPreview = { modifier ->
+                    LiveCameraBubble(
+                        active = studio == StudioRecordingState.Idle && !studioStarting,
+                        modifier = modifier,
+                    )
+                },
             )
         }
         RuntimePermissionPrimeSheet(permissions)
@@ -611,6 +625,7 @@ private fun Controls(
     permissions: so.cap.mobile.features.permissions.RuntimePermissionRequester,
     refreshPermissions: () -> Unit,
     cameraPreview: @Composable (Modifier) -> Unit,
+    studioPreview: @Composable (Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -855,7 +870,7 @@ private fun Controls(
                 else -> model.screenMicrophone && model.hasMicrophone
             },
         cameraOn = if (captureMode == CaptureMode.STUDIO) studioCamera else cameraOn,
-        cameraVisible = cameraMode || captureMode == CaptureMode.STUDIO,
+        cameraVisible = cameraMode || (captureMode == CaptureMode.STUDIO && open),
         cameraInteractive = captureMode == CaptureMode.STUDIO && studioRecording == null,
         readoutWarning = readoutWarning,
         accessoryVisible = open || (cameraMode && model.isRecording),
@@ -871,6 +886,7 @@ private fun Controls(
                 screenRecording != null,
         screenshot = screenshotMode,
         saved = savedCapture != null,
+        latestCap = rememberLatestCap(session),
         onShutter = shutter,
         onPause = {
             when {
@@ -905,7 +921,12 @@ private fun Controls(
         accountImageUrl = session.bootstrap?.user?.imageUrl,
         notice = notice,
         preparing = cameraMode && phase == RecordPhase.Preparing,
-        cameraPreview = if (cameraMode) cameraPreview else null,
+        cameraPreview =
+            when {
+                cameraMode -> cameraPreview
+                captureMode == CaptureMode.STUDIO -> studioPreview
+                else -> null
+            },
         dialAccessory =
             if (screenshotMode && open) {
                 {
@@ -988,31 +1009,7 @@ private fun ModePicker(
 
 @Composable
 private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            SurfaceView(context).apply {
-                holder.addCallback(
-                    object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-                        override fun surfaceChanged(
-                            holder: SurfaceHolder,
-                            format: Int,
-                            width: Int,
-                            height: Int,
-                        ) {
-                            recorder.setViewfinder(holder.surface)
-                        }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            recorder.setViewfinder(null)
-                        }
-                    }
-                )
-            }
-        },
-    )
+    CameraBubbleSurface(onSurface = recorder::setViewfinder, modifier = modifier)
 }
 
 @Composable

@@ -121,6 +121,7 @@ class RecorderHomeOverlapTest {
                             shutterEnabled = true,
                             screenshot = true,
                             saved = false,
+                            latestCap = null,
                             onShutter = {},
                             onPause = {},
                             onMicrophone = {},
