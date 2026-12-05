@@ -1620,6 +1620,7 @@ dependencies = [
  "cap-recording",
  "cap-rendering",
  "cap-timestamp",
+ "cap-updater-signature",
  "cap-utils",
  "cap-verify",
  "cc",
@@ -2166,6 +2167,15 @@ dependencies = [
  "cidre",
  "cpal 0.15.3 (git+https://github.com/CapSoftware/cpal?rev=a8c4b41d719b)",
  "windows 0.60.0",
+ "workspace-hack",
+]
+
+[[package]]
+name = "cap-updater-signature"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "workspace-hack",
 ]
 
