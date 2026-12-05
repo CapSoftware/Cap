@@ -2318,7 +2318,7 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             (
                 hide_main_for_picker(cx)
                     | prepared.cleared
-                    | crate::pinned_screenshots::hide_chrome_for_capture(cx),
+                    | crate::pinned_screenshots::hide_chrome_for_picker(cx),
                 prepared.icons_painted,
             )
         },
@@ -2420,6 +2420,7 @@ fn exclude_captures_from_grab(cx: &mut App) {
 /// The picker is up (or could not open): it now keeps the icons hidden on
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
+    crate::pinned_screenshots::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
@@ -2484,7 +2485,6 @@ pub fn restore_captures_after_capture(cx: &mut App) {
 
 /// A cancelled screenshot picker puts back what it cleared.
 fn restore_captures_after_cancel(cx: &mut App) {
-    crate::pinned_screenshots::release_chrome_after_capture(cx);
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
     if take_picker_cleared_history(cx) {

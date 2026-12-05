@@ -448,6 +448,8 @@ struct Pins {
     /// and not yet reported back; they return when none is left.
     capture_holds: Vec<u64>,
     next_capture_hold: u64,
+    /// The hold a picker's freeze grab took, ended once the picker is up.
+    picker_hold: Option<u64>,
 }
 
 impl Global for Pins {}
@@ -887,6 +889,29 @@ pub fn hide_chrome_for_capture(cx: &mut App) -> bool {
             .unwrap_or(false);
     }
     showing
+}
+
+/// [`hide_chrome_for_capture`] for a picker's freeze grab. Its hold ends
+/// with [`release_picker_hold`] once the picker is up (the overlay keeps the
+/// controls off from there), not with the capture taken from the picker,
+/// which holds them on its own.
+pub fn hide_chrome_for_picker(cx: &mut App) -> bool {
+    let showing = hide_chrome_for_capture(cx);
+    if cx.has_global::<Pins>() {
+        let pins = pins(cx);
+        pins.picker_hold = pins.capture_holds.last().copied();
+    }
+    showing
+}
+
+/// The picker is up, or could not open: its freeze grab is done.
+pub fn release_picker_hold(cx: &mut App) {
+    if !cx.has_global::<Pins>() {
+        return;
+    }
+    if let Some(hold) = pins(cx).picker_hold.take() {
+        end_capture_hold(Some(hold), cx);
+    }
 }
 
 /// A capture that [`hide_chrome_for_capture`] made room for has its pixels.
