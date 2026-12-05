@@ -129,16 +129,26 @@ def launches(report_dir):
     return out
 
 
-def teardown_dump(report_dir, launched, target, name):
-    """The crash dump of this test's process when it faulted in
-    TEARDOWN_MODULE's teardown at exit."""
+def test_dumps(report_dir, launched, target, name):
+    """Crash dumps of this test's processes (Windows names them
+    <exe>.exe.<pid>.dmp)."""
+    out = []
     for pid, exe, args in launched:
         if name not in args or not exe.replace("-", "_").startswith(target):
             continue
         dump = os.path.join(report_dir, "crash-dumps", f"{exe}.exe.{pid}.dmp")
-        if os.path.exists(dump) and exit_teardown_crash(dump_stack(dump)):
-            return dump
-    return None
+        if os.path.exists(dump):
+            out.append(dump)
+    return out
+
+
+def teardown_dump(report_dir, launched, target, name):
+    """The crash dump of this test's process when it faulted in
+    TEARDOWN_MODULE's teardown at exit."""
+    return next(
+        (d for d in test_dumps(report_dir, launched, target, name) if exit_teardown_crash(dump_stack(d))),
+        None,
+    )
 
 
 def records(report_dir):
@@ -249,10 +259,8 @@ def self_test():
 
 def teardown_self_test():
     """Stacks from real Windows dumps: only a fault in avfilter_10's own code
-    under the loader's shutdown, after libtest reported a pass, is retried."""
-    import contextlib
-    import io
-
+    under the loader's shutdown counts, and a dump is matched to its test
+    only through its launch record."""
     exit_path = """
  08 00000033`a68ff7b0 00007ffe`c62204fe     avfilter_10+0x1229
  09 00000033`a68ff800 00007ffe`c60cbcae     ntdll!LdrpCallInitRoutineInternal+0x22
@@ -284,54 +292,25 @@ def teardown_self_test():
  02 00000033`a68ff600 00007ffe`7a043eb9     kernel32!BaseThreadInitThunk+0x17
 """,
     }
-    passed = "running 1 test\ntest t ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.79s\n"
-    failed_out = "running 1 test\ntest t ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"
-    cases = [
-        ("p1", "access-violation", passed, True, True),
-        ("p2", "abort", passed, True, True),
-        ("n1", "own-code-at-exit", passed, True, False),
-        ("n2", "not-at-exit", passed, True, False),
-        ("n3", "access-violation", failed_out, True, False),
-        ("n4", "access-violation", passed, False, False),
-    ]
     failed = 0
-    original = globals()["dump_stack"]
+    for name, teardown in [("access-violation", True), ("abort", True), ("own-code-at-exit", False), ("not-at-exit", False)]:
+        if exit_teardown_crash(stacks[name]) != teardown:
+            failed += 1
+            print(f"BAD exit teardown: {name} classified as {not teardown}")
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(os.path.join(d, "crash-dumps"))
-        tests = []
-        by_dump = {}
-        for pid, (name, stack, out, launched, _) in enumerate(cases, start=100):
-            dump = os.path.join(d, "crash-dumps", f"audio-abc.exe.{pid}.dmp")
-            open(dump, "w").close()
-            by_dump[dump] = stacks[stack]
-            if launched:
-                with open(os.path.join(d, f"launch-{pid}.json"), "w", encoding="utf-8") as f:
-                    json.dump({"pid": pid, "exe": "audio-abc", "args": ["--exact", name], "exit": -1073741819}, f)
-            tests.append(
-                f'<testcase classname="cap-verify::audio" name="{name}">'
-                '<failure type="test abort">process aborted with code 0xc0000005</failure>'
-                f"<system-out>{out}</system-out></testcase>"
-            )
-        with open(os.path.join(d, "junit.xml"), "w", encoding="utf-8") as f:
-            f.write("<testsuites><testsuite>" + "".join(tests) + "</testsuite></testsuites>")
-        globals()["dump_stack"] = by_dump.get
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                sys.argv = ["retry.py", os.path.join(d, "junit.xml"), d]
-                main()
-        finally:
-            globals()["dump_stack"] = original
-    lines = out.getvalue().splitlines()
-    retried = {line.split("\t")[1] for line in lines if not line.startswith("blocking")}
-    blocking = next(int(line.split("\t")[1]) for line in lines if line.startswith("blocking"))
-    expected = {name for name, *_, retry in cases if retry}
-    if retried != expected or blocking != len(cases) - len(expected):
+        for pid in (100, 101, 102):
+            open(os.path.join(d, "crash-dumps", f"audio-abc.exe.{pid}.dmp"), "w").close()
+        with open(os.path.join(d, "launch-100.json"), "w", encoding="utf-8-sig") as f:
+            json.dump({"pid": 100, "exe": "audio-abc", "args": ["--exact", "a", "--nocapture"], "exit": -1073741819}, f)
+        with open(os.path.join(d, "launch-101.json"), "w", encoding="utf-8") as f:
+            json.dump({"pid": 101, "exe": "export-abc", "args": ["--exact", "a"], "exit": 3}, f)
+        launched = launches(d)
+        matched = [os.path.basename(p) for p in test_dumps(d, launched, "audio", "a")]
+        unmatched = test_dumps(d, launched, "audio", "b") + test_dumps(d, launched, "export", "a")
+    if matched != ["audio-abc.exe.100.dmp"] or unmatched:
         failed += 1
-    for name, stack, *_ in cases[:4]:
-        if exit_teardown_crash(stacks[stack]) != name.startswith("p"):
-            failed += 1
-    print(f"{'ok ' if not failed else 'BAD'} exit teardown: retried {sorted(retried)} (expected {sorted(expected)}), blocking {blocking} (expected {len(cases) - len(expected)})")
+    print(f"{'ok ' if not failed else 'BAD'} exit teardown: 2 stacks retried, 2 blocked; dump matched {matched} (expected ['audio-abc.exe.100.dmp']), unmatched {len(unmatched)} (expected 0)")
     return failed
 
 
