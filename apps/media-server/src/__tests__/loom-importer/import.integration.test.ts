@@ -536,7 +536,9 @@ describe("runLoomImport", () => {
 				],
 			})
 				.stdout.toString()
-				.trim();
+				.trim()
+				// HLS inputs list the stream again under their program.
+				.split("\n")[0];
 		const frames = (input: string) =>
 			spawnSync({
 				cmd: [
@@ -549,6 +551,8 @@ describe("runLoomImport", () => {
 					input,
 					"-map",
 					"0:v:0",
+					"-fps_mode",
+					"passthrough",
 					"-f",
 					"md5",
 					"-",
