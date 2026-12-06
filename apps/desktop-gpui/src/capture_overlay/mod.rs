@@ -1990,7 +1990,6 @@ pub fn key_hint_bottom(display_height: f32, usable_bottom: f32) -> f32 {
     covered + 16.
 }
 
-/// What the screenshot picker does with what is picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerMode {
     Area,
@@ -2031,7 +2030,6 @@ impl PickerMode {
         }
     }
 
-    /// The icon and label of the mode's badge on the picker bar.
     pub fn badge(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Area => None,

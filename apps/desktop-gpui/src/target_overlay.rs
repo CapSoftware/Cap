@@ -4976,6 +4976,7 @@ impl OverlayWindow {
                 self.glass_surface()
                     .occlude()
                     .h(px(48.))
+                    .max_w(px((self.display_size.0 - 32.).max(0.)))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -5008,7 +5009,7 @@ impl OverlayWindow {
                             // Medium default, so it must be stated here now
                             // that the window root carries Medium.
                             .font_weight(FontWeight::NORMAL)
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(label),
                     )
                     .child(divider())
