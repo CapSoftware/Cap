@@ -1761,9 +1761,7 @@ impl OnboardingWindow {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(
-                        copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM),
-                    )
+                    .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
                     .child(copy(description, 11., theme.gray_10).line_height(px(15.))),
             )
             .child(if taken {
