@@ -190,12 +190,9 @@ pub enum AfterCapture {
 }
 
 impl AfterCapture {
-    /// This capture's after-capture actions: only the one the shortcut names,
-    /// whatever `_settings` (the person's After capture choices) say. The
-    /// plain Screenshot area shortcut is the one that follows them; these
-    /// slots exist to do one thing, so no card, upload or other action rides
-    /// along. Pin runs through the pin hook in [`after_capture_extras`], so
-    /// nothing here pins it.
+    /// The plain Screenshot area shortcut follows the After capture settings;
+    /// these slots do only their own action. Pin runs through the pin hook in
+    /// [`after_capture_extras`].
     pub fn card_actions(
         self,
         _settings: crate::screenshot_card::settings::AfterCapture,
