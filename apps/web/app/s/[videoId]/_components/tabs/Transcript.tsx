@@ -5,6 +5,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLiveTranscript } from "hooks/use-live-transcript";
 import { useInvalidateTranscript, useTranscript } from "hooks/use-transcript";
 import {
+	useInvalidateTranscriptSpeakers,
+	useTranscriptSpeakers,
+} from "hooks/use-transcript-speakers";
+import {
 	Check,
 	ChevronDown,
 	Copy,
@@ -13,13 +17,26 @@ import {
 	LoaderCircle,
 	MessageSquare,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	Fragment,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { editTranscriptEntry } from "@/actions/videos/edit-transcript";
 import {
 	type LanguageCode,
 	SUPPORTED_LANGUAGES,
 } from "@/actions/videos/translation-languages";
+import { updateSpeakerName } from "@/actions/videos/update-speaker-name";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import {
+	assignSpeakersToEntries,
+	getSpeakerLabel,
+	hasMultipleSpeakers,
+} from "@/lib/transcript-speakers";
 import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
@@ -27,7 +44,11 @@ import { type CaptionLanguage, useCaptionContext } from "../CaptionContext";
 import type { TranscriptEntry } from "../utils/parse-transcript-vtt";
 import { parseTranscriptVTT } from "../utils/parse-transcript-vtt";
 import { formatTime } from "../utils/transcript-utils";
-import { TranscriptEditor, TranscriptRow } from "./transcript-row";
+import {
+	TranscriptEditor,
+	TranscriptRow,
+	TranscriptSpeakerHeading,
+} from "./transcript-row";
 
 interface TranscriptProps {
 	data: VideoData;
@@ -186,6 +207,13 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	}, [canonicalTranscriptReady, data.id]);
 
 	const invalidateTranscript = useInvalidateTranscript();
+
+	const { data: transcriptSpeakers } = useTranscriptSpeakers(
+		data.id,
+		data.transcriptionStatus,
+	);
+	const invalidateTranscriptSpeakers = useInvalidateTranscriptSpeakers();
+	const [isSavingSpeaker, setIsSavingSpeaker] = useState(false);
 
 	const retryTranscriptionMutation = useMutation({
 		mutationFn: async () => {
@@ -414,6 +442,50 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	};
 
 	const canEdit = user?.id === data.owner.id && selectedLanguage === "original";
+	const canRenameSpeakers = user?.id === data.owner.id;
+
+	const speakerHeadings = useMemo(() => {
+		if (!hasMultipleSpeakers(transcriptSpeakers)) {
+			return new Map<number, string | null>();
+		}
+		const entrySpeakers = assignSpeakersToEntries(
+			transcriptData,
+			transcriptSpeakers.turns,
+		);
+		const headings = new Map<number, string | null>();
+		let previous: string | null | undefined;
+		transcriptData.forEach((entry, index) => {
+			const speaker = entrySpeakers[index] ?? null;
+			if (speaker !== previous) headings.set(entry.id, speaker);
+			previous = speaker;
+		});
+		return headings;
+	}, [transcriptData, transcriptSpeakers]);
+
+	const renameSpeaker = async (speaker: string | null, name: string) => {
+		if (speaker === null) return false;
+		setIsSavingSpeaker(true);
+		try {
+			const result = await updateSpeakerName(data.id, speaker, name);
+			if (!result.success) {
+				console.error("[Transcript] Failed to rename speaker:", {
+					videoId: data.id,
+					errorMessage: result.message,
+				});
+				return false;
+			}
+			await invalidateTranscriptSpeakers(data.id);
+			return true;
+		} catch (error) {
+			console.error("[Transcript] Error renaming speaker:", {
+				videoId: data.id,
+				error: error instanceof Error ? error.message : error,
+			});
+			return false;
+		} finally {
+			setIsSavingSpeaker(false);
+		}
+	};
 
 	const liveTranscriptView = showLiveTranscript ? (
 		<div className="flex flex-col h-full">
@@ -787,31 +859,44 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 					</div>
 				)}
 				<div className="px-3 py-3">
-					{transcriptData.map((entry) =>
-						editingEntry === entry.id ? (
-							<div
-								key={entry.id}
-								className="group flex items-start gap-1 rounded-lg bg-gray-2 px-2 transition-colors"
-							>
-								<TranscriptEditor
-									entry={entry}
-									isSaving={isSaving}
-									onSave={saveEdit}
-									onCancel={cancelEditing}
-								/>
-							</div>
-						) : (
-							<TranscriptRow
-								key={entry.id}
-								entry={entry}
-								selected={selectedEntry === entry.id}
-								canEdit={canEdit}
-								isSaving={isSaving}
-								onSelect={handleTranscriptClick}
-								onEdit={startEditing}
-							/>
-						),
-					)}
+					{transcriptData.map((entry) => {
+						const headingSpeaker = speakerHeadings.get(entry.id);
+						return (
+							<Fragment key={entry.id}>
+								{headingSpeaker !== undefined && transcriptSpeakers && (
+									<TranscriptSpeakerHeading
+										label={getSpeakerLabel(
+											headingSpeaker,
+											transcriptSpeakers.speakers,
+											transcriptSpeakers.names,
+										)}
+										canRename={canRenameSpeakers && headingSpeaker !== null}
+										isSaving={isSavingSpeaker}
+										onRename={(name) => renameSpeaker(headingSpeaker, name)}
+									/>
+								)}
+								{editingEntry === entry.id ? (
+									<div className="group flex items-start gap-1 rounded-lg bg-gray-2 px-2 transition-colors">
+										<TranscriptEditor
+											entry={entry}
+											isSaving={isSaving}
+											onSave={saveEdit}
+											onCancel={cancelEditing}
+										/>
+									</div>
+								) : (
+									<TranscriptRow
+										entry={entry}
+										selected={selectedEntry === entry.id}
+										canEdit={canEdit}
+										isSaving={isSaving}
+										onSelect={handleTranscriptClick}
+										onEdit={startEditing}
+									/>
+								)}
+							</Fragment>
+						);
+					})}
 				</div>
 			</div>
 		</div>
