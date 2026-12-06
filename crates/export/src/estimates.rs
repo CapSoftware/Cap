@@ -304,7 +304,9 @@ async fn estimate(
                 audio_timing_repair: segment.audio_timing_repair,
                 cursor: segment.cursor.clone(),
                 hover_changes: segment.hover_changes.clone(),
+                cursor_timelines: segment.cursor_timelines.clone(),
                 keyboard: segment.keyboard.clone(),
+                keyboard_offset_secs: segment.keyboard_offset_secs,
                 decoders: sample.decoders.clone(),
             })
             .collect(),
