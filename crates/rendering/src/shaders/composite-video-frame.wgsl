@@ -82,20 +82,18 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 const PATH_MOVE_TAPS: i32 = 20;
 const PATH_ZOOM_TAPS: i32 = 16;
 
-// The steps in card UV from this pixel to the pixels a GPU differences
-// against for its fwidth: its partners in its 2x2 quad (x+1 for an even x,
-// x-1 for an odd x, the same in y). The taps run after per-pixel returns,
-// where fwidth is undefined, so a tap's edge width is taken from the same
-// tap moved by these steps, keeping the pixel's own phase and path.
+// Which way, in pixels, this pixel's partners in its 2x2 quad lie: the
+// pixels a GPU differences against for its fwidth (x+1 for an even x, x-1 for
+// an odd x, the same in y). The taps run after per-pixel returns, where fwidth
+// is undefined, so a tap's edge width is taken from the same tap moved one
+// pixel this way, keeping the pixel's own phase and path.
 struct QuadPartners {
-    x_step: vec2<f32>,
-    y_step: vec2<f32>,
+    sign: vec2<f32>,
 }
 
 fn quad_partners(p: vec2<f32>) -> QuadPartners {
     let odd = fract(floor(p) * 0.5) > vec2<f32>(0.25);
-    let step = select(vec2<f32>(1.0), vec2<f32>(-1.0), odd) / uniforms.target_size;
-    return QuadPartners(vec2<f32>(step.x, 0.0), vec2<f32>(0.0, step.y));
+    return QuadPartners(select(vec2<f32>(1.0), vec2<f32>(-1.0), odd));
 }
 
 // The zoom blur's ray for a pixel at `target_uv`; zero at the zoom centre,
@@ -234,8 +232,7 @@ fn path_move_taps(
             tap = apply_rounded_corners(
                 tap,
                 sample_uv,
-                sample_uv + partners.x_step,
-                sample_uv + partners.y_step,
+                partners.sign,
                 band
             );
         }
@@ -267,8 +264,7 @@ fn path_zoom_taps(
             tap = apply_rounded_corners(
                 tap,
                 sample_uv,
-                sample_uv + partners.x_step,
-                sample_uv + partners.y_step,
+                partners.sign,
                 band
             );
         }
@@ -625,8 +621,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
                     tap = apply_rounded_corners(
                         tap,
                         sample_uv,
-                        sample_uv + partners.x_step,
-                        sample_uv + partners.y_step,
+                        partners.sign,
                         band
                     );
                 }
@@ -699,8 +694,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
                 tap = apply_rounded_corners(
                     tap,
                     sample_uv,
-                    sample_uv + partners.x_step,
-                    sample_uv + partners.y_step,
+                    partners.sign,
                     band
                 );
             }
@@ -1069,12 +1063,12 @@ fn card_distance(target_uv: vec2<f32>) -> f32 {
 }
 
 // The card's coverage of a blur tap, its width taken from the same tap moved
-// to the pixel's quad partners (QuadPartners) inside `band` of the edge.
+// one pixel towards the pixel's quad partners (QuadPartners) inside `band` of
+// the edge.
 fn apply_rounded_corners(
     current_color: vec4<f32>,
     target_uv: vec2<f32>,
-    partner_x_uv: vec2<f32>,
-    partner_y_uv: vec2<f32>,
+    partner_sign: vec2<f32>,
     band: f32,
 ) -> vec4<f32> {
     let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
@@ -1084,8 +1078,10 @@ fn apply_rounded_corners(
     if abs(distance) >= band {
         return vec4(current_color.rgb, current_color.a * select(0.0, 1.0, distance < 0.0));
     }
-    let step_x = card_distance(partner_x_uv) - distance;
-    let step_y = card_distance(partner_y_uv) - distance;
+    let px = centered_uv + vec2<f32>(partner_sign.x, 0.0);
+    let py = centered_uv + vec2<f32>(0.0, partner_sign.y);
+    let step_x = sdf_rounded_rect(px, half_size, corner_radius_for(px), uniforms.rounding_type) - distance;
+    let step_y = sdf_rounded_rect(py, half_size, corner_radius_for(py), uniforms.rounding_type) - distance;
     let coverage = rounded_rect_coverage_within(
         centered_uv,
         half_size,
