@@ -3252,7 +3252,7 @@ mod tests {
         for bytes in marks {
             let image = image::load_from_memory(bytes).unwrap().into_rgba8();
             assert_eq!(*size.get_or_insert(image.dimensions()), image.dimensions());
-            assert!(image.pixels().all(|pixel| pixel[..3] == [0, 0, 0]));
+            assert!(image.pixels().all(|pixel| pixel.0[..3] == [0, 0, 0]));
             assert!(image.pixels().any(|pixel| pixel[3] == 255));
         }
     }
