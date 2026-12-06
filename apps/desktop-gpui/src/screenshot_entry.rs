@@ -179,8 +179,8 @@ pub const MENU_ALL: [ShotAction; 12] = [
     ShotAction::CaptureHistory,
 ];
 
-/// What a "Capture Area & …" shortcut does with its one capture, whatever
-/// the after-capture setting says.
+/// What a "Screenshot an area and …" shortcut does with its one capture,
+/// whatever the after-capture setting says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterCapture {
     Copy,
@@ -190,22 +190,32 @@ pub enum AfterCapture {
 }
 
 impl AfterCapture {
-    /// This capture's after-capture actions: the person's After Capture
-    /// settings plus the one the shortcut names, as the reference does since
-    /// its 4.3. Pin runs through the pin hook in [`after_capture_extras`], so
-    /// the card does not pin it a second time.
+    /// This capture's after-capture actions: only the one the shortcut names,
+    /// whatever `_settings` (the person's After capture choices) say. The
+    /// plain Screenshot area shortcut is the one that follows them; these
+    /// slots exist to do one thing, so no card, upload or other action rides
+    /// along. Pin runs through the pin hook in [`after_capture_extras`], so
+    /// nothing here pins it.
     pub fn card_actions(
         self,
-        settings: crate::screenshot_card::settings::AfterCapture,
+        _settings: crate::screenshot_card::settings::AfterCapture,
     ) -> crate::screenshot_card::settings::AfterCapture {
-        let mut after = settings;
+        use crate::screenshot_card::settings::AfterCapture as Card;
         match self {
-            Self::Copy => after.copy = true,
-            Self::Save => after.save = true,
-            Self::Annotate => after.open_editor = true,
-            Self::Pin => after.pin = false,
+            Self::Copy => Card {
+                copy: true,
+                ..Card::NONE
+            },
+            Self::Save => Card {
+                save: true,
+                ..Card::NONE
+            },
+            Self::Annotate => Card {
+                open_editor: true,
+                ..Card::NONE
+            },
+            Self::Pin => Card::NONE,
         }
-        after
     }
 
     /// The after-capture setting this capture behaves as. Pin saves, then
@@ -645,22 +655,39 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_area_shortcut_adds_its_action_to_after_capture() {
+    fn a_capture_area_shortcut_does_only_its_own_action() {
         use crate::screenshot_card::settings::AfterCapture as Card;
         let settings = Card {
             show_card: true,
             copy: false,
-            save: false,
-            upload: false,
+            save: true,
+            upload: true,
             open_editor: false,
             pin: true,
         };
-        let copy = AfterCapture::Copy.card_actions(settings);
-        assert!(copy.copy && copy.show_card, "the settings still run");
-        assert!(AfterCapture::Save.card_actions(settings).save);
-        assert!(AfterCapture::Annotate.card_actions(settings).open_editor);
-        let pin = AfterCapture::Pin.card_actions(settings);
-        assert!(!pin.pin && pin.show_card, "pinned once, by the pin hook");
+        let only = |copy, save, open_editor| Card {
+            copy,
+            save,
+            open_editor,
+            ..Card::NONE
+        };
+        assert_eq!(
+            AfterCapture::Copy.card_actions(settings),
+            only(true, false, false)
+        );
+        assert_eq!(
+            AfterCapture::Save.card_actions(settings),
+            only(false, true, false)
+        );
+        assert_eq!(
+            AfterCapture::Annotate.card_actions(settings),
+            only(false, false, true)
+        );
+        assert_eq!(
+            AfterCapture::Pin.card_actions(settings),
+            Card::NONE,
+            "pinned once, by the pin hook, with nothing else"
+        );
     }
 
     #[test]

@@ -9150,8 +9150,9 @@ fn screenshot_landed(
         })
         .detach();
     }
-    // With its own card on, a screenshot no longer joins the Studio stack.
-    let studio_card = !rule_deletes && !card_settings.after.show_card;
+    // With its own card on, a screenshot no longer joins the Studio stack,
+    // and a "Screenshot an area and ..." shortcut does only its one thing.
+    let studio_card = !rule_deletes && !card_settings.after.show_card && after_capture.is_none();
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
     if !rule_deletes {
         crate::pinned_screenshots::remember_screenshot(&png, cx);
