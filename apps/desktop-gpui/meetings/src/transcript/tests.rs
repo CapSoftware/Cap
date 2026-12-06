@@ -11,6 +11,7 @@ fn utt(id: &str, source: Source, start: u64, end: u64, text: &str, is_final: boo
         text: text.into(),
         is_final,
         words: Vec::new(),
+        via: None,
     }
 }
 

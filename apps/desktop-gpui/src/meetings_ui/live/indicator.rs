@@ -108,7 +108,11 @@ pub fn health_text(active: &ActiveMeeting) -> Option<String> {
     Some(match concern {
         Concern::MicPermission => tr::meeting::health::mic_permission().into(),
         Concern::NoMicrophone => tr::meeting::health::mic_no_device().into(),
+        Concern::LidClosed => tr::meeting::health::lid_closed().into(),
         Concern::MicNotWorking => tr::meeting::health::mic_failed().into(),
+        Concern::OnBackup => tr::meeting::health::on_backup().into(),
+        Concern::BackupLidClosed => tr::meeting::health::backup_lid_closed().into(),
+        Concern::BackupNotWorking => tr::meeting::health::backup_failed().into(),
         Concern::MicSilent => tr::meeting::health::mic_no_audio().into(),
         Concern::SystemPermission => tr::meeting::health::system_permission().into(),
         Concern::NotHearingApp(Some(app)) => tr::meeting::health::not_hearing(app),

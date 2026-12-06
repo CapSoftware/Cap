@@ -267,6 +267,36 @@ fn every_menu_choice_lands_in_the_settings(cx: &mut TestAppContext) {
         read(&meetings, &mut cx).recording.microphone,
         Microphone::Auto
     );
+
+    // The backup: off by default, any input with Automatic, never the one
+    // the microphone is set to.
+    assert_eq!(read(&meetings, &mut cx).recording.backup_microphone, None);
+    let backups = settings.read_with(&mut cx, |s, _| s.meetings_backup_microphones());
+    assert_eq!(backups, vec!["Desk Mic".to_string(), "Headset".to_string()]);
+    choose(&settings, MeetingsMenu::BackupMicrophone, 1, &mut cx);
+    assert_eq!(
+        read(&meetings, &mut cx)
+            .recording
+            .backup_microphone
+            .as_deref(),
+        Some("Desk Mic")
+    );
+    choose(&settings, MeetingsMenu::Microphone, 2, &mut cx);
+    let backups = settings.read_with(&mut cx, |s, _| s.meetings_backup_microphones());
+    assert_eq!(backups, vec!["Desk Mic".to_string()]);
+    // Setting the microphone to the backup's input turns the backup off.
+    choose(&settings, MeetingsMenu::Microphone, 1, &mut cx);
+    assert_eq!(read(&meetings, &mut cx).recording.backup_microphone, None);
+    choose(&settings, MeetingsMenu::BackupMicrophone, 1, &mut cx);
+    assert_eq!(
+        read(&meetings, &mut cx)
+            .recording
+            .backup_microphone
+            .as_deref(),
+        Some("Headset")
+    );
+    choose(&settings, MeetingsMenu::BackupMicrophone, 0, &mut cx);
+    assert_eq!(read(&meetings, &mut cx).recording.backup_microphone, None);
 }
 
 #[gpui::test]

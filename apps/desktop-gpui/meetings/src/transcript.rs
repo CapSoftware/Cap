@@ -49,6 +49,10 @@ pub struct Utterance {
     pub text: String,
     pub is_final: bool,
     pub words: Vec<Word>,
+    /// Where the words were heard when not the track's own microphone
+    /// ("backup": the backup microphone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

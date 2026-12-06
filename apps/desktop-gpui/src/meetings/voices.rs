@@ -763,6 +763,7 @@ fn build(
         text: text.to_string(),
         is_final,
         words,
+        via: None,
     })
 }
 
