@@ -1465,7 +1465,6 @@ pub struct CaptureHold {
     pub was_up: bool,
 }
 
-/// Before a screenshot grab.
 pub fn hide_for_capture(cx: &mut gpui::App) -> CaptureHold {
     #[cfg(target_os = "linux")]
     {
