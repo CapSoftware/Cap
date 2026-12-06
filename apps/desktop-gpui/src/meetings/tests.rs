@@ -1297,6 +1297,7 @@ pub(crate) fn active_meeting() -> super::ActiveMeeting {
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 
