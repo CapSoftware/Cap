@@ -1433,10 +1433,7 @@ pub(crate) async fn upload_screenshot_file(
     cx: &mut AsyncApp,
 ) -> Result<ScreenshotUpload, String> {
     if let Some(bundle) = png.parent() {
-        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await;
-        if crate::screenshot_canvas::stale_edit::is_stale(bundle) {
-            return Err("The screenshot is still being prepared".into());
-        }
+        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
     }
     let bytes = cx
         .background_executor()

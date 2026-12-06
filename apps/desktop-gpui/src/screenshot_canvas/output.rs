@@ -278,7 +278,10 @@ pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
     let png = super::stale_edit::mark(image_meta::tag_png(png, &file_meta(bundle)));
     let path = edited_path(bundle);
-    let part = bundle.join(".edited.png.part");
+    // Each writer its own part file, so two writes never share one.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = bundle.join(format!(".edited.png.{}-{write}.part", std::process::id()));
     std::fs::write(&part, png)
         .and_then(|()| std::fs::rename(&part, &path))
         .map_err(|error| {

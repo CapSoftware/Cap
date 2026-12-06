@@ -162,7 +162,6 @@ pub fn tag_png(png: Vec<u8>, meta: &ImageMeta) -> Vec<u8> {
     out
 }
 
-/// The resolution and colour a PNG declares.
 pub fn read_png(png: &[u8]) -> ImageMeta {
     let mut meta = ImageMeta::default();
     for (kind, range) in png_header_chunks(png) {

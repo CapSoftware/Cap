@@ -91,20 +91,47 @@ pub async fn refresh(bundle: PathBuf) -> Result<bool, String> {
     result
 }
 
+/// What a redraw is drawn from: the edit, the project and the canvas edit,
+/// by modification time. A redraw whose sources changed while it rendered
+/// (the editor saved, the capture was turned) is dropped, not written over
+/// the newer result.
+fn sources(bundle: &Path) -> [Option<SystemTime>; 3] {
+    [
+        super::output::edited_path(bundle),
+        bundle.join("project-config.json"),
+        super::model::CanvasEdit::path(bundle),
+    ]
+    .map(|path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    })
+}
+
 async fn redraw(bundle: &Path) -> Result<bool, String> {
     let check = bundle.to_path_buf();
-    if !tokio::task::spawn_blocking(move || is_stale(&check))
+    let before = tokio::task::spawn_blocking(move || is_stale(&check).then(|| sources(&check)))
         .await
-        .map_err(|error| error.to_string())?
-    {
+        .map_err(|error| error.to_string())?;
+    let Some(before) = before else {
         return Ok(false);
-    }
+    };
     let started = Instant::now();
     let image = crate::screenshot_output::render_bundle_unedited(bundle.to_path_buf()).await?;
     let target = bundle.to_path_buf();
-    tokio::task::spawn_blocking(move || super::output::write_edit(&image, &target))
-        .await
-        .map_err(|error| error.to_string())??;
+    let written = tokio::task::spawn_blocking(move || {
+        // A turn writes the edit under this hold; the redraw waits for it.
+        let _held = super::turn::hold(&target);
+        if sources(&target) != before {
+            return Ok(false);
+        }
+        super::output::write_edit(&image, &target).map(|_| true)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if !written {
+        return Ok(false);
+    }
     tracing::info!(
         bundle = %bundle.display(),
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -114,21 +141,32 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
 }
 
 /// Redraws `bundle`'s edit first if it is stale, from a task on the main
-/// thread's executor; a failure is logged and leaves the edit stale, which
-/// the hand-outs then refuse.
-pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) {
+/// thread's executor. An error means the edit is still stale and must not be
+/// handed out.
+pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let check = bundle.to_path_buf();
     if !cx
         .background_executor()
         .spawn(async move { is_stale(&check) })
         .await
     {
-        return;
+        return Ok(());
     }
     let bundle = bundle.to_path_buf();
-    if let Ok(Err(error)) = gpui_tokio::Tokio::spawn(cx, refresh(bundle)).await {
-        tracing::warn!(%error, "could not draw an older edit again");
+    match gpui_tokio::Tokio::spawn(cx, refresh(bundle.clone())).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "could not draw an older edit again"),
+        Err(error) => tracing::warn!(%error, "the redraw task failed"),
     }
+    let check = bundle.clone();
+    if cx
+        .background_executor()
+        .spawn(async move { is_stale(&check) })
+        .await
+    {
+        return Err("The screenshot is still being prepared".into());
+    }
+    Ok(())
 }
 
 fn queue() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> {
@@ -150,6 +188,7 @@ pub fn init(cx: &mut App) {
     if queue().set(send.clone()).is_err() {
         return;
     }
+    let (drawn_send, mut drawn_receive) = tokio::sync::mpsc::unbounded_channel::<()>();
     gpui_tokio::Tokio::spawn(cx, async move {
         let root = crate::library::screenshots_dir();
         let found = tokio::task::spawn_blocking(move || {
@@ -172,9 +211,29 @@ pub fn init(cx: &mut App) {
             let _ = send.send(bundle);
         }
         while let Some(bundle) = receive.recv().await {
-            if let Err(error) = refresh(bundle.clone()).await {
-                tracing::warn!(bundle = %bundle.display(), %error, "could not draw an older edit again");
+            match refresh(bundle.clone()).await {
+                Ok(true) => {
+                    let _ = drawn_send.send(());
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(bundle = %bundle.display(), %error, "could not draw an older edit again")
+                }
             }
+        }
+    })
+    .detach();
+    // Lists drawn while an edit was stale left its thumbnail out: they load
+    // again once it is drawn.
+    cx.spawn(async move |cx| {
+        while drawn_receive.recv().await.is_some() {
+            let _ = cx.update(|cx| {
+                if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
+                    meetings.update(cx, |_, cx| {
+                        cx.emit(crate::meetings::MeetingEvent::LibraryChanged)
+                    });
+                }
+            });
         }
     })
     .detach();

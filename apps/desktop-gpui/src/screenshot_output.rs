@@ -357,6 +357,13 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
         tracing::warn!(%error, "could not draw an older edit again; rendering the project");
         return render_bundle_unedited(bundle).await;
     }
+    let check = bundle.clone();
+    if tokio::task::spawn_blocking(move || crate::screenshot_canvas::stale_edit::is_stale(&check))
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return render_bundle_unedited(bundle).await;
+    }
     // The last Done edit is the capture as the user left it: what it blurs or
     // pixelates lives only in that image, so it is the source when it exists.
     if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {

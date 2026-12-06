@@ -771,6 +771,9 @@ async fn upload_with_options(
 ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
     use crate::recordings_overlay::ScreenshotUpload;
     use crate::upload::ScreenshotShareOutcome;
+    if let Some(bundle) = png.parent() {
+        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
+    }
     let bytes = cx
         .background_executor()
         .spawn(async move { std::fs::read(&png) })
@@ -881,7 +884,20 @@ struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
         let mut cx = self.0.clone();
-        crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx).await;
+        if crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx)
+            .await
+            .is_err()
+        {
+            // No saved link and no record to update: the upload, which
+            // refuses a stale edit, is the only way on.
+            return ShareSource {
+                image: crate::screenshot_canvas::output::edited_path(bundle),
+                link: None,
+                video_id: None,
+                saved_id: None,
+                content_hash: None,
+            };
+        }
         let (bundle, shown) = (bundle.to_path_buf(), shown.to_path_buf());
         self.0
             .background_executor()
@@ -2999,7 +3015,12 @@ impl Stack {
         cx.spawn(async move |this, cx| {
             // An edit drawn before redactions followed the text is drawn
             // again before the thumbnails and the drag copy are made from it.
-            crate::screenshot_canvas::stale_edit::ensure(&bundle, cx).await;
+            if crate::screenshot_canvas::stale_edit::ensure(&bundle, cx)
+                .await
+                .is_err()
+            {
+                return;
+            }
             let refreshed = png.clone();
             let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
             let made = cx
