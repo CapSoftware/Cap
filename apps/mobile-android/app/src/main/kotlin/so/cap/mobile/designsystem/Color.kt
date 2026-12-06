@@ -29,6 +29,7 @@ object CapColorTokens {
     val SwitchOffLight = Color(0xFF8D8D8D)
     val InactiveDark = Color(0xFF6E6E6E)
     val Blue = Color(0xFF4785FF)
+    val BlueTextLight = Color(0xFF2B6BE8)
     val BlueSoft = Color(0xFFADC9FF)
     val RecordRed = Color(0xFFF74A3A)
     val Green = Color(0xFF30A46C)
@@ -156,17 +157,17 @@ internal val LocalCapColors = staticCompositionLocalOf { LightCapColors }
 
 internal val LightColorScheme: ColorScheme =
     lightColorScheme(
-        primary = CapColorTokens.Blue,
-        onPrimary = CapColorTokens.BackgroundDark,
+        primary = CapColorTokens.BlueTextLight,
+        onPrimary = CapColorTokens.White,
         primaryContainer = CapColorTokens.BlueSoft,
         onPrimaryContainer = CapColorTokens.TextLight,
         inversePrimary = CapColorTokens.Blue,
-        secondary = CapColorTokens.Blue,
-        onSecondary = CapColorTokens.BackgroundDark,
+        secondary = CapColorTokens.BlueTextLight,
+        onSecondary = CapColorTokens.White,
         secondaryContainer = CapColorTokens.QuietFillLight,
         onSecondaryContainer = CapColorTokens.TextLight,
-        tertiary = CapColorTokens.Blue,
-        onTertiary = CapColorTokens.BackgroundDark,
+        tertiary = CapColorTokens.BlueTextLight,
+        onTertiary = CapColorTokens.White,
         tertiaryContainer = CapColorTokens.BlueSoft,
         onTertiaryContainer = CapColorTokens.TextLight,
         background = CapColorTokens.BackgroundLight,
