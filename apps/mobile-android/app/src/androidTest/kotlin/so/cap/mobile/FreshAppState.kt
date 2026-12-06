@@ -3,6 +3,7 @@ package so.cap.mobile
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.net.ConnectException
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,6 +23,10 @@ class FreshAppState : ExternalResource() {
     private fun reset() {
         app.services.vault.clear()
         app.services.firstRun.reset()
+        runBlocking {
+            app.services.playback.setSpeed(1f)
+            app.services.playback.setCaptionsEnabled(true)
+        }
         resetFixture()
     }
 
