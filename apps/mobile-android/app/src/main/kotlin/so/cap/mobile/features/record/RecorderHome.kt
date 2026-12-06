@@ -229,13 +229,16 @@ fun RecorderHome(
                 )
             }
         }
-        val cameraAffordanceVisible = cameraVisible && (cameraOn || notice == null)
-        val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
-        val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
-        val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val topShift = (statusBarTop - AccountTop).coerceAtLeast(0.dp)
         val upperMinTop = topShift + if (accessory != null && accessoryVisible) 146.dp else 92.dp
+        val cameraMakesRoom =
+            notice != null && centerY - 358.dp - 12.dp - upperMinTop < NoticeMinimumHeight
+        val cameraAffordanceVisible =
+            cameraVisible && (cameraOn || notice == null) && !cameraMakesRoom
+        val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
+        val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
+        val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
         val labelObstructionTop = centerY - DialLabelRadius * visualDialScale - LabelHeight / 2
         val noticeAboveLabels = minOf(cameraObstructionTop, labelObstructionTop) - 12.dp
         val labelsMakeRoom = notice != null && noticeAboveLabels - upperMinTop < NoticeMinimumHeight
@@ -280,6 +283,12 @@ fun RecorderHome(
                         notice,
                         width = upperContentWidth(width, fontScale, 328.dp),
                         maxHeight = (noticeMaxBottom - upperMinTop).coerceAtLeast(0.dp),
+                        modes =
+                            if (labelsMakeRoom) {
+                                { width -> NoticeModeTabs(modes, selected, open, width, onMode) }
+                            } else {
+                                null
+                            },
                     )
                 preparing -> CircularProgressIndicator(color = colors.text)
                 else ->
@@ -309,11 +318,11 @@ fun RecorderHome(
         val cameraStart = centerX - 174.dp
         val cameraScale by
             animateFloatAsState(
-                targetValue = if (cameraOn && cameraVisible) 1f else 0f,
+                targetValue = if (cameraOn && cameraAffordanceVisible) 1f else 0f,
                 animationSpec = tween(CapMotion.PANEL_MILLIS, easing = CapEasing.springLike),
                 label = "recorder-camera-scale",
             )
-        if (cameraOn && cameraVisible) {
+        if (cameraOn && cameraAffordanceVisible) {
             Box(
                 Modifier.offset(x = cameraStart, y = cameraTop)
                     .size(88.dp)
@@ -591,7 +600,12 @@ private fun TimerReadout(
 }
 
 @Composable
-private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp, maxHeight: Dp) {
+private fun RecorderNoticeContent(
+    notice: RecorderNotice,
+    width: Dp,
+    maxHeight: Dp,
+    modes: (@Composable (Dp) -> Unit)?,
+) {
     val colors = CapTheme.colors
     val fontScale = LocalDensity.current.fontScale
     Column(
@@ -603,6 +617,7 @@ private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp, maxHeight: 
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        modes?.invoke(width)
         Text(
             notice.title,
             style = CapType.detailTitle.capFontScale(fontScale, 1.5f),
@@ -634,6 +649,52 @@ private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp, maxHeight: 
                     notice.secondary.label,
                     style = CapType.rowTitle,
                     color = colors.text,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeModeTabs(
+    modes: List<RecorderDialMode>,
+    selected: Int,
+    open: Boolean,
+    width: Dp,
+    onMode: (String) -> Unit,
+) {
+    val colors = CapTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val tabWidth = width / modes.size
+    Row(Modifier.width(width).testTag("recorder-notice-modes")) {
+        modes.forEachIndexed { index, item ->
+            val chosen = index == selected
+            Box(
+                Modifier.width(tabWidth)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(enabled = open && item.enabled, role = Role.Tab) {
+                        onMode(item.id)
+                    }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = item.title
+                        this.selected = chosen
+                        if (!item.enabled) stateDescription = "Coming soon"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    item.label,
+                    style =
+                        fittedTextStyle(
+                            item.label,
+                            CapType.rowTitle.capFontScale(fontScale, 1.5f),
+                            tabWidth - 8.dp,
+                        ),
+                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (chosen) colors.text else colors.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
                     textAlign = TextAlign.Center,
                 )
             }
