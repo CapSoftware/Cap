@@ -113,6 +113,7 @@ class StudioRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var live: String? = null
     private var clock = RecordingClock(0)
     private var overlay: RecordingOverlay? = null
     private var countdown: Job? = null
@@ -178,6 +179,7 @@ class StudioRecordingService : Service() {
         dismissOverlay()
         clearCountdownRequest()
         if (state.value is StudioRecordingState.Counting) state.value = StudioRecordingState.Idle
+        live?.let(StudioAssembly::recorded)
         scope.cancel()
         super.onDestroy()
     }
@@ -326,7 +328,7 @@ class StudioRecordingService : Service() {
                 intent.getIntExtra(EXTRA_STATUS_BAR, 0),
                 intent.getBooleanExtra(EXTRA_STATUS_BAR_TURNED, false),
             )
-        recording =
+        val begun =
             Recording(
                 id,
                 "Studio Recording " +
@@ -347,6 +349,14 @@ class StudioRecordingService : Service() {
                 statusBar,
                 listOfNotNull(measureInsets(statusBar)),
             )
+        recording = begun
+        StudioAssembly.recording(id)
+        live = id
+        try {
+            projects.saveDraft(
+                draft(begun, 0.0, cameraDuration = null, hasCamera = begun.camera != null)
+            )
+        } catch (_: IOException) {}
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
             this,
@@ -625,13 +635,22 @@ class StudioRecordingService : Service() {
         camera: Result<Double>?,
     ): StudioProject? {
         val duration =
-            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf { it >= MIN_DURATION }
-                ?: return null
+            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf {
+                it >= StudioAssembly.MIN_DURATION
+            } ?: return null
         val cameraDuration =
             camera
                 ?.let { result -> result.getOrNull() ?: result.unfinishedKept() }
                 ?.takeIf { it > 0.0 }
-        val hasCamera = cameraDuration != null
+        return draft(current, duration, cameraDuration, hasCamera = cameraDuration != null)
+    }
+
+    private fun draft(
+        current: Recording,
+        duration: Double,
+        cameraDuration: Double?,
+        hasCamera: Boolean,
+    ): StudioProject {
         val screenOrigin = current.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
         return StudioProject(
@@ -683,6 +702,8 @@ class StudioRecordingService : Service() {
 
     private fun end() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotations)
+        live?.let(StudioAssembly::recorded)
+        live = null
         releaseProjection()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -712,7 +733,6 @@ class StudioRecordingService : Service() {
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
-        private const val MIN_DURATION = 0.5
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
