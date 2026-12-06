@@ -382,9 +382,14 @@ test.each([
 	},
 );
 
-test.each(["complete", "error"] as const)(
-	"a restart from the %s callback retains its new capture",
-	async (event) => {
+test.each([
+	{ event: "complete", destroyFirst: true },
+	{ event: "error", destroyFirst: true },
+	{ event: "complete", destroyFirst: false },
+	{ event: "error", destroyFirst: false },
+] as const)(
+	"a restart from the $event callback (destroyFirst=$destroyFirst) retains its new capture",
+	async ({ event, destroyFirst }) => {
 		const cameras = [new Track("video"), new Track("video")];
 		let captures = 0;
 		Object.defineProperty(globalThis, "navigator", {
@@ -410,7 +415,7 @@ test.each(["complete", "error"] as const)(
 		});
 		let restart: Promise<void> | undefined;
 		recorder.on(event, () => {
-			recorder.destroy();
+			if (destroyFirst) recorder.destroy();
 			restart = recorder.start();
 		});
 		try {
