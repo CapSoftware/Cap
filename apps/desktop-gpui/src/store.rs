@@ -1161,8 +1161,6 @@ pub struct GeneralSettings {
     /// GPUI-only key; the Tauri app keeps it as an unknown field.
     pub ui_language: Option<String>,
     pub hide_dock_icon: bool,
-    /// GPUI-only `hideMenuBarIcon`: the menu bar (notification area) icon
-    /// is hidden. Absent means shown.
     pub hide_menu_bar_icon: bool,
     pub enable_notifications: bool,
     pub instant_mode_max_resolution: u32,
@@ -1689,7 +1687,6 @@ pub fn should_show_onboarding() -> bool {
         || !crate::permissions::necessary_granted()
 }
 
-/// GPUI-only general setting behind Settings › General › Show menu bar icon.
 pub const HIDE_MENU_BAR_ICON_KEY: &str = "hideMenuBarIcon";
 
 impl Default for GeneralSettings {

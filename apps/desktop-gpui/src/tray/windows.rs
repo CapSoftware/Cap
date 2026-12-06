@@ -20,7 +20,6 @@ const DEFAULT_ICON: &[u8] = include_bytes!("../../assets/tray/tray-default-icon.
 const RECORDING_ICON: &[u8] = include_bytes!("../../assets/tray/tray-icon-windows-recording.png");
 const PAUSED_ICON: &[u8] = include_bytes!("../../assets/tray/tray-icon-windows-paused.png");
 
-/// The same Cap tile in every mode; a running capture adds a corner badge.
 fn icon_png(state: IconState) -> &'static [u8] {
     match state {
         IconState::Idle => DEFAULT_ICON,
@@ -238,7 +237,6 @@ fn build_native_item(
     }
 }
 
-/// The menu stays attached while a recording runs; it gains a Stop row.
 pub fn set_recording(recording: bool, cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;
@@ -253,8 +251,6 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     refresh_menu(cx);
 }
 
-/// Settings › General › Show icon in the taskbar. Launching Cap again still
-/// brings up the main window while it is hidden.
 pub fn set_visible(visible: bool, cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;

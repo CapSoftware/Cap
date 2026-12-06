@@ -40,8 +40,6 @@ const MAX_PREVIOUS_ITEMS: usize = 6;
 /// `THUMBNAIL_SIZE`.
 const THUMBNAIL_SIZE: u32 = 32;
 
-/// What the status icon shows. It is the same Cap mark in every mode; only a
-/// running capture adds a corner badge.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IconState {
@@ -50,8 +48,6 @@ pub(crate) enum IconState {
     Paused,
 }
 
-/// `recording` is a Studio or Instant capture; a Notes recording shows the
-/// same badge.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn icon_state(recording: bool, paused: bool, notes_recording: bool) -> IconState {
     match (recording, paused) {
@@ -62,7 +58,6 @@ pub(crate) fn icon_state(recording: bool, paused: bool, notes_recording: bool) -
     }
 }
 
-/// Template images, so macOS tints them for the current menu bar.
 #[cfg(target_os = "macos")]
 fn icon_png(state: IconState) -> &'static [u8] {
     match state {
@@ -72,8 +67,6 @@ fn icon_png(state: IconState) -> &'static [u8] {
     }
 }
 
-/// The hover text: the selected mode while idle, the capture state otherwise.
-/// A meeting title, where the platform shows it here, wins over the mode.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn tooltip(mode: Mode, state: IconState, meeting: Option<&str>) -> String {
     match (state, meeting) {
@@ -84,8 +77,6 @@ pub(crate) fn tooltip(mode: Mode, state: IconState, meeting: Option<&str>) -> St
     }
 }
 
-/// The menu while a Studio or Instant recording runs: Stop first, no mode
-/// switch, and no way to start a second recording. Everything else stays.
 pub(crate) fn recording_menu(entries: &mut Vec<Entry>) {
     let mut index = 0;
     while index < entries.len() {
@@ -179,7 +170,6 @@ pub enum TrayItem {
     TogglePins,
     UnlockPins,
     CloseAllPins,
-    /// The first row while a recording runs.
     StopRecording,
 }
 
@@ -774,7 +764,6 @@ fn current_menu_entries(cx: &App, mode: Mode) -> Vec<Entry> {
     entries
 }
 
-/// A Studio or Instant recording is running or paused.
 fn capture_running(cx: &App) -> bool {
     crate::session::RecordingSession::try_global(cx).is_some_and(|session| {
         matches!(
@@ -1007,8 +996,6 @@ pub(crate) fn open_previous_item(path: PathBuf, cx: &mut App) {
     }
 }
 
-/// The menu's Stop Recording row. A row clicked after the recording already
-/// ended does nothing.
 fn stop_recording(cx: &mut App) {
     if !capture_running(cx) {
         return;
@@ -1306,7 +1293,6 @@ mod mac {
     /// A menu row glyph drawn from Cap's own art, the size of an SF Symbol row.
     const ROW_IMAGE_HEIGHT: f64 = 16.0;
     const REBUILD_TAG: isize = -2;
-    /// How long the mode name stays beside the icon after a switch.
     const MODE_LABEL_DURATION: std::time::Duration = std::time::Duration::from_millis(2000);
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1337,8 +1323,7 @@ mod mac {
         static OPTION_HELD: Cell<bool> = const { Cell::new(false) };
         static CURRENT_MODE: Cell<Option<Mode>> = const { Cell::new(None) };
         static ROWS: RefCell<Vec<ActionRow>> = const { RefCell::new(Vec::new()) };
-        /// The mode name beside the icon, by switch: a later switch or a
-        /// recording replaces it, and only the current one may clear it.
+        /// Only the switch that set the label may clear it.
         static MODE_LABEL: Cell<Option<u64>> = const { Cell::new(None) };
         static MODE_LABEL_SERIAL: Cell<u64> = const { Cell::new(0) };
     }
@@ -1560,8 +1545,6 @@ mod mac {
         Some(tray)
     }
 
-    /// The status button's 18pt template image and its hover text, from the
-    /// capture state. The mode never changes the image.
     fn apply_status(tray: &Tray) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -1581,8 +1564,6 @@ mod mac {
         tracing::info!(?state, tooltip = %text, "status item icon set");
     }
 
-    /// The new mode's name beside the icon for a moment, then back to the
-    /// meeting title (or nothing).
     fn show_mode_label(mode: Mode, cx: &mut App) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -2242,9 +2223,6 @@ mod mac {
         item
     }
 
-    /// `RecordingStarted` / `RecordingStopped`: the same mark gains or loses
-    /// its badge, and the menu gains or loses its Stop row. The menu stays
-    /// attached, so a click opens it as it does when idle.
     pub fn set_recording(recording: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() {
             return;
@@ -2268,8 +2246,6 @@ mod mac {
         tracing::info!(recording, "tray recording state");
     }
 
-    /// Settings › General › Show menu bar icon. Reopening Cap still brings
-    /// up the main window while it is hidden.
     pub fn set_visible(visible: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() {
             return;
@@ -2278,7 +2254,6 @@ mod mac {
         tracing::info!(visible, "status item visibility");
     }
 
-    /// A running recording paused or resumed: the badge follows.
     pub fn set_paused(paused: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() || cx.global::<Tray>().paused == paused {
             return;
@@ -2296,9 +2271,6 @@ mod mac {
         apply_status(cx.global::<Tray>());
     }
 
-    /// The icon stays the Cap mark; the mode shows as a short label beside
-    /// it, in the hover text, and in the menu's picker.
-    ///
     /// Takes the mode rather than re-reading the store, because the caller has
     /// only just written it and a re-read is a race the tray loses.
     pub fn mode_changed(mode: Mode, cx: &mut App) {
@@ -3250,8 +3222,6 @@ mod tests {
             ] {
                 assert_eq!(find(&recording, &row), find(&idle, &row), "{row:?}");
             }
-            // The mode switch and the separator after it leave; Stop and its
-            // separator arrive.
             assert_eq!(recording.len(), idle.len());
         }
     }
@@ -3299,7 +3269,6 @@ mod tests {
             let badged = image::load_from_memory(bytes).unwrap().into_rgba8();
             assert_eq!(badged.dimensions(), tile.dimensions());
             let (w, h) = tile.dimensions();
-            // The top-left half, away from the badge, is the same tile.
             for y in 0..h / 2 {
                 for x in 0..w / 2 {
                     let (a, b) = (tile.get_pixel(x, y), badged.get_pixel(x, y));

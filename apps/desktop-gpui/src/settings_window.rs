@@ -3818,8 +3818,6 @@ impl SettingsWindow {
         )
     }
 
-    /// "Show menu bar icon": the inverse of `hideMenuBarIcon`. Linux has no
-    /// tray, so no row.
     fn menu_bar_icon_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !cfg!(any(target_os = "macos", target_os = "windows")) {
             return None;
@@ -3845,10 +3843,11 @@ impl SettingsWindow {
                     !self.settings.hide_menu_bar_icon,
                     cx,
                     |this, cx| {
-                        this.settings.hide_menu_bar_icon = !this.settings.hide_menu_bar_icon;
-                        let hidden = this.settings.hide_menu_bar_icon;
+                        let hidden = !this.settings.hide_menu_bar_icon;
+                        this.settings.hide_menu_bar_icon = hidden;
                         this.write_bool(store::HIDE_MENU_BAR_ICON_KEY, hidden, cx);
-                        cx.defer(move |cx: &mut gpui::App| crate::tray::set_visible(!hidden, cx));
+                        let shown = !this.settings.hide_menu_bar_icon;
+                        cx.defer(move |cx: &mut gpui::App| crate::tray::set_visible(shown, cx));
                     },
                 )
                 .into_any_element(),
