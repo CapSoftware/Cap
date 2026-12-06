@@ -78,7 +78,6 @@ enum MenuEntry {
     Separator,
 }
 
-/// What the menu depends on besides the platform.
 #[derive(Default)]
 struct MenuState {
     extract_text: bool,
@@ -216,7 +215,6 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     rows
 }
 
-/// The rows as the native menus take them.
 fn menu_rows(entries: &[MenuEntry]) -> Vec<MenuRow> {
     entries
         .iter()
@@ -231,7 +229,6 @@ fn menu_rows(entries: &[MenuEntry]) -> Vec<MenuRow> {
         .collect()
 }
 
-/// The action behind a picked row.
 fn picked_action(entries: &[MenuEntry], (row, sub): native::Picked) -> Option<MenuAction> {
     match (entries.get(row)?, sub) {
         (MenuEntry::Row(action, _, _), None) => Some(action.clone()),
