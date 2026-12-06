@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     i18n::tr,
+    screenshot_canvas::turn::Change,
     theme::{LocaleFont as _, Theme},
     ui,
 };
@@ -43,8 +44,10 @@ const RING_TURN: f32 = 0.9;
 const DRAG_THRESHOLD: f32 = 4.;
 const PILL_HEIGHT: f32 = 29.;
 const PILL_GAP: f32 = 8.;
+/// A card at least this tall fits the pills and the trash button below them.
+const ROOMY_HEIGHT: f32 = 150.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
     SaveAs,
     Annotate,
@@ -55,50 +58,191 @@ enum MenuAction {
     Reveal,
     Hide,
     Close,
+    Change(Change),
+    /// macOS: open in the app at this path.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    OpenIn(std::path::PathBuf),
+    /// Windows: the system's Open with chooser.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ChooseApp,
+    Share,
+    Email,
+    Print,
+    Trash,
 }
 
-/// The right-click menu, in the order and with the key hints of the market
-/// leader's card, keeping the rows Cap can do.
-fn menu(extract_text: bool) -> Vec<Option<(MenuAction, &'static str, Option<Key>)>> {
-    let mut rows = vec![Some((
+#[derive(Clone, Debug)]
+enum MenuEntry {
+    Row(MenuAction, &'static str, Option<Key>),
+    Sub(&'static str, Vec<(MenuAction, String)>),
+    Separator,
+}
+
+#[derive(Default)]
+struct MenuState {
+    extract_text: bool,
+    /// An editor is open on the capture: turns and sizes are made there.
+    editing: bool,
+    can_trash: bool,
+    /// macOS: the apps that open the capture, the default first.
+    apps: Vec<(String, std::path::PathBuf)>,
+}
+
+/// The right-click menu: Cap's own actions first, then turning and size,
+/// then handing the capture to the system, then where it lives.
+fn menu(state: &MenuState) -> Vec<MenuEntry> {
+    let offered = super::actions::OFFERED;
+    let mut rows = vec![MenuEntry::Row(
         MenuAction::Annotate,
         tr::screenshot_card::menu::open_editor(),
         Some(Key::Annotate),
-    ))];
+    )];
     if settings::pin_available() {
-        rows.push(Some((MenuAction::Pin, tr::screenshot_card::menu::pin(), None)));
+        rows.push(MenuEntry::Row(MenuAction::Pin, tr::screenshot_card::menu::pin(), None));
     }
-    if extract_text {
-        rows.push(Some((
+    if state.extract_text {
+        rows.push(MenuEntry::Row(
             MenuAction::ExtractText,
             tr::screenshot_card::menu::extract_text(),
             None,
-        )));
+        ));
     }
     rows.extend([
-        None,
-        Some((
-            MenuAction::Upload,
-            tr::screenshot_card::menu::upload(),
-            Some(Key::Upload),
-        )),
-        Some((
-            MenuAction::Preview,
-            tr::screenshot_card::menu::quick_look(),
-            Some(Key::QuickLook),
-        )),
-        Some((MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None)),
-        None,
-        Some((MenuAction::Reveal, reveal_label(), None)),
-        None,
-        Some((MenuAction::Hide, tr::screenshot_card::menu::hide(), None)),
-        Some((
+        MenuEntry::Separator,
+        MenuEntry::Row(MenuAction::Upload, tr::screenshot_card::menu::upload(), Some(Key::Upload)),
+        MenuEntry::Row(MenuAction::Preview, tr::screenshot_card::menu::quick_look(), Some(Key::QuickLook)),
+        MenuEntry::Row(MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None),
+    ]);
+    if !state.editing {
+        rows.extend([
+            MenuEntry::Separator,
+            MenuEntry::Sub(
+                tr::screenshot_card::menu::turn(),
+                [
+                    (Change::TurnLeft, tr::screenshot_card::menu::turn_left()),
+                    (Change::TurnRight, tr::screenshot_card::menu::turn_right()),
+                    (
+                        Change::FlipHorizontal,
+                        tr::screenshot_card::menu::flip_horizontal(),
+                    ),
+                    (
+                        Change::FlipVertical,
+                        tr::screenshot_card::menu::flip_vertical(),
+                    ),
+                ]
+                .into_iter()
+                .map(|(change, text)| (MenuAction::Change(change), text.to_string()))
+                .collect(),
+            ),
+            MenuEntry::Sub(
+                tr::screenshot_card::menu::resize(),
+                [75, 50, 25]
+                    .into_iter()
+                    .map(|percent| {
+                        (
+                            MenuAction::Change(Change::Scale(percent)),
+                            format!("{percent}%"),
+                        )
+                    })
+                    .chain([(
+                        MenuAction::Annotate,
+                        tr::screenshot_card::menu::resize_other().to_string(),
+                    )])
+                    .collect(),
+            ),
+        ]);
+    }
+    let mut hand_off = Vec::new();
+    if offered.open_with {
+        if cfg!(windows) {
+            hand_off.push(MenuEntry::Row(
+                MenuAction::ChooseApp,
+                tr::screenshot_card::menu::open_with_choose(),
+                None,
+            ));
+        } else if !state.apps.is_empty() {
+            hand_off.push(MenuEntry::Sub(
+                tr::screenshot_card::menu::open_with(),
+                state
+                    .apps
+                    .iter()
+                    .map(|(name, app)| (MenuAction::OpenIn(app.clone()), name.clone()))
+                    .collect(),
+            ));
+        }
+    }
+    if offered.share {
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Share,
+            tr::screenshot_card::menu::share(),
+            None,
+        ));
+    }
+    if offered.email {
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Email,
+            tr::screenshot_card::menu::email(),
+            None,
+        ));
+    }
+    if offered.print {
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Print,
+            tr::screenshot_card::menu::print(),
+            None,
+        ));
+    }
+    if !hand_off.is_empty() {
+        rows.push(MenuEntry::Separator);
+        rows.extend(hand_off);
+    }
+    rows.extend([
+        MenuEntry::Separator,
+        MenuEntry::Row(MenuAction::Reveal, reveal_label(), None),
+    ]);
+    if state.can_trash {
+        rows.push(MenuEntry::Row(MenuAction::Trash, trash_label(), None));
+    }
+    rows.extend([
+        MenuEntry::Separator,
+        MenuEntry::Row(MenuAction::Hide, tr::screenshot_card::menu::hide(), None),
+        MenuEntry::Row(
             MenuAction::Close,
             tr::screenshot_card::menu::close(),
             Some(Key::Close),
-        )),
+        ),
     ]);
     rows
+}
+
+fn menu_rows(entries: &[MenuEntry]) -> Vec<MenuRow> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Row(_, label, key) => MenuRow::Item(label.to_string(), *key),
+            MenuEntry::Sub(label, items) => MenuRow::Sub(
+                label.to_string(),
+                items.iter().map(|(_, text)| text.clone()).collect(),
+            ),
+            MenuEntry::Separator => MenuRow::Separator,
+        })
+        .collect()
+}
+
+fn picked_action(entries: &[MenuEntry], (row, sub): native::Picked) -> Option<MenuAction> {
+    match (entries.get(row)?, sub) {
+        (MenuEntry::Row(action, _, _), None) => Some(action.clone()),
+        (MenuEntry::Sub(_, items), Some(sub)) => items.get(sub).map(|(action, _)| action.clone()),
+        _ => None,
+    }
+}
+
+fn trash_label() -> &'static str {
+    if cfg!(windows) {
+        tr::screenshot_card::menu::move_to_recycle_bin()
+    } else {
+        tr::screenshot_card::menu::move_to_trash()
+    }
 }
 
 fn reveal_label() -> &'static str {
@@ -232,11 +376,23 @@ impl CardView {
     }
 
     fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = menu(super::hooks(cx).extract_text.is_some());
-        let rows: Vec<MenuRow> = entries
-            .iter()
-            .map(|entry| entry.map(|(_, label, key)| (label.to_string(), key)))
-            .collect();
+        let state = {
+            let stack = self.model.read(cx);
+            MenuState {
+                extract_text: super::hooks(cx).extract_text.is_some(),
+                editing: stack.editing(id, cx),
+                can_trash: stack.can_trash(id),
+                #[cfg(target_os = "macos")]
+                apps: stack
+                    .hand_off(id)
+                    .map(|file| super::actions::apps_to_open(&file))
+                    .unwrap_or_default(),
+                #[cfg(not(target_os = "macos"))]
+                apps: Vec::new(),
+            }
+        };
+        let entries = menu(&state);
+        let rows = menu_rows(&entries);
         #[cfg(windows)]
         let hwnd = native::hwnd(window);
         #[cfg(target_os = "macos")]
@@ -264,27 +420,47 @@ impl CardView {
             #[cfg(target_os = "linux")]
             let picked = match at {
                 Some(at) => {
-                    let entries = rows
-                        .iter()
-                        .map(|row| match row {
-                            Some((label, key)) => crate::linux_menu::Entry::Item {
-                                label: label.clone().into(),
-                                keys: key.map(|key| {
-                                    key.chips()
-                                        .iter()
-                                        .map(|chip| match *chip {
-                                            "ctrl" => "Ctrl",
-                                            chip => chip,
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join("+")
-                                        .into()
-                                }),
-                                checked: false,
-                            },
-                            None => crate::linux_menu::Entry::Separator,
-                        })
-                        .collect();
+                    // A row with its own menu shows as a heading over its rows.
+                    let mut index = Vec::new();
+                    let mut entries = Vec::new();
+                    for (row, entry) in rows.iter().enumerate() {
+                        match entry {
+                            MenuRow::Item(label, key) => {
+                                index.push(Some((row, None)));
+                                entries.push(crate::linux_menu::Entry::Item {
+                                    label: label.clone().into(),
+                                    keys: key.map(|key| {
+                                        key.chips()
+                                            .iter()
+                                            .map(|chip| match *chip {
+                                                "ctrl" => "Ctrl",
+                                                chip => chip,
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("+")
+                                            .into()
+                                    }),
+                                    checked: false,
+                                });
+                            }
+                            MenuRow::Separator => {
+                                index.push(None);
+                                entries.push(crate::linux_menu::Entry::Separator);
+                            }
+                            MenuRow::Sub(label, items) => {
+                                index.push(None);
+                                entries.push(crate::linux_menu::Entry::Header(label.clone().into()));
+                                for (sub, item) in items.iter().enumerate() {
+                                    index.push(Some((row, Some(sub))));
+                                    entries.push(crate::linux_menu::Entry::Item {
+                                        label: item.clone().into(),
+                                        keys: None,
+                                        checked: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
                     // The card stays while its menu is open. Held and
                     // released through the live stack, not this view, which a
                     // new capture can replace while the menu is up.
@@ -292,19 +468,16 @@ impl CardView {
                     app.update(|cx| super::set_menu_open(id, true, cx));
                     let picked = crate::linux_menu::choose(entries, at, app).await;
                     app.update(|cx| super::set_menu_open(id, false, cx));
-                    picked
+                    picked.and_then(|picked| index.get(picked).copied().flatten())
                 }
                 None => None,
             };
             #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-            let picked: Option<usize> = {
+            let picked: Option<native::Picked> = {
                 let _ = &rows;
                 None
             };
-            let Some(action) = picked
-                .and_then(|index| entries.get(index).copied().flatten())
-                .map(|(action, _, _)| action)
-            else {
+            let Some(action) = picked.and_then(|picked| picked_action(&entries, picked)) else {
                 return;
             };
             this.update_in(cx, |view, window, cx| view.menu_action(id, action, window, cx))
@@ -313,7 +486,13 @@ impl CardView {
         .detach();
     }
 
-    fn menu_action(&mut self, id: u64, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn menu_action(
+        &mut self,
+        id: u64,
+        action: MenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
@@ -330,7 +509,98 @@ impl CardView {
             MenuAction::Reveal => self.update_stack(cx, |stack, cx| stack.reveal(id, cx)),
             MenuAction::Hide => self.update_stack(cx, |stack, cx| stack.set_folded(true, cx)),
             MenuAction::Close => self.update_stack(cx, |stack, cx| stack.close(id, cx)),
+            MenuAction::Change(change) => {
+                self.update_stack(cx, |stack, cx| stack.change(id, change, cx))
+            }
+            MenuAction::Trash => self.update_stack(cx, |stack, cx| stack.trash(id, cx)),
+            MenuAction::OpenIn(_)
+            | MenuAction::ChooseApp
+            | MenuAction::Share
+            | MenuAction::Email
+            | MenuAction::Print => self.hand_off(id, action, window, cx),
         }
+    }
+
+    /// Gives the capture to another app, email, the printer or the share
+    /// panel, the platform's own way.
+    fn hand_off(
+        &mut self,
+        id: u64,
+        action: MenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.model.read(cx).hand_off(id) else {
+            return;
+        };
+        tracing::info!(?action, "screenshot card hands off its capture");
+        #[cfg(target_os = "macos")]
+        {
+            let stack_window = crate::platform::native_window(window);
+            match action {
+                MenuAction::OpenIn(app) => {
+                    super::actions::open_in(&file, &app);
+                }
+                MenuAction::Email => {
+                    if !super::actions::email(&file) {
+                        tracing::warn!("no email service to hand the screenshot to");
+                    }
+                }
+                MenuAction::Share => {
+                    // The picker's menu opens from the card, which sits over
+                    // menus: it steps under them while the picker is up.
+                    if let Some(native) = &stack_window {
+                        crate::platform::set_panel_level(native, super::POP_UP_MENU_LEVEL - 1);
+                    }
+                    let at = window.mouse_position();
+                    let anchor = gpui::Bounds::new(at, gpui::size(px(1.), px(1.)));
+                    crate::screenshot_canvas::share_mac::show_share_picker(
+                        window,
+                        &file,
+                        Some(anchor),
+                    );
+                    if let Some(native) = &stack_window {
+                        crate::platform::set_panel_level(native, super::overlay_level());
+                    }
+                }
+                MenuAction::Print => {
+                    let ns = crate::platform::ns_window(window);
+                    cx.spawn_in(window, async move |_, _| {
+                        if let Some(ns) = ns {
+                            crate::screenshot_canvas::share_mac::print_image(&ns, &file);
+                        }
+                    })
+                    .detach();
+                }
+                _ => {}
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = &cx;
+            let Some(hwnd) = native::hwnd(window) else {
+                return;
+            };
+            let done = match action {
+                MenuAction::ChooseApp => super::actions::choose_app(hwnd, &file),
+                MenuAction::Print => super::actions::print(hwnd, &file),
+                MenuAction::Share => {
+                    let title = file
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    super::actions::share(hwnd, &file, &title)
+                        .map_err(|error| tracing::warn!(error, "the share panel did not open"))
+                        .is_ok()
+                }
+                _ => true,
+            };
+            if !done {
+                tracing::warn!(?action, "the system did not take the screenshot");
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = (file, window, cx);
     }
 
     fn corner_button(
@@ -458,6 +728,37 @@ impl CardView {
             .into_any_element()
     }
 
+    fn undo_pill(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(("screenshot-card-undo", id))
+            .h(px(24.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded_full()
+            .bg(gpui::white().opacity(0.18))
+            .active(|style| style.bg(gpui::white().opacity(0.3)))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::white())
+            .on_mouse_down(MouseButton::Left, {
+                let pressed = self.control_pressed.clone();
+                move |_, _, _| pressed.set(true)
+            })
+            .child(
+                svg()
+                    .path("icons/undo.svg")
+                    .size(px(11.))
+                    .text_color(gpui::white()),
+            )
+            .child(tr::screenshot_card::undo())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_stack(cx, |stack, cx| stack.undo_trash(id, cx));
+            }))
+            .into_any_element()
+    }
+
     /// One card at `now`. Returns it and whether anything on it is still
     /// moving, so the window keeps drawing frames until it settles.
     fn render_card(
@@ -481,9 +782,9 @@ impl CardView {
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
-        let (shown_hovered, pro) = {
+        let (shown_hovered, pro, saved) = {
             let stack = self.model.read(cx);
-            (stack.shown_hovered == Some(id), stack.pro)
+            (stack.shown_hovered == Some(id), stack.pro, card.saved)
         };
         let mut animating = false;
 
@@ -585,6 +886,11 @@ impl CardView {
                     .items_center()
                     .justify_center()
                     .gap(px(PILL_GAP))
+                    // A short card makes room under the pills for the trash
+                    // button.
+                    .when(saved && height < ROOMY_HEIGHT, |this| {
+                        this.pb(px(CORNER_BUTTON + CORNER_INSET))
+                    })
                     .child(self.pill(
                         ("screenshot-card-copy", id),
                         tr::screenshot_card::copy(),
@@ -702,12 +1008,38 @@ impl CardView {
                             }),
                         )),
                 )
+            })
+            // Once the capture is saved as a file, it can go straight to the
+            // Trash from here; the library keeps it.
+            .when(saved, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(CORNER_INSET))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(self.corner_button(
+                            ("screenshot-card-trash", id),
+                            "icons/trash.svg",
+                            trash_label(),
+                            None,
+                            cx.listener(move |this, _, _, cx| {
+                                this.update_stack(cx, |stack, cx| stack.trash(id, cx));
+                            }),
+                        )),
+                )
             });
 
         animating |= !reduce && card.state == CardState::Busy(Job::Upload);
         // Copy and Save answer in their pill; only Upload and failures take
         // over the card.
-        let quiet = matches!(card.state, CardState::Busy(Job::Copy | Job::Save));
+        let quiet = matches!(
+            card.state,
+            CardState::Busy(Job::Copy | Job::Save | Job::Change | Job::Trash)
+        );
+        let trashed = card.state == CardState::Done(Job::Trash);
         // An upload that left the copied image on the clipboard says so.
         let title = match card.state {
             CardState::Done(Job::Upload) if !card.link_copied => {
@@ -728,7 +1060,7 @@ impl CardView {
                 _ => None,
             };
             let progress = match &card.state {
-                CardState::Busy(Job::Upload) | CardState::Done(Job::Upload) => None,
+                CardState::Busy(Job::Upload) | CardState::Done(Job::Upload | Job::Trash) => None,
                 CardState::Busy(_) => Some(0.5),
                 CardState::Done(_) => Some(1.),
                 _ => None,
@@ -781,6 +1113,7 @@ impl CardView {
                             .child(message),
                     )
                 })
+                .when(trashed, |this| this.child(self.undo_pill(id, cx)))
         });
 
         let card_element = div()
@@ -1325,6 +1658,8 @@ struct CardSnapshot {
     blurred: Option<std::path::PathBuf>,
     state: CardState,
     link_copied: bool,
+    /// Its capture is saved as a file, which the card can move to the Trash.
+    saved: bool,
     added: std::time::Instant,
     swipe_dx: f32,
 }
@@ -1345,6 +1680,7 @@ impl From<&Card> for CardSnapshot {
             blurred: card.blurred.clone(),
             state: card.state.clone(),
             link_copied: card.link_copied,
+            saved: card.has_saved_file(),
             added: card.added,
             swipe_dx: card.swipe_dx,
         }

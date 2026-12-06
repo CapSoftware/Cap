@@ -350,6 +350,12 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
         .await
         .map_err(|error| error.to_string())?;
     }
+    render_bundle_unedited(bundle).await
+}
+
+/// The capture as its project and canvas edit draw it, ignoring the image
+/// Done last wrote: what a change made outside the editor renders from.
+pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String> {
     let config = ProjectConfiguration::load(&bundle).ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
@@ -491,6 +497,35 @@ pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Resu
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved to a chosen path");
         Ok(dest)
+    })
+}
+
+/// Writes the capture over the file it was saved as, in that file's own
+/// format, so a change made after saving keeps the file's name and type.
+pub fn rewrite_saved_file(
+    bundle: PathBuf,
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<Result<PathBuf, String>> {
+    let mut settings = OutputSettings::load();
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    if let Some(format) = FileFormat::ALL.into_iter().find(|format| {
+        extension.as_deref() == Some(format.extension())
+            || (*format == FileFormat::Jpeg && extension.as_deref() == Some("jpeg"))
+    }) {
+        settings.file_format = format;
+    }
+    let info = CaptureInfo::load(&bundle);
+    let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
+        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+    });
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        cx.background_executor()
+            .spawn(async move { write_to(path, image, &settings, &info) })
+            .await
     })
 }
 
