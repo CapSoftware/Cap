@@ -291,7 +291,7 @@ class H(BaseHTTPRequestHandler):
                 time.sleep(random.uniform(0, 0.3))  # lets concurrent saves finish out of order
                 NOTIFICATIONS.update({k: v for k, v in self.body().items() if k in NOTIFICATIONS and isinstance(v, bool)})
             return self.send(200, NOTIFICATIONS)
-        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "customDomain": "videos.cap.so", "domainVerified": True})
+        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "allowPublicLinkOverride": True, "customDomain": "videos.cap.so", "domainVerified": True})
         for done in [k for k, v in EDITS.items() if v["until"] <= datetime.now(timezone.utc).timestamp()]:
             edited = next((x for x in caps if x["id"] == done), None)
             if edited and edited.get("upload") and edited["upload"].get("processingMessage") == "Applying your edit": edited["upload"] = None
@@ -305,6 +305,7 @@ class H(BaseHTTPRequestHandler):
                 if cid == "cap_locked": return self.send(200, {"status": "granted" if unlocked else "password_required"})
                 if cid == "cap_restricted": return self.send(200, {"status": "restricted"})
                 return self.send(200, {"status": "granted"})
+            if sub == "/sharing/audience": return self.send(200, {"hasOrganizationRestriction": True, "canOpenToAnyone": True})
             if sub == "/unlock":
                 b = self.body()
                 return self.send(200, {"accessToken": UNLOCK_TOKEN, "expiresAt": "2099-01-01T00:00:00.000Z"}) if cid == "cap_locked" and b.get("password") == "letmein" else self.send(403, {})
