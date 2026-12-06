@@ -9,6 +9,8 @@ export type CommentMediaUploadClaims = {
 	thumbnailKey: string | null;
 	contentType: string;
 	kind: "video" | "audio";
+	size?: number;
+	thumbnailSize?: number;
 	expiresAt: number;
 };
 
