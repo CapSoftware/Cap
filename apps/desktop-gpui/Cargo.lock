@@ -1643,6 +1643,7 @@ dependencies = [
  "same-file",
  "sanitize-filename",
  "scap-cpal",
+ "scap-screencapturekit",
  "scap-targets",
  "semver",
  "serde",
