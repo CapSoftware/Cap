@@ -278,18 +278,6 @@ class SettingsTest {
     }
 
     @Test
-    fun theCameraDefaultIsScopedToScreenAndStudioRecordings() {
-        launch()
-        compose.onNode(hasContentDescription("Account and settings")).performClick()
-        row("Quality").scrollToAndClick()
-
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .performScrollTo()
-            .assertIsDisplayed()
-    }
-
-    @Test
     fun recordingDefaultsCanBeChangedAndStayAfterARelaunch() {
         launch()
         compose.onNode(hasContentDescription("Account and settings")).performClick()
@@ -298,9 +286,6 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).performClick()
         compose.onNode(hasText("30") and isSelectable()).performClick()
         compose.onNode(hasText("10") and isSelectable()).performClick()
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .performClick()
         compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
         await {
             kotlinx.coroutines.runBlocking {
@@ -308,7 +293,6 @@ class SettingsTest {
                 defaults.quality == 1440 &&
                     defaults.framesPerSecond == 30 &&
                     defaults.countdownSeconds == 10 &&
-                    !defaults.cameraOn &&
                     !defaults.microphoneOn
             }
         }
@@ -323,10 +307,20 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .assertIsOff()
         compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
+    }
+
+    @Test
+    fun noCameraDefaultIsOfferedWhileNoRecordingCanUseIt() {
+        launch()
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
+        compose.onNode(hasText("Microphone on")).assertExists()
+        compose.onNode(hasText("Camera on")).assertDoesNotExist()
+
+        row("Quality").scrollToAndClick()
+
+        compose.onNode(hasText("Start with the microphone on")).assertIsDisplayed()
+        compose.onNode(hasText("with the camera on", substring = true)).assertDoesNotExist()
     }
 
     @Test
