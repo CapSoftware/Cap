@@ -51,6 +51,7 @@ pub(crate) fn settings_fixture(
         capture_output: Default::default(),
         placeholders: ui::CollapsibleState::new(false),
         placeholders_task: None,
+        warnings_reset: None,
         slider_track: Rc::new(Cell::new(None)),
         slider_dragging: false,
         bitrate_slider_track: Rc::new(Cell::new(None)),

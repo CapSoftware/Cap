@@ -943,6 +943,7 @@ pub struct SettingsWindow {
     /// cancels, so a re-toggle mid-flight replaces the ticker rather than
     /// racing it -- the main window's resize rule.
     placeholders_task: Option<gpui::Task<()>>,
+    warnings_reset: Option<gpui::Task<()>>,
     /// The zoom slider's track rect, captured during prepaint -- the row is
     /// inside a resizable pane, so it cannot be computed.
     slider_track: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1115,6 +1116,7 @@ impl SettingsWindow {
             capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
+            warnings_reset: None,
             slider_track: Rc::new(Cell::new(None)),
             slider_dragging: false,
             bitrate_slider_track: Rc::new(Cell::new(None)),
@@ -2807,8 +2809,6 @@ impl SettingsWindow {
         };
 
         let mut sections = vec![self.render_after_capture(cx)];
-        sections.extend(self.render_screenshot_card(cx));
-        sections.push(self.render_sounds_section(cx).into_any_element());
         sections.push(self.render_files_section(cx).into_any_element());
         sections.extend(self.render_capture_settings(cx));
         sections.push(self.render_all_in_one_settings(cx));
@@ -2816,6 +2816,8 @@ impl SettingsWindow {
         sections.extend(self.render_text_recognition(cx));
         sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections.push(self.render_capture_history(cx).into_any_element());
+        sections.extend(self.render_screenshot_card(cx));
+        sections.push(self.render_sounds_section(cx).into_any_element());
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
@@ -5335,6 +5337,7 @@ impl SettingsWindow {
     /// "Other": the reset button turns the confirms that were set
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         self.section(
             tr::settings::capture_history::other_title(),
             None,
@@ -5343,17 +5346,48 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .justify_end()
+                    .gap(px(10.))
+                    .when(self.warnings_reset.is_some(), |row| {
+                        row.child(
+                            div()
+                                .id("reset-warning-dialogs-done")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .text_color(theme.settings_muted())
+                                .child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(px(12.))
+                                        .text_color(theme.settings_muted()),
+                                )
+                                .child(tr::settings::capture_history::reset_warnings_done()),
+                        )
+                    })
                     .child(self.button(
                         "reset-warning-dialogs",
                         (ui::ButtonVariant::Gray, None),
                         tr::settings::capture_history::reset_warnings(),
                         false,
                         cx,
-                        |_, _, _| {
+                        |this, _, cx| {
                             if !crate::screenshot_wiring::reset_warning_dialogs() {
                                 tracing::error!("resetting warning dialogs failed");
+                                return;
                             }
+                            this.warnings_reset = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                this.update(cx, |this, cx| {
+                                    this.warnings_reset = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }));
+                            cx.notify();
                         },
                     ))
                     .into_any_element(),
