@@ -690,46 +690,69 @@ pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.8;
 /// The chosen level at which the floor doubles.
 pub const REDACT_FLOOR_SPAN: f64 = 50.;
 
-/// Rows below this contrast (on the 0..=765 sum of a pixel's colour bytes) are
-/// background.
-const INK_MIN_CONTRAST: u32 = 24;
+/// Steps between neighbouring pixels below this (on the 0..=765 sum of a
+/// pixel's colour bytes) are never edges.
+const INK_MIN_STEP: u32 = 24;
+/// Fewer edges than this and a row crosses at most the sides of a panel or a
+/// rule, not a line of text.
+const INK_MIN_EDGES: u32 = 3;
 
-/// The tallest run of rows inside `region` that carry ink: rows whose darkest
-/// and brightest pixels differ by at least a quarter of the strongest row's
-/// contrast. Text lines are separated by ink-free rows, so this is the height
-/// of the largest line; a region with no ink-free row reports its own height,
-/// and a flat one reports 0. The sum of the colour bytes is the same for RGBA
-/// and BGRA, so the editor and the export see the same height.
+fn colour_sum(pixel: &[u8]) -> u32 {
+    u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])
+}
+
+/// The tallest run of rows inside `region` that cross text: rows with at
+/// least three edges, an edge being a step between neighbouring pixels of at
+/// least a quarter of the region's strongest step (a soft edge over several
+/// pixels counts once). Text lines are separated by rows with no such edges,
+/// and so are lines on a panel whose sides are the only edges in the row, so
+/// this is the height of the largest line. A region with no quiet row, such as
+/// a photo, reports its own height; a flat one reports 0. The sum of the colour
+/// bytes is the same for RGBA and BGRA, so the editor and the export agree.
 pub fn ink_height(
     rgba: &[u8],
     stride: usize,
     (x0, y0, width, height): (u32, u32, u32, u32),
 ) -> u32 {
-    if width == 0 || height == 0 {
+    if width < 2 || height == 0 {
         return 0;
     }
     let start = x0 as usize * 4;
     let end = start + width as usize * 4;
-    let contrast: Vec<u32> = (y0..y0 + height)
-        .map(|y| {
-            let row = &rgba[y as usize * stride..][start..end];
-            let (mut low, mut high) = (u32::MAX, 0);
-            for pixel in row.chunks_exact(4) {
-                let sum = u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]);
-                low = low.min(sum);
-                high = high.max(sum);
-            }
-            high - low
-        })
-        .collect();
-    let peak = contrast.iter().copied().max().unwrap_or(0);
-    if peak < INK_MIN_CONTRAST {
+    let rows = || (y0..y0 + height).map(|y| &rgba[y as usize * stride..][start..end]);
+    let mut peak = 0;
+    for row in rows() {
+        let mut previous = colour_sum(&row[..4]);
+        for pixel in row.chunks_exact(4).skip(1) {
+            let sum = colour_sum(pixel);
+            peak = peak.max(sum.abs_diff(previous));
+            previous = sum;
+        }
+    }
+    if peak < INK_MIN_STEP {
         return 0;
     }
-    let threshold = (peak / 4).max(INK_MIN_CONTRAST);
+    let threshold = (peak / 4).max(INK_MIN_STEP);
     let (mut longest, mut run) = (0, 0);
-    for value in contrast {
-        run = if value >= threshold { run + 1 } else { 0 };
+    for row in rows() {
+        let (mut edges, mut last) = (0, 0i8);
+        let mut previous = colour_sum(&row[..4]);
+        for pixel in row.chunks_exact(4).skip(1) {
+            let sum = colour_sum(pixel);
+            let sign = if sum >= previous + threshold {
+                1
+            } else if previous >= sum + threshold {
+                -1
+            } else {
+                0
+            };
+            if sign != 0 && sign != last {
+                edges += 1;
+            }
+            last = sign;
+            previous = sum;
+        }
+        run = if edges >= INK_MIN_EDGES { run + 1 } else { 0 };
         longest = longest.max(run);
     }
     longest
@@ -973,7 +996,25 @@ mod tests {
         assert_eq!(ink_height(&bgra, stride, (0, 0, 120, 100)), 18);
         // Flat: nothing to hide. No ink-free row: the region's own height.
         assert_eq!(ink_height(&[200u8; 40 * 40 * 4], 160, (0, 0, 40, 40)), 0);
-        assert_eq!(ink_height(&gradient(40, 30), 160, (0, 0, 40, 30)), 30);
+        let noise: Vec<u8> = (0..40 * 30 * 4u32)
+            .map(|i| (i.wrapping_mul(37) % 251) as u8)
+            .collect();
+        assert_eq!(ink_height(&noise, 160, (0, 0, 40, 30)), 30);
+        // A smooth gradient has no edges at all.
+        let ramp: Vec<u8> = (0..40 * 30u32)
+            .flat_map(|i| [(i % 40 * 6) as u8, 90, 90, 255])
+            .collect();
+        assert_eq!(ink_height(&ramp, 160, (0, 0, 40, 30)), 0);
+        // A dark panel under part of the region: its sides are the only edges
+        // in its rows, so the height is still the text line's.
+        let mut panel = text_like(120, 100, 10, 18, 9, 1);
+        for y in 35..95 {
+            for x in 0..60 {
+                let at = ((y * 120 + x) * 4) as usize;
+                panel[at..at + 3].copy_from_slice(&[30, 30, 34]);
+            }
+        }
+        assert_eq!(ink_height(&panel, stride, (0, 0, 120, 100)), 18);
         assert_eq!(ink_height(&rgba, stride, (0, 0, 0, 10)), 0);
     }
 
