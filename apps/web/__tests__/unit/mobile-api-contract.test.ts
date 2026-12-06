@@ -193,6 +193,66 @@ describe("mobile API contract schemas", () => {
 		).toBe("org_123");
 	});
 
+	it("accepts a per-attempt state and refuses malformed ones", () => {
+		const state = "q7Rk2_Vb-9xLmP4tZw8sYc";
+		expect(
+			Schema.decodeUnknownSync(Mobile.MobileSessionRequestParams)({
+				redirectUri: "cap://auth",
+				provider: "google",
+				state,
+			}).state,
+		).toBe(state);
+		for (const malformed of [
+			"short",
+			"has space in it here",
+			"a".repeat(129),
+		]) {
+			expect(() =>
+				Schema.decodeUnknownSync(Mobile.MobileSessionRequestParams)({
+					redirectUri: "cap://auth",
+					state: malformed,
+				}),
+			).toThrow();
+		}
+	});
+
+	it("echoes the state in the auth callback only when one was sent", () => {
+		const withState = Mobile.createMobileAuthCallbackUrl(
+			new URL("cap://auth"),
+			{
+				apiKey: "key_123",
+				userId: "user_456",
+				state: "q7Rk2_Vb-9xLmP4tZw8sYc",
+			},
+		);
+		const withoutState = Mobile.createMobileAuthCallbackUrl(
+			new URL("cap://auth"),
+			{ apiKey: "key_123", userId: "user_456" },
+		);
+
+		expect(withState.protocol).toBe("cap:");
+		expect(withState.hostname).toBe("auth");
+		expect(withState.searchParams.get("api_key")).toBe("key_123");
+		expect(withState.searchParams.get("user_id")).toBe("user_456");
+		expect(withState.searchParams.get("state")).toBe("q7Rk2_Vb-9xLmP4tZw8sYc");
+		expect(withoutState.searchParams.has("state")).toBe(false);
+	});
+
+	it("keeps the state through the signed-out login redirect", () => {
+		const loginRedirectUrl = Mobile.createMobileSessionLoginRedirectUrl({
+			deploymentOrigin: "https://cap.so",
+			requestUrl:
+				"/api/mobile/session/request?provider=google&redirectUri=cap%3A%2F%2Fauth&state=q7Rk2_Vb-9xLmP4tZw8sYc",
+			provider: "google",
+		});
+
+		expect(
+			new URL(loginRedirectUrl.searchParams.get("next") ?? "").searchParams.get(
+				"state",
+			),
+		).toBe("q7Rk2_Vb-9xLmP4tZw8sYc");
+	});
+
 	it("builds signed-out Apple login redirects", () => {
 		const requestUrl =
 			"/api/mobile/session/request?provider=apple&redirectUri=cap%3A%2F%2Fauth";
@@ -521,8 +581,13 @@ describe("mobile API contract schemas", () => {
 			canManage: true,
 			iconUrl: null,
 			allowedEmailDomain: "cap.so",
+			allowPublicLinkOverride: true,
 			customDomain: "video.cap.so",
 			domainVerified: true,
+		});
+		const audience = Schema.decodeUnknownSync(Mobile.MobileCapSharingAudience)({
+			hasOrganizationRestriction: true,
+			canOpenToAnyone: false,
 		});
 		const loom = Schema.decodeUnknownSync(Mobile.MobileLoomImportResponse)({
 			id: Video.VideoId.make("video_456"),
@@ -531,6 +596,10 @@ describe("mobile API contract schemas", () => {
 
 		expect(analytics.data?.counts.views).toBe(12);
 		expect(organization.canManage).toBe(true);
+		expect(audience).toEqual({
+			hasOrganizationRestriction: true,
+			canOpenToAnyone: false,
+		});
 		expect(loom.id).toBe("video_456");
 	});
 });
