@@ -1,6 +1,5 @@
 package so.cap.mobile.features.auth
 
-import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +51,6 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
-import so.cap.mobile.features.permissions.openOverlaySettings
 import so.cap.mobile.features.permissions.rememberRuntimePermissionRequester
 
 @Composable
@@ -66,7 +64,6 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
         remember(refresh, priming != null) {
             RuntimeAppPermission.entries.associateWith { it.granted(context) }
         }
-    val overlayGranted = remember(refresh, priming != null) { Settings.canDrawOverlays(context) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val topInset =
@@ -110,16 +107,10 @@ fun FirstRunScreen(preferences: FirstRunPreferences, onContinue: () -> Unit) {
                     )
                     Spacer(Modifier.height(44.dp))
                     PermissionRow(
-                        title = stringResource(R.string.first_run_overlay),
-                        detail = stringResource(R.string.first_run_overlay_detail),
-                        allowed = overlayGranted,
-                        first = true,
-                        onAllow = { openOverlaySettings(context) },
-                    )
-                    PermissionRow(
                         title = stringResource(R.string.first_run_microphone),
                         detail = stringResource(R.string.first_run_microphone_detail),
                         allowed = runtimeStates[RuntimeAppPermission.Microphone] == true,
+                        first = true,
                         onAllow = { requester.ask(RuntimeAppPermission.Microphone) {} },
                     )
                     PermissionRow(
