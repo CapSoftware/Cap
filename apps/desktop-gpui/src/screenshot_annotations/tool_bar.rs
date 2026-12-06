@@ -1099,6 +1099,9 @@ impl ScreenshotEditorWindow {
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        // The swatches are already in the row, so "+" opens
+                        // straight onto custom and saved colors.
+                        this.annotation_state.custom_open = true;
                         this.toggle_tool_popover(ToolPopover::Color, window, cx);
                     }),
                 ),
