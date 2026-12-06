@@ -1,0 +1,406 @@
+package so.cap.mobile
+
+import android.content.ContentUris
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.features.cap.CapDetailModel
+import so.cap.mobile.features.cap.CapDetailModels
+
+@RunWith(AndroidJUnit4::class)
+class CapMenuTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<CapApplication>()
+    private val relay =
+        FixtureRelay(
+            InstrumentationRegistry.getArguments().getString("capFixtureUrl")
+                ?: "http://localhost:4310"
+        )
+    private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+    private val shownToasts = CopyOnWriteArrayList<String>()
+    private var seenToasts = 0
+
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private var keyboard: KeyboardSettled? = null
+    private lateinit var models: CapDetailModels
+    private lateinit var sessions: SessionHolder
+
+    @Before
+    fun forgetEverything() {
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    @After
+    fun closeTheApp() {
+        keyboard?.let(compose::unregisterIdlingResource)
+        scenario?.close()
+        relay.close()
+        app.services.vault.clear()
+        runBlocking { app.services.cache.removeAll() }
+    }
+
+    private fun launch(intent: Intent) {
+        scenario =
+            ActivityScenario.launch<MainActivity>(
+                    intent
+                        .setClass(app, MainActivity::class.java)
+                        .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
+                        .putExtra(LaunchArguments.DEBUG_SESSION, richie)
+                )
+                .onActivity {
+                    models = ViewModelProvider(it)[CapDetailModels::class.java]
+                    sessions = ViewModelProvider(it)[SessionHolder::class.java]
+                    keyboard = KeyboardSettled(it).also(compose::registerIdlingResource)
+                }
+        await { sessions.session != null }
+        checkNotNull(scenario).onActivity { activity ->
+            val toasts = checkNotNull(sessions.session).toasts
+            activity.lifecycleScope.launch {
+                toasts.current.collect { toast -> if (toast != null) shownToasts += toast.message }
+            }
+        }
+    }
+
+    private fun open(id: String): CapDetailModel {
+        launch(Intent(Intent.ACTION_VIEW, Uri.parse("cap://s/$id")))
+        return loaded(Route.Cap(id))
+    }
+
+    private fun loaded(route: Route.Cap): CapDetailModel {
+        lateinit var model: CapDetailModel
+        checkNotNull(scenario).onActivity {
+            model = models.model(route, checkNotNull(sessions.session))
+        }
+        await { model.content is CapDetailModel.Content.Loaded }
+        return model
+    }
+
+    private fun await(signal: () -> Boolean) {
+        val resource =
+            object : IdlingResource {
+                override val isIdleNow: Boolean
+                    get() = signal()
+            }
+        compose.registerIdlingResource(resource)
+        try {
+            compose.waitForIdle()
+        } finally {
+            compose.unregisterIdlingResource(resource)
+        }
+    }
+
+    private fun awaitToast(message: String) {
+        await { shownToasts.drop(seenToasts).contains(message) }
+        seenToasts = (seenToasts until shownToasts.size).first { shownToasts[it] == message } + 1
+    }
+
+    private fun shareSheetIsOpen(): Boolean =
+        compose.onAllNodes(hasText("Done")).fetchSemanticsNodes().isNotEmpty()
+
+    private fun labelled(text: String) = hasText(text)
+
+    private fun openShareSheet() {
+        compose.onNode(labelled("Share") and hasClickAction()).performClick()
+        compose.onNode(hasText("Done")).assertIsDisplayed()
+    }
+
+    private fun choose(item: String) {
+        if (!shareSheetIsOpen()) openShareSheet()
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(labelled(item) and hasClickAction())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(labelled(item) and hasClickAction()).performClick()
+    }
+
+    private fun togglePassword() {
+        if (!shareSheetIsOpen()) openShareSheet()
+        compose.onNode(hasContentDescription("Password") and hasClickAction()).performClick()
+    }
+
+    private fun body(request: String) = relay.bodies[request]
+
+    private fun sharingAudience(restricted: Boolean, canOpenToAnyone: Boolean) =
+        """{"hasOrganizationRestriction":$restricted,"canOpenToAnyone":$canOpenToAnyone}"""
+
+    private val passwordFooter =
+        "Viewers will need this password to watch. " +
+            "You and your organization can still open it in Cap."
+
+    private val CapDetailModel.cap
+        get() = checkNotNull(detail).cap
+
+    @Test
+    fun changingWhoCanViewSaysWhoCanView() {
+        val model = open("cap_link")
+
+        choose("Anyone with the link")
+        awaitToast("Anyone with the link can view")
+        choose("Only people in your organization")
+        awaitToast("Only your organization's emails can view")
+        choose("Only you and your team")
+        awaitToast("Only you and your team can view")
+        choose("Only people in your organization")
+        awaitToast("Only your organization's emails can view")
+
+        assertTrue(model.cap.isPublic)
+        compose.onNode(hasContentDescription("Public")).assertIsDisplayed()
+    }
+
+    @Test
+    fun withoutAnEmailRestrictionTheOrganisationChoiceIsHidden() {
+        relay.sharingAudienceBody = sharingAudience(restricted = false, canOpenToAnyone = false)
+        open("cap_monaco")
+
+        openShareSheet()
+
+        choose("Anyone with the link")
+        compose.onNode(hasText("Only people in your organization")).assertDoesNotExist()
+        awaitToast("Anyone with the link can view")
+        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_monaco/sharing"))
+    }
+
+    @Test
+    fun withoutPublicLinkOverrideTheAnyoneChoiceIsHidden() {
+        relay.sharingAudienceBody = sharingAudience(restricted = true, canOpenToAnyone = false)
+        val model = open("cap_link")
+
+        openShareSheet()
+
+        choose("Only you and your team")
+        awaitToast("Only you and your team can view")
+        choose("Only people in your organization")
+        compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
+        awaitToast("Only your organization's emails can view")
+        assertEquals("""{"public":true}""", body("PATCH /api/mobile/caps/cap_link/sharing"))
+        assertTrue(model.cap.isPublic)
+        assertTrue(model.cap.linkRestricted == true)
+    }
+
+    @Test
+    fun aFailedAudienceReadKeepsPrivateAvailableAndRetries() {
+        relay.sharingAudienceStatus = 500
+        open("cap_link")
+
+        openShareSheet()
+
+        compose.onNode(hasText("Only you and your team") and hasClickAction()).assertIsDisplayed()
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasText("Sharing choices couldn't be loaded."))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Anyone with the link")).assertDoesNotExist()
+
+        relay.sharingAudienceStatus = null
+        choose("Retry")
+
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasText("Only people in your organization") and hasClickAction())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        compose.onNode(hasText("Sharing choices couldn't be loaded.")).assertDoesNotExist()
+    }
+
+    @Test
+    fun renamingTrimsTheTitleAndKeepsTheFirst255Characters() {
+        val model = open("cap_london")
+        val original = model.cap.title
+        val long = "R".repeat(300)
+
+        choose("Rename")
+        compose.onNode(hasText("Rename Cap")).assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Title") and hasSetTextAction())
+            .performTextReplacement("  $long  ")
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
+        awaitToast("Title updated")
+
+        assertEquals(
+            """{"title":"${long.take(255)}"}""",
+            body("PATCH /api/mobile/caps/cap_london/title"),
+        )
+        assertEquals(long.take(255), model.cap.title)
+
+        choose("Rename")
+        compose
+            .onNode(hasContentDescription("Title") and hasSetTextAction())
+            .performTextReplacement(original)
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
+        awaitToast("Title updated")
+        compose.onNode(hasText("Done") and hasClickAction()).performClick()
+        assertEquals(original, model.cap.title)
+    }
+
+    @Test
+    fun aPasswordIsSetAndThenRemoved() {
+        val model = open("cap_london")
+
+        togglePassword()
+        compose.onNode(hasText("Add password")).assertIsDisplayed()
+        compose.onNode(hasText(passwordFooter)).assertIsDisplayed()
+        compose
+            .onNode(hasContentDescription("Password") and hasSetTextAction())
+            .performTextInput("hunter2")
+        compose.onNode(hasContentDescription("Save") and hasClickAction()).performClick()
+        awaitToast("Password set")
+        assertEquals(
+            """{"password":"hunter2"}""",
+            body("PATCH /api/mobile/caps/cap_london/password"),
+        )
+        assertTrue(model.cap.isProtected)
+        compose.onNode(labelled("Change password")).assertIsDisplayed()
+
+        togglePassword()
+        awaitToast("Password removed")
+        assertEquals(
+            """{"password":null}""",
+            body("PATCH /api/mobile/caps/cap_london/password"),
+        )
+    }
+
+    @Test
+    fun aPasswordSavedWhileTheScreenIsRecreatedClosesTheSheet() {
+        val hold = FixtureRelay.Hold()
+        relay.passwordHold = hold
+        val model = open("cap_london")
+
+        togglePassword()
+        compose
+            .onNode(hasContentDescription("Password") and hasSetTextAction())
+            .performTextInput("hunter2")
+        compose.onNode(hasContentDescription("Save") and hasClickAction()).performClick()
+        await { hold.isHolding }
+        checkNotNull(scenario).recreate()
+        compose.onNode(hasText(passwordFooter)).assertExists()
+        hold.release()
+        await { model.cap.isProtected && !model.management.savingPassword }
+
+        compose.onNode(hasText(passwordFooter)).assertDoesNotExist()
+    }
+
+    @Test
+    fun deletingClosesThePageAndRemovesTheCapFromTheList() {
+        launch(Intent(Intent.ACTION_MAIN))
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        val session = checkNotNull(sessions.session)
+        await {
+            val key = session.currentLibraryKey ?: return@await false
+            session.library(key).status == LibraryModel.Status.Loaded
+        }
+        val title = relay.capTitles.first()
+        val id = session.library(checkNotNull(session.currentLibraryKey)).caps.first().id
+
+        compose.onNode(hasText(title) and hasClickAction()).performClick()
+        loaded(Route.Cap(id))
+        choose("Delete this Cap")
+        compose.onNode(hasText("Delete this Cap?")).assertIsDisplayed()
+        compose.onNode(hasText("Delete Cap")).performClick()
+        awaitToast("Cap deleted")
+
+        compose.onNode(hasText("Share")).assertDoesNotExist()
+        compose.onNode(hasText(title) and hasClickAction()).assertDoesNotExist()
+        assertEquals(1, relay.requests.count { it == "DELETE /api/mobile/caps/$id" })
+    }
+
+    @Test
+    fun aTeamMemberWithDownloadPermissionKeepsDownload() {
+        open("cap_stress")
+
+        openShareSheet()
+
+        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(hasText("Download to this phone") and hasClickAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun aSavedCapIsAddedToTheDevicesVideos() {
+        open("cap_london")
+        val resolver = app.contentResolver
+        val videos = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val where =
+            "${MediaStore.Video.Media.DISPLAY_NAME} = ? AND " +
+                "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
+        val arguments = arrayOf("cap_london.mp4", "Movies/Cap%")
+        fun saved(): List<Long> =
+            resolver
+                .query(videos, arrayOf(MediaStore.Video.Media._ID), where, arguments, null)
+                ?.use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+                .orEmpty()
+        saved().forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
+
+        choose("Download to this phone")
+        awaitToast("Saved to your device")
+
+        val added = saved()
+        assertEquals(1, added.size)
+        added.forEach { resolver.delete(ContentUris.withAppendedId(videos, it), null, null) }
+    }
+
+    @Test
+    fun reportingSomeoneElsesCapSendsTheReason() {
+        open("cap_stress")
+
+        openShareSheet()
+        compose.onNode(hasText("Rename")).assertDoesNotExist()
+        compose.onNode(hasText("Delete this Cap")).assertDoesNotExist()
+        compose.onNode(labelled("Report Cap") and hasClickAction()).performClick()
+        compose.onNode(hasText("Why are you reporting this Cap?")).assertIsDisplayed()
+        compose.onNode(hasText("Copyright infringement") and hasClickAction()).performClick()
+        awaitToast("Thanks. Cap Support will review this.")
+
+        assertEquals("""{"reason":"copyright"}""", body("POST /api/mobile/caps/cap_stress/report"))
+    }
+
+    @Test
+    fun blockingTheOwnerClosesThePage() {
+        open("cap_stress")
+
+        choose("Block owner")
+        compose.onNode(hasText("Block Samantha Rivera-Oyelaran de la Cruz?")).assertIsDisplayed()
+        compose
+            .onNode(hasText("You won't see their Caps or comments in Cap for Android."))
+            .assertIsDisplayed()
+        compose.onNode(hasText("Block") and hasClickAction()).performClick()
+        awaitToast("User blocked")
+
+        assertEquals("""{"userId":"user_sam"}""", body("POST /api/mobile/user/blocks"))
+        compose.onNode(hasText("Share")).assertDoesNotExist()
+    }
+}
