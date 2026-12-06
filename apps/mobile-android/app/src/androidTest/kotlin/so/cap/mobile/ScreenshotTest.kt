@@ -292,6 +292,7 @@ class ScreenshotTest {
                 app.contentResolver,
                 app.services.screenshotProjects,
                 Uri.fromFile(file),
+                app.services.screenshotProjects.session(),
             )
 
         val project = checkNotNull(app.services.screenshotProjects.load(checkNotNull(id)))
@@ -302,6 +303,7 @@ class ScreenshotTest {
                 app.contentResolver,
                 app.services.screenshotProjects,
                 Uri.fromFile(file),
+                app.services.screenshotProjects.session(),
             )
         )
         assertNotEquals(null, app.services.screenshotProjects.load(id))

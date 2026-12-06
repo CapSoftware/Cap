@@ -159,10 +159,11 @@ fun RecordScreen(
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             importing = true
+            val account = screenshotProjects.session()
             scope.launch {
                 val id =
                     withContext(Dispatchers.IO) {
-                        importScreenshot(context.contentResolver, screenshotProjects, uri)
+                        importScreenshot(context.contentResolver, screenshotProjects, uri, account)
                     }
                 importing = false
                 if (id != null) {
