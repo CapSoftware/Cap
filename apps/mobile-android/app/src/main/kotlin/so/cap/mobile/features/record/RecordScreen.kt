@@ -871,7 +871,7 @@ private fun Controls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (open) {
+                if (open && captureMode == CaptureMode.INSTANT) {
                     ModePicker(
                         model.mode,
                         { mode ->

@@ -65,6 +65,23 @@ class RecorderModeChoiceTest {
         compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "SCREEN" }
     }
 
+    @Test
+    fun studioOffersNoCameraOrScreenChoice() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        launch()
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText("Screen")).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
+
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasText("Screen")).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
     private fun savedInstantMode() = runBlocking { app.services.capture.instantMode() }
 
     private fun launch() {
