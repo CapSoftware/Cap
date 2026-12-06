@@ -25,6 +25,18 @@ pub const WIDTH: f32 = 460.;
 pub const HEIGHT: f32 = 310.;
 /// Between the last check and the buttons.
 const SECTION_GAP: f32 = 20.;
+/// The "Also open Cap at login" row and the gap above it, added to the
+/// opening height whenever the card shows the row.
+const LOGIN_ROW: f32 = 48.;
+
+/// The card's opening height: one more row when it offers Open at login.
+fn opening_height(login_row: bool) -> f32 {
+    if login_row {
+        HEIGHT + LOGIN_ROW
+    } else {
+        HEIGHT
+    }
+}
 
 const BUTTON_WIDTH: f32 = 120.;
 const BUTTON_HEIGHT: f32 = 32.;
@@ -65,7 +77,8 @@ pub struct ScreenshotToolWindow {
 /// Open the card, or bring an open one forward. The task ends when the flow
 /// is over, so a caller can re-read the shortcuts.
 pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
-    if assigns && crate::login_item::offer_box() {
+    let login_row = assigns && crate::login_item::offer_box();
+    if login_row {
         crate::login_item::show_choice();
     }
     let (closed, on_close) = flume::bounded::<()>(1);
@@ -74,6 +87,12 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
     if let Some(handle) = cx.try_global::<ToolWindow>().and_then(|tool| tool.0)
         && handle
             .update(cx, |view, window, cx| {
+                // The setup flow adds the Open at login row to a card opened
+                // only to turn the macOS keys off: make room for it.
+                if login_row && !view.assigns {
+                    let height = window.viewport_size().height + px(LOGIN_ROW);
+                    window.resize(size(px(WIDTH), height));
+                }
                 view.assigns |= assigns;
                 view.closed.push(closed.clone());
                 window.activate_window();
@@ -87,7 +106,7 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
             let _ = on_close.recv_async().await;
         });
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(opening_height(login_row))), cx);
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -634,4 +653,15 @@ fn fit_height(height: gpui::Pixels, window: &mut Window) {
         return;
     }
     window.on_next_frame(move |window, _| window.resize(size(px(WIDTH), height)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_row_gets_its_own_room() {
+        assert_eq!(opening_height(false), HEIGHT);
+        assert_eq!(opening_height(true), HEIGHT + LOGIN_ROW);
+    }
 }
