@@ -238,10 +238,11 @@ pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App
     };
     let running = cx.has_global::<SessionWindows>();
     begin_in(target, phase, cx);
-    FROM_LINK.store(
-        !running && cx.has_global::<SessionWindows>(),
-        Ordering::Release,
-    );
+    // A capture already running refused this request and keeps its own
+    // choice.
+    if !running {
+        FROM_LINK.store(cx.has_global::<SessionWindows>(), Ordering::Release);
+    }
 }
 
 fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
