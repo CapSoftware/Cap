@@ -664,13 +664,16 @@ struct FrameTotals {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CapFrames {
     Totals(FrameTotals),
+    /// Totals whose loss counters do not match the stream: printed, never
+    /// used to explain missing pictures.
+    Unreliable(FrameTotals, &'static str),
     Unavailable(&'static str),
 }
 
 impl CapFrames {
     fn describe(&self) -> String {
-        match self {
-            CapFrames::Totals(t) => format!(
+        let line = |t: &FrameTotals| {
+            format!(
                 "cap frames: displayed {}, delivered {}, handed to encoder {}, written {}, lost in capture {}, lost before encoder {}, lost in encoder {}",
                 t.displayed,
                 t.delivered,
@@ -679,7 +682,11 @@ impl CapFrames {
                 t.lost_in_capture,
                 t.lost_before_encoder,
                 t.lost_in_encoder
-            ),
+            )
+        };
+        match self {
+            CapFrames::Totals(t) => line(t),
+            CapFrames::Unreliable(t, why) => format!("{} ({why})", line(t)),
             CapFrames::Unavailable(why) => format!("cap frames: no totals ({why})"),
         }
     }
@@ -691,6 +698,9 @@ impl CapFrames {
     fn covering(&self, missing: usize) -> String {
         let totals = match self {
             CapFrames::Totals(totals) => totals,
+            CapFrames::Unreliable(_, why) => {
+                return format!("Cap's frame counters are not compared ({why})");
+            }
             CapFrames::Unavailable(why) => {
                 return format!("Cap's frame totals are not available ({why})");
             }
@@ -719,6 +729,16 @@ impl CapFrames {
             )
         }
     }
+}
+
+/// Cap's loss counters overcount on a window-only stream, so a Focus case
+/// prints them but does not use them to explain missing pictures.
+const WINDOW_ONLY_COUNTERS: &str = "counter not reliable on window-only capture";
+
+/// `CAP_VERIFY_FOCUS_OFF=1` records a Focus case as a region instead, which
+/// the Focus checks must catch: the control that shows they can fail.
+fn window_only(spec: &Spec) -> bool {
+    spec.focus && !env_flag("CAP_VERIFY_FOCUS_OFF")
 }
 
 #[test]
@@ -751,6 +771,22 @@ fn missing_pictures_name_the_recorder_counters_that_cover_them() {
     assert_eq!(
         CapFrames::Unavailable("the Instant recorder returns none").covering(3),
         "Cap's frame totals are not available (the Instant recorder returns none)"
+    );
+    let window_only = CapFrames::Unreliable(
+        FrameTotals {
+            displayed: 120,
+            lost_in_capture: 145,
+            ..Default::default()
+        },
+        WINDOW_ONLY_COUNTERS,
+    );
+    assert_eq!(
+        window_only.covering(7),
+        "Cap's frame counters are not compared (counter not reliable on window-only capture)"
+    );
+    assert_eq!(
+        window_only.describe(),
+        "cap frames: displayed 120, delivered 0, handed to encoder 0, written 0, lost in capture 145, lost before encoder 0, lost in encoder 0 (counter not reliable on window-only capture)"
     );
     assert_eq!(
         totals(1, 2, 3).describe(),
@@ -2588,11 +2624,7 @@ async fn record(
                 camera,
                 system_audio,
             );
-            // `CAP_VERIFY_FOCUS_OFF=1` records a Focus case as a region
-            // instead, which the Focus checks must catch: the control that
-            // shows they can fail.
-            let mut builder =
-                builder.with_window_only(spec.focus && !env_flag("CAP_VERIFY_FOCUS_OFF"));
+            let mut builder = builder.with_window_only(window_only(spec));
             if spec.mic {
                 builder = builder.with_mic_feed(mic_lock.clone());
             }
@@ -2674,15 +2706,22 @@ async fn record(
         Handle::Studio(handle) => {
             let completed = handle.stop().await?;
             cap_frames = match completed.screen_frames {
-                Some(totals) => CapFrames::Totals(FrameTotals {
-                    displayed: totals.displayed,
-                    delivered: totals.delivered,
-                    handed_to_encoder: totals.handed_to_encoder,
-                    written: totals.written,
-                    lost_in_capture: totals.lost_in_capture,
-                    lost_before_encoder: totals.lost_before_encoder,
-                    lost_in_encoder: totals.lost_in_encoder,
-                }),
+                Some(totals) => {
+                    let totals = FrameTotals {
+                        displayed: totals.displayed,
+                        delivered: totals.delivered,
+                        handed_to_encoder: totals.handed_to_encoder,
+                        written: totals.written,
+                        lost_in_capture: totals.lost_in_capture,
+                        lost_before_encoder: totals.lost_before_encoder,
+                        lost_in_encoder: totals.lost_in_encoder,
+                    };
+                    if window_only(spec) {
+                        CapFrames::Unreliable(totals, WINDOW_ONLY_COUNTERS)
+                    } else {
+                        CapFrames::Totals(totals)
+                    }
+                }
                 None => CapFrames::Unavailable("this Studio pipeline returns none"),
             };
             let path = completed.project_path.clone();
