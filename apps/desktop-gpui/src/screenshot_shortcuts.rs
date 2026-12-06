@@ -479,9 +479,8 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
     flume::bounded(1).1
 }
 
-/// The keys were already free (onboarding): take them, ask about ⇧⌘5 and
-/// open Cap at login if the card's box says so, dropping `closed` once the
-/// flow is over.
+/// The keys were already free (onboarding): take them and ask about ⇧⌘5,
+/// dropping `closed` once the flow is over.
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     let choice = crate::login_item::take_choice();
     let offer = assign_system_defaults(cx);

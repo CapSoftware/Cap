@@ -40,7 +40,6 @@ const BUTTON_HEIGHT: f32 = 32.;
 const BUTTON_GAP: f32 = 12.;
 /// How often the card looks at the macOS shortcuts and screen access.
 const POLL: Duration = Duration::from_secs(1);
-/// How long the card waits for ⇧⌘5 once ⇧⌘3 and ⇧⌘4 are free.
 const ALL_IN_ONE_GRACE: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +65,6 @@ pub struct ScreenshotToolWindow {
     /// Use Cap was pressed while macOS still had the keys: the pane is open,
     /// and the card finishes by itself once they are free.
     waiting: bool,
-    /// When ⇧⌘3 and ⇧⌘4 became free while waiting.
     free_since: Option<Instant>,
     keys_free: Option<bool>,
     screen_allowed: Option<bool>,
@@ -204,6 +202,7 @@ impl ScreenshotToolWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         window.on_window_should_close(cx, |_, cx| {
+            crate::login_item::take_choice();
             cx.defer(|cx| {
                 if cx.has_global::<ToolWindow>() {
                     cx.global_mut::<ToolWindow>().0 = None;
@@ -269,14 +268,12 @@ impl ScreenshotToolWindow {
         if cx.has_global::<ToolWindow>() {
             cx.global_mut::<ToolWindow>().0 = None;
         }
-        // Not Now or Later: the box's answer goes with the card.
         crate::login_item::take_choice();
         self.closed.clear();
         window.remove_window();
     }
 
-    /// The keys are free: take them (and offer ⇧⌘5), close, then open Cap at
-    /// login if the box was ticked.
+    /// The keys are free: take them (and offer ⇧⌘5), then close.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = false;
         let closed = std::mem::take(&mut self.closed);

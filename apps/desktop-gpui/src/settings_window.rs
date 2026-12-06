@@ -989,6 +989,18 @@ impl SettingsWindow {
             cx.defer(crate::app_windows::settings_closed);
             true
         });
+        // Open at login can change in System Settings or Task Manager while
+        // this window is open.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && crate::login_item::supported() {
+                let on = crate::login_item::enabled();
+                if on != this.open_at_login {
+                    this.open_at_login = on;
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
 
         // Both fields are built up front so their focus handles outlive a page
         // change, and because `TextInputState`'s blur listener needs a window.
