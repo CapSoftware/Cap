@@ -249,9 +249,8 @@ pub fn refresh_macos_owned(cx: &mut App) -> Task<()> {
     })
 }
 
-/// Whether Cap's screenshot shortcuts sit on ⇧⌘3 and ⇧⌘4. Cap only binds
-/// them once macOS has let go of them, so this is what shows the setup as
-/// done.
+/// Cap binds these only once macOS has let go of them, so holding both means
+/// the setup is done.
 pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     system_defaults().iter().all(|(action, hotkey)| {
         bindings

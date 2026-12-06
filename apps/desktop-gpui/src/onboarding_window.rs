@@ -838,12 +838,9 @@ fn surface_visible(window: &Window) -> bool {
     }
 }
 
-/// The system screenshot keys Cap can take over on this OS, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScreenshotKeys {
-    /// ⇧⌘3 and ⇧⌘4, once the macOS shortcuts are off.
     Mac,
-    /// Print Screen, once Windows stops opening the Snipping Tool with it.
     PrintScreen,
 }
 
@@ -1481,8 +1478,6 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    /// A mode's page. Screenshot mode also asks the one setup question that
-    /// matters most for screenshots: whether Cap takes the system keys.
     fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
@@ -1740,10 +1735,6 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    /// "Use Cap for screenshots?": the same flow as the Shortcuts page's
-    /// system keys button (⇧⌘3 and ⇧⌘4 on macOS, Print Screen on Windows).
-    /// Nothing is bound until Set up is clicked; once the keys are Cap's the
-    /// button gives way to a check.
     fn render_screenshot_tool_card(
         &self,
         keys: ScreenshotKeys,
