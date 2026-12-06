@@ -284,7 +284,6 @@ export function withKwinScreenshotAccess(entry, exec) {
 	);
 }
 
-// The image types Cap opens on Linux.
 export const IMAGE_MIME_TYPES = [
 	"image/png",
 	"image/jpeg",
@@ -292,9 +291,8 @@ export const IMAGE_MIME_TYPES = [
 	"image/tiff",
 ];
 
-// Lists Cap among the apps that can open these images. The desktop's own
-// default stays the default; Cap only adds a choice. `%U` hands the chosen
-// file (or a cap-desktop:// link) to Cap.
+// `%U` also hands cap-desktop:// links to Cap, which the entry's Exec
+// dropped before.
 export function withImageOpen(entry) {
 	let updated = entry.replace(/^Exec=.*$/m, (line) =>
 		/\s%[fFuU](?=\s|$)/.test(line) ? line : `${line} %U`,

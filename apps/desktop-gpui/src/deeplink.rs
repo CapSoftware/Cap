@@ -266,8 +266,6 @@ pub enum UrlAction {
     Action(DeepLinkAction),
     Screenshot(ScreenshotUrlAction),
     Command(crate::url_commands::Command),
-    /// An image another launch of Cap was asked to open (Linux forwards
-    /// parsed actions to the running Cap).
     OpenImage(PathBuf),
 }
 
@@ -415,9 +413,8 @@ pub(crate) fn submit_url_action(action: UrlAction) {
     }
 }
 
-/// An image file in a launch's arguments, as the `file://` URL the open-file
-/// path takes: Windows "Open with" and Linux desktop entries pass the path.
-/// Anything else comes back unchanged.
+/// Windows "Open with" and Linux desktop entries pass a path where macOS sends
+/// an open-file event; the path becomes the same `file://` open.
 pub fn launch_argument(argument: String) -> String {
     let path = std::path::Path::new(&argument);
     if crate::image_open::check_path(path).is_ok()
@@ -428,7 +425,6 @@ pub fn launch_argument(argument: String) -> String {
     argument
 }
 
-/// The image a `file://` URL names, when it names one.
 pub fn image_file_url(raw: &str) -> Option<PathBuf> {
     let url = Url::parse(raw).ok()?;
     if url.scheme() != "file" {
@@ -532,7 +528,6 @@ pub fn init(cx: &mut App) {
         if argument.starts_with("cap-desktop://") || argument.starts_with("cap://") {
             submit_action_url(&argument);
         } else if cfg!(not(target_os = "macos")) {
-            // macOS hands files over as an open-file event instead.
             let argument = launch_argument(argument);
             if image_file_url(&argument).is_some() {
                 submit_action_url(&argument);
@@ -1182,8 +1177,6 @@ mod tests {
         }
     }
 
-    /// Windows "Open with" and Linux desktop entries pass a path; it becomes
-    /// the same `file://` open Finder sends. Nothing else is touched.
     #[test]
     fn launch_arguments_turn_image_paths_into_file_opens() {
         let path = if cfg!(windows) {

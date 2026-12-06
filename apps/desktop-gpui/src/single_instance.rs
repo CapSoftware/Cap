@@ -3253,7 +3253,7 @@ mod linux_reopen_tests {
             parse_linux_reopen_action(&argument).unwrap(),
             UrlAction::OpenImage(path.into())
         );
-        assert!(!linux_reopen_action_payload([path.into()]).unwrap().is_empty());
+        assert!(!linux_reopen_action_payload([argument]).unwrap().is_empty());
         assert!(
             linux_reopen_action_payload(
                 ["/Shots/notes.txt".into(), "Shots/shot.png".into()]

@@ -722,7 +722,6 @@ Type=Application
 	// An AppImage keeps its own Exec; only the interface line is added.
 	assert.match(withKwinScreenshotAccess(shipped), /^Exec=Cap$/m);
 
-	// Images: Cap is offered for them and gets the file, once.
 	const opens = withImageOpen(allowed);
 	assert.match(opens, /^Exec=\/usr\/bin\/Cap %U$/m);
 	assert.match(

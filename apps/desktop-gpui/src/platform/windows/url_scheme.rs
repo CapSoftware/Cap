@@ -109,9 +109,8 @@ fn claim_url_scheme(scheme: &str, executable: &Path) -> Result<(), String> {
 
 const IMAGE_PROG_ID: &str = "Cap.Image";
 
-/// Lists Cap under "Open with" for the image types it opens, for this user
-/// only. The type's default app is never changed: Cap is added to each
-/// type's `OpenWithProgids`, which only adds a choice.
+/// `OpenWithProgids` only adds Cap as a choice; the type's default app is
+/// left alone.
 fn offer_open_with_for_images(executable: &Path) -> Result<(), String> {
     let executable = executable.display().to_string();
     let class = format!("Software\\Classes\\{IMAGE_PROG_ID}");
