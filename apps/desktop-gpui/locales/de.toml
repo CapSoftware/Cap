@@ -4783,6 +4783,7 @@ title = "Cap für Bildschirmfotos verwenden?"
 [url_api.notice]
 image = "Eine andere App hat ein Bild in Cap geöffnet"
 open_failed = "Bild konnte nicht geöffnet werden: {error}"
+opening = "Eine andere App möchte, dass Cap „{name}“ öffnet"
 screenshot = "Eine andere App hat mit Cap ein Bildschirmfoto aufgenommen"
 settings = "Einstellungen"
 

@@ -4783,6 +4783,7 @@ title = "スクリーンショットにCapを使いますか？"
 [url_api.notice]
 image = "別のアプリがCapで画像を開きました"
 open_failed = "画像を開けませんでした：{error}"
+opening = "別のアプリがCapに「{name}」を開くよう求めています"
 screenshot = "別のアプリがCapでスクリーンショットを撮りました"
 settings = "設定"
 
