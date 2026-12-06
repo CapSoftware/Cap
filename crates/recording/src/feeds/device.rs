@@ -326,11 +326,12 @@ impl DeviceFeed {
             let Some(tx) = sinks.native.as_ref() else {
                 return;
             };
-            let frame =
-                crate::output_pipeline::DeviceNativeFrame(crate::output_pipeline::NativeCameraFrame {
+            let frame = crate::output_pipeline::DeviceNativeFrame(
+                crate::output_pipeline::NativeCameraFrame {
                     sample_buf: sample.sample_buf,
                     timestamp,
-                });
+                },
+            );
             match tx.try_send(frame) {
                 Ok(()) => {
                     video_shared.video_frames.fetch_add(1, Ordering::Relaxed);

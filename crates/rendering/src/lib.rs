@@ -5667,64 +5667,64 @@ impl ProjectUniforms {
                 let decorated = frame_chrome::style_uses_card_decoration(frame.style);
 
                 let composite = CompositeVideoFrameUniforms {
-                        output_size: [output_size.x as f32, output_size.y as f32],
-                        // frame_size/crop_bounds are texture-dependent; the
-                        // frame layer fills them once the texture exists.
-                        frame_size: [1.0, 1.0],
-                        crop_bounds: [0.0, 0.0, 1.0, 1.0],
-                        target_bounds: chrome_bounds,
-                        target_size: chrome_size,
-                        rounding_px: if decorated { display_rounding_px } else { 0.0 },
-                        rounding_type: rounding_type_value(project.background.rounding_type),
-                        mirror_x: 0.0,
-                        motion_blur_vector: descriptor.movement_vector_uv,
-                        motion_blur_zoom_center: descriptor.zoom_center_uv,
-                        motion_blur_params: [
-                            descriptor.mode.as_f32(),
-                            descriptor.strength,
-                            descriptor.zoom_amount,
-                            descriptor.zoom_direction(),
-                        ],
-                        shadow: if decorated {
-                            project.background.shadow
-                                * split_fade
-                                * camera3d_shadow_fade
-                                * takeover_accessory_fade
-                        } else {
-                            0.0
-                        },
-                        shadow_size: project
-                            .background
-                            .advanced_shadow
-                            .as_ref()
-                            .map_or(50.0, |s| s.size),
-                        shadow_opacity: project
-                            .background
-                            .advanced_shadow
-                            .as_ref()
-                            .map_or(18.0, |s| s.opacity)
+                    output_size: [output_size.x as f32, output_size.y as f32],
+                    // frame_size/crop_bounds are texture-dependent; the
+                    // frame layer fills them once the texture exists.
+                    frame_size: [1.0, 1.0],
+                    crop_bounds: [0.0, 0.0, 1.0, 1.0],
+                    target_bounds: chrome_bounds,
+                    target_size: chrome_size,
+                    rounding_px: if decorated { display_rounding_px } else { 0.0 },
+                    rounding_type: rounding_type_value(project.background.rounding_type),
+                    mirror_x: 0.0,
+                    motion_blur_vector: descriptor.movement_vector_uv,
+                    motion_blur_zoom_center: descriptor.zoom_center_uv,
+                    motion_blur_params: [
+                        descriptor.mode.as_f32(),
+                        descriptor.strength,
+                        descriptor.zoom_amount,
+                        descriptor.zoom_direction(),
+                    ],
+                    shadow: if decorated {
+                        project.background.shadow
                             * split_fade
                             * camera3d_shadow_fade
-                            * takeover_accessory_fade,
-                        shadow_blur: project
-                            .background
-                            .advanced_shadow
-                            .as_ref()
-                            .map_or(50.0, |s| s.blur),
-                        opacity: scene.screen_opacity as f32 * split_fade * takeover_accessory_fade,
-                        border_enabled: if decorated && border_on { 1.0 } else { 0.0 },
-                        border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
-                        preserve_source_alpha: 1.0,
-                        motion_blur_kernel,
-                        _padding1: [0.0; 2],
-                        border_color,
-                        corner_radii: [1.0; 4],
-                        // Chrome is decoration, not video: never graded.
-                        color_adjust_a: [0.0; 4],
-                        color_adjust_b: [0.0; 4],
-                        grain_params: [0.0; 4],
-                        enhance_region: [0.0; 4],
-                        enhance_params: [0.0; 4],
+                            * takeover_accessory_fade
+                    } else {
+                        0.0
+                    },
+                    shadow_size: project
+                        .background
+                        .advanced_shadow
+                        .as_ref()
+                        .map_or(50.0, |s| s.size),
+                    shadow_opacity: project
+                        .background
+                        .advanced_shadow
+                        .as_ref()
+                        .map_or(18.0, |s| s.opacity)
+                        * split_fade
+                        * camera3d_shadow_fade
+                        * takeover_accessory_fade,
+                    shadow_blur: project
+                        .background
+                        .advanced_shadow
+                        .as_ref()
+                        .map_or(50.0, |s| s.blur),
+                    opacity: scene.screen_opacity as f32 * split_fade * takeover_accessory_fade,
+                    border_enabled: if decorated && border_on { 1.0 } else { 0.0 },
+                    border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
+                    preserve_source_alpha: 1.0,
+                    motion_blur_kernel,
+                    _padding1: [0.0; 2],
+                    border_color,
+                    corner_radii: [1.0; 4],
+                    // Chrome is decoration, not video: never graded.
+                    color_adjust_a: [0.0; 4],
+                    color_adjust_b: [0.0; 4],
+                    grain_params: [0.0; 4],
+                    enhance_region: [0.0; 4],
+                    enhance_params: [0.0; 4],
                 };
 
                 let device = device_frame.as_ref().map(|(spec, finish, device_layout)| {

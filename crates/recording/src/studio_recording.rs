@@ -4302,14 +4302,12 @@ async fn create_segment_pipeline(
                     OutputPipeline::builder(screen_output_path.clone())
                         .with_video::<crate::feeds::device::DeviceVideoSource<
                             crate::output_pipeline::DeviceNativeFrame,
-                        >>(
-                            crate::feeds::device::DeviceVideoSourceConfig {
-                                rx: device.attach_native(),
-                                feed: device.clone(),
-                                info,
-                                stop_mark: stop_mark.clone(),
-                            },
-                        )
+                        >>(crate::feeds::device::DeviceVideoSourceConfig {
+                            rx: device.attach_native(),
+                            feed: device.clone(),
+                            info,
+                            stop_mark: stop_mark.clone(),
+                        })
                         .with_timestamps(start_time)
                         .with_start_gate(start_gate.clone())
                         .build::<crate::output_pipeline::DeviceNativeMuxer>(
