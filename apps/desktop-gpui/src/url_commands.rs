@@ -525,13 +525,19 @@ pub fn fits(rect: Rect, size: (f64, f64)) -> bool {
         && f64::from(rect.y) + f64::from(rect.height) <= height.round()
 }
 
+/// `size` is in capture units: on X11 those are pixels, `scale` per point.
+fn fits_scaled(rect: Rect, size: (f64, f64), scale: f64) -> bool {
+    scale.is_finite() && scale > 0. && fits(rect, (size.0 / scale, size.1 / scale))
+}
+
 fn area_target(rect: Rect, cx: &mut App) -> Option<ScreenCaptureTarget> {
     let Some(display) = display_number(rect.display) else {
         tracing::warn!(rect.display, "link names a display that is not connected");
         return None;
     };
     let size = display.logical_size()?;
-    if !fits(rect, (size.width(), size.height())) {
+    let scale = capture_scale(cx);
+    if !fits_scaled(rect, (size.width(), size.height()), scale) {
         tracing::warn!(
             display = rect.display,
             width = size.width(),
@@ -540,7 +546,6 @@ fn area_target(rect: Rect, cx: &mut App) -> Option<ScreenCaptureTarget> {
         );
         return None;
     }
-    let scale = capture_scale(cx);
     Some(ScreenCaptureTarget::Area {
         screen: display.id(),
         bounds: LogicalBounds::new(
@@ -823,6 +828,10 @@ mod tests {
         assert!(!fits(rect(0, 1, 1512, 982, 1), display));
         assert!(!fits(rect(100_000, 0, 1, 1, 1), display));
         assert!(!fits(rect(0, 0, 1, 1, 1), (f64::NAN, 10.)));
+        assert!(fits_scaled(rect(900, 0, 60, 10, 1), (1920., 1080.), 2.));
+        assert!(!fits_scaled(rect(1000, 0, 100, 10, 1), (1920., 1080.), 2.));
+        assert!(fits_scaled(rect(1000, 0, 100, 10, 1), (1920., 1080.), 1.));
+        assert!(!fits_scaled(rect(0, 0, 1, 1, 1), (1920., 1080.), 0.));
     }
 
     #[test]
