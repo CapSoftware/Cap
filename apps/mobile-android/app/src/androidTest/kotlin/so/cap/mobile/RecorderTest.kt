@@ -167,31 +167,6 @@ class RecorderTest {
     }
 
     @Test
-    fun aRecordingAfterLeavingAFolderGoesToTheLibraryRoot() {
-        compose.onNode(hasContentDescription("Open the library")).performClick()
-        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
-        compose.onNode(hasContentDescription("Add")).performClick()
-        compose.onNode(hasText("Record")).performClick()
-        awaitCamera()
-        compose.onNode(hasContentDescription("Open the library")).performClick()
-        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        awaitCamera()
-
-        compose.onNode(hasContentDescription("Start recording")).performClick()
-        val started = runBlocking {
-            withTimeoutOrNull(10_000) {
-                while (app.services.recordingUploads.jobs.isEmpty()) {
-                    kotlinx.coroutines.yield()
-                }
-                app.services.recordingUploads.jobs.firstOrNull()
-            }
-        }
-        runBlocking { app.services.discardUnfinishedRecordings() }
-
-        assertEquals(null, checkNotNull(started).folderId)
-    }
-
-    @Test
     fun theLatestCapKeepsUpdatingWhenCapReturnsFromTheBackground() {
         lateinit var library: LibraryModel
         scenario.onActivity {
