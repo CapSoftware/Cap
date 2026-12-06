@@ -2,6 +2,8 @@ package so.cap.mobile.services
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import so.cap.kit.EditRange
 import so.cap.kit.StudioProject
 import so.cap.media.SegmentTrack
 import so.cap.media.TrackFiles
@@ -16,6 +18,18 @@ sealed interface StudioAssembled {
 }
 
 object StudioAssembly {
+    const val MIN_DURATION = 0.5
+
+    private val recording = ConcurrentHashMap.newKeySet<String>()
+
+    fun recording(id: String) {
+        recording += id
+    }
+
+    fun recorded(id: String) {
+        recording -= id
+    }
+
     @Synchronized
     fun assemble(projects: StudioProjects, id: String): StudioAssembled {
         projects.load(id)?.let {
@@ -34,6 +48,11 @@ object StudioAssembly {
                 }
                 val hasAudio = TrackFiles.join(screenSegments, SegmentTrack.AUDIO, audio)
                 TrackFiles.mux(listOfNotNull(video, audio.takeIf { hasAudio }), projects.screen(id))
+                val cutOff = draft.recording.duration <= 0.0
+                val duration =
+                    if (cutOff) TrackFiles.videoDuration(projects.screen(id))
+                    else draft.recording.duration
+                if (duration < MIN_DURATION) return StudioAssembled.Lost
                 val hasCamera =
                     draft.recording.camera != null &&
                         TrackFiles.join(
@@ -42,12 +61,21 @@ object StudioAssembly {
                             cameraVideo,
                         )
                 if (hasCamera) TrackFiles.mux(listOf(cameraVideo), projects.camera(id))
+                val recorded = draft.recording.copy(duration = duration)
                 val assembled =
-                    if (hasCamera) draft
-                    else
-                        draft.copy(
-                            recording = draft.recording.copy(camera = null, cameraOffset = 0.0)
-                        )
+                    draft.copy(
+                        recording =
+                            if (hasCamera) {
+                                recorded.copy(
+                                    cameraDuration =
+                                        recorded.cameraDuration
+                                            ?: TrackFiles.videoDuration(projects.camera(id))
+                                )
+                            } else {
+                                recorded.copy(camera = null, cameraOffset = 0.0)
+                            },
+                        clips = if (cutOff) listOf(EditRange(0.0, duration)) else draft.clips,
+                    )
                 projects.save(assembled)
                 assembled
             } catch (_: IOException) {
@@ -67,6 +95,7 @@ object StudioAssembly {
     fun finishUnfinished(projects: StudioProjects): StudioProject? =
         projects
             .unfinished()
+            .filter { it !in recording }
             .map { id ->
                 assemble(projects, id).also { if (it == StudioAssembled.Lost) projects.delete(id) }
             }

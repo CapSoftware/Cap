@@ -64,6 +64,7 @@ import so.cap.kit.ZoomSegment
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportResult
 import so.cap.mobile.features.studio.startStudioExport
+import so.cap.mobile.services.StudioAssembly
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -514,6 +515,53 @@ class StudioTest {
         assertNotNull(projects.load(id))
         assertTrue(projects.screen(id).isFile)
         assertFalse(projects.screenSegments(id).exists())
+        assertEquals(emptyList<String>(), projects.unfinished())
+    }
+
+    @Test
+    fun aRecordingCutOffBeforeItIsSavedIsRecoveredNextTime() {
+        val projects = app.services.studioProjects
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        acceptCaptureConsent()
+        awaitRecording()
+        val id = checkNotNull(projects.directory("").listFiles()).single().name
+        awaitSegments(projects.directory(id), screen = 3, camera = 2)
+
+        assertEquals(listOf(id), projects.unfinished())
+        assertNull(StudioAssembly.finishUnfinished(projects))
+        assertNull(projects.load(id))
+        assertTrue(projects.screenSegments(id).exists())
+
+        val cutOff = projects.create()
+        listOf(projects.screenSegments(id), projects.cameraSegments(id)).forEach { segments ->
+            val copy = File(projects.directory(cutOff), segments.name).apply { mkdirs() }
+            segments
+                .listFiles()
+                .orEmpty()
+                .groupBy { it.name.substringBefore('_') }
+                .values
+                .flatMap { track ->
+                    track
+                        .sortedWith(compareBy({ it.name.endsWith(".m4s") }, { it.name }))
+                        .dropLast(1)
+                }
+                .forEach { it.copyTo(File(copy, it.name)) }
+        }
+        projects.saveDraft(checkNotNull(projects.draft(id)).copy(id = cutOff))
+        compose.onNode(hasContentDescription("Stop recording")).performClick()
+        compose.waitUntil(SAVE_MILLIS) {
+            compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val recovered = checkNotNull(StudioAssembly.finishUnfinished(projects))
+        assertEquals(cutOff, recovered.id)
+        val kept = recovered.recording.duration
+        val video = trackDuration(projects.screen(cutOff), "video")
+        assertTrue("$video vs $kept", kept >= 0.5 && abs(video - kept) < TRACK_SLACK)
+        assertEquals(listOf(EditRange(0.0, kept)), recovered.clips)
+        assertNotNull(recovered.recording.camera)
+        assertTrue(checkNotNull(recovered.recording.cameraDuration) > 0.0)
+        assertFalse(projects.screenSegments(cutOff).exists())
         assertEquals(emptyList<String>(), projects.unfinished())
     }
 
