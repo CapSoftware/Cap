@@ -277,6 +277,7 @@ fun RecorderHome(
         AccountButton(
             name = accountName,
             imageUrl = accountImageUrl,
+            enabled = open,
             onClick = onSettings,
             modifier =
                 Modifier.align(Alignment.TopEnd)
@@ -354,6 +355,7 @@ fun RecorderHome(
         RecorderLibraryTile(
             latest = latestCap,
             saved = saved,
+            enabled = open,
             onClick = onLibrary,
             modifier = Modifier.offset(x = centerX - 144.dp, y = accessoriesTop).alpha(dialAlpha),
         )
@@ -801,6 +803,7 @@ private fun DialLabels(
 private fun AccountButton(
     name: String,
     imageUrl: String?,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -810,6 +813,7 @@ private fun AccountButton(
             .size(44.dp)
             .clip(CircleShape)
             .clickable(
+                enabled = enabled,
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.recorder_open_settings),
                 onClick = onClick,
