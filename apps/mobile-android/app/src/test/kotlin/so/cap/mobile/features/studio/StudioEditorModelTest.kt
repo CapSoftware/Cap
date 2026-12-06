@@ -11,6 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import so.cap.kit.EditRange
+import so.cap.kit.EditTimeline
 import so.cap.kit.LumaFrame
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
@@ -18,6 +19,7 @@ import so.cap.kit.StudioTrack
 import so.cap.kit.TrimEdge
 import so.cap.kit.ZoomSegment
 import so.cap.mobile.app.ModelClock
+import so.cap.mobile.features.edit.PreviewPlayback
 
 class StudioEditorModelTest {
     private val clock = ModelClock()
@@ -199,6 +201,35 @@ class StudioEditorModelTest {
         assertEquals(StudioEditorModel.ZoomAnalysis.Failed, model.analysis)
         assertEquals(listOf(ZoomSegment(1.0, 3.0, suggested = true)), model.project.zoomSegments)
         assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun reachingTheEndHoldsTheLastFrameLikeAPause() {
+        val model = model()
+        val calls = mutableListOf<String>()
+        model.playback =
+            object : PreviewPlayback {
+                override fun show(timeline: EditTimeline, output: Double) {}
+
+                override fun seek(output: Double, exact: Boolean) {}
+
+                override fun seekSource(time: Double, exact: Boolean) {}
+
+                override fun play() {
+                    calls += "play"
+                }
+
+                override fun pause() {
+                    calls += "pause"
+                }
+            }
+        model.togglePlay()
+
+        model.ended()
+
+        assertEquals(listOf("play", "pause"), calls)
+        assertFalse(model.isPlaying)
+        assertEquals(42.0, model.outputTime, 0.0)
     }
 
     @Test

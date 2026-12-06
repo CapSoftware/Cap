@@ -104,4 +104,13 @@ class LibraryTwoPaneTest {
         stack.openFromLibrary(Route.Caps, folder, twoPane = false)
         assertEquals(listOf(Route.Caps, folder), stack)
     }
+
+    @Test
+    fun closingTheLibraryAlsoClosesTheCapBesideIt() {
+        val stack = mutableListOf<NavKey>(Route.Main, Route.Caps, folder, Route.Cap("abc"))
+
+        stack.closeLibrary()
+
+        assertEquals(listOf<NavKey>(Route.Main), stack)
+    }
 }

@@ -24,6 +24,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingClock
@@ -66,8 +68,11 @@ sealed interface ScreenRecordingState {
 
     data class Counting(val recordingAt: Long) : ScreenRecordingState
 
-    data class Recording(override val startedAt: Long, override val pausedAt: Long? = null) :
-        ScreenRecordingState, TimedRecordingState {
+    data class Recording(
+        override val startedAt: Long,
+        override val pausedAt: Long? = null,
+        val limit: Duration? = null,
+    ) : ScreenRecordingState, TimedRecordingState {
         override val paused: Boolean
             get() = pausedAt != null
 
@@ -324,7 +329,7 @@ class ScreenRecordingService : Service() {
             IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        state.value = ScreenRecordingState.Recording(startedAt)
+        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
         if (withOverlay) {
             overlay =
                 RecordingOverlay(
@@ -343,7 +348,10 @@ class ScreenRecordingService : Service() {
                 screenRecordingIsUnlimited(services.api) {
                     services.recordingCoordinator.session?.plan
                 }
-            if (unlimited) stops.lift()
+            if (unlimited) {
+                stops.lift()
+                state.update { (it as? ScreenRecordingState.Recording)?.copy(limit = null) ?: it }
+            }
         }
     }
 
@@ -360,7 +368,8 @@ class ScreenRecordingService : Service() {
             current.writer.pause(nowUs)
             current.stops.pause()
         }
-        state.value = ScreenRecordingState.Recording(clock.startedAt, clock.pausedAt)
+        state.value =
+            ScreenRecordingState.Recording(clock.startedAt, clock.pausedAt, current.stops.limit)
         notifications.post(
             NOTIFICATION_ID,
             notifications.recording(

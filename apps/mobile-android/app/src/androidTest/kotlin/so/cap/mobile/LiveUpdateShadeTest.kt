@@ -174,6 +174,25 @@ class LiveUpdateShadeTest {
         assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
     }
 
+    @Test
+    fun aLoomImportOffersShareButNoCancelItCannotKeep() {
+        val capId = "cap_importing"
+        val notification =
+            app.services.notifications.upload(
+                "Demo",
+                LiveKind.Loom,
+                LiveState(
+                    LivePhase.Importing,
+                    0.4,
+                    capId = capId,
+                    shareUrl = "https://cap.so/s/$capId",
+                ),
+                stale = false,
+            )
+
+        assertEquals(listOf("Share"), notification.actions?.map { it.title.toString() })
+    }
+
     private companion object {
         const val SHADE_OPENS = 5_000L
         const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
