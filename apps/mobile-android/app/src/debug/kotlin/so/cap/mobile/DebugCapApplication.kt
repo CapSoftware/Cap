@@ -6,6 +6,7 @@ import android.os.Bundle
 import java.io.File
 import java.io.IOException
 import so.cap.kit.CapEnvironment
+import so.cap.media.Segment
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoEndOfInput
@@ -38,6 +39,7 @@ class DebugCapApplication :
         video: VideoFormat,
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput,
+        onSegment: (Segment) -> Unit,
     ): SegmentWriter =
         StudioWriterFactory.Default.writer(
             track,
@@ -55,6 +57,7 @@ class DebugCapApplication :
                 } else {
                     videoEndOfInput
                 },
+            onSegment = onSegment,
         )
 
     override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {

@@ -285,6 +285,7 @@ class StudioRecordingService : Service() {
                         VideoFormat.screenBitrate(screenFormat.width, screenFormat.height),
                     ),
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
+                    onSegment = { main.post(::saveProgress) },
                 )
             } catch (_: SegmentWriterException) {
                 projects.delete(id)
@@ -352,11 +353,7 @@ class StudioRecordingService : Service() {
         recording = begun
         StudioAssembly.recording(id)
         live = id
-        try {
-            projects.saveDraft(
-                draft(begun, 0.0, cameraDuration = null, hasCamera = begun.camera != null)
-            )
-        } catch (_: IOException) {}
+        saveProgress()
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
             this,
@@ -410,6 +407,7 @@ class StudioRecordingService : Service() {
                         VideoFormat.CAMERA_BITRATE,
                     ),
                     onFailure = {},
+                    onSegment = { main.post(::saveProgress) },
                 )
             } catch (_: SegmentWriterException) {
                 renderer.release()
@@ -676,6 +674,15 @@ class StudioRecordingService : Service() {
                     cameraDuration = cameraDuration,
                 ),
         )
+    }
+
+    private fun saveProgress() {
+        val current = recording ?: return
+        try {
+            projects.saveDraft(
+                draft(current, 0.0, cameraDuration = null, hasCamera = current.camera != null)
+            )
+        } catch (_: IOException) {}
     }
 
     private fun Result<Double>.unfinishedKept(): Double? =
