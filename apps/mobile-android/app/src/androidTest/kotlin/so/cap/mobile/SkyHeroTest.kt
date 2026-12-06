@@ -29,6 +29,7 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.auth.SignInHero
 
 class SkyHeroTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     @Test

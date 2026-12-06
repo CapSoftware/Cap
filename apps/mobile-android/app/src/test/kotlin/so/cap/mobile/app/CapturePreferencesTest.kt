@@ -45,6 +45,25 @@ class CapturePreferencesTest {
     }
 
     @Test
+    fun aResetForgetsTheModeTheBubbleAndADecline() = runBlocking {
+        val preferences = CapturePreferences(file)
+        preferences.setMode("STUDIO")
+        preferences.setInstantMode("SCREEN")
+        preferences.setBubble(BubbleSpot(OverlaySide.LEFT, 0.25, 160.0))
+        preferences.setOverlayDeclined(true)
+        withTimeout(WAIT_MILLIS) {
+            preferences.selectionUpdates.first { it == CaptureSelection("STUDIO", "SCREEN") }
+            preferences.overlayDeclined.first { it }
+        }
+
+        preferences.reset()
+
+        assertEquals(CaptureSelection(null, null), preferences.selection())
+        assertEquals(BubbleSpot.DEFAULT, preferences.bubble())
+        assertEquals(false, preferences.overlayDeclined.first())
+    }
+
+    @Test
     fun anUnreadableFileReadsAsTheDefaults() = runBlocking {
         file.parentFile?.mkdirs()
         file.writeText("not a preferences file")

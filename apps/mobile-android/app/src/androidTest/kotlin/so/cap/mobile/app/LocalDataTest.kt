@@ -17,9 +17,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.CapApplication
+import so.cap.mobile.FreshAppState
 
 @RunWith(AndroidJUnit4::class)
 class LocalDataTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

@@ -27,6 +27,7 @@ import so.cap.mobile.designsystem.CapSwitch
 import so.cap.mobile.designsystem.CapTheme
 
 class PressIndicationTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     @Test
