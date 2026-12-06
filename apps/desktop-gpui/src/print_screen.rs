@@ -27,7 +27,6 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
-/// Whether Screenshot area is on Print Screen.
 pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
     bindings
         .get(ShotAction::Area.store_key())

@@ -311,8 +311,7 @@ pub struct OnboardingWindow {
     focus: FocusHandle,
     stage: stage::StageState,
     step_at: std::time::Instant,
-    /// The keys card's "Also open Cap at login" box. Handed over only when
-    /// Set up is clicked.
+    /// Handed to `login_item` only when Set up is clicked.
     open_at_login: bool,
 }
 
@@ -842,12 +841,9 @@ fn surface_visible(window: &Window) -> bool {
     }
 }
 
-/// The system screenshot keys Cap can take over on this OS, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScreenshotKeys {
-    /// ⇧⌘3 and ⇧⌘4, once the macOS shortcuts are off.
     Mac,
-    /// Print Screen, once Windows stops opening the Snipping Tool with it.
     PrintScreen,
 }
 
@@ -890,8 +886,8 @@ impl ScreenshotKeys {
         }
     }
 
-    /// Set up, with the card's "Also open Cap at login" answer, which is
-    /// dropped once the flow is over whether or not it took the keys.
+    /// The box's answer is dropped once the flow is over, whether or not it
+    /// took the keys.
     fn run(self, open_at_login: bool, cx: &mut gpui::App) {
         if crate::login_item::offer_box() {
             crate::login_item::set_choice(open_at_login);
@@ -1495,8 +1491,6 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    /// A mode's page. Screenshot mode also asks the one setup question that
-    /// matters most for screenshots: whether Cap takes the system keys.
     fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
@@ -1754,10 +1748,6 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    /// "Use Cap for screenshots?": the same flow as the Shortcuts page's
-    /// system keys button (⇧⌘3 and ⇧⌘4 on macOS, Print Screen on Windows).
-    /// Nothing is bound until Set up is clicked; once the keys are Cap's the
-    /// button gives way to a check.
     fn render_screenshot_tool_card(
         &self,
         keys: ScreenshotKeys,
@@ -1824,7 +1814,6 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    /// "Also open Cap at login": unticked until the person ticks it.
     fn render_open_at_login_box(&self, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let on = self.open_at_login;
         div()

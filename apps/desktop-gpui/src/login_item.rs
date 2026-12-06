@@ -1,9 +1,6 @@
-//! "Open Cap at login": the system's own login item for Cap, so global
-//! shortcuts work right after a restart. macOS uses `SMAppService` (13 and
-//! later), Windows the current user's `Run` key, and Linux an XDG autostart
-//! entry. The system is the only record: nothing is stored in Cap's settings,
-//! so a change made in System Settings or Task Manager shows up here as is.
-//! Nothing turns it on without the person choosing it.
+//! The system is the only record of "Open at login": nothing is stored in
+//! Cap's settings, so a change made in System Settings or Task Manager shows
+//! up here as is.
 
 use std::sync::Mutex;
 
@@ -15,17 +12,14 @@ use crate::i18n::tr;
 /// starts in the background instead of opening its window.
 pub const LOGIN_ARG: &str = "--login";
 
-/// Whether this system can run Cap at login.
 pub fn supported() -> bool {
     imp::supported()
 }
 
-/// Whether Cap opens at login right now.
 pub fn enabled() -> bool {
     imp::enabled()
 }
 
-/// Turn the login item on or off.
 pub fn set(on: bool) -> Result<(), String> {
     let result = imp::set(on);
     match &result {
@@ -35,29 +29,23 @@ pub fn set(on: bool) -> Result<(), String> {
     result
 }
 
-/// Whether this launch came from the login item.
 pub fn launched_at_login() -> bool {
     imp::launched_at_login()
 }
 
-/// The "Also open Cap at login" box on a setup card, while the card is up:
-/// `None` when no card showed it. Read once when the keys are taken.
+/// `None` when no setup card showed the "Also open Cap at login" box.
 static CHOICE: Mutex<Option<bool>> = Mutex::new(None);
 
-/// Whether a setup card should show the box: the system has a login item and
-/// Cap is not on it yet.
 pub fn offer_box() -> bool {
     supported() && !enabled()
 }
 
-/// A setup card showed the box: unticked unless the person ticked it.
 pub fn show_choice() {
     if let Ok(mut choice) = CHOICE.lock() {
         choice.get_or_insert(false);
     }
 }
 
-/// The box's current state, unticked by default.
 pub fn choice() -> bool {
     CHOICE.lock().is_ok_and(|choice| *choice == Some(true))
 }
@@ -68,15 +56,11 @@ pub fn set_choice(on: bool) {
     }
 }
 
-/// The box's answer, cleared for the next flow.
 pub fn take_choice() -> Option<bool> {
     CHOICE.lock().ok().and_then(|mut choice| choice.take())
 }
 
-/// Cap just took the system screenshot keys, which only work while Cap is
-/// running. With the box shown, its answer decides; a flow with no card
-/// (Print Screen from Settings) asks once instead. Nothing turns on without
-/// the person choosing it.
+/// A flow with no setup card (Print Screen from Settings) asks once instead.
 pub fn after_keys(choice: Option<bool>, cx: &mut App) {
     match choice {
         Some(true) => turn_on(cx),
@@ -130,7 +114,6 @@ fn turn_on(cx: &mut App) {
     }
 }
 
-/// `--login` on the command line, for the Windows and Linux login items.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn has_login_arg(arguments: impl IntoIterator<Item = String>) -> bool {
     arguments.into_iter().any(|argument| argument == LOGIN_ARG)
@@ -145,7 +128,6 @@ mod imp {
     #[link(name = "ServiceManagement", kind = "framework")]
     unsafe extern "C" {}
 
-    /// `SMAppServiceStatusEnabled`.
     const STATUS_ENABLED: isize = 1;
     /// `SMAppServiceStatusRequiresApproval`: registered, but switched off
     /// under System Settings › General › Login Items.
@@ -434,7 +416,6 @@ mod imp {
     }
 }
 
-/// The Windows `Run` value: the quoted program and `--login`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn run_command(program: &str) -> String {
     format!("\"{program}\" {LOGIN_ARG}")

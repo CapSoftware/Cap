@@ -910,8 +910,6 @@ pub struct SettingsWindow {
     pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
     pub(crate) screenshot_shortcuts_scroll_request: bool,
     has_cap_pro: bool,
-    /// Whether the system opens Cap at login, read when the window opens and
-    /// after every change Cap makes.
     pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
@@ -3767,8 +3765,6 @@ impl SettingsWindow {
         )
     }
 
-    /// "Open at login", where the system has a login item for Cap. The
-    /// system holds the answer; a refusal leaves the switch as it was.
     fn render_open_at_login(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !crate::login_item::supported() {
             return None;

@@ -25,11 +25,8 @@ pub const WIDTH: f32 = 460.;
 pub const HEIGHT: f32 = 310.;
 /// Between the last check and the buttons.
 const SECTION_GAP: f32 = 20.;
-/// The "Also open Cap at login" row and the gap above it, added to the
-/// opening height whenever the card shows the row.
 const LOGIN_ROW: f32 = 48.;
 
-/// The card's opening height: one more row when it offers Open at login.
 fn opening_height(login_row: bool) -> f32 {
     if login_row {
         HEIGHT + LOGIN_ROW
@@ -480,8 +477,6 @@ impl ScreenshotToolWindow {
             .into_any_element()
     }
 
-    /// "Also open Cap at login": unticked until the person ticks it, and read
-    /// only once the keys are Cap's.
     fn open_at_login_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let on = crate::login_item::choice();
