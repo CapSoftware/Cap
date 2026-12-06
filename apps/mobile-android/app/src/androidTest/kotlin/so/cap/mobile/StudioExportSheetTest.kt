@@ -31,13 +31,13 @@ class StudioExportSheetTest {
     private val editor = StudioEditorModel(sampleStudioProject(), MainScope()) {}
     private val exports = StudioExportModel(editor) { true }
 
-    private fun showing(test: () -> Unit) {
+    private fun showing(onExport: () -> Unit = {}, test: () -> Unit) {
         ActivityScenario.launch<GalleryActivity>(Intent(app, GalleryActivity::class.java)).use {
             scenario ->
             scenario.onActivity {
                 it.setContent {
                     CapTheme(darkTheme = true) {
-                        StudioExportContent(exports, "0:42", {}, {}, {}, {})
+                        StudioExportContent(exports, "0:42", onExport, {}, {}, {})
                     }
                 }
             }
@@ -49,7 +49,7 @@ class StudioExportSheetTest {
     fun choicesUseTheLargeQualityPickerAndExactExportAction() {
         exports.open()
         var begun = 0
-        showing {
+        showing(onExport = { begun++ }) {
             compose.onNodeWithTag("export-quality-full_hd").assertIsSelected()
             compose.onNodeWithTag("export-quality-hd").performClick().assertIsSelected()
             compose
@@ -59,6 +59,7 @@ class StudioExportSheetTest {
             compose.runOnIdle {
                 assertEquals(ExportQuality.HD, exports.quality)
                 assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage)
+                assertEquals(1, begun)
             }
         }
     }
