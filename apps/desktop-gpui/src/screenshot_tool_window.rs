@@ -234,7 +234,8 @@ impl ScreenshotToolWindow {
                     }
                     if free && this.waiting {
                         let since = *this.free_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() >= ALL_IN_ONE_GRACE
+                        if !this.assigns
+                            || since.elapsed() >= ALL_IN_ONE_GRACE
                             || !screenshot_shortcuts::waits_for_all_in_one_key(&owned, cx)
                         {
                             this.finish(window, cx);
@@ -285,7 +286,7 @@ impl ScreenshotToolWindow {
         }
         if !screenshot_shortcuts::assign_system_defaults(cx) {
             self.close(window, cx);
-            crate::login_item::after_keys(open_at_login, cx);
+            screenshot_shortcuts::after_keys_taken(open_at_login, cx);
             drop(closed);
             return;
         }
@@ -302,7 +303,7 @@ impl ScreenshotToolWindow {
                     screenshot_shortcuts::assign_all_in_one(cx);
                 }
                 this.close(window, cx);
-                crate::login_item::after_keys(open_at_login, cx);
+                screenshot_shortcuts::after_keys_taken(open_at_login, cx);
             })
             .ok();
             drop(closed);
