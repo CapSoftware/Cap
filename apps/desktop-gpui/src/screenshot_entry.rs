@@ -187,6 +187,29 @@ pub enum AfterCapture {
     Save,
     Annotate,
     Pin,
+    /// A capture a `cap-desktop://` link started, with the step the link
+    /// names, if any. It never uploads by itself: Get link stays a click.
+    Link(Option<LinkStep>),
+}
+
+/// The steps a link can name. Upload is not one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkStep {
+    Copy,
+    Save,
+    Annotate,
+    Pin,
+}
+
+impl LinkStep {
+    fn shortcut(self) -> AfterCapture {
+        match self {
+            Self::Copy => AfterCapture::Copy,
+            Self::Save => AfterCapture::Save,
+            Self::Annotate => AfterCapture::Annotate,
+            Self::Pin => AfterCapture::Pin,
+        }
+    }
 }
 
 impl AfterCapture {
@@ -204,8 +227,18 @@ impl AfterCapture {
             Self::Save => after.save = true,
             Self::Annotate => after.open_editor = true,
             Self::Pin => after.pin = false,
+            Self::Link(step) => {
+                if let Some(step) = step {
+                    after = step.shortcut().card_actions(after);
+                }
+                after.upload = false;
+            }
         }
         after
+    }
+
+    fn pins(self) -> bool {
+        matches!(self, Self::Pin | Self::Link(Some(LinkStep::Pin)))
     }
 
     /// The after-capture setting this capture behaves as. Pin saves, then
@@ -216,6 +249,8 @@ impl AfterCapture {
             Self::Copy => Behaviour::Copy,
             Self::Save | Self::Pin => Behaviour::Save,
             Self::Annotate => Behaviour::OpenEditor,
+            Self::Link(Some(step)) => step.shortcut().behaviour(),
+            Self::Link(None) => Behaviour::default(),
         }
     }
 }
@@ -585,8 +620,35 @@ pub fn picker_closed() {
     set_armed(None);
 }
 
+/// A link's capture, with the link's choice for it. A picker is opened
+/// first and armed after, as the "Capture Area & ..." shortcuts do, because
+/// opening one closes any picker already up and drops its choice. A capture
+/// with no picker is armed first, takes the choice as it starts, and leaves
+/// nothing armed for a later capture. A pin this build cannot do is refused
+/// before anything starts.
+pub fn run_for_link(
+    step: Option<LinkStep>,
+    opens_picker: bool,
+    start: impl FnOnce(&mut App),
+    cx: &mut App,
+) {
+    set_armed(None);
+    if step == Some(LinkStep::Pin) && pin_capture(cx).is_none() {
+        tracing::warn!("pinning is not in this build");
+        return;
+    }
+    if opens_picker {
+        start(cx);
+        set_armed(Some(AfterCapture::Link(step)));
+    } else {
+        set_armed(Some(AfterCapture::Link(step)));
+        start(cx);
+        set_armed(None);
+    }
+}
+
 pub fn after_capture_extras(after: AfterCapture, png: &Path, cx: &mut App) {
-    if after == AfterCapture::Pin
+    if after.pins()
         && let Some(pin) = pin_capture(cx)
     {
         pin(png.to_path_buf(), cx);
@@ -661,6 +723,43 @@ mod tests {
         assert!(AfterCapture::Annotate.card_actions(settings).open_editor);
         let pin = AfterCapture::Pin.card_actions(settings);
         assert!(!pin.pin && pin.show_card, "pinned once, by the pin hook");
+    }
+
+    /// A link's capture keeps the person's other choices and adds its own
+    /// step, but never uploads, even when uploading after capture is on.
+    #[test]
+    fn a_link_capture_never_uploads_by_itself() {
+        use crate::screenshot_card::settings::AfterCapture as Card;
+        let settings = Card {
+            show_card: true,
+            copy: false,
+            save: false,
+            upload: true,
+            open_editor: false,
+            pin: false,
+        };
+        let plain = AfterCapture::Link(None).card_actions(settings);
+        assert_eq!(
+            plain,
+            Card {
+                upload: false,
+                ..settings
+            }
+        );
+        for (step, check) in [
+            (LinkStep::Copy, (|after: Card| after.copy) as fn(Card) -> bool),
+            (LinkStep::Save, |after| after.save),
+            (LinkStep::Annotate, |after| after.open_editor),
+            (LinkStep::Pin, |after| !after.pin),
+        ] {
+            let after = AfterCapture::Link(Some(step)).card_actions(settings);
+            assert!(check(after) && after.show_card, "{step:?}");
+            assert!(!after.upload, "{step:?}");
+        }
+        assert!(AfterCapture::Link(Some(LinkStep::Pin)).pins());
+        assert!(AfterCapture::Pin.pins());
+        assert!(!AfterCapture::Link(None).pins());
+        assert!(AfterCapture::Copy.card_actions(settings).upload, "shortcuts unchanged");
     }
 
     #[test]

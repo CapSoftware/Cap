@@ -223,6 +223,22 @@ pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
     begin_in(target, Phase::Capturing, cx);
 }
 
+/// A link's scrolling capture of a given area: the bar comes up ready, and
+/// capturing starts when the person presses Start, unless the link asked
+/// for it to start at once.
+pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App) {
+    if !supported() {
+        tracing::info!("scrolling capture is not available on this platform");
+        return;
+    }
+    let phase = if start_now {
+        Phase::Capturing
+    } else {
+        Phase::Ready
+    };
+    begin_in(target, phase, cx);
+}
+
 fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
     disarm_picker();
     let region = match &target {

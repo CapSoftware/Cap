@@ -66,6 +66,7 @@ mod frame_image;
 mod glass_probe;
 mod hotkeys;
 mod i18n;
+mod image_open;
 mod import;
 mod installer;
 mod jpeg_thumbnail;
@@ -161,6 +162,7 @@ mod unused_media;
 mod updates;
 mod upload;
 mod url_api;
+mod url_commands;
 #[cfg(target_os = "linux")]
 mod wayland_clipboard;
 #[cfg(target_os = "linux")]
