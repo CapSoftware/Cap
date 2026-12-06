@@ -250,6 +250,16 @@ class RecorderTest {
     }
 
     @Test
+    fun theHiddenAccountAndLibraryEntriesCannotLeaveACountdown() {
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+
+        compose.waitUntil(10_000) { app.services.recordingUploads.jobs.isNotEmpty() }
+    }
+
+    @Test
     fun theRecorderHomeShowsTheAccountAndLibraryEntries() {
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Open the library")).assertIsDisplayed()

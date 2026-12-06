@@ -174,6 +174,7 @@ private fun Content(
                         },
                         modifier = Modifier.weight(1f).testTag("afterShare"),
                         height = 52.dp,
+                        enabled = item.shareUrl != null,
                     ) {
                         Text(stringResource(R.string.after_share))
                     }
@@ -181,6 +182,7 @@ private fun Content(
                         onClick = { coordinator.copyLink(item) },
                         modifier = Modifier.weight(1f).testTag("afterCopy"),
                         height = 52.dp,
+                        enabled = item.shareUrl != null,
                     ) {
                         Text(
                             stringResource(
@@ -278,7 +280,14 @@ private fun RenameDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
 private fun copy(item: RecentRecording): String =
     when (val status = item.status) {
         is RecentStatus.Uploading ->
-            stringResource(R.string.after_uploading_copy, formatDuration(item.durationSeconds))
+            stringResource(
+                when {
+                    item.linkCopied -> R.string.after_uploading_copy
+                    item.shareUrl == null -> R.string.after_uploading_waiting
+                    else -> R.string.after_uploading_link
+                },
+                formatDuration(item.durationSeconds),
+            )
         is RecentStatus.Ready -> stringResource(R.string.after_ready_copy)
         is RecentStatus.Failed -> status.message
     }
